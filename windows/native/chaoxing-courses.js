@@ -70,6 +70,18 @@
         const bodyText = clean(document.body.innerText);
         term = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText)?.[1] || '';
         if (!term && /当前展示的是\s*全部课程/.test(bodyText)) {
+            const campusSelect = document.querySelector('#selectddxs');
+            const campusTrigger = campusSelect?.querySelector('.zse_p');
+            if (campusTrigger && visible(campusTrigger)) {
+                const terms = [...campusSelect.querySelectorAll('.zse_ul a')].filter(element =>
+                    semesterPattern.test(clean(element.textContent)));
+                terms.sort((left, right) => semesterOrder(right) - semesterOrder(left));
+                const latest = terms[0];
+                if (latest && visible(latest)) latest.click();
+                else if (latest && clean(campusTrigger.textContent) === '全部') campusTrigger.click();
+                return {state: 'term-wait'};
+            }
+
             const nativeSelect = [...document.querySelectorAll('select')].find(element => visible(element) &&
                 [...element.options].some(option => semesterPattern.test(clean(option.textContent))));
             if (nativeSelect) {
@@ -90,7 +102,7 @@
                 return {state: 'term-wait'};
             }
 
-            const controls = [...document.querySelectorAll('input[readonly], [role="combobox"], a, button, span, div')];
+            const controls = [...document.querySelectorAll('input[readonly], [role="combobox"], a, button, label, span, div, p')];
             const all = controls.find(element => visible(element) && clean(element.value || element.textContent) === '全部');
             if (all) all.click();
             return {state: 'term-wait'};

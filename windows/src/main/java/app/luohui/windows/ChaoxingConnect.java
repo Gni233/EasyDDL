@@ -37,13 +37,12 @@ final class ChaoxingConnect {
         Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), url);
         process = current;
-        current.getOutputStream().close();
         Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, completed, status));
         return true;
     }
 
     synchronized void stop() {
-        if (process != null) process.destroy();
+        if (process != null) closeInput(process);
         process = null;
     }
 
@@ -78,10 +77,18 @@ final class ChaoxingConnect {
         } catch (IOException | IllegalArgumentException | org.json.JSONException problem) {
             status.accept("学习通同步中断，可以重试。");
         } finally {
-            if (current.isAlive()) current.destroy();
+            closeInput(current);
             synchronized (this) {
                 if (process == current) process = null;
             }
+        }
+    }
+
+    private static void closeInput(Process current) {
+        try {
+            current.getOutputStream().close();
+        } catch (IOException ignored) {
+            // The companion also closes its window if the parent process exits.
         }
     }
 

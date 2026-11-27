@@ -18,6 +18,7 @@ internal sealed class ChaoxingWindow : Form
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Button sync = new Button { Text = "同步当前作业页", AutoSize = true, Enabled = false };
     private readonly Button syncAll = new Button { Text = "同步课程作业", AutoSize = true };
+    private readonly CheckBox remember = new CheckBox { Text = "在此电脑记住登录", AutoSize = true, Enabled = false };
     private readonly TextBox address = new TextBox { ReadOnly = true, Dock = DockStyle.Top };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
     private readonly List<CoreWebView2Frame> frames = new List<CoreWebView2Frame>();
@@ -27,11 +28,11 @@ internal sealed class ChaoxingWindow : Form
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private bool syncing;
     private bool syncAfterLogin = true;
+    private bool authenticatedSession;
     private int discoveryAttempts;
     private int pendingNavigation;
     private string blockedHost;
     private string lastUpgrade;
-    private bool replacingNavigation;
 
     internal static int Open(int parentId, string profile, string initial)
     {
@@ -63,11 +64,35 @@ internal sealed class ChaoxingWindow : Form
         }));
         controls.Controls.Add(sync);
         controls.Controls.Add(syncAll);
+        controls.Controls.Add(remember);
         Controls.Add(browser);
         Controls.Add(status);
         Controls.Add(address);
         Controls.Add(controls);
         status.Text = "正在打开学习通官方网页…";
+        string preference = Path.Combine(Path.GetDirectoryName(profile), "course-sign-in.txt");
+        remember.Checked = !File.Exists(preference) || File.ReadAllText(preference).Trim() != "off";
+        remember.CheckedChanged += async delegate
+        {
+            try
+            {
+                File.WriteAllText(preference, remember.Checked ? "on" : "off");
+                CoreWebView2 view = browser.CoreWebView2;
+                if (view == null) return;
+                if (remember.Checked)
+                {
+                    if (authenticatedSession) await RememberSession();
+                    if (!IsDisposed) status.Text = "登录后会在此电脑保存课程会话。";
+                }
+                else
+                {
+                    authenticatedSession = false;
+                    await view.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.Cookies);
+                    if (!IsDisposed) status.Text = "已清除本机课程登录状态。";
+                }
+            }
+            catch (Exception) { if (!IsDisposed) status.Text = "无法更新本机登录设置。"; }
+        };
         sync.Click += async delegate { await Scan(true); };
         syncAll.Click += delegate
         {
@@ -89,6 +114,7 @@ internal sealed class ChaoxingWindow : Form
         Shown += async delegate
         {
             timer.Start();
+            CloseWithParentPipe();
             try
             {
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile);
@@ -98,6 +124,7 @@ internal sealed class ChaoxingWindow : Form
                 view.Settings.AreHostObjectsAllowed = false;
                 view.Settings.IsWebMessageEnabled = false;
                 view.Settings.AreDevToolsEnabled = false;
+                remember.Enabled = true;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
                     if (UpgradeNavigation(view, args.Uri)) { args.Cancel = true; return; }
@@ -128,7 +155,7 @@ internal sealed class ChaoxingWindow : Form
                 };
                 view.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
                 {
-                    if (replacingNavigation && !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                    if (WasReplaced(args)) return;
                     if (args.IsSuccess) lastUpgrade = null;
                     bool studyPage = args.IsSuccess && IsOfficial(view.Source, false);
                     sync.Enabled = studyPage;
@@ -139,7 +166,11 @@ internal sealed class ChaoxingWindow : Form
                         : "网页加载失败 · " + args.WebErrorStatus + "。可刷新重试。";
                     if (studyPage) pendingNavigation = 2;
                     else if (!args.IsSuccess) Console.WriteLine("CHAO_NAVIGATION_ERROR");
-                    else if (IsOfficial(view.Source, true)) Console.WriteLine("CHAO_LOGIN");
+                    else if (IsOfficial(view.Source, true))
+                    {
+                        authenticatedSession = false;
+                        Console.WriteLine("CHAO_LOGIN");
+                    }
                 };
                 view.FrameCreated += delegate(object sender, CoreWebView2FrameCreatedEventArgs args) { Track(args.Frame); };
                 view.Navigate(IsOfficial(initial, true) ? initial : Home);
@@ -153,6 +184,14 @@ internal sealed class ChaoxingWindow : Form
                 Console.WriteLine("CHAO_ERROR");
             }
         };
+    }
+
+    private async void CloseWithParentPipe()
+    {
+        // Closing the input pipe lets the browser profile finish shutting down normally.
+        try { await Task.Run(() => Console.In.ReadLine()); }
+        catch (IOException) { }
+        if (!IsDisposed) Close();
     }
 
     private void Track(CoreWebView2Frame frame)
@@ -209,6 +248,8 @@ internal sealed class ChaoxingWindow : Form
             }
 
             syncAfterLogin = false;
+            authenticatedSession = true;
+            await RememberSession();
             if (catalog.empty)
             {
                 status.Text = "当前课程平台显示暂无课程。";
@@ -267,6 +308,7 @@ internal sealed class ChaoxingWindow : Form
 
             if (!syncAfterLogin)
             {
+                await RememberSession();
                 string summary = "课程同步" + (string.IsNullOrWhiteSpace(term) ? "" : " · " + term) +
                     " · 已检查 " + checkedCourses + " / " + available.Count + " 门" +
                     (failedCourses > 0 ? " · " + failedCourses + " 门未能确认" : "") + (partial ? " · 课程列表可能仍有未覆盖内容" : "");
@@ -284,6 +326,17 @@ internal sealed class ChaoxingWindow : Form
             syncing = false;
             if (!IsDisposed) syncAll.Enabled = true;
         }
+    }
+
+    private async Task RememberSession()
+    {
+        if (IsDisposed || !remember.Checked) return;
+        CoreWebView2 view = browser.CoreWebView2;
+        Uri uri;
+        if (view == null || !IsOfficial(view.Source, false) || !Uri.TryCreate(view.Source, UriKind.Absolute, out uri)) return;
+        try { await ChaoxingSession.Remember(view, IsUcasHost(uri.IdnHost), () => !IsDisposed && remember.Checked); }
+        catch (InvalidOperationException) { }
+        catch (System.Runtime.InteropServices.COMException) { }
     }
 
     private async Task<CourseView> ReadCourseView(string action)
@@ -306,7 +359,7 @@ internal sealed class ChaoxingWindow : Form
         var completed = new TaskCompletionSource<bool>();
         EventHandler<CoreWebView2NavigationCompletedEventArgs> onComplete = delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
         {
-            completed.TrySetResult(args.IsSuccess);
+            if (!WasReplaced(args)) completed.TrySetResult(args.IsSuccess);
         };
         view.NavigationCompleted += onComplete;
         try
@@ -435,12 +488,16 @@ internal sealed class ChaoxingWindow : Form
 
     private void ReplaceNavigation(CoreWebView2 view, string destination)
     {
-        replacingNavigation = true;
         BeginInvoke(new Action(delegate
         {
-            replacingNavigation = false;
             if (!IsDisposed) view.Navigate(destination);
         }));
+    }
+
+    private static bool WasReplaced(CoreWebView2NavigationCompletedEventArgs args)
+    {
+        // The pending course load follows the next HTTPS navigation when an intermediate load was canceled.
+        return !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled;
     }
 
     private static string Encode(string value) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(value)); }
