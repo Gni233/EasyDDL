@@ -239,7 +239,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.14", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.15", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -771,6 +771,7 @@ public final class Workbench {
         long last = wechatSaved.lastCheck(rule);
         String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
                 + "\n罗汇运行时，每隔 30 分钟在电脑空闲期间补查。"
+                + (rule.kinds().contains(Kind.HOMEWORK) ? "\n作业按消息发送日期补查最近 4 个月。" : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在微信登录且电脑空闲时开始。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
         int choice = JOptionPane.showOptionDialog(frame, info, "微信群同步", JOptionPane.DEFAULT_OPTION,

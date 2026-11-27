@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -20,20 +21,32 @@ internal sealed class WechatSearchReader
     private const string MainTitle = "微信";
     private const string SearchTitle = "搜索聊天记录";
     private static readonly Regex ResultCount = new Regex(@"(?:共|从)\s*\d+.{0,7}聊\s*天\s*记(?:\s*录)?");
-    private static readonly Regex Time = new Regex(@"(?:刚刚|今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}[日号]?)?)?\s*\d{1,2}\s*[:：]\s*\d{2}(?!\d)");
+    private const string Clock = @"(?<hour>[0-9]{1,2})\s*[:：]\s*(?<minute>[0-9]{2})";
+    private static readonly Regex Timestamp = new Regex(
+        @"(?:(?<![0-9/.月])(?:(?<year>[0-9]{4})\s*[-/.年]\s*)?(?<month>[0-9]{1,2})\s*[-/.月]\s*(?<day>[0-9]{1,2})(?:\s*[日号]\s*|\s+|(?=$))(?:" + Clock + @")?" +
+        @"|(?<relative>刚\s*刚|今\s*天|昨\s*天|前\s*天|(?:星\s*期|周)\s*[一二三四五六日天])\s*(?:" + Clock + @")?" +
+        @"|(?<![0-9:：])" + Clock + @")\s*$");
     private readonly OcrEngine engine;
     private readonly bool automatic;
+    private readonly DateTime today;
+    private readonly DateTime? since;
     private WechatInputActivity activity;
 
-    private WechatSearchReader(OcrEngine engine, bool automatic) { this.engine = engine; this.automatic = automatic; }
+    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since)
+    {
+        this.engine = engine;
+        this.automatic = automatic;
+        this.today = today;
+        this.since = since;
+    }
 
-    internal static int Run(string[] terms, bool automatic)
+    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since)
     {
         OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         // Keep all screen geometry in physical pixels, including on monitors with different DPI.
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
-        var reader = new WechatSearchReader(engine, automatic);
+        var reader = new WechatSearchReader(engine, automatic, today, since);
         return reader.Search(terms).GetAwaiter().GetResult();
     }
 
@@ -139,16 +152,18 @@ internal sealed class WechatSearchReader
                 var panel = Rectangle.FromLTRB(split + 4, bounds.Top + bounds.Height / 4, bounds.Right - 6, bounds.Bottom - 4);
                 var messages = new List<Message>();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
+                bool reachedStart = false;
                 for (int page = 0; page < 3; page++)
                 {
-                    var slice = Messages(await Read(window, panel), panel);
+                    var slice = Messages(await Read(window, panel), panel, today);
                     int before = seen.Count;
                     foreach (Message message in slice)
                     {
-                        string key = message.Time + "\n" + Regex.Replace(message.Body, @"\s+", "");
+                        string key = WireTime(message.Time) + "\n" + Regex.Replace(message.Body, @"\s+", "");
                         if (seen.Add(key)) messages.Add(message);
                     }
-                    if (seen.Count == before || seen.Count >= chat.More || page == 2) break;
+                    reachedStart = since.HasValue && ReachedStart(slice.Select(message => message.Time.Date).ToArray(), since.Value);
+                    if (reachedStart || seen.Count == before || seen.Count >= chat.More || page == 2) break;
                     if (!Scroll(window, new Point(panel.Left + panel.Width * 3 / 4, panel.Top + panel.Height / 2))) break;
                     await Task.Delay(420);
                 }
@@ -156,11 +171,11 @@ internal sealed class WechatSearchReader
                     messages.Where(message => message.Author.Length >= 2).Select(message => message.Author).Distinct().Count() >= 3;
                 if (!verified) { partial = true; continue; }
                 groups.Add(Regex.Replace(chat.Title, @"\s+", ""));
-                partial |= chat.More > messages.Count;
+                partial |= !reachedStart && chat.More > messages.Count;
                 foreach (var message in messages)
                 {
-                    if (message.Body.Length < 4) continue;
-                    Console.WriteLine("WECHAT_MSG\t{0}\t{1}\t{2}", Encode(chat.Title), Encode(message.Time), Encode(message.Body));
+                    if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
+                    Console.WriteLine("WECHAT_MSG\t{0}\t{1}\t{2}", Encode(chat.Title), Encode(WireTime(message.Time)), Encode(message.Body));
                     candidates++;
                 }
             }
@@ -192,25 +207,72 @@ internal sealed class WechatSearchReader
         return result;
     }
 
-    private static List<Message> Messages(List<Line> lines, Rectangle panel)
+    internal static bool ReachedStart(DateTime[] dates, DateTime since)
     {
-        var dates = new List<Line>();
+        if (dates.Length == 0 || dates[dates.Length - 1] >= since) return false;
+        for (int i = 1; i < dates.Length; i++) if (dates[i] > dates[i - 1]) return false;
+        return true;
+    }
+
+    internal static bool TryTimestamp(string text, DateTime today, out DateTime time, out int start)
+    {
+        var match = Timestamp.Match(text);
+        time = today;
+        start = match.Index;
+        if (!match.Success) return false;
+        var relative = Regex.Replace(match.Groups["relative"].Value, @"\s+", "");
+        int hour = match.Groups["hour"].Success ? int.Parse(match.Groups["hour"].Value, CultureInfo.InvariantCulture) : 0;
+        int minute = match.Groups["minute"].Success ? int.Parse(match.Groups["minute"].Value, CultureInfo.InvariantCulture) : 0;
+        if (hour > 23 || minute > 59) return false;
+        try
+        {
+            if (match.Groups["month"].Success)
+            {
+                int month = int.Parse(match.Groups["month"].Value, CultureInfo.InvariantCulture);
+                int day = int.Parse(match.Groups["day"].Value, CultureInfo.InvariantCulture);
+                bool explicitYear = match.Groups["year"].Success;
+                int year = explicitYear ? int.Parse(match.Groups["year"].Value, CultureInfo.InvariantCulture) : today.Year;
+                if (!explicitYear && (month > today.Month || (month == today.Month && day > today.Day))) year--;
+                time = new DateTime(year, month, day);
+            }
+            else if (relative == "昨天") time = today.AddDays(-1);
+            else if (relative == "前天") time = today.AddDays(-2);
+            else if (relative.StartsWith("周") || relative.StartsWith("星期"))
+            {
+                int day = ("日一二三四五六天".IndexOf(relative[relative.Length - 1])) % 7;
+                time = today.AddDays(-((7 + (int)today.DayOfWeek - day) % 7));
+            }
+            if (time > today) return false;
+            time = time.AddHours(hour).AddMinutes(minute);
+            return true;
+        }
+        catch (ArgumentOutOfRangeException) { return false; }
+    }
+
+    private static string WireTime(DateTime time) { return time.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture); }
+
+    private static List<Message> Messages(List<Line> lines, Rectangle panel, DateTime today)
+    {
+        var dates = new List<MessageHeader>();
         foreach (var line in lines)
         {
-            if (line.Right < panel.Left + panel.Width * 3 / 4 || !Time.IsMatch(line.Compact) || line.Compact.Contains("截止")) continue;
-            if (dates.Count == 0 || line.Top - dates[dates.Count - 1].Top > 14) dates.Add(line);
+            if (line.Right < panel.Left + panel.Width * 3 / 4 || line.Compact.Contains("截止")) continue;
+            DateTime time;
+            int start;
+            if (TryTimestamp(line.Text, today, out time, out start) && (dates.Count == 0 || line.Top - dates[dates.Count - 1].Line.Top > 14))
+                dates.Add(new MessageHeader { Line = line, Time = time, Start = start });
         }
         var result = new List<Message>();
         for (int i = 0; i < dates.Count; i++)
         {
-            Line date = dates[i];
-            int stop = i + 1 < dates.Count ? dates[i + 1].Top - 7 : panel.Bottom;
+            Line date = dates[i].Line;
+            int stop = i + 1 < dates.Count ? dates[i + 1].Line.Top - 7 : panel.Bottom;
             var sameRow = lines.FirstOrDefault(line => Math.Abs(line.Top - date.Top) < 8 && line.Right < panel.Left + panel.Width * 2 / 3);
-            string author = sameRow != null ? sameRow.Compact : Time.Replace(date.Compact, "").Trim();
+            string author = sameRow != null ? sameRow.Compact : Regex.Replace(date.Text.Substring(0, dates[i].Start), @"\s+", "");
             var body = lines.Where(line => line.Top > date.Top + 8 && line.Top < stop && line.Left < panel.Left + panel.Width * 2 / 3)
                 .Select(line => Regex.Replace(line.Text, @"\s*定位到聊天位置\s*(?:预览)?\s*$", "").Trim()).Where(line => line.Length > 0);
             string content = string.Join("\n", body);
-            if (content.Length != 0) result.Add(new Message { Author = author, Time = Time.Match(date.Compact).Value, Body = content });
+            result.Add(new Message { Author = author, Time = dates[i].Time, Body = content });
         }
         return result;
     }
@@ -396,7 +458,8 @@ internal sealed class WechatSearchReader
         internal Point Center { get { return new Point((Left + Right) / 2, (Top + Bottom) / 2); } }
     }
     private sealed class Chat { internal string Title; internal Point Position; internal int More; }
-    private sealed class Message { internal string Author, Time, Body; }
+    private sealed class Message { internal string Author, Body; internal DateTime Time; }
+    private sealed class MessageHeader { internal Line Line; internal DateTime Time; internal int Start; }
 
     private delegate bool EnumWindow(IntPtr window, IntPtr extra);
     [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }

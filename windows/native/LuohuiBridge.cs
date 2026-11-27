@@ -38,9 +38,13 @@ internal static class LuohuiBridge
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3]);
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
-            if (args.Length >= 3 && args.Length <= 6 && args[0] == "wechat-history" && (args[1] == "auto" || args[1] == "manual") &&
-                args.Skip(2).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
-                return WechatSearchReader.Run(args.Skip(2).ToArray(), args[1] == "auto");
+            if (args.Length >= 5 && args.Length <= 8 && args[0] == "wechat-history" && (args[1] == "auto" || args[1] == "manual") &&
+                args.Skip(4).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
+            {
+                var today = DateTime.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                DateTime? since = args[3] == "all" ? (DateTime?)null : DateTime.ParseExact(args[3], "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return WechatSearchReader.Run(args.Skip(4).ToArray(), args[1] == "auto", today, since);
+            }
             return 2;
         }
         catch (Exception error)
