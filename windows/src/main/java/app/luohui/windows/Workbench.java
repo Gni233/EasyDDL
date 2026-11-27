@@ -69,6 +69,7 @@ public final class Workbench {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm", Locale.SIMPLIFIED_CHINESE);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M 月 d 日", Locale.SIMPLIFIED_CHINESE);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.SIMPLIFIED_CHINESE);
+    private static final List<Channel> CHAT_SOURCES = List.of(Channel.WECHAT, Channel.QQ);
 
     private final DesktopInbox inbox;
     private final DesktopModel model;
@@ -88,34 +89,23 @@ public final class Workbench {
     private final LinkedHashMap<Kind, JButton> categoryButtons = new LinkedHashMap<>();
     private final Timer syncTimer = new Timer(15 * 60_000, event -> refreshFeeds(false));
     private final Timer reminderTimer = new Timer(30_000, event -> reminders());
-    private final Timer wechatTimer = new Timer(30_000, event -> syncWechat(false));
-    private final Path wechatPlanFile;
-    private final Path wechatPreferenceFile;
-    private WechatHistory.Saved wechatSaved;
-    private Boolean wechatPreference;
+    private final Timer chatTimer = new Timer(30_000, event -> refreshChat());
+    private final LinkedHashMap<Channel, ChatSettings> chatSettings = new LinkedHashMap<>();
     private Channel channel;
     private Kind kind;
     private long selected = -1;
     private boolean rendering;
     private boolean syncing;
     private boolean modelBusy;
-    private boolean wechatBusy;
+    private boolean chatBusy;
+    private int nextChat;
     private TrayIcon tray;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
         this.zone = zone;
-        wechatPlanFile = inbox.directory().resolve("wechat-history.properties");
-        wechatPreferenceFile = inbox.directory().resolve("wechat-history.preference");
-        wechatSaved = WechatHistory.read(wechatPlanFile);
-        try {
-            wechatPreference = switch (Files.readString(wechatPreferenceFile).strip()) {
-                case "true" -> true;
-                case "false" -> false;
-                default -> null;
-            };
-        } catch (IOException ignored) {}
+        for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         build();
         render(-1);
     }
@@ -195,8 +185,8 @@ public final class Workbench {
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
         syncTimer.start();
-        wechatTimer.setInitialDelay(10_000);
-        wechatTimer.start();
+        chatTimer.setInitialDelay(10_000);
+        chatTimer.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
@@ -239,7 +229,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.15", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.18", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -248,8 +238,8 @@ public final class Workbench {
         JButton control = button(text, false, event -> {
             channel = value;
             render(selected);
-            if (value == Channel.WECHAT) status.setText(wechatAutomatic() && inbox.rule().sources().contains(Source.WECHAT)
-                    ? "微信同步已开启 · 新通知实时收录，电脑空闲时补查群消息。" : "可在「微信群同步」中开启自动补收。");
+            if (value != null && CHAT_SOURCES.contains(value)) status.setText(chatSettings.get(value).automatic() && inbox.rule().sources().contains(value.source)
+                    ? value.label + "同步已开启 · 新通知实时收录，电脑空闲时补查群消息。" : "可在「群聊同步」中开启自动补收。");
         });
         control.setHorizontalAlignment(JButton.LEFT);
         control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
@@ -264,7 +254,7 @@ public final class Workbench {
         JPanel top = panel(PAPER);
         top.add(label("聚合收件箱", 32, PEACH, true), BorderLayout.WEST);
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
-        actions.add(button("微信群同步", false, event -> manageWechat()));
+        actions.add(button("群聊同步", false, event -> selectChatSettings()));
         actions.add(button("体验示例", false, event -> sample()));
         actions.add(button("粘贴导入", true, event -> importText()));
         top.add(actions, BorderLayout.EAST);
@@ -742,6 +732,13 @@ public final class Workbench {
 
     private void receiveNotification(DesktopInbox.Input message) {
         if (!frame.isDisplayable() || !notifications.running()) return;
+        if (message.channel() == Channel.QQ) {
+            String course = chatSettings.get(Channel.QQ).course(inbox.rule());
+            if (!ChatHistory.groupMatchesCourse(Channel.QQ, message.origin(), course)) {
+                var candidate = Intake.parse(Source.QQ, message.origin(), message.body(), message.time(), zone, null);
+                if (candidate != null && candidate.kind() == Kind.HOMEWORK) return;
+            }
+        }
         apply(() -> {
             var result = inbox.capture(message);
             if (!result.added()) return;
@@ -752,88 +749,164 @@ public final class Workbench {
         });
     }
 
-    private boolean wechatAutomatic() {
-        return wechatPreference != null ? wechatPreference : Files.isRegularFile(inbox.directory().resolve("notifications.enabled"));
-    }
-
-    private void setWechatAutomatic(boolean enabled) throws IOException {
-        Files.writeString(wechatPreferenceFile, Boolean.toString(enabled));
-        wechatPreference = enabled;
-    }
-
-    private void manageWechat() {
-        Rule rule = inbox.rule();
-        if (!rule.sources().contains(Source.WECHAT)) {
-            status.setText("请先在订阅中加入微信来源。");
-            return;
+    private void selectChatSettings() {
+        var subscribed = CHAT_SOURCES.stream().filter(chat -> inbox.rule().sources().contains(chat.source)).toList();
+        if (subscribed.isEmpty()) {
+            status.setText("请先在订阅中加入 QQ 或微信来源。");
+        } else if (channel != null && subscribed.contains(channel)) {
+            manageChat(channel);
+        } else if (subscribed.size() == 1) {
+            manageChat(subscribed.getFirst());
+        } else {
+            var labels = subscribed.stream().map(chat -> chat.label).toArray(String[]::new);
+            int selection = JOptionPane.showOptionDialog(frame, "选择要查看的同步设置", "群聊同步",
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, labels, labels[0]);
+            if (selection >= 0) manageChat(subscribed.get(selection));
         }
-        boolean enabled = wechatAutomatic();
-        long last = wechatSaved.lastCheck(rule);
+    }
+
+    private void manageChat(Channel chat) {
+        Rule rule = inbox.rule();
+        ChatSettings settings = chatSettings.get(chat);
+        boolean enabled = settings.automatic();
+        String course = settings.course(rule);
+        long last = settings.saved.lastCheck(rule, course);
         String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
                 + "\n罗汇运行时，每隔 30 分钟在电脑空闲期间补查。"
                 + (rule.kinds().contains(Kind.HOMEWORK) ? "\n作业按消息发送日期补查最近 4 个月。" : "")
-                + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在微信登录且电脑空闲时开始。");
+                + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
+                + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在" + chat.label + "登录且电脑空闲时开始。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
-        int choice = JOptionPane.showOptionDialog(frame, info, "微信群同步", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, new String[]{"立即补收", change, "关闭"}, "关闭");
-        if (choice == 0) syncWechat(true);
+        String[] buttons = chat == Channel.QQ ? new String[]{"立即补收", change, "修改作业课程", "关闭"} : new String[]{"立即补收", change, "关闭"};
+        int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
+        if (choice == 0) syncChat(chat, true);
         if (choice == 1) apply(() -> {
-            setWechatAutomatic(!enabled);
-            status.setText(enabled ? "微信自动补收已暂停。" : "微信自动补收已开启 · 等待电脑空闲。");
+            settings.setAutomatic(!enabled);
+            status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
+        });
+        if (choice == 2 && chat == Channel.QQ) editQqCourse(settings);
+    }
+
+    private void editQqCourse(ChatSettings settings) {
+        JTextField field = new JTextField(settings.course, 24);
+        Object[] content = {"填写本学期课程或群名的一部分，罗汇会在 QQ 群名册中匹配。留空可从所有 QQ 群补收作业。", field};
+        if (!ask("QQ 作业课程", content, "保存")) return;
+        String value = field.getText().strip();
+        if (value.length() > 60 || value.codePoints().anyMatch(Character::isISOControl)) {
+            error("请使用 60 字以内的课程或群名。");
+            return;
+        }
+        apply(() -> {
+            Files.writeString(settings.courseFile, value);
+            settings.course = value;
+            status.setText("QQ 作业课程范围已保存。");
         });
     }
 
-    private void syncWechat(boolean manual) {
-        if (wechatBusy) {
-            if (manual) status.setText("正在查找微信群消息…");
+    private void refreshChat() {
+        if (chatBusy) return;
+        for (int i = 0; i < CHAT_SOURCES.size(); i++) {
+            var chat = CHAT_SOURCES.get(nextChat);
+            nextChat = (nextChat + 1) % CHAT_SOURCES.size();
+            syncChat(chat, false);
+            if (chatBusy) break;
+        }
+    }
+
+    private void syncChat(Channel chat, boolean manual) {
+        if (chatBusy) {
+            if (manual) status.setText("群聊补查正在运行…");
             return;
         }
         Rule current = inbox.rule();
-        if (!current.sources().contains(Source.WECHAT)) return;
-        var saved = wechatSaved;
-        long timeSinceCheck = System.currentTimeMillis() - saved.lastCheck(current);
-        if (!manual && (!wechatAutomatic() || (timeSinceCheck >= 0 && timeSinceCheck < WechatHistory.INTERVAL))) return;
-        wechatBusy = true;
-        if (manual) status.setText("正在查找微信群消息…");
-        new SwingWorker<WechatHistory.Scan, Void>() {
-            @Override protected WechatHistory.Scan doInBackground() throws Exception {
-                return WechatHistory.sync(model, current, zone, saved, !manual);
+        if (!current.sources().contains(chat.source)) return;
+        ChatSettings settings = chatSettings.get(chat);
+        var saved = settings.saved;
+        String course = settings.course(current);
+        long timeSinceCheck = System.currentTimeMillis() - saved.lastCheck(current, course);
+        if (!manual && (!settings.automatic() || (timeSinceCheck >= 0 && timeSinceCheck < ChatHistory.INTERVAL))) return;
+        chatBusy = true;
+        if (manual) status.setText("正在查找" + chat.label + "群消息…");
+        new SwingWorker<ChatHistory.Scan, Void>() {
+            @Override protected ChatHistory.Scan doInBackground() throws Exception {
+                return ChatHistory.sync(model, chat, current, course, zone, saved, !manual);
             }
 
             @Override protected void done() {
-                wechatBusy = false;
+                chatBusy = false;
                 if (!frame.isDisplayable()) return;
                 try {
-                    WechatHistory.Scan scan = get();
+                    ChatHistory.Scan scan = get();
                     Rule latest = inbox.rule();
-                    if (!latest.sources().contains(Source.WECHAT) || !scan.plan().matches(latest) || (!manual && !wechatAutomatic())) return;
+                    if (!latest.sources().contains(chat.source) || !scan.plan().matches(latest, settings.course(latest)) || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
-                    long lastCheck = scan.state().equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(current);
-                    var updated = new WechatHistory.Saved(scan.plan(), lastCheck);
+                    long lastCheck = scan.state().equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(current, course);
+                    var updated = new ChatHistory.Saved(scan.plan(), lastCheck);
                     if (!updated.equals(saved)) {
-                        WechatHistory.save(wechatPlanFile, updated);
-                        wechatSaved = updated;
+                        ChatHistory.save(settings.planFile, updated);
+                        settings.saved = updated;
                     }
                     if (imported > 0) render(selected);
-                    if (manual || imported > 0 || scan.state().equals("DONE")) status.setText(switch (scan.state()) {
-                        case "DONE" -> (manual ? "微信补收" : "微信自动补查")
+                    if (manual || imported > 0 || scan.state().equals("DONE")) status.setText(chat.label + " · " + switch (scan.state()) {
+                        case "DONE" -> (manual ? "补收" : "自动补查")
                                 + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
-                        case "NOT_OPEN" -> "打开并登录微信后，可以补收微信群。";
+                        case "NOT_OPEN" -> "打开并登录后即可补收群聊。";
                         case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
-                        case "FOCUS" -> "未能打开微信前台窗口，请检查微信窗口后重试。";
-                        case "INTERRUPTED" -> "微信搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
-                        default -> "无法读取微信聊天记录，可重试补收。";
+                        case "FOCUS" -> "未能将窗口切到前台，可重试补收。";
+                        case "INTERRUPTED" -> "搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
+                        case "GROUPS_UNAVAILABLE" -> "无法读取群聊名册，请保持 QQ 主窗口打开后补收。";
+                        case "COURSE_NOT_FOUND" -> "群名册暂未找到所设的作业课程。";
+                        case "SEARCH_UNAVAILABLE" -> "QQ 没有打开本地聊天记录搜索，可重试补收。";
+                        default -> "无法读取聊天记录，可重试补收。";
                     });
                     if (imported > 0) reminders();
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException | IOException failure) {
-                    if (manual) status.setText("微信群补收失败，可重试。");
+                    if (manual) status.setText(chat.label + "群聊补收失败，可重试。");
                 }
             }
         }.execute();
+    }
+
+    private static final class ChatSettings {
+        private final Path planFile;
+        private final Path preferenceFile;
+        private final Path notificationFlag;
+        private final Path courseFile;
+        private ChatHistory.Saved saved;
+        private Boolean preference;
+        private String course = "";
+
+        ChatSettings(Path directory, Channel chat) {
+            String prefix = chat == Channel.QQ ? "qq-history" : "wechat-history";
+            planFile = directory.resolve(prefix + ".properties");
+            preferenceFile = directory.resolve(prefix + ".preference");
+            notificationFlag = directory.resolve("notifications.enabled");
+            courseFile = chat == Channel.QQ ? directory.resolve("qq-homework-course.txt") : null;
+            saved = ChatHistory.read(planFile);
+            try {
+                preference = switch (Files.readString(preferenceFile).strip()) {
+                    case "true" -> true;
+                    case "false" -> false;
+                    default -> null;
+                };
+            } catch (IOException ignored) {}
+            if (courseFile != null) {
+                try { course = Files.readString(courseFile).strip(); } catch (IOException ignored) {}
+            }
+        }
+
+        boolean automatic() { return preference != null ? preference : Files.isRegularFile(notificationFlag); }
+        String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) ? course : ""; }
+
+        void setAutomatic(boolean enabled) throws IOException {
+            Files.writeString(preferenceFile, Boolean.toString(enabled));
+            preference = enabled;
+        }
     }
 
     private void setNotificationStatus(String text, boolean active) {
@@ -925,7 +998,9 @@ public final class Workbench {
     private void saveRule(Rule proposal) {
         apply(() -> {
             inbox.saveRule(proposal);
-            if (wechatPreference == null && proposal.sources().contains(Source.WECHAT)) setWechatAutomatic(true);
+            for (var chat : chatSettings.entrySet()) {
+                if (chat.getValue().preference == null && proposal.sources().contains(chat.getKey().source)) chat.getValue().setAutomatic(true);
+            }
             render(selected);
             status.setText("订阅规则已更新。");
             reminders();
@@ -1058,7 +1133,7 @@ public final class Workbench {
     private void shutdown() {
         syncTimer.stop();
         reminderTimer.stop();
-        wechatTimer.stop();
+        chatTimer.stop();
         notifications.stop();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);

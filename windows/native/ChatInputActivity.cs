@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-internal sealed class WechatInputActivity : IDisposable
+internal sealed class ChatInputActivity : IDisposable
 {
     internal static readonly UIntPtr AutomationTag = new UIntPtr(0x4c756f48);
     private static readonly int KeyboardTagOffset = Marshal.OffsetOf(typeof(KeyboardEvent), "Extra").ToInt32();
@@ -15,7 +15,7 @@ internal sealed class WechatInputActivity : IDisposable
     internal bool Available { get; private set; }
     internal bool UserActive { get { return userActive; } }
 
-    internal WechatInputActivity()
+    internal ChatInputActivity()
     {
         thread = new Thread(Watch) { IsBackground = true };
         thread.Start();

@@ -92,10 +92,12 @@ final class DesktopModel {
         return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)));
     }
 
-    List<String> wechatTerms(Configuration config, Intake.Rule rule) throws Exception {
+    List<String> chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
         var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
+        if (!course.isBlank()) scope.put("用户指定的当前学期作业课程", course);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
-                "为微信聊天记录搜索生成一到三个中文关键词，每个不超过十字。用群公告中常见的原词。"
+                "为" + service + "聊天记录搜索生成一到三个中文关键词，每个不超过十字。用群公告中常见的原词。"
+                        + "罗汇负责按用户指定的课程筛选群，关键词用于搜索消息正文。"
                         + "只返回形如 {\"keywords\":[\"作业\",\"截止\"]} 的 JSON。"))
                 .put(new JSONObject().put("role", "user").put("content", scope.toString()));
         return ModelRules.keywordResponse(complete(config, new JSONObject().put("model", config.model()).put("messages", messages)));

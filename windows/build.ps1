@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.1.15'
+$version = '0.1.18'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -136,11 +136,13 @@ Copy-Item -LiteralPath (Join-Path $nativeDir 'chaoxing-assignments.js'),(Join-Pa
 $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
 $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
     'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
+$automation = @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase') |
+    ForEach-Object { '/reference:' + (Join-Path $netFx ('WPF/' + $_ + '.dll')) }
 $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
     '/reference:System.Web.dll', '/reference:System.Web.Extensions.dll',
     ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
-    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $nativeSources
+    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $automation + $nativeSources
 & $csc @bridgeArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
