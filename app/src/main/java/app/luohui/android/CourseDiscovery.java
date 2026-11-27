@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
 import app.luohui.android.CourseSync.Report;
 import app.luohui.android.CourseSync.State;
 
@@ -26,11 +27,12 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Collections;
 import java.util.function.Consumer;
 
 final class CourseDiscovery {
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
-    private record Course(String url, String title) {}
+    private record Course(String url, String title, String key) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Activity owner;
@@ -41,13 +43,22 @@ final class CourseDiscovery {
     private final String catalogScript;
     private final String workTabScript;
     private final String assignmentsScript;
+    private final CourseProgress journal;
+    private final String scope;
+    private final boolean resume;
     private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
     private final HashSet<String> catalogPages = new HashSet<>();
+    private final HashSet<String> assignmentPages = new HashSet<>();
+    private final HashSet<String> alreadyChecked = new HashSet<>();
+    private final HashSet<String> submitted = new HashSet<>();
+    private final HashSet<String> pending = new HashSet<>();
+    private final HashSet<String> reopened = new HashSet<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
     private List<Course> courses = new ArrayList<>();
     private Step step;
     private String term = "";
+    private String catalogHash;
     private long since;
     private int courseIndex = -1;
     private int checked;
@@ -56,11 +67,20 @@ final class CourseDiscovery {
     private boolean loading;
     private boolean partial;
     private boolean closed;
+    private boolean coursePartial;
+    private boolean courseRead;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
+        this(owner, provider, false, result);
+    }
+
+    CourseDiscovery(Activity owner, Provider provider, boolean resume, Consumer<Report> result) throws IOException {
         this.owner = owner;
         this.provider = provider;
         this.result = result;
+        this.resume = resume;
+        journal = new CourseSync(owner).progress(provider);
+        scope = CourseProgress.scope(new Preferences(owner).rule());
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
         workTabScript = frames(raw.replace("__LUOHUI_ACTION__", "work"), false);
@@ -182,7 +202,11 @@ final class CourseDiscovery {
             var row = rows.optJSONObject(i);
             if (row == null) continue;
             String url = row.optString("url");
-            if (provider.accepts(url) && CourseLinks.studyPage(url)) found.putIfAbsent(url, new Course(url, row.optString("title")));
+            String key = row.optString("key");
+            if (provider.accepts(url) && CourseLinks.studyPage(url) && !key.isEmpty() && key.length() <= 400) {
+                String id = CourseProgress.hash(key);
+                found.putIfAbsent(id, new Course(url, row.optString("title"), id));
+            }
             else partial = true;
         }
         String next = data.optString("next");
@@ -195,6 +219,19 @@ final class CourseDiscovery {
         }
         courses = new ArrayList<>(found.values());
         if (courses.isEmpty() && !data.optBoolean("empty")) { finish(State.UNAVAILABLE); return; }
+        if (!partial && !courses.isEmpty()) {
+            var keys = new ArrayList<>(found.keySet());
+            Collections.sort(keys);
+            catalogHash = CourseProgress.hash(provider.name() + '\n' + term + '\n' + String.join("\n", keys));
+            if (resume) {
+                var saved = journal.read(scope, System.currentTimeMillis());
+                if (saved != null && saved.catalog().equals(catalogHash)) {
+                    alreadyChecked.addAll(saved.checked());
+                    alreadyChecked.retainAll(found.keySet());
+                    checked = alreadyChecked.size();
+                }
+            } else clearJournal();
+        }
         advance();
     }
 
@@ -217,16 +254,48 @@ final class CourseDiscovery {
         }
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
-        CourseSync.readAssignments(owner, provider, data, courses.get(courseIndex).title(), true, true, imported -> {
+        CourseSync.readAssignments(owner, provider, data, courses.get(courseIndex).title(), true, true, false, imported -> {
             if (closed) return;
-            if (imported == null) partial = true;
-            else {
-                added += imported.added();
-                partial |= imported.partial();
-                checked++;
+            if (imported == null) { finishCourse(false); return; }
+            added += imported.added();
+            courseRead = true;
+            coursePartial |= imported.partial();
+            submitted.addAll(imported.completed());
+            pending.addAll(imported.pending());
+            reopened.addAll(imported.reopened());
+            String next = data.optString("next");
+            if (!next.isEmpty()) {
+                if (assignmentPages.size() < 9 && provider.accepts(next) && CourseLinks.assignmentList(next)
+                        && !next.equals(view.getUrl()) && assignmentPages.add(next)) {
+                    navigate(next, Step.ASSIGNMENTS);
+                    return;
+                }
+                coursePartial = true;
             }
-            advance();
+            finishCourse(!coursePartial);
         });
+    }
+
+    private void finishCourse(boolean complete) {
+        main.removeCallbacks(check);
+        navigation++;
+        if (!complete) submitted.clear();
+        submitted.removeAll(pending);
+        if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
+        else CourseSync.reconcile(owner, new HashSet<>(submitted), new HashSet<>(reopened), saved -> {
+            if (!closed) settleCourse(complete && saved);
+        });
+    }
+
+    private void settleCourse(boolean complete) {
+        if (courseRead) checked++;
+        if (!complete) partial = true;
+        if (complete && courseRead && catalogHash != null
+                && scope.equals(CourseProgress.scope(new Preferences(owner).rule()))) {
+            try { journal.remember(scope, catalogHash, courses.get(courseIndex).key(), System.currentTimeMillis()); }
+            catch (IOException unavailable) { partial = true; }
+        }
+        advance();
     }
 
     private void failedPage() {
@@ -235,20 +304,38 @@ final class CourseDiscovery {
         partial = true;
         if (step == Step.CATALOG) courses = new ArrayList<>(found.values());
         int page = navigation;
-        main.post(() -> { if (!closed && page == navigation) advance(); });
+        main.post(() -> {
+            if (closed || page != navigation) return;
+            if (step == Step.CATALOG) advance();
+            else finishCourse(false);
+        });
     }
 
     private void advance() {
-        if (++courseIndex >= courses.size()) finish(partial ? State.PARTIAL : State.READY);
-        else navigate(courses.get(courseIndex).url(), Step.COURSE);
+        do { courseIndex++; }
+        while (courseIndex < courses.size() && alreadyChecked.contains(courses.get(courseIndex).key()));
+        if (courseIndex >= courses.size()) { finish(partial ? State.PARTIAL : State.READY); return; }
+        assignmentPages.clear();
+        submitted.clear();
+        pending.clear();
+        reopened.clear();
+        coursePartial = false;
+        courseRead = false;
+        navigate(courses.get(courseIndex).url(), Step.COURSE);
     }
 
     private void finish(State state) {
         if (closed) return;
         var report = new Report(state, term, checked, courses.size(), added);
+        if (state == State.READY || state == State.LOGIN) clearJournal();
         close();
         new CourseSync(owner).record(provider, report);
         result.accept(report);
+    }
+
+    private void clearJournal() {
+        try { journal.clear(); }
+        catch (IOException unavailable) { partial = true; }
     }
 
     void close() {

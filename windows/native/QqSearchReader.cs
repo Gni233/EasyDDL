@@ -19,22 +19,25 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private readonly string course;
     private readonly string courseQuery;
     private readonly ChatGroupScope scope;
+    private readonly int depth;
 
-    private QqSearchReader(bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope) : base(automatic)
+    private QqSearchReader(bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope, int depth) : base(automatic)
     {
         this.today = today;
         this.since = since;
         this.courseQuery = course;
         this.course = Compact(course);
         this.scope = scope;
+        this.depth = depth;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope)
+    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope, int depth)
     {
         SetScreenCoordinates();
         var main = FindWindow(MainTitle, "QQ");
         if (main == IntPtr.Zero) return State("NOT_OPEN");
-        var reader = new QqSearchReader(automatic, today, since, course, scope);
+        if (SignInVisible(main, "自动登录", "扫码登录", "一键登录", "使用密码登录")) return State("LOGIN_REQUIRED");
+        var reader = new QqSearchReader(automatic, today, since, course, scope, depth);
         return reader.InSession("QQ", active => active == main || active == FindWindow(SearchTitle, "QQ"),
             () => reader.Search(main, terms)).GetAwaiter().GetResult();
     }
@@ -67,11 +70,18 @@ internal sealed class QqSearchReader : ChatWindowInteraction
             }
             var inspected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // The list is virtualized. A bounded number of pages keeps a broad query responsive.
-            for (int page = 0; page < 4; page++)
+            int listPages = Math.Max(4, depth);
+            int roomLimit = 14 + (depth - 3) * 2;
+            for (int page = 0; page < listPages; page++)
             {
                 if (!IsActive(window) || !CanContinue()) return State("INTERRUPTED");
                 var left = LeftResults(window);
-                if (left == null) break;
+                if (left == null)
+                {
+                    partial |= Find(window, "未找到相关聊天记录", ControlType.Text) == null &&
+                        Find(window, "暂无搜索结果", ControlType.Text) == null;
+                    break;
+                }
                 var viewport = Rectangle.Intersect(Bounds(window), ElementBounds(left));
                 if (viewport.IsEmpty) { partial = true; break; }
                 var rows = FindGroups(left, viewport, roster);
@@ -79,7 +89,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                 foreach (var row in rows)
                 {
                     if (!inspected.Add(Compact(row.Title))) continue;
-                    if (inspected.Count > 14) { partial = true; break; }
+                    if (inspected.Count > roomLimit) { partial = true; break; }
                     if (!Click(window, Center(row.Position))) return State("INTERRUPTED");
                     await Task.Delay(290);
                     var found = await ReadResults(window, row.Total);
@@ -95,8 +105,8 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                         candidates++;
                     }
                 }
-                if (inspected.Count > 14 || ((scope.Restricted || course.Length != 0) && inspected.Count >= roster.Count)) break;
-                if (page == 3) { partial = true; break; }
+                if (inspected.Count > roomLimit || ((scope.Restricted || course.Length != 0) && inspected.Count >= roster.Count)) break;
+                if (page == listPages - 1) { partial = true; break; }
                 if (!Scroll(window, Center(viewport), -360)) return State("INTERRUPTED");
                 await Task.Delay(240);
                 var next = LeftResults(window);
@@ -281,7 +291,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     {
         var result = new Results();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (int page = 0; page < 3; page++)
+        for (int page = 0; page < depth; page++)
         {
             var panel = Root(window).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "record-panel-root"));
             if (panel == null) return null;
@@ -293,7 +303,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
             }
             bool reachedStart = since.HasValue && ChatHistoryDates.ReachedStart(slice.Select(row => row.Time.Date).ToArray(), since.Value);
             if (reachedStart || (expected > 0 && seen.Count >= expected)) return result;
-            if (page == 2 || seen.Count == before) break;
+            if (page == depth - 1 || seen.Count == before) break;
             var viewport = Rectangle.Intersect(Bounds(window), ElementBounds(panel));
             if (viewport.IsEmpty || !Scroll(window, Center(viewport), -360)) break;
             await Task.Delay(240);

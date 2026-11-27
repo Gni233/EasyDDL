@@ -729,7 +729,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.5", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.6", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -751,7 +751,7 @@ public final class MainActivity extends Activity {
         for (Provider provider : Provider.values()) {
             if (!courses.due(provider, System.currentTimeMillis())) continue;
             try {
-                courseDiscovery = new CourseDiscovery(this, provider, report -> {
+                courseDiscovery = new CourseDiscovery(this, provider, true, report -> {
                     courseDiscovery = null;
                     if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
                     main.removeCallbacks(courseTick);

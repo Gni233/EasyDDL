@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.Intake;
 import app.luohui.core.ItemActions;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.SubscriptionConnections;
@@ -312,7 +313,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.5", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.6", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -1097,12 +1098,16 @@ public final class Workbench {
         }
         boolean current = settings.saved.plan() != null && settings.saved.plan().matches(rule, course);
         String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
-                + "\n轻松汇运行时，每隔 30 分钟在电脑空闲期间补查。"
+                + "\n轻松汇会在电脑空闲时补查，本轮结束后每隔 30 分钟复查。"
                 + (rule.kinds().contains(Kind.HOMEWORK) ? "\n作业按消息发送日期补查最近 4 个月。" : "")
                 + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
                 + (groups.isEmpty() ? "" : "\n" + String.join("\n", groups))
                 + (current && settings.saved.newest() > 0 ? "\n最近收录的消息时间 · " + date(settings.saved.newest()) : "")
                 + (current && settings.saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + settings.saved.coveredThrough() : "")
+                + (current && settings.saved.pass() != null ? "\n本轮搜索已查完 " + settings.saved.pass().finished() + "/"
+                + settings.saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
+                + (current && settings.saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
+                + (current && settings.saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty();
@@ -1155,8 +1160,7 @@ public final class Workbench {
         var saved = settings.saved;
         var learned = inbox.homeworkPatterns();
         String course = settings.course(current);
-        long timeSinceCheck = System.currentTimeMillis() - saved.lastCheck(current, course);
-        if (!manual && (!settings.automatic() || (timeSinceCheck >= 0 && timeSinceCheck < ChatHistory.INTERVAL))) return;
+        if (!manual && (!settings.automatic() || !saved.due(current, course, System.currentTimeMillis()))) return;
         chatBusy = true;
         if (manual) status.setText("正在查找" + chat.label + "群消息…");
         new SwingWorker<ChatHistory.Scan, Void>() {
@@ -1184,6 +1188,7 @@ public final class Workbench {
                                 + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
                         case "NOT_OPEN" -> "打开并登录后即可补收群聊。";
+                        case "LOGIN_REQUIRED" -> "正在等待客户端登录，补查进度已保留。";
                         case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
                         case "CLIPBOARD_UNAVAILABLE" -> "暂时无法保护剪贴板内容，可稍后补收。";
                         case "FOCUS" -> "未能将窗口切到前台，可重试补收。";
@@ -1289,13 +1294,30 @@ public final class Workbench {
             } else if (!background) status.setText("课程平台已打开，请切换到该窗口。");
             return;
         }
-        var run = new CourseRun(provider, background);
+        var run = new CourseRun(provider, background, CourseProgress.scope(inbox.rule()));
         try {
-            if (!chaoxing.open(inbox.directory(), provider, background, new ChaoxingConnect.Observer() {
+            var journal = courseSync.progress(provider);
+            var checkpoint = background ? journal.read(run.scope, System.currentTimeMillis()) : null;
+            if (!background) {
+                journal.clear();
+                run.freshJournals.add(provider);
+            }
+            if (!chaoxing.open(inbox.directory(), provider, background, checkpoint, new ChaoxingConnect.Observer() {
                 @Override public void scan(ChaoxingConnect.Scan scan) {
                     onCourseEvent(run, () -> {
+                        run.lastBatchStored = false;
                         run.partial |= scan.partial();
                         receiveCourseScan(scan, run.background);
+                        run.lastBatchStored = !scan.partial();
+                    });
+                }
+
+                @Override public void checkpoint(Provider source, String catalog, String course) {
+                    onCourseEvent(run, () -> {
+                        if (!run.lastBatchStored || !run.scope.equals(CourseProgress.scope(inbox.rule()))) return;
+                        if (!run.background && run.freshJournals.add(source)) courseSync.progress(source).clear();
+                        courseSync.recordCheckpoint(source, run.scope, catalog, course, System.currentTimeMillis());
+                        run.lastBatchStored = false;
                     });
                 }
 
@@ -1318,7 +1340,8 @@ public final class Workbench {
                         if (!run.finished) {
                             run.partial = false;
                             run.storageFailed = false;
-                        } else if (run.background) courseSync.failed(run.provider, state, System.currentTimeMillis());
+                        } else if (run.background || state == ChaoxingConnect.State.LOGIN)
+                            courseSync.failed(run.provider, state, System.currentTimeMillis());
                         updateCourseStatus();
                     });
                 }
@@ -1398,10 +1421,16 @@ public final class Workbench {
     private static final class CourseRun {
         final Provider provider;
         final boolean background;
-        boolean cancelled, finished, partial, storageFailed;
+        final String scope;
+        final EnumSet<Provider> freshJournals = EnumSet.noneOf(Provider.class);
+        boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 
-        CourseRun(Provider provider, boolean background) { this.provider = provider; this.background = background; }
+        CourseRun(Provider provider, boolean background, String scope) {
+            this.provider = provider;
+            this.background = background;
+            this.scope = scope;
+        }
     }
 
     private void receiveCourseScan(ChaoxingConnect.Scan scan, boolean background) throws IOException {
@@ -1414,7 +1443,7 @@ public final class Workbench {
             String key = CourseLinks.assignmentKey(work.link());
             if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
         }
-        boolean completed = inbox.reconcileCourse(scan.completed(), reopened);
+        boolean completed = inbox.reconcileCourse(scan.partial() ? java.util.Set.of() : scan.completed(), reopened);
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;

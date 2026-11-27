@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
+using System.Windows.Automation;
 using System.Windows.Forms;
 
 internal abstract class ChatWindowInteraction
@@ -70,6 +71,27 @@ internal abstract class ChatWindowInteraction
             return false;
         }, IntPtr.Zero);
         return found;
+    }
+
+    protected static bool SignInVisible(IntPtr window, params string[] signInLabels)
+    {
+        if (window == IntPtr.Zero) return false;
+        try
+        {
+            var root = AutomationElement.FromHandle(window);
+            return root != null
+                && !NamedControl(root, "会话列表", "聊天列表", "联系人列表", "聊天记录列表")
+                && NamedControl(root, signInLabels);
+        }
+        catch (ElementNotAvailableException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static bool NamedControl(AutomationElement root, params string[] names)
+    {
+        var conditions = names.Select(name => (Condition)new PropertyCondition(AutomationElement.NameProperty, name)).ToArray();
+        return root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new OrCondition(conditions), new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) != null;
     }
 
     protected static Rectangle Bounds(IntPtr window)

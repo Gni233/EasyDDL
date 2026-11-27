@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.windows.ChaoxingConnect.Provider;
 import app.luohui.windows.ChaoxingConnect.Report;
 import app.luohui.windows.ChaoxingConnect.State;
+import app.luohui.core.CourseProgress;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +32,12 @@ final class CourseSync {
     }
 
     Snapshot snapshot() { return snapshot; }
+    CourseProgress progress(Provider provider) { return new CourseProgress(directory, provider.name()); }
+
+    void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
+        progress(provider).remember(scope, catalog, course, now);
+        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null));
+    }
 
     boolean rememberLogin() {
         Path preference = directory.resolve("course-sign-in.txt");
@@ -58,10 +65,12 @@ final class CourseSync {
     void record(Report report, long now) throws IOException {
         long previousCheck = snapshot != null && snapshot.provider == report.provider() ? snapshot.lastCheckedAt : 0;
         long checkedAt = report.confirmsCoverage() ? now : previousCheck;
-        save(new Snapshot(report.provider(), report, checkedAt, now + (report.confirmsCoverage() ? INTERVAL : RETRY), null));
+        save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null));
+        if (!report.partial()) progress(report.provider()).clear();
     }
 
     void failed(Provider provider, State problem, long now) throws IOException {
+        if (problem == State.LOGIN) progress(provider).clear();
         if (problem == State.SCANNING || snapshot == null || snapshot.provider != provider) return;
         save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem));
     }

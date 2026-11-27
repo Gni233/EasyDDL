@@ -100,6 +100,20 @@
         rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, timeText, ...assignmentLink(parsed.row)});
     }
     const empty = [...labels].some(value => emptyStatus.test(value));
-    const more = [...labels].some(value => /^(下一页|下页|加载更多|查看更多作业)$/.test(value));
-    return {course, page: page.href, inspected, skipped, empty, more, rows, completed};
+    const canAdvance = element => visible(element) && !element.closest('[disabled], [aria-disabled="true"], .disabled');
+    const more = leaves.some(node => canAdvance(node) && /^(下一页|下页|加载更多|查看更多作业)$/.test(clean(node.innerText)));
+    const nextLinks = [...document.querySelectorAll('a[href]')].filter(link => canAdvance(link) &&
+        (/^(下一页|下页)$/.test(clean(link.innerText)) || link.rel.split(/\s+/).includes('next')));
+    const targets = new Set();
+    for (const link of nextLinks) {
+        try {
+            const target = new URL(link.getAttribute('href'), here);
+            if (target.protocol === 'http:' && !target.port) target.protocol = 'https:';
+            target.hash = '';
+            if (isChaoxing(target) && target.origin === here.origin && target.pathname === here.pathname &&
+                target.search !== here.search) targets.add(target.href);
+        } catch (_) { /* Ignore navigation outside the assignment list. */ }
+    }
+    return {course, page: page.href, inspected, skipped, empty, more: more || nextLinks.length > 0,
+        next: targets.size === 1 ? [...targets][0] : '', rows, completed};
 })()

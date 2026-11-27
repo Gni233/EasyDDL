@@ -20,21 +20,27 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
     private readonly DateTime today;
     private readonly DateTime? since;
     private readonly ChatGroupScope scope;
+    private readonly int depth;
 
-    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope) : base(automatic)
+    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope, int depth) : base(automatic)
     {
         this.engine = engine;
         this.today = today;
         this.since = since;
         this.scope = scope;
+        this.depth = depth;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope)
+    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope, int depth)
     {
+        if (SignInVisible(Find(MainTitle), "进入微信", "切换账号", "扫码登录", "请在手机上确认")) {
+            Console.WriteLine("WECHAT_STATE\tLOGIN_REQUIRED");
+            return 0;
+        }
         OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         SetScreenCoordinates();
-        var reader = new WechatSearchReader(engine, automatic, today, since, scope);
+        var reader = new WechatSearchReader(engine, automatic, today, since, scope, depth);
         return reader.Search(terms).GetAwaiter().GetResult();
     }
 
@@ -63,6 +69,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         var ambiguous = new HashSet<ChatGroupScope.Request>();
         int candidates = 0;
         int attempts = 0;
+        int copyLimit = Math.Min(120, 16 * depth);
         bool partial = false;
         if (!CanContinue()) { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
         if (!await Focus(window == IntPtr.Zero ? main : window)) { Console.WriteLine("WECHAT_STATE\tFOCUS"); return 0; }
@@ -146,7 +153,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                 var originals = new List<Message>();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 bool reachedStart = false;
-                for (int page = 0; page < 3; page++)
+                for (int page = 0; page < depth; page++)
                 {
                     var slice = Messages(await Read(window, panel), panel, today);
                     int before = seen.Count;
@@ -156,7 +163,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                         if (!seen.Add(key)) continue;
                         messages.Add(message);
                         if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
-                        if (attempts >= 48) { partial = true; break; }
+                        if (attempts >= copyLimit) { partial = true; break; }
                         if (!CanContinue() || !IsActive(window) || !clipboard.Available) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
                         attempts++;
                         string copy = await CopyOriginal(window, message.Position, clipboard);
@@ -164,7 +171,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                         originals.Add(new Message { Time = message.Time, Body = copy });
                     }
                     reachedStart = since.HasValue && ChatHistoryDates.ReachedStart(slice.Select(message => message.Time.Date).ToArray(), since.Value);
-                    if (reachedStart || attempts >= 48 || seen.Count == before || seen.Count >= chat.More || page == 2) break;
+                    if (reachedStart || attempts >= copyLimit || seen.Count == before || seen.Count >= chat.More || page == depth - 1) break;
                     if (!Scroll(window, new Point(panel.Left + panel.Width * 3 / 4, panel.Top + panel.Height / 2))) break;
                     await Task.Delay(420);
                 }
@@ -180,9 +187,9 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                     Console.WriteLine("WECHAT_MSG\t{0}\t{1}\t{2}", ChatHistoryDates.Encode(chat.Title), ChatHistoryDates.Encode(ChatHistoryDates.WireTime(message.Time)), ChatHistoryDates.Encode(message.Body));
                     candidates++;
                 }
-                if (attempts >= 48) break;
+                if (attempts >= copyLimit) { partial = true; break; }
             }
-            if (attempts >= 48) break;
+            if (attempts >= copyLimit) break;
         }
         if (!CanContinue()) Console.WriteLine("WECHAT_STATE\tINTERRUPTED");
         else Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);

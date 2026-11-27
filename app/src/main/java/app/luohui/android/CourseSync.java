@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.Intake;
 
 import android.content.Context;
@@ -35,14 +36,21 @@ final class CourseSync {
     private static final LinkedHashMap<String, String> TARGETS = new LinkedHashMap<>();
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
     private final SharedPreferences values;
+    private final Context context;
 
-    CourseSync(Context context) { values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE); }
+    CourseSync(Context context) {
+        this.context = context.getApplicationContext();
+        values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE);
+    }
 
     boolean due(Provider provider, long now) {
         String key = provider.name();
-        return values.getLong(key + ".success", 0) > 0 && !state(provider).equals(State.LOGIN.name())
-                && now >= values.getLong(key + ".next", 0);
+        if (state(provider).equals(State.LOGIN.name()) || now < values.getLong(key + ".next", 0)) return false;
+        return values.getLong(key + ".success", 0) > 0
+                || progress(provider).read(CourseProgress.scope(new Preferences(context).rule()), now) != null;
     }
+
+    CourseProgress progress(Provider provider) { return new CourseProgress(context.getFilesDir().toPath(), provider.name()); }
 
     boolean hasSession(Provider provider) {
         return values.getLong(provider.name() + ".success", 0) > 0 && !state(provider).equals(State.LOGIN.name());
@@ -74,7 +82,7 @@ final class CourseSync {
         long now = System.currentTimeMillis();
         String key = provider.name();
         var edit = values.edit().putString(key + ".state", report.state().name())
-                .putLong(key + ".next", now + (report.verified() ? INTERVAL : RETRY));
+                .putLong(key + ".next", now + (report.state() == State.READY ? INTERVAL : RETRY));
         if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term())
                 .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());
         edit.apply();
@@ -107,29 +115,42 @@ final class CourseSync {
                 && (page.optInt("inspected") > 0 || page.optBoolean("empty"));
     }
 
-    record Imported(int added, boolean partial) {}
+    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
-                                boolean includeOpen, boolean respectRule, Consumer<Imported> done) {
+                                boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             Imported imported;
-            try { imported = importAssignments(application, provider, page, courseName, includeOpen, respectRule); }
+            try { imported = importAssignments(application, provider, page, courseName, includeOpen, respectRule, reconcile); }
             catch (RuntimeException unavailable) { imported = null; }
             Imported result = imported;
             main.post(() -> done.accept(result));
         });
     }
 
+    static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            boolean saved;
+            try (var inbox = new InboxStore(application)) { inbox.reconcileCourse(completed, reopened); saved = true; }
+            catch (RuntimeException unavailable) { saved = false; }
+            boolean result = saved;
+            main.post(() -> done.accept(result));
+        });
+    }
+
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
-                                      boolean includeOpen, boolean respectRule) {
+                                      boolean includeOpen, boolean respectRule, boolean reconcile) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
-            return new Imported(0, true);
+            return new Imported(0, true, java.util.Collections.emptySet(), java.util.Collections.emptySet(), java.util.Collections.emptySet());
         }
         String course = page.optString("course").trim();
         if (course.isEmpty()) course = courseName;
         final var completed = new HashSet<String>();
+        final var pending = new HashSet<String>();
         final var reopened = new HashSet<String>();
         var positives = page.optJSONArray("completed");
         if (positives != null) for (int i = 0; i < Math.min(300, positives.length()); i++) {
@@ -140,7 +161,7 @@ final class CourseSync {
         var rows = page.optJSONArray("rows");
         long now = System.currentTimeMillis();
         int added = 0;
-        boolean partial = page.optBoolean("more") || page.optInt("skipped") > 0;
+        boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();
         try (var inbox = new InboxStore(context)) {
             var rule = new Preferences(context).rule();
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
@@ -153,6 +174,7 @@ final class CourseSync {
                 if (title.isEmpty() || !OPEN.contains(status)) { partial = true; continue; }
                 if (key != null) {
                     completed.remove(key);
+                    pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
                     if (provider.accepts(launch) && key.equals(CourseLinks.assignmentKey(launch))) {
@@ -175,8 +197,8 @@ final class CourseSync {
                         && !status.equals("可补交") && !status.equals("待重做")) continue;
                 if (inbox.captureCourse(course, body, now).added()) added++;
             }
-            inbox.reconcileCourse(completed, reopened);
+            if (reconcile) inbox.reconcileCourse(completed, reopened);
         }
-        return new Imported(added, partial);
+        return new Imported(added, partial, completed, pending, reopened);
     }
 }

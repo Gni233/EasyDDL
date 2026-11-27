@@ -203,7 +203,7 @@ public final class CoursePageActivity extends Activity {
             if (requested) toast("打开课程的作业列表后即可收录");
             return;
         }
-        CourseSync.readAssignments(this, provider, report, "", requested, false, imported -> {
+        CourseSync.readAssignments(this, provider, report, "", requested, false, true, imported -> {
             if (!requested || isDestroyed() || isFinishing()) return;
             if (imported == null) toast("无法读取本页作业");
             else toast(imported.added() > 0 ? "已收录 " + imported.added() + " 项" : "当前作业列表已检查");

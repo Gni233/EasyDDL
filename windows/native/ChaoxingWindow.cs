@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -27,6 +30,8 @@ internal sealed class ChaoxingWindow : Form
     private readonly string courseScript;
     private readonly ChaoxingWorkLinks workLinks;
     private readonly bool background;
+    private readonly string resumeCatalog;
+    private readonly HashSet<string> resumeCourses = new HashSet<string>(StringComparer.Ordinal);
     private readonly Stopwatch elapsed = new Stopwatch();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private bool syncing;
@@ -40,18 +45,27 @@ internal sealed class ChaoxingWindow : Form
 
     protected override bool ShowWithoutActivation { get { return background; } }
 
-    internal static int Open(int parentId, string profile, string initial, bool background)
+    internal static int Open(int parentId, string profile, string initial, bool background, string resume)
     {
         Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (var window = new ChaoxingWindow(parent, profile, initial, background))
+        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume))
             Application.Run(window);
         return 0;
     }
 
-    private ChaoxingWindow(Process parent, string profile, string initial, bool background)
+    private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume)
     {
         this.background = background;
+        if (background && resume.Length > 0 && resume.Length <= 12000)
+        {
+            var fields = Encoding.UTF8.GetString(Convert.FromBase64String(resume)).Split('\n');
+            if (fields.Length <= 121 && fields.All(field => Regex.IsMatch(field, "^[0-9a-f]{64}$")))
+            {
+                resumeCatalog = fields[0];
+                resumeCourses.UnionWith(fields.Skip(1));
+            }
+        }
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
@@ -311,7 +325,11 @@ internal sealed class ChaoxingWindow : Form
             {
                 partial |= catalog.partial;
                 foreach (CourseLink course in catalog.courses ?? new CourseLink[0])
-                    if (IsOfficial(course.url, false) && available.Count < 120) available[course.url] = course;
+                {
+                    if (available.Count < 120 && IsOfficial(course.url, false) && !string.IsNullOrWhiteSpace(course.key) && course.key.Length <= 400)
+                        available[Hash(course.key)] = course;
+                    else partial = true;
+                }
                 if (string.IsNullOrWhiteSpace(catalog.next)) break;
                 if (page == 9 || available.Count >= 120 || !seenPages.Add(catalog.next) || !await Navigate(catalog.next))
                 {
@@ -326,11 +344,19 @@ internal sealed class ChaoxingWindow : Form
                 if (catalog == null || catalog.state != "list") { partial = true; break; }
             }
 
+            string catalogKey = partial ? null : Hash(provider + "\n" + (term ?? "") + "\n" +
+                string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
             int checkedCourses = 0;
             var failedCourses = new List<string>();
-            foreach (CourseLink course in available.Values)
+            foreach (var entry in available)
             {
                 if (ending || IsDisposed) return;
+                var course = entry.Value;
+                if (catalogKey != null && catalogKey == resumeCatalog && resumeCourses.Contains(entry.Key))
+                {
+                    checkedCourses++;
+                    continue;
+                }
                 status.Text = "正在同步课程作业 · " + (checkedCourses + failedCourses.Count + 1) + " / " + available.Count;
                 if (!await Navigate(course.url)) { failedCourses.Add(course.title); continue; }
                 if (ending || IsDisposed) return;
@@ -347,11 +373,13 @@ internal sealed class ChaoxingWindow : Form
                     failedCourses.Add(course.title);
                     continue;
                 }
-                var pages = await WaitFor(() => ReadAssignments(course.title, true));
+                var pages = await ReadAssignmentSeries(course.title);
                 if (ending || IsDisposed) return;
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
-                Emit(pages);
+                Emit(pages.Pages, pages.Partial);
+                if (pages.Partial || frames.Count > 24) { partial = true; failedCourses.Add(course.title); }
+                else if (catalogKey != null) Console.WriteLine("CHAO_COURSE\t{0}\t{1}\t{2}", provider, catalogKey, entry.Key);
             }
 
             if (!ending && !IsDisposed && !syncAfterLogin)
@@ -465,14 +493,47 @@ internal sealed class ChaoxingWindow : Form
         return evaluated;
     }
 
-    private async Task<List<string>> ReadAssignments(string course, bool waitUntilReady)
+    private async Task<AssignmentBatch> ReadAssignmentSeries(string title)
     {
-        var results = new List<string>();
+        var batch = new AssignmentBatch();
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        for (int pageIndex = 0; pageIndex < 10 && !ending && !IsDisposed; pageIndex++)
+        {
+            var page = await WaitFor(() => ReadAssignments(title, true));
+            if (page == null || batch.Pages.Count + page.Pages.Count > 25)
+            {
+                batch.Partial = true;
+                break;
+            }
+            batch.Pages.AddRange(page.Pages);
+            batch.Partial |= page.Partial;
+            if (string.IsNullOrWhiteSpace(page.Next)) return batch;
+            if (pageIndex == 9 || !targets.Add(page.Next) || !await Navigate(page.Next))
+            {
+                batch.Partial = true;
+                break;
+            }
+        }
+        return batch.Pages.Count == 0 ? null : batch;
+    }
+
+    private async Task<AssignmentBatch> ReadAssignments(string course, bool waitUntilReady)
+    {
+        var batch = new AssignmentBatch();
+        var nextPages = new HashSet<string>(StringComparer.Ordinal);
         var targets = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (string result in await Evaluate(script))
         {
             var page = json.Deserialize<Dictionary<string, object>>(result);
             if (waitUntilReady && (int)page["inspected"] == 0 && !(bool)page["empty"]) continue;
+            string next = (string)page["next"];
+            if (!string.IsNullOrWhiteSpace(next) && IsOfficial(next, false))
+            {
+                nextPages.Add(next);
+                if (waitUntilReady) page["more"] = false;
+            }
+            page.Remove("next");
+            batch.Partial |= (bool)page["more"] || (int)page["skipped"] > 0;
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
             foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
             {
@@ -482,16 +543,31 @@ internal sealed class ChaoxingWindow : Form
                 string reference = row["url"] as string;
                 if (!string.IsNullOrWhiteSpace(reference) && full is string) targets[reference] = (string)full;
             }
-            results.Add(json.Serialize(page));
+            batch.Pages.Add(json.Serialize(page));
         }
+        batch.Partial |= nextPages.Count > 1;
+        batch.Next = nextPages.Count == 1 ? nextPages.First() : null;
         workLinks.Save(targets);
-        return results.Count == 0 ? null : results;
+        return batch.Pages.Count == 0 ? null : batch;
     }
 
-    private void Emit(List<string> results)
+    private void Emit(List<string> results, bool partial)
     {
         foreach (string result in results) Console.WriteLine("CHAO_PAGE\t" + Encode(result));
-        Console.WriteLine("CHAO_DONE\t{0}", frames.Count > 24 ? "1" : "0");
+        Console.WriteLine("CHAO_DONE\t{0}", partial || frames.Count > 24 ? "1" : "0");
+    }
+
+    private static string Hash(string value)
+    {
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-", "").ToLowerInvariant();
+    }
+
+    private sealed class AssignmentBatch
+    {
+        internal readonly List<string> Pages = new List<string>();
+        internal string Next;
+        internal bool Partial;
     }
 
     private sealed class CourseView
@@ -508,6 +584,7 @@ internal sealed class ChaoxingWindow : Form
     {
         public string url { get; set; }
         public string title { get; set; }
+        public string key { get; set; }
     }
 
     private async Task Scan(bool requested)
@@ -526,7 +603,7 @@ internal sealed class ChaoxingWindow : Form
                 if (requested) status.Text = "未识别到作业列表。请打开一门课的「作业」页，加载完后再试。";
                 return;
             }
-            Emit(results);
+            Emit(results.Pages, results.Partial);
             status.Text = "已将当前页面的扫描结果交给轻松汇。可打开下一门课继续补扫。";
         }
         catch (Exception)

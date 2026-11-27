@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.CourseWork;
@@ -64,6 +65,7 @@ final class ChaoxingConnect {
     interface Observer {
         void scan(Scan scan);
         void report(Report report);
+        default void checkpoint(Provider provider, String catalog, String course) {}
         void state(State state);
         void closed();
     }
@@ -74,10 +76,12 @@ final class ChaoxingConnect {
 
     synchronized boolean running() { return process != null; }
 
-    synchronized boolean open(Path directory, Provider provider, boolean background, Observer observer) throws IOException {
+    synchronized boolean open(Path directory, Provider provider, boolean background, CourseProgress.Checkpoint checkpoint,
+                              Observer observer) throws IOException {
         if (running()) return false;
+        String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
         Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
-                directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive");
+                directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive", resume);
         process = current;
         this.background = background;
         Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, observer));
@@ -157,6 +161,11 @@ final class ChaoxingConnect {
                 } else if (line.startsWith("CHAO_DONE\t")) {
                     observer.scan(scan(pages, line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
                     pages.clear();
+                } else if (line.startsWith("CHAO_COURSE\t") && line.length() < 190) {
+                    var fields = line.split("\t");
+                    if (fields.length == 4 && CourseProgress.validKey(fields[2]) && CourseProgress.validKey(fields[3])) {
+                        observer.checkpoint(Provider.valueOf(fields[1]), fields[2], fields[3]);
+                    }
                 }
             }
         } catch (IOException | IllegalArgumentException | org.json.JSONException problem) {

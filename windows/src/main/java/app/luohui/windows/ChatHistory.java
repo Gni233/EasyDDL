@@ -33,16 +33,38 @@ import java.util.concurrent.TimeUnit;
 
 final class ChatHistory {
     static final long INTERVAL = TimeUnit.MINUTES.toMillis(30);
+    private static final long FOLLOW_UP = TimeUnit.MINUTES.toMillis(2);
+    private static final int FIRST_DEPTH = 3;
+    private static final int MAX_DEPTH = 12;
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
 
     record Plan(String scope, List<String> terms, boolean usedModel, long retryModelAfter) {
         boolean matches(Rule rule, String course) { return scope.equals(scopeOf(rule, course)); }
     }
 
+    record Pass(LocalDate through, String since, int next, List<Integer> depths) {
+        int finished() { return (int) depths.stream().filter(depth -> depth == -1).count(); }
+
+        Pass record(boolean complete, boolean wasRead) {
+            var updated = new ArrayList<>(depths);
+            if (complete) updated.set(next, -1);
+            else if (wasRead) updated.set(next, Math.min(MAX_DEPTH, depths.get(next) + FIRST_DEPTH));
+            int cursor = next;
+            do { cursor = (cursor + 1) % updated.size(); }
+            while (cursor != next && updated.get(cursor) == -1);
+            return new Pass(through, since, cursor, List.copyOf(updated));
+        }
+    }
+
     record Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
-                 long newest, LocalDate coveredThrough) {
-        Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null); }
+                 long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state) {
+        Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, ""); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
+        boolean due(Rule rule, String course, long now) {
+            if (plan == null || !plan.matches(rule, course)) return true;
+            long allowed = nextCheckAt > 0 ? nextCheckAt : checkedAt + INTERVAL;
+            return allowed <= now || allowed > now + INTERVAL;
+        }
     }
 
     record Scan(List<Input> messages, int groups, boolean partial, String state, Saved progress) {}
@@ -83,8 +105,20 @@ final class ChatHistory {
                 if (Boolean.parseBoolean(values.getProperty("missing." + i))) missing.add(request);
             }
             String covered = values.getProperty("coveredThrough", "");
+            Pass pass = null;
+            if (values.containsKey("pass.through")) {
+                var depths = java.util.Arrays.stream(values.getProperty("pass.depths", "").split(",")).map(Integer::valueOf).toList();
+                int next = Integer.parseInt(values.getProperty("pass.next", "0"));
+                String since = values.getProperty("pass.since", "");
+                if (depths.size() == count && next >= 0 && next < count && depths.get(next) != -1
+                        && depths.stream().allMatch(depth -> depth == -1 || depth >= FIRST_DEPTH && depth <= MAX_DEPTH)) {
+                    if (!since.equals("all")) LocalDate.parse(since);
+                    pass = new Pass(LocalDate.parse(values.getProperty("pass.through")), since, next, depths);
+                }
+            }
             return new Saved(plan, Long.parseLong(values.getProperty("checkedAt", "0")), Map.copyOf(bindings), Set.copyOf(ambiguous), Set.copyOf(missing),
-                    Long.parseLong(values.getProperty("newest", "0")), covered.isBlank() ? null : LocalDate.parse(covered));
+                    Long.parseLong(values.getProperty("newest", "0")), covered.isBlank() ? null : LocalDate.parse(covered), pass,
+                    Long.parseLong(values.getProperty("nextCheckAt", "0")), values.getProperty("state", ""));
         } catch (IOException | IllegalArgumentException | DateTimeException invalid) {
             return new Saved(null, 0);
         }
@@ -112,6 +146,15 @@ final class ChatHistory {
         }
         if (saved.newest() != 0) values.setProperty("newest", Long.toString(saved.newest()));
         if (saved.coveredThrough() != null) values.setProperty("coveredThrough", saved.coveredThrough().toString());
+        values.setProperty("nextCheckAt", Long.toString(saved.nextCheckAt()));
+        values.setProperty("state", saved.state());
+        if (saved.pass() != null) {
+            var pass = saved.pass();
+            values.setProperty("pass.through", pass.through().toString());
+            values.setProperty("pass.since", pass.since());
+            values.setProperty("pass.next", Integer.toString(pass.next()));
+            values.setProperty("pass.depths", pass.depths().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+        }
         Path temporary = Files.createTempFile(file.getParent(), "chat-plan-", ".tmp");
         try {
             try (var output = Files.newOutputStream(temporary)) { values.store(output, null); }
@@ -176,6 +219,11 @@ final class ChatHistory {
             begin = covered.minusDays(2);
         }
         String searchSince = homeworkOnly ? begin.toString() : "all";
+        Pass pass = samePlan ? saved.pass() : null;
+        if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
+            pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(plan.terms().size(), FIRST_DEPTH));
+        }
+        if (automatic) searchSince = pass.since();
         String commandName = channel == Channel.QQ ? "qq-history" : "wechat-history";
         String protocol = channel.name();
         List<String> requests = rule.groups(channel.source);
@@ -190,8 +238,10 @@ final class ChatHistory {
         }
         String scope = Base64.getEncoder().encodeToString(String.join("\n", selection).getBytes(StandardCharsets.UTF_8));
         var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchSince,
-                requests.isEmpty() && homeworkOnly ? course : "", scope));
-        command.addAll(plan.terms());
+                requests.isEmpty() && homeworkOnly ? course : "", scope,
+                Integer.toString(automatic ? pass.depths().get(pass.next()) : MAX_DEPTH)));
+        if (automatic) command.add(plan.terms().get(pass.next()));
+        else command.addAll(plan.terms());
         Process capture = WindowsBridge.start(command.toArray(String[]::new));
         var messages = new ArrayList<Input>();
         var received = new ArrayList<String[]>();
@@ -244,7 +294,17 @@ final class ChatHistory {
             }
         }
         long lastCheck = state.equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(rule, course);
-        if (state.equals("DONE") && !partial && homeworkOnly) covered = today;
+        boolean complete = state.equals("DONE") && !partial;
+        if (automatic) {
+            if (state.equals("DONE")) pass = pass.record(complete, true);
+            if (pass.finished() == plan.terms().size()) {
+                if (homeworkOnly) covered = pass.through();
+                pass = null;
+            }
+        } else if (complete) {
+            if (homeworkOnly) covered = today;
+            pass = null;
+        }
         var missing = new HashSet<String>();
         if (state.equals("DONE") || state.equals("GROUP_SCOPE_PENDING")) {
             missing.addAll(names.keySet());
@@ -254,7 +314,11 @@ final class ChatHistory {
         }
         missing.removeAll(confirmed.keySet());
         missing.removeAll(ambiguous);
-        var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered);
+        boolean atLimit = pass != null && pass.depths().stream().allMatch(depth -> depth == -1 || depth == MAX_DEPTH);
+        long nextCheck = System.currentTimeMillis() + (pass == null && complete || atLimit || state.equals("LOGIN_REQUIRED")
+                ? INTERVAL : FOLLOW_UP);
+        var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
+                pass, nextCheck, state);
         return new Scan(List.copyOf(messages), groups, partial, state, progress);
     }
 

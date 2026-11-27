@@ -121,7 +121,14 @@
             const card = link.closest('li, .course-card, .courseCard');
             const title = clean(link.getAttribute('title') || card?.querySelector('dt')?.innerText || link.innerText ||
                 link.querySelector('img[alt]')?.alt).slice(0, 120);
-            if (!courseLinks.has(url.href) || title) courseLinks.set(url.href, {url: url.href, title});
+            const ids = ['courseId', 'clazzId', 'classId'].flatMap(name => {
+                const value = [...url.searchParams].find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+                return value && /^[a-z0-9_-]{1,100}$/i.test(value) ? [name + '=' + value] : [];
+            });
+            if (!ids.some(id => id.startsWith('courseId='))) continue;
+            const key = url.hostname + '|' + ids.join('&');
+            const previous = courseLinks.get(key);
+            courseLinks.set(key, {url: url.href, title: title || previous?.title || '', key});
         }
     }
     const courses = [...courseLinks.values()];

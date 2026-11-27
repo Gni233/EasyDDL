@@ -34,21 +34,26 @@ internal static class LuohuiBridge
                 return WriteKey(args[1]);
             if (args.Length == 3 && args[0] == "watch")
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask");
-            if (args.Length == 5 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
-                return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background");
+            if ((args.Length == 5 || args.Length == 6) && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
+                return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
+                    args.Length == 6 ? args[5] : "");
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
             bool qq = args.Length > 0 && args[0] == "qq-history";
-            const int termStart = 6;
+            int depth = 3;
+            bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);
+            if (!extended) depth = 3;
+            int termStart = extended ? 7 : 6;
             if (args.Length > termStart && args.Length <= termStart + 4 && (qq || args[0] == "wechat-history") &&
+                depth >= 3 && depth <= 12 &&
                 (args[1] == "auto" || args[1] == "manual") && args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
             {
                 var today = DateTime.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 DateTime? since = args[3] == "all" ? (DateTime?)null : DateTime.ParseExact(args[3], "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 var scope = new ChatGroupScope(args[5]);
                 var terms = args.Skip(termStart).ToArray();
-                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, since, args[4], scope) :
-                    WechatSearchReader.Run(terms, args[1] == "auto", today, since, scope);
+                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, since, args[4], scope, depth) :
+                    WechatSearchReader.Run(terms, args[1] == "auto", today, since, scope, depth);
             }
             return 2;
         }
