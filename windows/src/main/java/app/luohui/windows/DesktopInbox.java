@@ -84,6 +84,10 @@ final class DesktopInbox {
         return rule;
     }
 
+    Path directory() {
+        return path.toAbsolutePath().getParent();
+    }
+
     List<String> feeds() {
         return feeds;
     }
@@ -119,8 +123,10 @@ final class DesktopInbox {
         String body = limited(input.body, 12_000);
         String origin = limited(input.origin, 240);
         if (body.isEmpty()) return Result.skipped();
-        var candidate = Intake.parse(Source.IMPORT, origin, body, input.time, zone, input.chosen);
-        if (input.channel == Channel.WEB && !input.sample && !rule.accepts(Source.IMPORT, candidate.kind(), origin, body)) {
+        boolean automatic = !input.sample && input.key != null;
+        Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
+        var candidate = Intake.parse(parsingSource, origin, body, input.time, zone, input.chosen);
+        if (candidate == null || automatic && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
 

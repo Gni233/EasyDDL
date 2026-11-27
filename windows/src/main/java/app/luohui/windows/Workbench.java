@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -49,6 +50,7 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.Scrollable;
@@ -69,11 +71,15 @@ public final class Workbench {
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.SIMPLIFIED_CHINESE);
 
     private final DesktopInbox inbox;
+    private final DesktopModel model;
+    private final WindowsNotifications notifications = new WindowsNotifications();
     private final ZoneId zone;
     private final JFrame frame = new JFrame("罗汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
     private final JLabel count = label("", 12, MUTED, false);
     private final JLabel summary = label("", 13, INK, false);
+    private final JTextArea notificationState = wrapped("采集暂停", RAIL);
+    private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
     private final JList<Item> list = new JList<>(rows);
     private final JPanel details = new DetailViewport();
@@ -86,19 +92,29 @@ public final class Workbench {
     private long selected = -1;
     private boolean rendering;
     private boolean syncing;
+    private boolean modelBusy;
     private TrayIcon tray;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
+        this.model = new DesktopModel(inbox.directory());
         this.zone = zone;
         build();
         render(-1);
     }
 
     public static void main(String[] args) {
-        if (args.length == 2 && args[0].equals("--write-icon")) {
+        if (args.length == 2 && (args[0].equals("--write-icon") || args[0].equals("--write-msix-icons"))) {
             try {
-                javax.imageio.ImageIO.write(icon(), "png", Path.of(args[1]).toFile());
+                Path output = Path.of(args[1]);
+                if (args[0].equals("--write-icon")) {
+                    javax.imageio.ImageIO.write(icon(), "png", output.toFile());
+                } else {
+                    Files.createDirectories(output);
+                    writeLogo(output.resolve("StoreLogo.png"), 50);
+                    writeLogo(output.resolve("Square44x44Logo.png"), 44);
+                    writeLogo(output.resolve("Square150x150Logo.png"), 150);
+                }
                 return;
             } catch (IOException error) {
                 throw new java.io.UncheckedIOException(error);
@@ -142,6 +158,15 @@ public final class Workbench {
         });
     }
 
+    private static void writeLogo(Path destination, int size) throws IOException {
+        var image = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var graphics = image.createGraphics();
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        graphics.drawImage(icon(), 0, 0, size, size, null);
+        graphics.dispose();
+        javax.imageio.ImageIO.write(image, "png", destination.toFile());
+    }
+
     JFrame window() {
         return frame;
     }
@@ -153,13 +178,14 @@ public final class Workbench {
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
         syncTimer.start();
+        if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         frame.setIconImage(icon());
         frame.setSize(1080, 720);
-        frame.setMinimumSize(new Dimension(790, 520));
+        frame.setMinimumSize(new Dimension(790, 570));
         frame.setLocationRelativeTo(null);
         JPanel root = panel(PAPER);
         root.add(sidebar(), BorderLayout.WEST);
@@ -187,9 +213,12 @@ public final class Workbench {
         for (Channel source : Channel.values()) source(menu, source, source.label);
         side.add(menu, BorderLayout.NORTH);
         JPanel management = column(RAIL);
+        add(management, notificationState, 7);
+        add(management, notificationButton, 8);
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
+        add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.0", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.1", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -494,20 +523,180 @@ public final class Workbench {
     }
 
     private void draft() {
+        if (modelBusy) {
+            status.setText("正在等待模型返回订阅草案…");
+            return;
+        }
+        DesktopModel.Configuration config;
+        try {
+            config = model.configuration();
+        } catch (IOException problem) {
+            error("无法读取订阅模型设置。");
+            return;
+        }
         JTextArea instruction = area("只收网页里的报名通知，截止前两天提醒我。", 4);
         JPanel form = column(PAPER);
         add(form, label("说一句你想跟进的信息", 13, MAROON, true), 6);
         add(form, scroll(instruction), 5);
-        add(form, label("本地识别来源、信息类型、关键词和提醒。", 12, MUTED, false), 0);
-        while (ask("生成订阅", form, "生成草案")) {
+        add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
+        add(form, label("模型只接收这段要求和当前订阅规则。", 12, MUTED, false), 0);
+        String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
+        while (true) {
+            int choice = JOptionPane.showOptionDialog(frame, form, "生成订阅", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                    null, buttons, buttons[0]);
+            if (choice < 0 || choice == buttons.length - 1) return;
+            String text = instruction.getText();
+            if (text.isBlank() || text.length() > 1000) {
+                error("请输入 1 至 1000 字的订阅要求。");
+                continue;
+            }
+            if (config.configured() && choice == 0) {
+                startModelDraft(config, text);
+                return;
+            }
             try {
-                Rule proposal = Intake.interpret(instruction.getText(), inbox.rule());
-                if (ask("确认订阅草案", describe(proposal, true), "启用订阅")) saveRule(proposal);
+                confirmRule(Intake.interpret(text, inbox.rule()));
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
             }
         }
+    }
+
+    private void startModelDraft(DesktopModel.Configuration configuration, String text) {
+        Rule current = inbox.rule();
+        modelBusy = true;
+        status.setText("正在等待 " + configuration.model() + " 生成订阅草案…");
+        new SwingWorker<Rule, Void>() {
+            @Override protected Rule doInBackground() throws Exception {
+                return model.draft(configuration, text, current);
+            }
+
+            @Override protected void done() {
+                modelBusy = false;
+                if (!frame.isDisplayable()) return;
+                try {
+                    Rule proposal = get();
+                    status.setText("模型已生成草案，请确认后启用。");
+                    confirmRule(proposal);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException invalid) {
+                    status.setText("模型草案生成失败，可以尝试本地生成。");
+                    Throwable cause = invalid.getCause();
+                    if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
+                    else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {
+                        error(cause.getMessage());
+                    } else error("无法连接或验证模型结果。请检查设置，或使用本地生成。");
+                }
+            }
+        }.execute();
+    }
+
+    private void confirmRule(Rule proposal) {
+        if (ask("确认订阅草案", describe(proposal, true), "启用订阅")) {
+            saveRule(proposal);
+        }
+    }
+
+    private void configureModel() {
+        DesktopModel.Configuration current;
+        try {
+            current = model.configuration();
+        } catch (IOException problem) {
+            error("无法读取订阅模型设置。");
+            return;
+        }
+        JPanel form = column(PAPER);
+        JTextField address = new JTextField(current.endpoint(), 38);
+        JTextField modelName = new JTextField(current.model(), 38);
+        JPasswordField secret = new JPasswordField(38);
+        JCheckBox clear = new JCheckBox("清除该地址的已保存密钥");
+        add(form, label("兼容 Chat Completions 的地址", 13, MAROON, true), 4);
+        add(form, address, 8);
+        add(form, label("模型标识", 13, MAROON, true), 4);
+        add(form, modelName, 8);
+        add(form, label(model.hasKey(current) ? "API Key 已保存，留空保留" : "API Key（如服务需要）", 13, MAROON, true), 4);
+        add(form, secret, 4);
+        add(form, clear, 7);
+        add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 0);
+        while (ask("配置订阅模型", form, "保存")) {
+            char[] typed = secret.getPassword();
+            try {
+                model.configure(address.getText(), modelName.getText(), typed, clear.isSelected());
+                status.setText("订阅模型设置已保存。");
+                return;
+            } catch (IllegalArgumentException invalid) {
+                error(invalid.getMessage());
+            } catch (Exception failure) {
+                error("无法保存模型设置或密钥。");
+            } finally {
+                Arrays.fill(typed, '\0');
+                secret.setText("");
+            }
+        }
+    }
+
+    private void toggleNotifications() {
+        if (notifications.running()) {
+            notifications.stop();
+            apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
+            setNotificationStatus("采集暂停", false);
+            return;
+        }
+        startNotifications(true);
+    }
+
+    private void startNotifications(boolean ask) {
+        setNotificationStatus("正在检查 Windows 通知权限…", true);
+        try {
+            notifications.start(ask, state -> SwingUtilities.invokeLater(() -> {
+                if (!frame.isDisplayable()) return;
+                switch (state.code()) {
+                    case "ALLOWED" -> {
+                        if (!notifications.running()) return;
+                        setNotificationStatus("采集中 · 等待 Windows 通知", true);
+                        apply(() -> Files.writeString(inbox.directory().resolve("notifications.enabled"), "true"));
+                    }
+                    case "NEEDS_PACKAGE" -> setNotificationStatus("需从开始菜单打开通知版", false);
+                    case "DENIED", "NEEDS_PERMISSION" -> {
+                        setNotificationStatus("Windows 通知权限未授权", false);
+                        apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
+                    }
+                    default -> setNotificationStatus("通知接入失败，可重试", false);
+                }
+                if (ask && state.code().equals("NEEDS_PACKAGE")) {
+                    JOptionPane.showMessageDialog(frame, "请安装罗汇的 Windows 通知版 MSIX，再从开始菜单打开罗汇开启采集。",
+                            "Windows 通知采集", JOptionPane.INFORMATION_MESSAGE);
+                } else if (ask && state.code().equals("DENIED") && ask("Windows 通知权限", "系统未授予通知访问权限。", "打开系统设置")) {
+                    try {
+                        Desktop.getDesktop().browse(URI.create("ms-settings:privacy-notifications"));
+                    } catch (IOException | RuntimeException unavailable) {
+                        error("请在 Windows 设置中搜索「通知访问权限」。");
+                    }
+                }
+            }), message -> SwingUtilities.invokeLater(() -> receiveNotification(message)));
+        } catch (IOException failure) {
+            setNotificationStatus("无法加载通知接入组件", false);
+        }
+    }
+
+    private void receiveNotification(DesktopInbox.Input message) {
+        if (!frame.isDisplayable() || !notifications.running()) return;
+        apply(() -> {
+            var result = inbox.capture(message);
+            if (!result.added()) return;
+            render(selected);
+            setNotificationStatus("最近收录 · " + message.channel().label, true);
+            if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
+            reminders();
+        });
+    }
+
+    private void setNotificationStatus(String text, boolean active) {
+        notificationState.setText(text);
+        notificationState.setForeground(active ? GREEN.darker() : MUTED);
+        notificationButton.setText(active ? "暂停系统通知" : "开启系统通知");
     }
 
     private void editRule() {
@@ -693,6 +882,7 @@ public final class Workbench {
     private void shutdown() {
         syncTimer.stop();
         reminderTimer.stop();
+        notifications.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
     }
 

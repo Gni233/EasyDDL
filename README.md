@@ -9,13 +9,18 @@
 - 点「体验示例」，选中高数作业后点「模拟收到延期」，查看归并后的原文、截止时间和提醒。
 - 复制一段消息或链接，点「粘贴导入」或按 Ctrl+V。可选择 QQ、微信、学习通等来源标签。
 - 「管理网页订阅」接入 HTTPS RSS 或 Atom。应用运行期间每 15 分钟更新一次，也可手动更新。
-- 「生成订阅」使用与 Android 共用的本地规则，根据来源、类型、关键词和提醒时间筛选网页订阅。提醒通过应用状态和 Windows 托盘显示，应用退出时暂停。
+- 「配置订阅模型」支持兼容 Chat Completions 的服务。配置后可在「生成订阅」中使用模型，也可用本地规则。请求只包含用户写的订阅要求和当前规则。规则经确认后应用于自动采集。
+- 提醒通过应用状态和 Windows 托盘显示，应用退出时暂停。
 
-Windows 便携版采用粘贴和 RSS / Atom 作为入口。系统通知采集需要带应用包身份及通知监听权限的 Windows 版本。Windows 订阅草案使用本地识别。收件箱和订阅保存在 `%LOCALAPPDATA%\Luohui`。
+### Windows 系统通知
+
+Windows 11 的通知版 MSIX 声明了 `UserNotificationListener` 能力。用测试证书签名的包在安装前需要管理员将随包的公钥证书导入本机「受信任的人」，然后用 `Add-AppxPackage -Path <MSIX路径>` 安装。从开始菜单打开罗汇，点「开启系统通知」完成系统授权。授权后采集 QQ、微信、学习通实际发出的 Windows 通知，按用户订阅的来源、类型和关键词筛选。应用内弹窗和未含正文的通知可用粘贴导入补充。
+
+Windows 收件箱、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型密钥使用当前用户的 Windows DPAPI 加密保存，并绑定到所配置的模型接口地址。
 
 ### Windows 构建
 
-在 Windows x64 的 PowerShell 中使用 JDK 21 或更新版本运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本输出包含启动器和运行时的便携 ZIP。
+在 Windows x64 安装 Windows SDK 和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
 
 ## Android 体验
 

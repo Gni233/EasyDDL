@@ -1,0 +1,72 @@
+package app.luohui.windows;
+
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+
+final class WindowsBridge {
+    private WindowsBridge() {}
+
+    static Process start(String... args) throws IOException {
+        Path program = program();
+        if (!Files.isRegularFile(program)) throw new IOException("缺少罗汇 Windows 接入组件。");
+        String[] command = new String[args.length + 1];
+        command[0] = program.toString();
+        System.arraycopy(args, 0, command, 1, args.length);
+        return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    }
+
+    static String readKey(Path file) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(file)) return "";
+        Process process = start("key-read", file.toString());
+        try {
+            process.getOutputStream().close();
+            byte[] content = result(process);
+            try {
+                return new String(content, StandardCharsets.UTF_8);
+            } finally {
+                Arrays.fill(content, (byte) 0);
+            }
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    static void writeKey(Path file, char[] key) throws IOException, InterruptedException {
+        Process process = start("key-write", file.toString());
+        byte[] content = new String(key).getBytes(StandardCharsets.UTF_8);
+        try {
+            try (var input = process.getOutputStream()) {
+                input.write(content);
+            }
+            result(process);
+        } finally {
+            Arrays.fill(content, (byte) 0);
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private static byte[] result(Process process) throws IOException, InterruptedException {
+        if (!process.waitFor(6, TimeUnit.SECONDS) || process.exitValue() != 0) {
+            throw new IOException("Windows 无法读取或保护本机模型密钥。");
+        }
+        try (var output = process.getInputStream()) {
+            return output.readNBytes(8192);
+        }
+    }
+
+    private static Path program() throws IOException {
+        String override = System.getProperty("luohui.bridge");
+        if (override != null && !override.isBlank()) return Path.of(override);
+        try {
+            Path jar = Path.of(WindowsBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return jar.getParent().getParent().resolve("LuohuiBridge.exe");
+        } catch (URISyntaxException | RuntimeException invalid) {
+            throw new IOException("无法定位罗汇 Windows 接入组件。");
+        }
+    }
+}

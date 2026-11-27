@@ -1,0 +1,212 @@
+package app.luohui.windows;
+
+import app.luohui.core.Intake;
+import app.luohui.core.ModelRules;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.Properties;
+
+final class DesktopModel {
+    record Configuration(String endpoint, String model) {
+        boolean configured() {
+            return !endpoint.isBlank() && !model.isBlank();
+        }
+    }
+
+    private final Path directory;
+
+    DesktopModel(Path directory) {
+        this.directory = directory;
+    }
+
+    Configuration configuration() throws IOException {
+        Properties values = new Properties();
+        Path path = directory.resolve("model.properties");
+        if (Files.isRegularFile(path)) {
+            try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                values.load(reader);
+            }
+        }
+        return new Configuration(values.getProperty("endpoint", ""), values.getProperty("model", "cn:deepseek-v4.1-flash"));
+    }
+
+    void configure(String input, String model, char[] key, boolean clearKey) throws Exception {
+        URI target = endpoint(input);
+        String modelName = model.trim();
+        if (modelName.isBlank() || modelName.length() > 160) throw new IllegalArgumentException("请输入有效的模型名称。");
+        if (key.length > 2048) throw new IllegalArgumentException("API Key 超出可保存长度。");
+        Path protectedKey = keyFile(target);
+        if (key.length != 0) WindowsBridge.writeKey(protectedKey, key);
+        else if (clearKey) Files.deleteIfExists(protectedKey);
+        Properties values = new Properties();
+        values.put("endpoint", target.toString());
+        values.put("model", modelName);
+        Files.createDirectories(directory);
+        Path pending = Files.createTempFile(directory, "model-", ".tmp");
+        try {
+            try (var writer = Files.newBufferedWriter(pending, StandardCharsets.UTF_8)) {
+                values.store(writer, "Luohui model settings");
+            }
+            Path config = directory.resolve("model.properties");
+            try {
+                Files.move(pending, config, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(pending, config, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(pending);
+        }
+    }
+
+    boolean hasKey(Configuration config) {
+        try {
+            return config.configured() && Files.exists(keyFile(endpoint(config.endpoint())));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    Intake.Rule draft(Configuration config, String instruction, Intake.Rule current) throws Exception {
+        if (!config.configured()) throw new IllegalArgumentException("请先配置订阅模型。");
+        String text = instruction.strip();
+        if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的订阅要求。");
+        URI endpoint = endpoint(config.endpoint());
+        byte[] payload = ModelRules.request(config.model(), text, current)
+                .put("stream", true).put("max_tokens", 800).toString().getBytes(StandardCharsets.UTF_8);
+        String secret = WindowsBridge.readKey(keyFile(endpoint));
+        if (secret.indexOf('\r') >= 0 || secret.indexOf('\n') >= 0) throw new IOException("本机模型密钥格式无效。");
+        var url = endpoint.toURL();
+        var connection = (HttpURLConnection) (isLoopback(endpoint) ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
+        connection.setConnectTimeout(8_000);
+        connection.setReadTimeout(90_000);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("POST");
+        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        connection.setRequestProperty("Accept", "text/event-stream, application/json");
+        if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
+        connection.setDoOutput(true);
+        connection.setFixedLengthStreamingMode(payload.length);
+        try {
+            try (var output = connection.getOutputStream()) {
+                output.write(payload);
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) throw new IOException("模型接口返回 HTTP " + status + "。");
+            try (var input = connection.getInputStream()) {
+                String format = connection.getContentType();
+                if (format != null && format.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
+                    return ModelRules.content(streamContent(input));
+                }
+                byte[] reply = input.readNBytes(128_001);
+                if (reply.length > 128_000) throw new IOException("模型回复过长。");
+                return ModelRules.response(new String(reply, StandardCharsets.UTF_8));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static String streamContent(InputStream input) throws Exception {
+        StringBuilder text = new StringBuilder();
+        StringBuilder event = new StringBuilder();
+        try (var reader = new BufferedReader(new InputStreamReader(new BoundedStream(input), StandardCharsets.UTF_8))) {
+            for (String line; (line = reader.readLine()) != null; ) {
+                if (line.isEmpty()) {
+                    if (applyEvent(event, text)) break;
+                    event.setLength(0);
+                } else if (line.startsWith("data:")) {
+                    if (!event.isEmpty()) event.append('\n');
+                    String data = line.substring(5);
+                    event.append(data.startsWith(" ") ? data.substring(1) : data);
+                }
+            }
+            if (!event.isEmpty()) applyEvent(event, text);
+        }
+        if (text.isEmpty()) throw new IOException("模型没有返回订阅内容。");
+        return text.toString();
+    }
+
+    private static boolean applyEvent(StringBuilder event, StringBuilder text) throws Exception {
+        if (event.isEmpty()) return false;
+        if ("[DONE]".contentEquals(event)) return true;
+        JSONObject update = new JSONObject(event.toString());
+        if (update.has("error")) throw new IOException("模型服务返回了流式错误。");
+        var options = update.optJSONArray("choices");
+        if (options == null || options.isEmpty()) return false;
+        JSONObject change = options.getJSONObject(0).optJSONObject("delta");
+        if (change != null && change.opt("content") instanceof String token) {
+            if (text.length() + token.length() > 128_000) throw new IOException("模型回复过长。");
+            text.append(token);
+        }
+        return false;
+    }
+
+    private static final class BoundedStream extends FilterInputStream {
+        private int remaining = 512_000;
+
+        BoundedStream(InputStream input) {
+            super(input);
+        }
+
+        @Override public int read() throws IOException {
+            int value = in.read();
+            if (value >= 0 && --remaining < 0) throw new IOException("模型回复过长。");
+            return value;
+        }
+
+        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = in.read(buffer, offset, Math.min(remaining + 1, length));
+            if (count > 0 && (remaining -= count) < 0) throw new IOException("模型回复过长。");
+            return count;
+        }
+    }
+
+    static URI endpoint(String value) {
+        URI parsed;
+        try {
+            parsed = URI.create(value.strip());
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("请输入有效的模型接口地址。");
+        }
+        if (parsed.getHost() == null || parsed.getRawUserInfo() != null || parsed.getRawQuery() != null ||
+                parsed.getRawFragment() != null || !("https".equalsIgnoreCase(parsed.getScheme()) ||
+                "http".equalsIgnoreCase(parsed.getScheme()) && isLoopback(parsed))) {
+            throw new IllegalArgumentException("本机可用 HTTP，其它地址须使用 HTTPS。地址不要包含凭据或查询参数。");
+        }
+        String path = parsed.getRawPath();
+        String withoutTrailing = parsed.toString().replaceFirst("/+$", "");
+        if (withoutTrailing.endsWith("/chat/completions")) return URI.create(withoutTrailing);
+        return URI.create(withoutTrailing + (path.isEmpty() || path.equals("/") ? "/v1" : "") + "/chat/completions");
+    }
+
+    private static boolean isLoopback(URI address) {
+        String host = address.getHost();
+        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "[::1]".equals(host);
+    }
+
+    Path keyFile(URI endpoint) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(endpoint.toString().getBytes(StandardCharsets.UTF_8));
+            return directory.resolve("model-" + HexFormat.of().formatHex(digest, 0, 16) + ".dpapi");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+}

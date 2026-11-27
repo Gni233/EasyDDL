@@ -1,0 +1,103 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.regex.Pattern;
+
+public final class ModelRules {
+    private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
+    private static final String INSTRUCTIONS = """
+            Convert the user's instruction into a subscription draft for a personal information inbox.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, and keywords.
+            sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
+            kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
+            reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
+            keywords is an array of up to eight strings to match literally in a conversation title or message.
+            Use keywords for explicit topic or group restrictions. The filters accept any one keyword. Empty means unrestricted.
+            Keep current settings for aspects the user did not mention.
+            The app will show the JSON draft for confirmation. Do not output links, tools, credentials, or commentary.
+            """;
+
+    private ModelRules() {}
+
+    public static JSONObject request(String model, String instruction, Intake.Rule current) throws Exception {
+        JSONObject base = new JSONObject();
+        base.put("sources", enumArray(current.sources()));
+        base.put("kinds", enumArray(current.kinds()));
+        base.put("reminderHours", current.reminderHours());
+        base.put("notifyChanges", current.notifyChanges());
+        base.put("keywords", new JSONArray(current.keywords()));
+        JSONArray messages = new JSONArray();
+        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + "\nCurrent subscription: " + base));
+        messages.put(new JSONObject().put("role", "user").put("content", instruction));
+        return new JSONObject().put("model", model).put("messages", messages);
+    }
+
+    public static Intake.Rule response(String raw) throws Exception {
+        JSONObject response = new JSONObject(raw);
+        return content(response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
+    }
+
+    public static Intake.Rule content(String content) throws Exception {
+        JSONObject values = new JSONObject(objectText(content));
+        EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
+        EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
+        Object offset = values.get("reminderHours");
+        Object change = values.get("notifyChanges");
+        if (!(offset instanceof Integer) || !(change instanceof Boolean) || sources.isEmpty() || kinds.isEmpty()) {
+            throw new IllegalArgumentException("模型未返回可用的订阅草案。");
+        }
+        int hours = (int) offset;
+        if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
+        JSONArray tokens = values.getJSONArray("keywords");
+        ArrayList<String> keywords = new ArrayList<>();
+        if (tokens.length() > 8) throw new IllegalArgumentException("模型返回的关键词过多。");
+        for (int i = 0; i < tokens.length(); i++) {
+            Object item = tokens.get(i);
+            if (!(item instanceof String word) || word.trim().isEmpty() || word.length() > 40 || SEPARATOR.matcher(word).find()) {
+                throw new IllegalArgumentException("模型返回了无效关键词。");
+            }
+            keywords.add(word.trim());
+        }
+        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords);
+    }
+
+    private static String objectText(String content) {
+        String plain = content.replaceFirst("(?s)^\\s*<think>.*?</think>\\s*", "").trim();
+        int start = plain.indexOf('{');
+        if (start < 0) throw new IllegalArgumentException("模型没有返回 JSON 订阅规则。");
+        int depth = 0;
+        boolean quoted = false;
+        boolean escaped = false;
+        for (int index = start; index < plain.length(); index++) {
+            char token = plain.charAt(index);
+            if (quoted) {
+                if (escaped) escaped = false;
+                else if (token == '\\') escaped = true;
+                else if (token == '"') quoted = false;
+            } else if (token == '"') {
+                quoted = true;
+            } else if (token == '{') {
+                depth++;
+            } else if (token == '}' && --depth == 0) {
+                return plain.substring(start, index + 1);
+            }
+        }
+        throw new IllegalArgumentException("模型返回了未完成的订阅规则。");
+    }
+
+    private static JSONArray enumArray(EnumSet<?> set) {
+        JSONArray array = new JSONArray();
+        for (Enum<?> value : set) array.put(value.name());
+        return array;
+    }
+
+    private static <T extends Enum<T>> EnumSet<T> enumSet(JSONArray array, Class<T> type) throws Exception {
+        EnumSet<T> set = EnumSet.noneOf(type);
+        for (int i = 0; i < array.length(); i++) set.add(Enum.valueOf(type, array.getString(i)));
+        return set;
+    }
+}

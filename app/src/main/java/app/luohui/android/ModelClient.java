@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.ModelRules;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -8,18 +9,12 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
-import java.util.ArrayList;
-import java.util.EnumSet;
-import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -30,18 +25,6 @@ import javax.net.ssl.HttpsURLConnection;
 final class ModelClient {
     private static final String KEY_ALIAS = "luohui-model-key";
     private static final String CIPHER = "AES/GCM/NoPadding";
-    private static final Pattern KEYWORD_SEPARATOR = Pattern.compile("[、，,\\r\\n]");
-    private static final String INSTRUCTIONS = """
-            Convert the user's instruction into a subscription draft for a personal information inbox.
-            Return one JSON object only with sources, kinds, reminderHours, notifyChanges, and keywords.
-            sources must be a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"].
-            kinds must be a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
-            reminderHours is an integer from 0 to 168, where 0 turns off deadline reminders.
-            notifyChanges is a boolean. keywords is an array of up to eight strings to match literally in a conversation title or message.
-            Use keywords for explicit topic or group restrictions. The filters accept any one keyword. An empty array means unrestricted.
-            Keep current settings for aspects the user did not mention.
-            The app will show this draft for confirmation. Do not add tools, URLs, credentials, or any other outputs.
-            """;
 
     record Configuration(String url, String model) {}
 
@@ -87,17 +70,7 @@ final class ModelClient {
         Configuration settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         URI endpoint = endpoint(settings.url());
-        JSONObject base = new JSONObject();
-        base.put("sources", enumArray(current.sources()));
-        base.put("kinds", enumArray(current.kinds()));
-        base.put("reminderHours", current.reminderHours());
-        base.put("notifyChanges", current.notifyChanges());
-        base.put("keywords", new JSONArray(current.keywords()));
-        JSONArray messages = new JSONArray();
-        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + "\nCurrent subscription: " + base));
-        messages.put(new JSONObject().put("role", "user").put("content", instruction));
-        byte[] payload = new JSONObject().put("model", settings.model()).put("messages", messages)
-                .toString().getBytes(StandardCharsets.UTF_8);
+        byte[] payload = ModelRules.request(settings.model(), instruction, current).toString().getBytes(StandardCharsets.UTF_8);
         String secret = readKey();
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection();
         connection.setConnectTimeout(10_000);
@@ -115,38 +88,11 @@ final class ModelClient {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw new IllegalStateException("模型接口返回 HTTP " + status + "。");
             try (InputStream input = connection.getInputStream()) {
-                JSONObject response = new JSONObject(readBounded(input));
-                String text = response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
-                return validate(text);
+                return ModelRules.response(readBounded(input));
             }
         } finally {
             connection.disconnect();
         }
-    }
-
-    private static Intake.Rule validate(String response) throws Exception {
-        String plain = response.trim().replaceFirst("^\\x60{3}(?:json)?\\s*", "").replaceFirst("\\s*\\x60{3}$", "");
-        JSONObject values = new JSONObject(plain);
-        EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
-        EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
-        Object offset = values.get("reminderHours");
-        Object change = values.get("notifyChanges");
-        if (!(offset instanceof Integer) || !(change instanceof Boolean) || sources.isEmpty() || kinds.isEmpty()) {
-            throw new IllegalArgumentException("模型未返回可用的订阅草案。");
-        }
-        int hours = (int) offset;
-        if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
-        JSONArray tokens = values.getJSONArray("keywords");
-        ArrayList<String> keywords = new ArrayList<>();
-        if (tokens.length() > 8) throw new IllegalArgumentException("模型返回的关键词过多。");
-        for (int i = 0; i < tokens.length(); i++) {
-            Object item = tokens.get(i);
-            if (!(item instanceof String word) || word.trim().isEmpty() || word.length() > 40 || KEYWORD_SEPARATOR.matcher(word).find()) {
-                throw new IllegalArgumentException("模型返回了无效关键词。");
-            }
-            keywords.add(word.trim());
-        }
-        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords);
     }
 
     private static URI endpoint(String raw) {
@@ -196,15 +142,4 @@ final class ModelClient {
         return new String(output.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    private static JSONArray enumArray(EnumSet<?> set) {
-        JSONArray array = new JSONArray();
-        for (Enum<?> value : set) array.put(value.name());
-        return array;
-    }
-
-    private static <T extends Enum<T>> EnumSet<T> enumSet(JSONArray array, Class<T> type) throws Exception {
-        EnumSet<T> set = EnumSet.noneOf(type);
-        for (int i = 0; i < array.length(); i++) set.add(Enum.valueOf(type, array.getString(i)));
-        return set;
-    }
 }
