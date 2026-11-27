@@ -87,9 +87,9 @@ final class DesktopModel {
     }
 
     Intake.Rule draft(Configuration config, String instruction, Intake.Rule current) throws Exception {
-        if (!config.configured()) throw new IllegalArgumentException("请先配置订阅模型。");
+        if (!config.configured()) throw new IllegalArgumentException("请先配置模型。");
         String text = instruction.strip();
-        if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的订阅要求。");
+        if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的汇入要求。");
         return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current);
     }
 
@@ -160,7 +160,7 @@ final class DesktopModel {
             }
             if (!event.isEmpty()) applyEvent(event, text);
         }
-        if (text.isEmpty()) throw new IOException("模型没有返回订阅内容。");
+        if (text.isEmpty()) throw new IOException("模型没有返回汇入内容。");
         return text.toString();
     }
 

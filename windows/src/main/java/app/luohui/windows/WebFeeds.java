@@ -36,7 +36,7 @@ final class WebFeeds {
         }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
                 || uri.getRawFragment() != null || input.length() > 2048) {
-            throw new IllegalArgumentException("请输入不含账号和锚点的 HTTPS 订阅地址。");
+            throw new IllegalArgumentException("请输入不含账号和锚点的 HTTPS 网页源地址。");
         }
         return uri;
     }
@@ -53,11 +53,11 @@ final class WebFeeds {
         connection.setRequestProperty("Accept", "application/rss+xml,application/atom+xml,application/xml,text/xml");
         try {
             int status = connection.getResponseCode();
-            if (status >= 300 && status < 400) throw new IOException("地址发生跳转，请改用最终的订阅地址。");
-            if (status != 200) throw new IOException("订阅地址返回 HTTP " + status + "。");
+            if (status >= 300 && status < 400) throw new IOException("地址发生跳转，请改用最终的网页源地址。");
+            if (status != 200) throw new IOException("网页源地址返回 HTTP " + status + "。");
             try (var stream = connection.getInputStream()) {
                 byte[] data = stream.readNBytes(MAX_BYTES + 1);
-                if (data.length > MAX_BYTES) throw new IOException("这个订阅文件超过 2 MB。");
+                if (data.length > MAX_BYTES) throw new IOException("这个网页源文件超过 2 MB。");
                 return parse(data, uri, now);
             }
         } finally {

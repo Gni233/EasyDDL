@@ -66,7 +66,7 @@ public final class Intake {
             scopes = Collections.unmodifiableMap(copy);
             for (var entry : scopes.entrySet()) {
                 if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
-                    throw new IllegalArgumentException("来源专属规则超出订阅范围。");
+                    throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
         }
@@ -136,8 +136,8 @@ public final class Intake {
 
     public static Rule interpret(String instruction, Rule current) {
         String phrase = normalize(instruction);
-        if (phrase.isEmpty()) throw new IllegalArgumentException("请输入订阅要求。");
-        if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请使用模型生成带排除条件的订阅。");
+        if (phrase.isEmpty()) throw new IllegalArgumentException("请输入汇入要求。");
+        if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请使用模型生成带排除条件的汇入。");
         EnumSet<Source> sources = mentionedSources(phrase);
         boolean allSources = phrase.contains("全部来源") || phrase.contains("所有来源");
         EnumSet<Kind> kinds = mentionedKinds(phrase);

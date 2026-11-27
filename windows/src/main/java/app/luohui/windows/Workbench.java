@@ -264,10 +264,10 @@ public final class Workbench {
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
-        add(setup, label("订阅", 15, INK, true), 6);
+        add(setup, label("汇入规则", 15, INK, true), 6);
         add(setup, summary, 8);
         JPanel subscription = row(PAPER, FlowLayout.LEFT);
-        subscription.add(button("生成订阅", true, event -> draft()));
+        subscription.add(button("设置汇入", true, event -> draft()));
         subscription.add(button("编辑规则", false, event -> editRule()));
         add(setup, subscription, 19);
         add(setup, label("信息源", 15, INK, true), 8);
@@ -276,7 +276,7 @@ public final class Workbench {
         inputs.add(notificationButton);
         inputs.add(button("群聊同步", false, event -> selectChatSettings()));
         inputs.add(button("课程平台", false, event -> openChaoxing()));
-        inputs.add(button("网页订阅", false, event -> manageFeeds()));
+        inputs.add(button("网页汇入", false, event -> manageFeeds()));
         add(setup, inputs, 19);
         add(setup, label("模型与数据", 15, INK, true), 7);
         updateLearnedStatus();
@@ -286,7 +286,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.0", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.1", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -322,7 +322,7 @@ public final class Workbench {
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
         actions.add(search);
         actions.add(sourceFilter);
-        actions.add(button("订阅", true, event -> draft()));
+        actions.add(button("汇入", true, event -> draft()));
         actions.add(button("导入", false, event -> importText()));
         actions.add(button("设置", false, event -> openSettings()));
         top.add(actions, BorderLayout.EAST);
@@ -787,14 +787,14 @@ public final class Workbench {
 
     private void draft() {
         if (modelBusy) {
-            status.setText("正在等待模型返回订阅草案…");
+            status.setText("正在等待模型返回汇入规则…");
             return;
         }
         DesktopModel.Configuration config;
         try {
             config = model.configuration();
         } catch (IOException problem) {
-            error("无法读取订阅模型设置。");
+            error("无法读取模型设置。");
             return;
         }
         JTextArea instruction = area("", 4);
@@ -803,15 +803,15 @@ public final class Workbench {
         add(form, scroll(instruction), 5);
         add(form, label("例如：QQ 收我的作业，微信收活动报名。", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
-        add(form, label("模型只接收这段要求和当前订阅规则。", 12, MUTED, false), 0);
+        add(form, label("模型只接收这段要求和当前汇入规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
         while (true) {
-            int choice = JOptionPane.showOptionDialog(frame, form, "生成订阅", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+            int choice = JOptionPane.showOptionDialog(frame, form, "设置汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
             if (choice < 0 || choice == buttons.length - 1) return;
             String text = instruction.getText();
             if (text.isBlank() || text.length() > 1000) {
-                error("请输入 1 至 1000 字的订阅要求。");
+                error("请输入 1 至 1000 字的汇入要求。");
                 continue;
             }
             if (config.configured() && choice == 0) {
@@ -830,7 +830,7 @@ public final class Workbench {
     private void startModelDraft(DesktopModel.Configuration configuration, String text) {
         Rule current = inbox.rule();
         modelBusy = true;
-        status.setText("正在等待 " + configuration.model() + " 生成订阅草案…");
+        status.setText("正在等待 " + configuration.model() + " 生成汇入规则…");
         new SwingWorker<Rule, Void>() {
             @Override protected Rule doInBackground() throws Exception {
                 return model.draft(configuration, text, current);
@@ -842,7 +842,7 @@ public final class Workbench {
                 try {
                     Rule proposal = get();
                     if (!inbox.rule().equals(current)) {
-                        status.setText("订阅已变更，请重新生成草案。");
+                        status.setText("汇入规则已变更，请重新生成。");
                         return;
                     }
                     status.setText("模型已生成草案，请确认后启用。");
@@ -862,7 +862,7 @@ public final class Workbench {
     }
 
     private void confirmRule(Rule proposal, String instruction) {
-        if (ask("确认订阅草案", describe(proposal, true), "启用订阅")) {
+        if (ask("确认汇入范围", describe(proposal, true), "开始汇入")) {
             var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
             saveRule(proposal, () -> connectSubscription(connections));
         }
@@ -889,10 +889,10 @@ public final class Workbench {
         }
         if (plan.web()) {
             if (!inbox.feeds().isEmpty()) refreshFeeds(true);
-            else if (plan.needsFeedAddress()) add(form, button("填写网页订阅地址", false, event -> manageFeeds()), 7);
+            else if (plan.needsFeedAddress()) add(form, button("填写网页源地址", false, event -> manageFeeds()), 7);
         }
         if (form.getComponentCount() == 0) return;
-        connectionsWindow = new JDialog(frame, "连接订阅来源");
+        connectionsWindow = new JDialog(frame, "接入信息源");
         connectionsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         connectionsWindow.setContentPane(form);
         connectionsWindow.pack();
@@ -905,7 +905,7 @@ public final class Workbench {
         try {
             current = model.configuration();
         } catch (IOException problem) {
-            error("无法读取订阅模型设置。");
+            error("无法读取模型设置。");
             return;
         }
         JPanel form = column(PAPER);
@@ -921,11 +921,11 @@ public final class Workbench {
         add(form, secret, 4);
         add(form, clear, 7);
         add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 0);
-        while (ask("配置订阅模型", form, "保存")) {
+        while (ask("配置模型", form, "保存")) {
             char[] typed = secret.getPassword();
             try {
                 model.configure(address.getText(), modelName.getText(), typed, clear.isSelected());
-                status.setText("订阅模型设置已保存。");
+                status.setText("模型设置已保存。");
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -1039,7 +1039,7 @@ public final class Workbench {
     private void selectChatSettings() {
         var subscribed = CHAT_SOURCES.stream().filter(chat -> inbox.rule().sources().contains(chat.source)).toList();
         if (subscribed.isEmpty()) {
-            status.setText("请先在订阅中加入 QQ 或微信来源。");
+            status.setText("请先在汇入规则中加入 QQ 或微信来源。");
         } else if (channel != null && subscribed.contains(channel)) {
             manageChat(channel);
         } else if (subscribed.size() == 1) {
@@ -1275,7 +1275,7 @@ public final class Workbench {
         add(panel, label("提前多少小时提醒（0 表示关闭）", 13, MAROON, true), 4);
         add(panel, hours, 7);
         add(panel, change, 0);
-        while (ask("编辑订阅", panel, "保存规则")) {
+        while (ask("编辑汇入规则", panel, "保存规则")) {
             try {
                 EnumSet<Source> sourceValues = EnumSet.noneOf(Source.class);
                 sourceOptions.forEach((source, option) -> { if (option.isSelected()) sourceValues.add(source); });
@@ -1301,7 +1301,7 @@ public final class Workbench {
                 if (chat.getValue().preference == null && proposal.sources().contains(chat.getKey().source)) chat.getValue().setAutomatic(true);
             }
             render(selected);
-            status.setText("订阅规则已更新。");
+            status.setText("汇入规则已更新。");
             reminders();
             if (connected != null) connected.run();
         });
@@ -1312,10 +1312,10 @@ public final class Workbench {
         JPanel panel = column(PAPER);
         add(panel, label("每行填写一个 HTTPS RSS / Atom 地址", 13, MAROON, true), 5);
         add(panel, scroll(addresses), 6);
-        add(panel, label("运行时每 15 分钟更新，按当前网页订阅规则收录。", 12, MUTED, false), 0);
+        add(panel, label("运行时每 15 分钟更新，按当前网页汇入规则收录。", 12, MUTED, false), 0);
         int choice;
-        while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页订阅", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                null, new String[]{"保存并更新", "立即更新已保存订阅", "取消"}, "保存并更新")) >= 0 && choice != 2) {
+        while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, new String[]{"保存并更新", "更新已保存的网页源", "取消"}, "保存并更新")) >= 0 && choice != 2) {
             if (choice == 1) {
                 refreshFeeds(true);
                 return;
@@ -1323,7 +1323,7 @@ public final class Workbench {
             try {
                 List<String> normalized = addresses.getText().lines().map(String::trim).filter(line -> !line.isEmpty())
                         .map(WebFeeds::address).map(URI::toString).distinct().toList();
-                if (normalized.size() > 12) throw new IllegalArgumentException("首版最多设置 12 个网页订阅。");
+                if (normalized.size() > 12) throw new IllegalArgumentException("最多添加 12 个网页源。");
                 apply(() -> {
                     inbox.saveFeeds(normalized);
                     refreshFeeds(true);
@@ -1339,11 +1339,11 @@ public final class Workbench {
         if (syncing) return;
         List<String> feeds = inbox.feeds();
         if (feeds.isEmpty() || !inbox.rule().sources().contains(Source.IMPORT)) {
-            if (requested) status.setText(feeds.isEmpty() ? "还没有网页订阅。" : "当前规则未订阅网页来源。");
+            if (requested) status.setText(feeds.isEmpty() ? "还没有添加网页源。" : "当前规则未包含网页来源。");
             return;
         }
         syncing = true;
-        if (requested) status.setText("正在更新网页订阅…");
+        if (requested) status.setText("正在更新网页源…");
         record Sync(List<DesktopInbox.Input> entries, List<String> failed) {}
         new SwingWorker<Sync, Void>() {
             @Override protected Sync doInBackground() {
@@ -1372,7 +1372,7 @@ public final class Workbench {
                         var saved = inbox.capture(result.entries());
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
                         if (added > 0) render(selected);
-                        status.setText("网页订阅 · 收录 " + added + " 条来源"
+                        status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (result.failed().isEmpty() ? "" : " · 更新失败：" + String.join("、", result.failed())));
                         for (var item : saved) {
                             if (item.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(item.id()).title());
@@ -1382,7 +1382,7 @@ public final class Workbench {
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException failed) {
-                    status.setText("网页订阅更新失败。");
+                    status.setText("网页源更新失败。");
                 }
             }
         }.execute();

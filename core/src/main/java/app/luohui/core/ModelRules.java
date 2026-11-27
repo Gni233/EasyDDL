@@ -63,7 +63,7 @@ public final class ModelRules {
         Object offset = values.get("reminderHours");
         Object change = values.get("notifyChanges");
         if (!(offset instanceof Integer) || !(change instanceof Boolean) || sources.isEmpty() || kinds.isEmpty()) {
-            throw new IllegalArgumentException("模型未返回可用的订阅草案。");
+            throw new IllegalArgumentException("模型未返回可用的汇入规则。");
         }
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
@@ -120,7 +120,7 @@ public final class ModelRules {
     private static String objectText(String content) {
         String plain = content.replaceFirst("(?s)^\\s*<think>.*?</think>\\s*", "").trim();
         int start = plain.indexOf('{');
-        if (start < 0) throw new IllegalArgumentException("模型没有返回 JSON 订阅规则。");
+        if (start < 0) throw new IllegalArgumentException("模型没有返回 JSON 汇入规则。");
         int depth = 0;
         boolean quoted = false;
         boolean escaped = false;
@@ -138,7 +138,7 @@ public final class ModelRules {
                 return plain.substring(start, index + 1);
             }
         }
-        throw new IllegalArgumentException("模型返回了未完成的订阅规则。");
+        throw new IllegalArgumentException("模型返回了未完成的汇入规则。");
     }
 
     private static JSONArray enumArray(EnumSet<?> set) {

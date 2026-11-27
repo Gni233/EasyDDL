@@ -208,7 +208,7 @@ public final class MainActivity extends Activity {
         ui.weight(masthead, brand);
         if (openedId >= 0) ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
         else if (!settingsOpen) {
-            ui.marginButton(masthead, ui.button("订阅", true, this::instructionDialog));
+            ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
             ui.marginButton(masthead, ui.button("导入", false, () -> importDialog("", "")));
         }
         ui.add(root, masthead, 0);
@@ -671,10 +671,10 @@ public final class MainActivity extends Activity {
         ui.add(body, course, 10);
 
         LinearLayout rules = ui.panel(Paper.SURFACE);
-        ui.add(rules, ui.text("订阅与提醒", 17, Paper.MAROON, true), 0);
+        ui.add(rules, ui.text("汇入规则与提醒", 17, Paper.MAROON, true), 0);
         ui.add(rules, ui.text(ruleSummary(preferences.rule()), 13, Paper.MUTED, false), 4);
         var ruleActions = ui.row();
-        ruleActions.addView(ui.button("生成订阅", true, this::instructionDialog));
+        ruleActions.addView(ui.button("设置汇入", true, this::instructionDialog));
         ui.marginButton(ruleActions, ui.button("编辑规则", false, this::editRule));
         ui.add(rules, ruleActions, 7);
         ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
@@ -682,8 +682,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
-        ui.add(provider, ui.text("订阅模型", 17, Paper.MAROON, true), 0);
-        ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成订阅并学习作业通知样式。" :
+        ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
+        ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成汇入规则并学习作业通知样式。" :
                 config.model() + " · 已保存 " + preferences.homeworkPatterns().mappings().size() + " 条作业规则", 13, Paper.MUTED, false), 4);
         ui.add(provider, ui.button("配置兼容模型", false, this::configureModel), 7);
         ui.add(body, provider, 10);
@@ -698,7 +698,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.0", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.1", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -778,7 +778,7 @@ public final class MainActivity extends Activity {
         ui.add(content, input, 0);
         boolean modelConfigured = !model.configuration().url().isEmpty();
         String hint = !modelConfigured ? "本地生成适合常用来源、类型和提醒设置。" :
-                "使用模型时，只发送这段要求和当前订阅规则。";
+                "使用模型时，只发送这段要求和当前汇入规则。";
         ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("你想跟进哪些信息？").setView(content)
                 .setNegativeButton("取消", null).setPositiveButton("本地生成", null);
@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 String instruction = input.getText().toString().trim();
                 if (instruction.isEmpty() || instruction.length() > 1_000) {
-                    input.setError("请输入 1 至 1000 字的订阅要求。");
+                    input.setError("请输入 1 至 1000 字的汇入要求。");
                     return;
                 }
                 Intake.Rule current = preferences.rule();
@@ -831,8 +831,8 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmRule(Intake.Rule proposal, String instruction) {
-        new AlertDialog.Builder(this).setTitle("确认订阅草案").setMessage(ruleSummary(proposal))
-                .setNegativeButton("取消", null).setPositiveButton("启用订阅", (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(ruleSummary(proposal))
+                .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
                     applyRule(proposal, plan.notifications());
                     connectSubscription(plan);
@@ -848,7 +848,7 @@ public final class MainActivity extends Activity {
         NotificationCapture.refreshActive();
         Reminders.schedule(this);
         render(true);
-        toast("订阅规则已更新");
+        toast("汇入规则已更新");
     }
 
     private void connectSubscription(SubscriptionConnections plan) {
@@ -865,11 +865,11 @@ public final class MainActivity extends Activity {
             case NONE -> { }
         }
         if (actions.getChildCount() == 0) {
-            if (plan.needsFeedAddress()) toast("网页订阅目前通过 Windows 接入");
+            if (plan.needsFeedAddress()) toast("网页汇入目前通过 Windows 接入");
             return;
         }
-        if (plan.needsFeedAddress()) ui.add(actions, ui.text("网页订阅目前通过 Windows 接入。", 13, Paper.MUTED, false), 7);
-        new AlertDialog.Builder(this).setTitle("连接订阅来源").setView(actions).setNegativeButton("关闭", null).show();
+        if (plan.needsFeedAddress()) ui.add(actions, ui.text("网页汇入目前通过 Windows 接入。", 13, Paper.MUTED, false), 7);
+        new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).show();
     }
 
     private void editRule() {
@@ -899,7 +899,7 @@ public final class MainActivity extends Activity {
         ui.add(content, keywords, 0);
         CheckBox changed = check("确认改期后提醒", current.notifyChanges());
         ui.add(content, changed, 3);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑订阅").setView(scrollDialog(content))
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑汇入规则").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int offset;

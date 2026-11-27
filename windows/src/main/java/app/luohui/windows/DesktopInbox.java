@@ -41,7 +41,7 @@ final class DesktopInbox {
 
     enum Channel {
         QQ("QQ", Source.QQ), WECHAT("微信", Source.WECHAT), CHAOXING("学习通", Source.CHAOXING),
-        WEB("网页订阅", Source.IMPORT), IMPORT("手动导入", Source.IMPORT);
+        WEB("网页汇入", Source.IMPORT), IMPORT("手动导入", Source.IMPORT);
 
         final String label;
         final Source source;

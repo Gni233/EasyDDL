@@ -167,7 +167,7 @@ final class HomeworkMerge {
     private static void addCourse(Set<String> labels, String context, boolean platform) {
         String normalized = Intake.normalize(context);
         String course = compact(normalized).replace("高等数学", "高数").replace("计算机组成原理", "计组");
-        if (course.length() < 2 || course.matches("(?:微信|qq|学习通|手动导入|网页订阅|群公告|课程[0-9]+)")) return;
+        if (course.length() < 2 || course.matches("(?:微信|qq|学习通|手动导入|网页(?:订阅|汇入)|群公告|课程[0-9]+)")) return;
         labels.add(course);
         if (platform) {
             Matcher aliases = COURSE_ALIAS.matcher(normalized);
