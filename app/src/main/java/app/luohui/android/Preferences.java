@@ -1,0 +1,56 @@
+package app.luohui.android;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.util.EnumSet;
+
+final class Preferences {
+    private final SharedPreferences store;
+
+    Preferences(Context context) {
+        store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
+    }
+
+    Intake.Rule rule() {
+        return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
+                fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
+                store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")));
+    }
+
+    void saveRule(Intake.Rule rule) {
+        store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
+                .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
+                .putString("keywords", String.join("\n", rule.keywords())).apply();
+    }
+
+    boolean capturing() {
+        return store.getBoolean("captureEnabled", false);
+    }
+
+    void setCapturing(boolean enabled) {
+        store.edit().putBoolean("captureEnabled", enabled).apply();
+    }
+
+    long lastCapture() {
+        return store.getLong("lastCapture", 0);
+    }
+
+    void setLastCapture(long timestamp) {
+        store.edit().putLong("lastCapture", timestamp).apply();
+    }
+
+    private static <E extends Enum<E>> EnumSet<E> fromMask(Class<E> type, int mask) {
+        EnumSet<E> set = EnumSet.noneOf(type);
+        for (E value : type.getEnumConstants()) {
+            if ((mask & 1 << value.ordinal()) != 0) set.add(value);
+        }
+        return set;
+    }
+
+    private static int mask(EnumSet<?> set) {
+        int mask = 0;
+        for (Enum<?> value : set) mask |= 1 << value.ordinal();
+        return mask;
+    }
+}

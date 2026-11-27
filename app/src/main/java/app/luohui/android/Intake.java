@@ -1,0 +1,267 @@
+package app.luohui.android;
+
+import java.net.URI;
+import java.text.Normalizer;
+import java.time.DateTimeException;
+import java.time.DayOfWeek;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+final class Intake {
+    enum Kind {
+        HOMEWORK("作业", "去提交作业"), EVENT("报名", "前往报名"),
+        REFERENCE("资料", "打开资料"), OTHER("待归类", "打开原链接");
+
+        final String label;
+        final String action;
+
+        Kind(String label, String action) {
+            this.label = label;
+            this.action = action;
+        }
+    }
+
+    enum Source {
+        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), IMPORT("手动导入");
+
+        final String label;
+
+        Source(String label) {
+            this.label = label;
+        }
+
+        static Source fromPackage(String name) {
+            return switch (name) {
+                case "com.tencent.mobileqq", "com.tencent.tim" -> QQ;
+                case "com.tencent.mm" -> WECHAT;
+                case "com.chaoxing.mobile" -> CHAOXING;
+                default -> null;
+            };
+        }
+    }
+
+    record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
+        Rule {
+            keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+        }
+
+        static Rule defaults() {
+            return new Rule(EnumSet.allOf(Source.class), EnumSet.allOf(Kind.class), 24, true, Collections.emptyList());
+        }
+
+        boolean accepts(Source source, Kind kind, String context, String body) {
+            if (!sources.contains(source) || !kinds.contains(kind)) return false;
+            if (keywords.isEmpty()) return true;
+            String searchable = normalize(context + "\n" + body);
+            return keywords.stream().anyMatch(value -> searchable.contains(normalize(value)));
+        }
+    }
+
+    record Candidate(Kind kind, String title, String key, String link, Long due, boolean isChange) {}
+
+    private static final Pattern URL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern EVENT = Pattern.compile("报名|报满|招募|名额|注册截止");
+    private static final Pattern HOMEWORK = Pattern.compile("作业|课后练习|习题|实验报告|提交实验|交实验");
+    private static final Pattern REFERENCE = Pattern.compile("资料|文档|附件|讲义|指南|手册|教程");
+    private static final Pattern COURSE = Pattern.compile("【([^】]{1,24})】|《([^》]{1,24})》\\s*(?:第|作业|实验)");
+    private static final Pattern NUMBER = Pattern.compile("第\\s*([0-9一二两三四五六七八九十]{1,4})\\s*次\\s*作业|作业\\s*([0-9一二两三四五六七八九十]{1,4})(?!点|月|日)|实验\\s*([0-9一二两三四五六七八九十]{1,4})");
+    private static final Pattern CHANGE = Pattern.compile("延期|延后|改期|截止(?:时间)?(?:改为|变更|调整)");
+    private static final Pattern CHANGE_TARGET = Pattern.compile("(?:延期|延后|改期)(?:至|到|为)|改(?:为|到|至)|调整(?:到|至|为)");
+    private static final Pattern DEADLINE = Pattern.compile("截止|截至|到期|最晚|报名结束|[点时分\\d]\\s*前|前\\s*(?:交|提交|完成|填|报名)");
+    private static final Pattern DATE = Pattern.compile("(?:(\\d{4})\\s*[年/.-]\\s*)?(\\d{1,2})\\s*[月/.-]\\s*(\\d{1,2})(?:\\s*[日号])?(?!\\d)");
+    private static final Pattern WEEKDAY = Pattern.compile("(下)?(?:周|星期)([一二三四五六日天])");
+    private static final Pattern TIME = Pattern.compile("(凌晨|上午|中午|下午|晚上|晚)?\\s*(\\d{1,2})[:点时](?:(\\d{1,2})\\s*分?|[整])?");
+    private static final Pattern REMINDER = Pattern.compile("(?:提前|截止(?:时间)?前|到期前)\\s*([0-9一二两三四五六七八九十]{1,4})\\s*(个?小时|天|日)");
+    private static final Pattern KEYWORDS = Pattern.compile("(?:关键词|包含)\\s*[：:]?\\s*[「“\"]?([^，,。；;」”\"]+)");
+
+    private Intake() {}
+
+    static Rule interpret(String instruction, Rule current) {
+        String phrase = normalize(instruction);
+        if (phrase.isEmpty()) throw new IllegalArgumentException("请输入订阅要求。");
+        EnumSet<Source> sources = EnumSet.noneOf(Source.class);
+        if (phrase.contains("qq")) sources.add(Source.QQ);
+        if (phrase.contains("微信")) sources.add(Source.WECHAT);
+        if (phrase.contains("学习通") || phrase.contains("超星")) sources.add(Source.CHAOXING);
+        if (phrase.contains("导入") || phrase.contains("分享")) sources.add(Source.IMPORT);
+        boolean allSources = phrase.contains("全部来源") || phrase.contains("所有来源");
+        EnumSet<Kind> kinds = EnumSet.noneOf(Kind.class);
+        if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
+        if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
+        if (REFERENCE.matcher(phrase).find()) kinds.add(Kind.REFERENCE);
+        boolean allKinds = phrase.contains("全部类型") || phrase.contains("全部信息") || phrase.contains("所有信息");
+        Matcher reminder = REMINDER.matcher(phrase);
+        boolean hasReminder = reminder.find();
+        boolean disableReminder = phrase.contains("不提醒") || phrase.contains("关闭截止提醒") || phrase.contains("不用提醒");
+        boolean change = CHANGE.matcher(phrase).find();
+        boolean clearKeywords = phrase.contains("不限关键词") || phrase.contains("清除关键词");
+        Matcher wordGroup = KEYWORDS.matcher(phrase);
+        boolean hasKeywords = !clearKeywords && wordGroup.find();
+        if (sources.isEmpty() && kinds.isEmpty() && !allSources && !allKinds && !hasReminder && !disableReminder && !change
+                && !hasKeywords && !clearKeywords) {
+            throw new IllegalArgumentException("可以试试“只收微信的报名通知，截止前一天提醒”。");
+        }
+        int hours = current.reminderHours;
+        if (hasReminder) {
+            hours = number(reminder.group(1)) * (reminder.group(2).contains("小时") ? 1 : 24);
+            if (hours < 1 || hours > 168) throw new IllegalArgumentException("提醒时间支持 1 小时至 7 天。");
+        }
+        return new Rule(allSources ? EnumSet.allOf(Source.class) : sources.isEmpty() ? current.sources.clone() : sources,
+                allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds.clone() : kinds,
+                disableReminder ? 0 : hours,
+                change ? !phrase.matches(".*(?:不|关闭)(?:发送)?(?:改期|延期).*") : current.notifyChanges,
+                clearKeywords ? Collections.emptyList() : hasKeywords ? keywords(wordGroup.group(1)) : current.keywords);
+    }
+
+    static List<String> keywords(String input) {
+        ArrayList<String> values = new ArrayList<>();
+        for (String piece : input.split("[、,，\\r\\n]+")) {
+            String value = piece.trim();
+            if (!value.isEmpty() && !values.contains(value)) {
+                if (value.length() > 40 || values.size() >= 8) {
+                    throw new IllegalArgumentException("最多 8 个关键词，每个不超过 40 字。");
+                }
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    static Candidate parse(Source source, String context, String body, long received, ZoneId zone, Kind chosen) {
+        String link = extractLink(body);
+        String text = Normalizer.normalize(URL.matcher(body).replaceAll(""), Normalizer.Form.NFKC).trim();
+        Kind kind = chosen;
+        if (kind == null) {
+            if (EVENT.matcher(text).find()) kind = Kind.EVENT;
+            else if (HOMEWORK.matcher(text).find()) kind = Kind.HOMEWORK;
+            else if (REFERENCE.matcher(text).find() || link != null && source == Source.IMPORT) kind = Kind.REFERENCE;
+            else if (source == Source.IMPORT) kind = Kind.OTHER;
+            else return null;
+        }
+        boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find();
+        String dateText = text;
+        if (changed) {
+            Matcher marker = CHANGE_TARGET.matcher(text);
+            dateText = marker.find() ? text.substring(marker.end()) : "";
+        }
+        boolean hasDeadline = (kind == Kind.HOMEWORK || kind == Kind.EVENT) && (changed || DEADLINE.matcher(text).find());
+        Long due = hasDeadline ? deadline(dateText, received, zone) : null;
+        String subject = itemTitle(text);
+        String key = identity(kind, text, subject, context, link);
+        return new Candidate(kind, subject, key, link, due, changed);
+    }
+
+    static String extractLink(String text) {
+        Matcher matches = URL.matcher(text);
+        while (matches.find()) {
+            String raw = matches.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
+            try {
+                URI uri = URI.create(raw);
+                if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getRawUserInfo() == null) {
+                    return raw;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // The message may contain punctuation immediately after a link.
+            }
+        }
+        return null;
+    }
+
+    private static String itemTitle(String text) {
+        String plain = URL.matcher(text).replaceAll("").replaceFirst("^\\s*【[^】]+】\\s*", "").trim();
+        String first = plain.split("[\\r\\n，,。；;]", 2)[0].trim();
+        if (first.isEmpty()) first = "分享的链接";
+        return first.length() <= 72 ? first : first.substring(0, 71) + "…";
+    }
+
+    private static String identity(Kind kind, String text, String title, String context, String link) {
+        if (kind == Kind.HOMEWORK) {
+            Matcher tagged = COURSE.matcher(text);
+            String course = tagged.find() ? tagged.group(1) == null ? tagged.group(2) : tagged.group(1) : null;
+            if (course == null && normalize(context).matches(".*(?:高等数学|高数|计组|计算机组成原理|大学英语).*")) {
+                course = context;
+            }
+            Matcher ordinal = NUMBER.matcher(text);
+            if (course != null && ordinal.find()) {
+                String value = ordinal.group(1) != null ? ordinal.group(1) :
+                        ordinal.group(2) != null ? ordinal.group(2) : ordinal.group(3);
+                String normalizedCourse = normalize(course).replace("高等数学", "高数")
+                        .replace("计算机组成原理", "计组").replaceFirst("(班)?群$", "");
+                return "course:" + normalizedCourse + ":" + (ordinal.group(3) != null ? "lab:" : "work:") + number(value);
+            }
+        }
+        String titleKey = normalize(title).replaceAll("[\\s:：·【】《》]+", "");
+        if ((kind == Kind.EVENT || kind == Kind.REFERENCE) && !CHANGE.matcher(title).find() && titleKey.length() >= 9) {
+            return kind.name() + ":title:" + titleKey;
+        }
+        if (link != null) {
+            URI uri = URI.create(link);
+            if (kind != Kind.HOMEWORK || !uri.getPath().isEmpty() && !uri.getPath().equals("/") || uri.getQuery() != null) {
+                return kind.name() + ":link:" + link.split("#", 2)[0];
+            }
+        }
+        return null;
+    }
+
+    private static Long deadline(String text, long reference, ZoneId zone) {
+        LocalDate today = Instant.ofEpochMilli(reference).atZone(zone).toLocalDate();
+        Matcher calendar = DATE.matcher(text);
+        Matcher hours = TIME.matcher(text);
+        try {
+            LocalDate date;
+            if (calendar.find()) {
+                int year = calendar.group(1) == null ? today.getYear() : Integer.parseInt(calendar.group(1));
+                date = LocalDate.of(year, Integer.parseInt(calendar.group(2)), Integer.parseInt(calendar.group(3)));
+                if (calendar.group(1) == null && date.isBefore(today.minusDays(180))) date = date.plusYears(1);
+                if (calendar.find()) return null;
+            } else if (text.contains("后天")) date = today.plusDays(2);
+            else if (text.contains("明天") || text.contains("明晚")) date = today.plusDays(1);
+            else if (text.contains("今天") || text.contains("今晚")) date = today;
+            else {
+                Matcher week = WEEKDAY.matcher(text);
+                if (!week.find()) return null;
+                int day = "一二三四五六日天".indexOf(week.group(2)) + 1;
+                DayOfWeek weekday = DayOfWeek.of(Math.min(day, 7));
+                date = week.group(1) == null ? today.with(TemporalAdjusters.nextOrSame(weekday)) :
+                        today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(1).with(weekday);
+            }
+            if (!hours.find()) return null;
+            String period = hours.group(1);
+            int hour = Integer.parseInt(hours.group(2));
+            int minute = hours.group(3) == null ? 0 : Integer.parseInt(hours.group(3));
+            if (hour < 12 && ("下午".equals(period) || "晚上".equals(period) || "晚".equals(period)
+                    || "中午".equals(period) && hour <= 2)) hour += 12;
+            if (hour == 12 && "凌晨".equals(period)) hour = 0;
+            if (hours.find()) return null;
+            return date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli();
+        } catch (DateTimeException | NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static int number(String input) {
+        if (input.chars().allMatch(Character::isDigit)) return Integer.parseInt(input);
+        int ten = input.indexOf('十');
+        String symbols = "零一二三四五六七八九";
+        if (ten >= 0) {
+            int tens = ten == 0 ? 1 : symbols.indexOf(input.charAt(0));
+            int units = ten == input.length() - 1 ? 0 : symbols.indexOf(input.charAt(input.length() - 1));
+            return Math.max(tens, 0) * 10 + Math.max(units, 0);
+        }
+        return "两".equals(input) ? 2 : Math.max(symbols.indexOf(input.charAt(0)), 0);
+    }
+
+    static String normalize(String input) {
+        return Normalizer.normalize(input, Normalizer.Form.NFKC).trim().toLowerCase(Locale.ROOT);
+    }
+}
