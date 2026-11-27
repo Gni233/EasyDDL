@@ -14,7 +14,7 @@ internal sealed class ChaoxingWindow : Form
 {
     private const string Home = "https://i.chaoxing.com/";
     private const string UcasLogin = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
-    private const string UcasCourses = "https://mooc.ucas.edu.cn/courselist/mycourse";
+    private const string UcasCourses = ChaoxingNavigation.UcasCourses;
     private const string UcasSecureReturn = "https://sep.ucas.ac.cn/portal/siteToUrl/441/001?toUrl=https%3A%2F%2Fmooc.ucas.edu.cn%2Fcourselist%2Fmycourse";
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Button sync = new Button { Text = "同步当前作业页", AutoSize = true, Enabled = false };
@@ -33,6 +33,8 @@ internal sealed class ChaoxingWindow : Form
     private string blockedHost;
     private int legacyReturns;
     private string lastHost;
+    private string lastUpgrade;
+    private bool replacingNavigation;
 
     internal static int Open(int parentId, string profile, string initial)
     {
@@ -61,7 +63,11 @@ internal sealed class ChaoxingWindow : Form
             legacyReturns = 0;
             OpenCourseEntry(UcasLogin);
         }));
-        controls.Controls.Add(Button("刷新", delegate { if (browser.CoreWebView2 != null) browser.Reload(); }));
+        controls.Controls.Add(Button("刷新", delegate
+        {
+            lastUpgrade = null;
+            if (browser.CoreWebView2 != null) browser.Reload();
+        }));
         controls.Controls.Add(sync);
         controls.Controls.Add(syncAll);
         Controls.Add(browser);
@@ -101,7 +107,7 @@ internal sealed class ChaoxingWindow : Form
                 view.Settings.AreDevToolsEnabled = false;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
-                    if (ContinueUcas(view, args.Uri)) { args.Cancel = true; return; }
+                    if (ContinueUcas(view, args.Uri) || UpgradeNavigation(view, args.Uri)) { args.Cancel = true; return; }
                     args.Cancel = !IsWebPage(args.Uri);
                     if (!args.Cancel)
                     {
@@ -113,7 +119,7 @@ internal sealed class ChaoxingWindow : Form
                     {
                         Uri uri;
                         blockedHost = Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) ? uri.IdnHost : "未知地址";
-                        status.Text = "网页地址需要 HTTPS · " + blockedHost;
+                        status.Text = "无法打开这个网页地址 · " + blockedHost;
                     }
                 };
                 view.SourceChanged += delegate
@@ -124,19 +130,25 @@ internal sealed class ChaoxingWindow : Form
                 view.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args)
                 {
                     args.Handled = true;
+                    if (!args.IsUserInitiated && !IsOfficial(view.Source, true)) return;
                     if (ContinueUcas(view, args.Uri)) return;
-                    if (IsWebPage(args.Uri) && (args.IsUserInitiated || IsOfficial(view.Source, true))) view.Navigate(args.Uri);
+                    if (IsWebPage(args.Uri) || ChaoxingNavigation.SecureTarget(args.Uri) != null) view.Navigate(args.Uri);
                 };
                 view.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
                 {
                     Uri current;
-                    if (args.IsSuccess && Uri.TryCreate(view.Source, UriKind.Absolute, out current)) lastHost = current.IdnHost;
+                    if (replacingNavigation && !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                    if (args.IsSuccess && Uri.TryCreate(view.Source, UriKind.Absolute, out current))
+                    {
+                        lastHost = current.IdnHost;
+                        lastUpgrade = null;
+                    }
                     bool studyPage = args.IsSuccess && IsOfficial(view.Source, false);
                     sync.Enabled = studyPage;
                     if (syncing && studyPage) return;
                     status.Text = studyPage ? syncAfterLogin ? "正在查找你的课程…" : "课程网页已打开。"
                         : args.IsSuccess ? IsOfficial(view.Source, true) ? "请在当前官方页面登录。" : "网页已打开。"
-                        : blockedHost != null ? "网页地址需要 HTTPS · " + blockedHost
+                        : blockedHost != null ? "无法打开这个网页地址 · " + blockedHost
                         : "网页加载失败 · " + args.WebErrorStatus + "。可刷新重试。";
                     if (studyPage) pendingNavigation = 2;
                     else if (!args.IsSuccess) Console.WriteLine("CHAO_NAVIGATION_ERROR");
@@ -169,6 +181,7 @@ internal sealed class ChaoxingWindow : Form
         if (browser.CoreWebView2 == null || syncing) return;
         syncAfterLogin = true;
         discoveryAttempts = 0;
+        lastUpgrade = null;
         browser.CoreWebView2.Navigate(url);
     }
 
@@ -407,10 +420,34 @@ internal sealed class ChaoxingWindow : Form
         if (legacyReturns < 2)
         {
             legacyReturns++;
-            BeginInvoke(new Action(delegate { if (!IsDisposed) view.Navigate(next); }));
+            ReplaceNavigation(view, next);
         }
         blockedHost = "ecourse.ucas.ac.cn（旧校内入口）";
         return true;
+    }
+
+    private bool UpgradeNavigation(CoreWebView2 view, string destination)
+    {
+        string secure = ChaoxingNavigation.SecureTarget(destination);
+        if (secure == null) return false;
+        if (string.Equals(secure, lastUpgrade, StringComparison.Ordinal))
+        {
+            blockedHost = new Uri(secure).IdnHost + "（反复返回旧地址）";
+            return true;
+        }
+        lastUpgrade = secure;
+        ReplaceNavigation(view, secure);
+        return true;
+    }
+
+    private void ReplaceNavigation(CoreWebView2 view, string destination)
+    {
+        replacingNavigation = true;
+        BeginInvoke(new Action(delegate
+        {
+            replacingNavigation = false;
+            if (!IsDisposed) view.Navigate(destination);
+        }));
     }
 
     private static string Encode(string value) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(value)); }

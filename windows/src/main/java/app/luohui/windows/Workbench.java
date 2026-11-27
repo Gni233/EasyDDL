@@ -221,7 +221,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.5", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.6", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
