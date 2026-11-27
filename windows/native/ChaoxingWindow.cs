@@ -49,7 +49,7 @@ internal sealed class ChaoxingWindow : Form
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
-        Text = "罗汇 · 学习通网页";
+        Text = "轻松汇 · 学习通网页";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 440);
         Size = new Size(1050, 750);
@@ -467,7 +467,7 @@ internal sealed class ChaoxingWindow : Form
                 return;
             }
             Emit(results);
-            status.Text = "已将当前页面的扫描结果交给罗汇。可打开下一门课继续补扫。";
+            status.Text = "已将当前页面的扫描结果交给轻松汇。可打开下一门课继续补扫。";
         }
         catch (Exception)
         {

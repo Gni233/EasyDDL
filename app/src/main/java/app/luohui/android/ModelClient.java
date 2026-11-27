@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
+import app.luohui.core.HomeworkPatterns;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -69,8 +70,18 @@ final class ModelClient {
     Intake.Rule draft(String instruction, Intake.Rule current) throws Exception {
         Configuration settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return ModelRules.content(complete(settings, ModelRules.request(settings.model(), instruction, current).toString()));
+    }
+
+    HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {
+        Configuration settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return HomeworkPatterns.response(complete(settings, HomeworkPatterns.request(settings.model(), corpus).toString()), corpus);
+    }
+
+    private String complete(Configuration settings, String request) throws Exception {
         URI endpoint = endpoint(settings.url());
-        byte[] payload = ModelRules.request(settings.model(), instruction, current).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] payload = request.getBytes(StandardCharsets.UTF_8);
         String secret = readKey();
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection();
         connection.setConnectTimeout(10_000);
@@ -88,7 +99,7 @@ final class ModelClient {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw new IllegalStateException("模型接口返回 HTTP " + status + "。");
             try (InputStream input = connection.getInputStream()) {
-                return ModelRules.response(readBounded(input));
+                return ModelRules.completionText(readBounded(input));
             }
         } finally {
             connection.disconnect();

@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -125,7 +126,8 @@ final class ChatHistory {
         return new Plan(scopeOf(rule, course), terms.stream().limit(4).toList(), usedModel, configured && !usedModel ? now + MODEL_RETRY : 0);
     }
 
-    static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, ZoneId zone, Saved saved, boolean automatic) throws Exception {
+    static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, ZoneId zone, Saved saved,
+                     HomeworkPatterns.Rules learned, boolean automatic) throws Exception {
         Plan plan = plan(model, channel, rule, course, saved.plan(), System.currentTimeMillis());
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
@@ -146,7 +148,7 @@ final class ChatHistory {
             for (String line; (line = reader.readLine()) != null; ) {
                 String[] fields = line.split("\t", 4);
                 if (fields[0].equals(protocol + "_MSG") && fields.length == 4 && line.length() < 60_000) {
-                    Input input = message(fields, channel, rule, course, zone, homeworkSince);
+                    Input input = message(fields, channel, rule, course, zone, homeworkSince, learned);
                     if (input != null) messages.add(input);
                 } else if (fields[0].equals(protocol + "_DONE") && fields.length == 4) {
                     groups = Integer.parseInt(fields[1]);
@@ -162,7 +164,8 @@ final class ChatHistory {
         return new Scan(List.copyOf(messages), groups, partial, state, plan);
     }
 
-    static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince) {
+    static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince,
+                         HomeworkPatterns.Rules learned) {
         try {
             String origin = text(fields[1]).strip();
             String body = text(fields[3]).strip();
@@ -170,9 +173,11 @@ final class ChatHistory {
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
             var candidate = Intake.parse(channel.source, origin, body, received, zone, null);
+            boolean learnedNotice = learned.recognizes(body) && !question(body);
+            if (candidate == null && learnedNotice) candidate = Intake.parse(channel.source, origin, body, received, zone, Kind.HOMEWORK);
             if (candidate == null || !rule.accepts(channel.source, candidate.kind(), origin, body)) return null;
             if (candidate.kind() == Kind.HOMEWORK && (sentAt.toLocalDate().isBefore(homeworkSince)
-                    || !homeworkNotice(body) || !groupMatchesCourse(channel, origin, course))) return null;
+                    || (!homeworkNotice(body) && !learnedNotice) || !groupMatchesCourse(channel, origin, course))) return null;
             return new Input(channel, origin, body, received, candidate.kind(), false,
                     evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, received));
         } catch (DateTimeException | IllegalArgumentException malformed) {
@@ -183,6 +188,8 @@ final class ChatHistory {
     static boolean homeworkNotice(String body) {
         return ANNOUNCEMENT.matcher(body).find() && (!QUESTION.matcher(body).find() || EXPLICIT_ASSIGNMENT.matcher(body).find());
     }
+
+    static boolean question(String body) { return QUESTION.matcher(body).find(); }
 
     static String evidenceKey(String protocol, String origin, String body, long time) {
         return protocol + ':' + origin.replaceAll("\\s+", "") + '\n' + time + '\n' + body.replaceAll("\\s+", "");

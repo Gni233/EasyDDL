@@ -50,6 +50,8 @@ public final class ModelRules {
         return keywords(new JSONObject(objectText(content)).getJSONArray("keywords"));
     }
 
+    public static JSONObject object(String content) throws Exception { return new JSONObject(objectText(content)); }
+
     public static Intake.Rule content(String content) throws Exception {
         JSONObject values = new JSONObject(objectText(content));
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);

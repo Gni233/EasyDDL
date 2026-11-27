@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
+import app.luohui.core.HomeworkPatterns;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -97,15 +98,19 @@ final class DesktopModel {
         if (!course.isBlank()) scope.put("用户指定的当前学期作业课程", course);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
                 "为" + service + "聊天记录搜索生成一到三个中文关键词，每个不超过十字。用群公告中常见的原词。"
-                        + "罗汇负责按用户指定的课程筛选群，关键词用于搜索消息正文。"
+                        + "轻松汇负责按用户指定的课程筛选群，关键词用于搜索消息正文。"
                         + "只返回形如 {\"keywords\":[\"作业\",\"截止\"]} 的 JSON。"))
                 .put(new JSONObject().put("role", "user").put("content", scope.toString()));
         return ModelRules.keywordResponse(complete(config, new JSONObject().put("model", config.model()).put("messages", messages)));
     }
 
+    HomeworkPatterns.Rules learnHomework(Configuration config, HomeworkPatterns.Corpus corpus) throws Exception {
+        return HomeworkPatterns.response(complete(config, HomeworkPatterns.request(config.model(), corpus)), corpus);
+    }
+
     private String complete(Configuration config, JSONObject request) throws Exception {
         URI endpoint = endpoint(config.endpoint());
-        byte[] payload = request.put("stream", true).put("max_tokens", 800).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] payload = request.put("stream", true).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
         String secret = WindowsBridge.readKey(keyFile(endpoint));
         if (secret.indexOf('\r') >= 0 || secret.indexOf('\n') >= 0) throw new IOException("本机模型密钥格式无效。");
         var url = endpoint.toURL();

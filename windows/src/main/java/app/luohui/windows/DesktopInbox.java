@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
@@ -25,10 +26,15 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.regex.Pattern;
 
 final class DesktopInbox {
     static final long HOUR = 3_600_000L;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
+    private static final String PLATFORM_STAMP = "(?:[0-9]{4}[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}(?:日)?[ T]+[0-9]{1,2}[:：][0-9]{2}";
+    private static final Pattern PLATFORM_CUTOFF = Pattern.compile("(?:截止|结束)(?:日期|时间)?\\s*[:：]?\\s*(" + PLATFORM_STAMP + ")");
+    private static final Pattern PLATFORM_WINDOW = Pattern.compile("(?:作答|提交|开放)(?:日期|时间)\\s*[:：]?\\s*" + PLATFORM_STAMP
+            + "\\s*(?:至|到|[~～–—])\\s*(" + PLATFORM_STAMP + ")");
 
     enum Channel {
         QQ("QQ", Source.QQ), WECHAT("微信", Source.WECHAT), CHAOXING("学习通", Source.CHAOXING),
@@ -71,6 +77,8 @@ final class DesktopInbox {
 
     private final Path path;
     private final ZoneId zone;
+    private final Path patternPath;
+    private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
@@ -79,22 +87,29 @@ final class DesktopInbox {
     DesktopInbox(Path path, ZoneId zone) throws IOException {
         this.path = path;
         this.zone = zone;
+        patternPath = path.toAbsolutePath().resolveSibling("homework-patterns.json");
+        try {
+            if (Files.size(patternPath) <= 32000) homeworkPatterns = HomeworkPatterns.Rules.read(Files.readString(patternPath));
+        } catch (IOException ignored) {}
         if (Files.exists(path)) {
             read();
             var working = new ArrayList<>(items);
-            if (!HomeworkMerge.reconcile(working).isEmpty()) commit(working, rule, feeds, nextId);
+            working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
+            HomeworkMerge.reconcile(working, homeworkPatterns);
+            if (!working.equals(items)) commit(working, rule, feeds, nextId);
         }
     }
 
     List<Item> items() {
-        return items.stream().filter(DesktopInbox::visible).sorted(Comparator.comparing(Item::done)
+        return items.stream().filter(this::visible).sorted(Comparator.comparing(Item::done)
                 .thenComparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
     }
 
-    private static boolean visible(Item item) {
+    private boolean visible(Item item) {
         return item.evidence.stream().anyMatch(source -> !source.approximate
-                && (item.kind != Kind.HOMEWORK || !source.copiedFromWechat() || ChatHistory.homeworkNotice(source.body)));
+                && (item.kind != Kind.HOMEWORK || !source.copiedFromWechat() || ChatHistory.homeworkNotice(source.body)
+                || !ChatHistory.question(source.body) && homeworkPatterns.recognizes(source.body)));
     }
 
     Item item(long id) {
@@ -104,6 +119,37 @@ final class DesktopInbox {
     List<Evidence> previousWechatRecognition() {
         return items.stream().flatMap(item -> item.evidence.stream()).filter(Evidence::approximate)
                 .distinct().sorted(Comparator.comparingLong(Evidence::time).reversed()).toList();
+    }
+
+    HomeworkPatterns.Rules homeworkPatterns() { return homeworkPatterns; }
+
+    HomeworkPatterns.Corpus homeworkCorpus() {
+        var titles = new ArrayList<String>();
+        var notices = new ArrayList<String>();
+        var examples = new ArrayList<HomeworkPatterns.Example>();
+        for (Item item : items) {
+            if (item.sample || item.kind != Kind.HOMEWORK) continue;
+            boolean formal = HomeworkMerge.official(item);
+            if (formal) titles.add(item.title);
+            for (Evidence source : item.evidence) {
+                if (source.approximate || source.channel == Channel.CHAOXING || ChatHistory.question(source.body)) continue;
+                notices.add(source.body);
+                if (formal) examples.add(new HomeworkPatterns.Example(source.body, item.title));
+            }
+        }
+        return HomeworkPatterns.corpus(notices, titles, examples);
+    }
+
+    void saveHomeworkPatterns(HomeworkPatterns.Rules learned) throws Exception {
+        Path temporary = Files.createTempFile(directory(), "homework-patterns-", ".tmp");
+        try {
+            Files.writeString(temporary, learned.json().toString());
+            try { Files.move(temporary, patternPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, patternPath, StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(temporary); }
+        homeworkPatterns = learned;
+        var working = new ArrayList<>(items);
+        if (!HomeworkMerge.reconcile(working, learned).isEmpty()) commit(working, rule, feeds, nextId);
     }
 
     Rule rule() {
@@ -142,7 +188,7 @@ final class DesktopInbox {
             if (result.added && result.id == id) id++;
         }
         if (changed) {
-            var redirects = HomeworkMerge.reconcile(working);
+            var redirects = HomeworkMerge.reconcile(working, homeworkPatterns);
             results.replaceAll(result -> new Result(redirects.getOrDefault(result.id, result.id), result.added, result.changed));
             commit(working, rule, feeds, id);
         }
@@ -218,7 +264,14 @@ final class DesktopInbox {
     }
 
     private Intake.Candidate candidate(Input input, Source source, String origin, String body) {
-        if (input.courseWork == null) return Intake.parse(source, origin, body, input.time, zone, input.chosen);
+        if (input.courseWork == null) {
+            var parsed = Intake.parse(source, origin, body, input.time, zone, input.chosen);
+            if (input.chosen == null && (parsed == null || parsed.kind() == Kind.OTHER)
+                    && homeworkPatterns.recognizes(body) && !ChatHistory.question(body)) {
+                return Intake.parse(source, origin, body, input.time, zone, Kind.HOMEWORK);
+            }
+            return parsed;
+        }
         CourseWork work = input.courseWork;
         Long deadline = work.deadline.isEmpty() ? null : Intake.parse(source, "", "截止时间 " + work.deadline,
                 input.time, zone, Kind.HOMEWORK).due();
@@ -249,9 +302,25 @@ final class DesktopInbox {
 
     void setWorkDetail(long id, WorkDetail detail) throws IOException {
         Item old = item(id);
-        if (old == null || detail.equals(old.workDetail)) return;
-        replace(id, item -> new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
-                item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail));
+        if (old == null) return;
+        Item refreshed = withCourseDetail(old, detail);
+        if (!refreshed.equals(old)) replace(id, ignored -> refreshed);
+    }
+
+    private Item withCourseDetail(Item item, WorkDetail detail) {
+        Long officialDue = null;
+        if (ChaoxingConnect.assignmentLink(item.link)) {
+            var cutoff = PLATFORM_CUTOFF.matcher(detail.overview);
+            var window = PLATFORM_WINDOW.matcher(detail.overview);
+            String end = cutoff.find() ? cutoff.group(1) : window.find() ? window.group(1) : null;
+            if (end != null) officialDue = platformDue(item, end);
+        }
+        return new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
+                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail);
+    }
+
+    private Long platformDue(Item item, String end) {
+        return Intake.parse(Source.CHAOXING, "", "截止时间 " + end.replace('T', ' '), item.updated, zone, Kind.HOMEWORK).due();
     }
 
     void delete(long id) throws IOException {

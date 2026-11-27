@@ -64,7 +64,7 @@ final class ChaoxingConnect {
     private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details, Consumer<String> status) {
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
-                if (line.equals("WORK_READY")) status.accept("已在罗汇内打开作答窗口。");
+                if (line.equals("WORK_READY")) status.accept("已在轻松汇内打开作答窗口。");
                 else if (line.equals("WORK_STALE")) status.accept("作业入口需要更新。请同步课程作业后再打开。");
                 else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {

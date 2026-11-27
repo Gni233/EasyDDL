@@ -10,8 +10,11 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.RenderingHints;
+import java.awt.Rectangle;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
@@ -21,12 +24,15 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.UIManager;
+import javax.swing.plaf.basic.BasicScrollBarUI;
 
 final class Theme {
     static final Color PAPER = new Color(0xf6f0e1);
     static final Color RAIL = new Color(0xf1ebda);
+    static final Color SURFACE = new Color(0xfcf8ed);
     static final Color PANEL = new Color(0xede5d1);
     static final Color SELECTED = new Color(0xe5dbc3);
     static final Color EDGE = new Color(0xded2b8);
@@ -81,15 +87,28 @@ final class Theme {
     }
 
     static JButton button(String text, boolean primary, ActionListener action) {
-        JButton button = new JButton(text);
+        JButton button = new JButton(text) {
+            @Override protected void paintComponent(Graphics canvas) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                Color fill = getBackground();
+                if (getModel().isPressed()) fill = fill.darker();
+                else if (getModel().isRollover() && !primary) fill = PANEL;
+                g.setColor(fill);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+                g.setColor(hasFocus() ? MAROON : primary ? fill : EDGE);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
+                g.dispose();
+                super.paintComponent(canvas);
+            }
+        };
         button.putClientProperty("html.disable", true);
         button.setFont(font(13, true));
         button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(primary ? PEACH : EDGE),
-                BorderFactory.createEmptyBorder(8, 12, 8, 12)));
+        button.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
         button.setContentAreaFilled(false);
-        button.setOpaque(true);
-        button.setFocusPainted(true);
+        button.setOpaque(false);
+        button.setFocusPainted(false);
         button.setForeground(primary ? PAPER : MAROON);
         button.setBackground(primary ? PEACH : RAIL);
         button.addActionListener(action);
@@ -100,6 +119,48 @@ final class Theme {
         JPanel panel = new JPanel(new BorderLayout());
         panel.setBackground(color);
         return panel;
+    }
+
+    static JPanel timelineCard(Color fill, Color outline) {
+        JPanel card = new JPanel(new BorderLayout()) {
+            @Override protected void paintComponent(Graphics canvas) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(fill);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+                g.setColor(outline);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
+                g.dispose();
+            }
+        };
+        card.setOpaque(false);
+        return card;
+    }
+
+    static void styleScrollPane(JScrollPane pane) {
+        pane.getVerticalScrollBar().setUI(new BasicScrollBarUI() {
+            @Override protected JButton createDecreaseButton(int orientation) { return arrow(); }
+            @Override protected JButton createIncreaseButton(int orientation) { return arrow(); }
+            @Override protected void paintTrack(Graphics g, javax.swing.JComponent c, Rectangle bounds) {
+                g.setColor(c.getParent().getBackground());
+                g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+            }
+            @Override protected void paintThumb(Graphics canvas, javax.swing.JComponent c, Rectangle bounds) {
+                if (bounds.isEmpty()) return;
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(isThumbRollover() ? MUTED : EDGE);
+                g.fillRoundRect(bounds.x + 2, bounds.y, Math.max(3, bounds.width - 4), bounds.height, 6, 6);
+                g.dispose();
+            }
+            private JButton arrow() {
+                JButton button = new JButton();
+                button.setPreferredSize(new Dimension(0, 0));
+                button.setFocusable(false);
+                return button;
+            }
+        });
+        pane.getVerticalScrollBar().setPreferredSize(new Dimension(10, 0));
     }
 
     static JPanel column(Color color) {

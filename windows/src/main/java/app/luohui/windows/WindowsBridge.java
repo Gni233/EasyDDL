@@ -13,7 +13,7 @@ final class WindowsBridge {
 
     static Process start(String... args) throws IOException {
         Path program = program();
-        if (!Files.isRegularFile(program)) throw new IOException("缺少罗汇 Windows 接入组件。");
+        if (!Files.isRegularFile(program)) throw new IOException("缺少轻松汇 Windows 接入组件。");
         String[] command = new String[args.length + 1];
         command[0] = program.toString();
         System.arraycopy(args, 0, command, 1, args.length);
@@ -66,7 +66,7 @@ final class WindowsBridge {
             Path jar = Path.of(WindowsBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             return jar.getParent().getParent().resolve("LuohuiBridge.exe");
         } catch (URISyntaxException | RuntimeException invalid) {
-            throw new IOException("无法定位罗汇 Windows 接入组件。");
+            throw new IOException("无法定位轻松汇 Windows 接入组件。");
         }
     }
 }

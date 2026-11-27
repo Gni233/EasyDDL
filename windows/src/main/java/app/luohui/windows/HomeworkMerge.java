@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.Intake.Kind;
+import app.luohui.core.HomeworkPatterns;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Evidence;
 import app.luohui.windows.DesktopInbox.Item;
@@ -35,11 +36,11 @@ final class HomeworkMerge {
 
     static boolean official(Item item) { return item.identity() != null && item.identity().contains(":chaoxing:"); }
 
-    static Map<Long, Long> reconcile(List<Item> items) {
+    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         for (Item item : items) {
-            if (!item.sample() && item.kind() == Kind.HOMEWORK) (official(item) ? assignments : notices).add(describe(item));
+            if (!item.sample() && item.kind() == Kind.HOMEWORK) (official(item) ? assignments : notices).add(describe(item, learned));
         }
         var redirects = new HashMap<Long, Long>();
         var updates = new LinkedHashMap<Long, Item>();
@@ -51,7 +52,7 @@ final class HomeworkMerge {
             } else if (notice.signatures.size() > 1) {
                 var targets = new LinkedHashSet<Work>();
                 for (String signature : notice.signatures) {
-                    Work single = new Work(notice.item, notice.courses, Set.of(signature), notice.links, "");
+                    Work single = new Work(notice.item, notice.courses, Set.of(signature), notice.links, Set.of(), "");
                     Work target = uniqueMatch(single, assignments, true);
                     if (target != null) targets.add(target);
                 }
@@ -94,6 +95,7 @@ final class HomeworkMerge {
         if (course == 0) return 0;
         if (exactTitle) return course + 40;
         if (left.signatures.size() == 1 && intersects(left.signatures, right.signatures)) return course + 25;
+        if (left.signatures.size() <= 1 && (left.signatures.isEmpty() || right.signatures.isEmpty()) && intersects(left.learnedKeys, right.learnedKeys)) return course + 15;
         return 0;
     }
 
@@ -130,11 +132,12 @@ final class HomeworkMerge {
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 
-    private static Work describe(Item item) {
+    private static Work describe(Item item, HomeworkPatterns.Rules learned) {
         boolean platform = official(item);
         var courses = new LinkedHashSet<String>();
         var identities = new LinkedHashSet<String>();
         var links = new LinkedHashSet<String>();
+        var learnedKeys = new LinkedHashSet<>(learned.keys(item.title()));
         addLink(links, item.link());
         Set<String> titleSignatures = signatures(item.title());
         for (Evidence source : item.evidence()) {
@@ -143,12 +146,13 @@ final class HomeworkMerge {
             var tag = COURSE_TAG.matcher(source.body());
             if (tag.find()) addCourse(courses, tag.group(1) == null ? tag.group(2) : tag.group(1), platform);
             if (titleSignatures.isEmpty()) identities.addAll(signatures(source.body()));
+            if (!platform && !source.approximate()) learnedKeys.addAll(learned.keys(source.body()));
             addLink(links, source.link());
             var candidates = LINKS.matcher(source.body());
             while (candidates.find()) addLink(links, Intake.extractLink(candidates.group()));
         }
         if (!titleSignatures.isEmpty()) identities.addAll(titleSignatures);
-        return new Work(item, courses, identities, links, compact(item.title()));
+        return new Work(item, courses, identities, links, learnedKeys, compact(item.title()));
     }
 
     private static void addLink(Set<String> links, String link) {
@@ -174,32 +178,20 @@ final class HomeworkMerge {
         var results = new LinkedHashSet<String>();
         String text = Intake.normalize(value).replaceAll("(?U)\\s+", "");
         Matcher chapter = CHAPTER.matcher(text);
-        while (chapter.find()) results.add("chapter:" + number(chapter.group(1)));
+        while (chapter.find()) results.add("chapter:" + HomeworkPatterns.ordinal(chapter.group(1)));
         Matcher work = ORDINAL.matcher(text);
         while (work.find()) {
             int index = work.group(1) == null ? 3 : 1;
             String part = work.group(index + 1);
-            results.add("work:" + number(work.group(index)) + (part == null ? "" : "." + number(part)));
+            results.add("work:" + HomeworkPatterns.ordinal(work.group(index)) + (part == null ? "" : "." + HomeworkPatterns.ordinal(part)));
         }
         Matcher lab = LAB.matcher(text);
-        while (lab.find()) results.add("lab:" + number(lab.group(1) == null ? lab.group(2) : lab.group(1)));
+        while (lab.find()) results.add("lab:" + HomeworkPatterns.ordinal(lab.group(1) == null ? lab.group(2) : lab.group(1)));
         if (MIDTERM.matcher(text).find()) results.add("midterm");
         return results;
     }
 
-    private static int number(String value) {
-        if (value.matches("[0-9]+")) return Integer.parseInt(value);
-        String digits = "零一二三四五六七八九";
-        String normalized = value.replace('两', '二').replace('〇', '零');
-        int ten = normalized.indexOf('十');
-        if (ten >= 0) return (ten == 0 ? 1 : digits.indexOf(normalized.charAt(0))) * 10
-                + (ten + 1 == normalized.length() ? 0 : digits.indexOf(normalized.charAt(ten + 1)));
-        int result = 0;
-        for (int i = 0; i < normalized.length(); i++) result = result * 10 + Math.max(0, digits.indexOf(normalized.charAt(i)));
-        return result;
-    }
-
     private static String compact(String value) { return Intake.normalize(value).replaceAll("[^\\p{L}\\p{N}]", ""); }
 
-    private record Work(Item item, Set<String> courses, Set<String> signatures, Set<String> links, String title) {}
+    private record Work(Item item, Set<String> courses, Set<String> signatures, Set<String> links, Set<String> learnedKeys, String title) {}
 }

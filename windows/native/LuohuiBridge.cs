@@ -126,7 +126,7 @@ internal static class LuohuiBridge
         using (Process parent = Process.GetProcessById(parentId))
         using (Form consent = new Form())
         {
-            consent.Text = "罗汇 · 系统通知权限";
+            consent.Text = "轻松汇 · 系统通知权限";
             consent.StartPosition = FormStartPosition.CenterScreen;
             consent.Width = 385;
             consent.Height = 122;
@@ -137,7 +137,7 @@ internal static class LuohuiBridge
             consent.Opacity = ask ? 1 : 0;
             consent.Controls.Add(new Label
             {
-                Text = "请在 Windows 提示中选择是否允许罗汇监听通知。",
+                Text = "请在 Windows 提示中选择是否允许轻松汇监听通知。",
                 Dock = DockStyle.Fill,
                 TextAlign = System.Drawing.ContentAlignment.MiddleCenter
             });

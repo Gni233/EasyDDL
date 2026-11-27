@@ -1,6 +1,8 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.Timeline;
+import app.luohui.core.CourseLinks;
 
 import android.Manifest;
 import android.app.Activity;
@@ -11,6 +13,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Insets;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +24,8 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.InputFilter;
 import android.text.TextUtils;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.text.SpannableString;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
@@ -57,13 +63,28 @@ public final class MainActivity extends Activity {
     private ModelClient model;
     private LinearLayout root;
     private ScrollView scroll;
+    private LinearLayout timeline;
+    private LinearLayout dateStrip;
+    private HorizontalScrollView dateScroll;
+    private Button allDates;
+    private LocalDate dayFilter;
+    private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
     private Intake.Kind category;
+    private Intake.Source source;
+    private String query = "";
     private long openedId = -1;
     private boolean settingsOpen;
+    private boolean learning;
+    private long learnAfter;
     private int itemLimit = 60;
+    private int inboxScroll;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = () -> {
-        if (!isDestroyed() && !isFinishing()) render(true);
+        if (!isDestroyed() && !isFinishing()) {
+            if (!settingsOpen && openedId < 0 && timeline != null) renderTimeline();
+            else render(true);
+            learnHomework();
+        }
     };
     private final Runnable changes = () -> {
         main.removeCallbacks(refresh);
@@ -93,6 +114,12 @@ public final class MainActivity extends Activity {
             settingsOpen = saved.getBoolean("settings");
             String savedKind = saved.getString("category");
             if (savedKind != null) category = Intake.Kind.valueOf(savedKind);
+            String savedSource = saved.getString("source");
+            if (savedSource != null) source = Intake.Source.valueOf(savedSource);
+            query = saved.getString("query", "");
+            inboxScroll = saved.getInt("inboxScroll");
+            String savedDay = saved.getString("dayFilter");
+            if (savedDay != null) dayFilter = LocalDate.parse(savedDay);
         } else {
             handleIntent(getIntent());
         }
@@ -111,12 +138,17 @@ public final class MainActivity extends Activity {
         out.putLong("openedId", openedId);
         out.putBoolean("settings", settingsOpen);
         if (category != null) out.putString("category", category.name());
+        if (source != null) out.putString("source", source.name());
+        out.putString("query", query);
+        out.putInt("inboxScroll", inboxScroll);
+        if (dayFilter != null) out.putString("dayFilter", dayFilter.toString());
     }
 
     @Override protected void onResume() {
         super.onResume();
         render(true);
         Reminders.schedule(this);
+        learnHomework();
     }
 
     @Override protected void onDestroy() {
@@ -150,30 +182,31 @@ public final class MainActivity extends Activity {
     }
 
     private void render(boolean keepScroll) {
-        int oldY = keepScroll && scroll != null ? scroll.getScrollY() : 0;
+        boolean home = !settingsOpen && openedId < 0;
+        int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         root.removeAllViews();
+        timeline = null;
+        dateScroll = null;
 
         LinearLayout masthead = ui.row();
-        masthead.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), ui.dp(6));
+        masthead.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(8));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_luohui);
         masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)));
-        TextView brand = ui.text("罗汇", 20, Paper.INK, true);
+        TextView brand = ui.text("轻松汇", 20, Paper.INK, true);
         brand.setPadding(ui.dp(9), 0, 0, 0);
         ui.weight(masthead, brand);
-        if (settingsOpen || openedId >= 0) ui.marginButton(masthead, ui.button("返回收件箱", false, this::onBackPressed));
-        else ui.marginButton(masthead, ui.button("设置", false, () -> {
-            settingsOpen = true;
-            render(false);
-        }));
+        if (openedId >= 0) ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
+        else if (!settingsOpen) ui.marginButton(masthead, ui.button("导入", true, () -> importDialog("", "")));
         ui.add(root, masthead, 0);
         ui.line(root, 0);
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
         LinearLayout contents = ui.column();
-        contents.setPadding(ui.dp(18), ui.dp(15), ui.dp(18), ui.dp(26));
+        contents.setPadding(ui.dp(19), ui.dp(18), ui.dp(19), ui.dp(26));
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         InboxStore.Entry entry = openedId >= 0 ? store.find(openedId) : null;
@@ -183,58 +216,173 @@ public final class MainActivity extends Activity {
             openedId = -1;
             inbox(contents);
         }
+        if (openedId < 0) {
+            ui.line(root, 0);
+            LinearLayout navigation = ui.row();
+            navigation.setPadding(ui.dp(19), ui.dp(7), ui.dp(19), ui.dp(8));
+            ui.weight(navigation, ui.button("收件箱", !settingsOpen, () -> { settingsOpen = false; render(false); }));
+            var preferencesButton = ui.button("设置", settingsOpen, () -> { settingsOpen = true; render(false); });
+            var settingsLayout = new LinearLayout.LayoutParams(0, -2, 1);
+            settingsLayout.leftMargin = ui.dp(8);
+            navigation.addView(preferencesButton, settingsLayout);
+            ui.add(root, navigation, 0);
+        }
         ScrollView target = scroll;
         if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
     }
 
     private void inbox(LinearLayout body) {
         LinearLayout heading = ui.row();
-        ui.weight(heading, ui.text("聚合收件箱", 28, Paper.PEACH, true));
-        ui.marginButton(heading, ui.button("＋ 导入", true, () -> importDialog("", "")));
+        ui.weight(heading, ui.text("收件箱", 32, Paper.INK, true));
         ui.add(body, heading, 0);
-
-        LinearLayout subscription = ui.panel(Paper.PANEL);
-        ui.add(subscription, ui.text("当前订阅", 13, Paper.MAROON, true), 0);
-        ui.add(subscription, ui.text(ruleSummary(preferences.rule()), 13, Paper.INK, false), 4);
-        LinearLayout tools = ui.row();
-        tools.addView(ui.button("说一句，生成订阅", false, this::instructionDialog));
-        ui.add(subscription, tools, 7);
-        ui.add(body, subscription, 13);
-
         boolean active = preferences.capturing() && listenerGranted();
-        LinearLayout capture = ui.row();
-        ui.weight(capture, ui.text(active ? captureStatus() : "通知采集未开启", 12, Paper.MUTED, false));
-        if (!active) ui.marginButton(capture, ui.button("开启采集", false, this::enableCapture));
-        ui.add(body, capture, 8);
-        ui.add(body, filters(), 4);
-        ui.line(body, 4);
+        ui.add(body, ui.text(active ? captureStatus() : "通知采集未开启", 12, Paper.MUTED, false), 4);
+        EditText search = field("搜索事项", query, 1);
+        search.setSingleLine(true);
+        search.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 11));
+        search.setContentDescription("搜索事项");
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                query = text.toString();
+                itemLimit = 60;
+                renderTimeline();
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        ui.add(body, search, 15);
+        ui.add(body, filters(), 11);
+        var filter = new Spinner(this);
+        var names = new ArrayList<String>();
+        names.add("全部来源");
+        for (Intake.Source value : Intake.Source.values()) names.add(value.label);
+        filter.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+        filter.setContentDescription("筛选信息源");
+        filter.setSelection(source == null ? 0 : source.ordinal() + 1);
+        filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                Intake.Source next = position == 0 ? null : Intake.Source.values()[position - 1];
+                if (next == source) return;
+                source = next;
+                itemLimit = 60;
+                renderTimeline();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        ui.add(body, filter, 6);
+        LinearLayout axis = ui.row();
+        axis.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 13));
+        axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
+        allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
+        axis.addView(allDates);
+        dateScroll = new HorizontalScrollView(this);
+        dateScroll.setHorizontalScrollBarEnabled(false);
+        dateScroll.setContentDescription("横向日期时间轴");
+        dateStrip = ui.row();
+        dateScroll.addView(dateStrip);
+        axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(63), 1));
+        ui.add(body, axis, 7);
+        timeline = ui.column();
+        ui.add(body, timeline, 8);
+        renderTimeline();
+    }
 
+    private void renderTimeline() {
+        if (timeline == null) return;
+        timeline.removeAllViews();
+        String needle = Intake.normalize(query);
         List<InboxStore.Entry> items = store.all();
         List<InboxStore.Entry> filtered = new ArrayList<>();
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate today = LocalDate.now(zone);
         for (InboxStore.Entry item : items) {
-            if (category == null || category == item.kind()) filtered.add(item);
+            if ((category == null || category == item.kind()) && (needle.isEmpty() || Intake.normalize(item.title()).contains(needle))
+                    && (source == null || store.evidence(item.id()).stream().anyMatch(record -> record.source() == source))) filtered.add(item);
         }
+        List<Timeline.Point> points = new ArrayList<>();
+        for (var item : filtered) points.add(Timeline.point(item.due(), item.updated(), zone));
+        renderDateStrip(Timeline.days(points), today);
+        if (dayFilter != null) filtered.removeIf(item -> !Timeline.point(item.due(), item.updated(), zone).day().equals(dayFilter));
         if (filtered.isEmpty()) {
             LinearLayout empty = ui.panel(Paper.SIDEBAR);
             ui.add(empty, ui.text(items.isEmpty() ? "还没有收录的事项" : "这个类型暂无事项", 17, Paper.MAROON, true), 0);
             if (items.isEmpty()) {
-                ui.add(empty, ui.text("开启系统通知采集，或从其他应用分享文字和链接到罗汇。", 13, Paper.MUTED, false), 4);
+                ui.add(empty, ui.text("开启系统通知采集，或从其他应用分享文字和链接到轻松汇。", 13, Paper.MUTED, false), 4);
                 LinearLayout controls = ui.row();
                 controls.addView(ui.button("体验示例", false, this::loadDemo));
                 ui.add(empty, controls, 8);
             }
-            ui.add(body, empty, 13);
+            ui.add(timeline, empty, 8);
             return;
         }
-        ui.add(body, ui.text(filtered.size() + " 项", 12, Paper.MUTED, false), 12);
         int shown = Math.min(itemLimit, filtered.size());
-        for (int i = 0; i < shown; i++) ui.add(body, inboxItem(filtered.get(i)), 7);
+        for (int i = 0; i < shown; i++) {
+            var item = filtered.get(i);
+            var point = Timeline.point(item.due(), item.updated(), zone);
+            ui.add(timeline, inboxItem(item, point, today), i == 0 ? 0 : 8);
+        }
         if (shown < filtered.size()) {
-            ui.add(body, ui.button("再显示 60 项", false, () -> {
+            ui.add(timeline, ui.button("再显示 60 项", false, () -> {
                 itemLimit += 60;
-                render(true);
+                renderTimeline();
             }), 8);
         }
+    }
+
+    private void renderDateStrip(List<Timeline.Day> days, LocalDate today) {
+        if (dateScroll == null) return;
+        if (dayFilter != null && days.stream().noneMatch(day -> day.date().equals(dayFilter))) dayFilter = null;
+        allDates.setBackground(ui.shape(dayFilter == null ? Paper.SELECTED : Paper.SURFACE, Paper.BORDER, 11));
+        int oldX = dateScroll.getScrollX();
+        boolean changed = !days.equals(previousDays) || dateStrip.getChildCount() == 0;
+        previousDays = days;
+        dateStrip.removeAllViews();
+        if (days.isEmpty()) {
+            dateStrip.addView(ui.text("暂无事项日期", 12, Paper.MUTED, false));
+            return;
+        }
+        for (Timeline.Day day : days) dateStrip.addView(dateNode(day, today), new LinearLayout.LayoutParams(ui.dp(78), ui.dp(63)));
+        HorizontalScrollView view = dateScroll;
+        int index = Timeline.nearest(days, dayFilter == null ? today : dayFilter);
+        view.post(() -> {
+            if (dateScroll == view) view.scrollTo(changed ? Math.max(0, ui.dp(78) * index + ui.dp(39) - view.getWidth() / 2) : oldX, 0);
+        });
+    }
+
+    private View dateNode(Timeline.Day day, LocalDate today) {
+        boolean selected = day.date().equals(dayFilter);
+        String date = Timeline.label(day.date(), today);
+        View marker = new View(this) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                float x = getWidth() / 2f;
+                if (selected || isPressed() || isFocused()) {
+                    paint.setColor(selected ? Paper.SELECTED : Paper.SIDEBAR);
+                    canvas.drawRoundRect(ui.dp(3), ui.dp(2), getWidth() - ui.dp(3), getHeight() - ui.dp(2), ui.dp(9), ui.dp(9), paint);
+                }
+                paint.setColor(Paper.BORDER);
+                paint.setStrokeWidth(ui.dp(1));
+                canvas.drawLine(0, ui.dp(32), getWidth(), ui.dp(32), paint);
+                paint.setColor(Paper.PEACH);
+                canvas.drawCircle(x, ui.dp(32), ui.dp(selected ? 5 : 3), paint);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTextSize(13 * getResources().getDisplayMetrics().scaledDensity);
+                paint.setColor(Paper.INK);
+                canvas.drawText(date, x, ui.dp(21), paint);
+                paint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
+                paint.setColor(Paper.MUTED);
+                canvas.drawText(day.count() + " 项", x, ui.dp(51), paint);
+            }
+        };
+        marker.setContentDescription(date + "，" + day.count() + " 项");
+        marker.setFocusable(true);
+        marker.setSelected(selected);
+        marker.setOnClickListener(view -> {
+            dayFilter = day.date().equals(dayFilter) ? null : day.date();
+            itemLimit = 60;
+            renderTimeline();
+        });
+        return marker;
     }
 
     private HorizontalScrollView filters() {
@@ -258,12 +406,12 @@ public final class MainActivity extends Activity {
         else ui.marginButton(buttons, button);
     }
 
-    private View inboxItem(InboxStore.Entry item) {
+    private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
         LinearLayout container = ui.row();
         container.setPadding(ui.dp(13), ui.dp(11), ui.dp(13), ui.dp(11));
         container.setMinimumHeight(ui.dp(74));
         container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
-                ui.shape(item.changed() ? Paper.SELECTED : Paper.SIDEBAR, Paper.BORDER, 12), null));
+                ui.shape(item.changed() ? Paper.SELECTED : Paper.SURFACE, Paper.BORDER, 13), null));
         LinearLayout labels = ui.column();
         String status = item.done() ? " · 已处理" : item.attention() ? " · 待确认" : item.changed() ? " · 已改期" : "";
         ui.add(labels, ui.text(item.kind().label + (item.demo() ? " · 示例" : "") + status, 12, Paper.category(item.kind()), true), 0);
@@ -275,12 +423,11 @@ public final class MainActivity extends Activity {
         for (InboxStore.Evidence evidence : store.evidence(item.id())) origins.add(evidence.source().label);
         ui.add(labels, ui.text(String.join("  +  ", origins), 12, Paper.MUTED, false), 3);
         ui.weight(container, labels);
-        if (item.due() != null) {
-            TextView date = ui.text(Reminders.date(item.due()), 12, Paper.MAROON, true);
-            date.setGravity(Gravity.END);
-            date.setPadding(ui.dp(9), 0, 0, 0);
-            container.addView(date, new LinearLayout.LayoutParams(ui.dp(104), -2));
-        }
+        String time = (dayFilter == null ? point.label(today) + "\n" : "") + point.basis() + " " + point.time();
+        TextView date = ui.text(time, 12, point.deadline() ? Paper.MAROON : Paper.MUTED, true);
+        date.setGravity(Gravity.END);
+        date.setPadding(ui.dp(9), 0, 0, 0);
+        container.addView(date, new LinearLayout.LayoutParams(ui.dp(80), -2));
         container.setFocusable(true);
         container.setOnClickListener(view -> {
             openedId = item.id();
@@ -350,11 +497,11 @@ public final class MainActivity extends Activity {
     }
 
     private void settings(LinearLayout body) {
-        ui.add(body, ui.text("设置", 28, Paper.PEACH, true), 0);
-        LinearLayout capture = ui.panel(Paper.PANEL);
+        ui.add(body, ui.text("设置", 30, Paper.INK, true), 0);
+        LinearLayout capture = ui.panel(Paper.SURFACE);
         ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
         ui.add(capture, ui.text(preferences.capturing() && listenerGranted() ? captureStatus() :
-                "等待授权。罗汇只保存已选来源里识别到的事项，数据留在本机。", 13, Paper.MUTED, false), 4);
+                "等待授权。轻松汇只保存已选来源里识别到的事项，数据留在本机。", 13, Paper.MUTED, false), 4);
         LinearLayout captureButtons = ui.row();
         captureButtons.addView(ui.button(preferences.capturing() && listenerGranted() ? "暂停采集" : "开启采集", false, () -> {
             if (preferences.capturing() && listenerGranted()) {
@@ -366,18 +513,29 @@ public final class MainActivity extends Activity {
         ui.add(capture, captureButtons, 8);
         ui.add(body, capture, 11);
 
-        LinearLayout rules = ui.panel(Paper.SIDEBAR);
+        LinearLayout course = ui.panel(Paper.SURFACE);
+        ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
+        var platforms = ui.row();
+        platforms.addView(ui.button("学习通", false, () -> openLink(CourseLinks.CHAOXING)));
+        ui.marginButton(platforms, ui.button("国科大在线", false, () -> openLink(CourseLinks.UCAS)));
+        ui.add(course, platforms, 8);
+        ui.add(body, course, 10);
+
+        LinearLayout rules = ui.panel(Paper.SURFACE);
         ui.add(rules, ui.text("订阅与提醒", 17, Paper.MAROON, true), 0);
         ui.add(rules, ui.text(ruleSummary(preferences.rule()), 13, Paper.MUTED, false), 4);
-        ui.add(rules, ui.button("手动编辑订阅", false, this::editRule), 7);
-        ui.add(rules, ui.button(Reminders.enabled(this) ? "管理罗汇的提醒通知" : "允许罗汇发送提醒", false, this::requestReminderPermission), 5);
+        var ruleActions = ui.row();
+        ruleActions.addView(ui.button("生成订阅", true, this::instructionDialog));
+        ui.marginButton(ruleActions, ui.button("编辑规则", false, this::editRule));
+        ui.add(rules, ruleActions, 7);
+        ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
         ui.add(body, rules, 10);
 
-        LinearLayout provider = ui.panel(Paper.SIDEBAR);
+        LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
         ui.add(provider, ui.text("订阅模型", 17, Paper.MAROON, true), 0);
-        ui.add(provider, ui.text(config.url().isEmpty() ? "可选。发送给模型的只有你输入的订阅要求和当前规则。" :
-                "当前模型  " + config.model(), 13, Paper.MUTED, false), 4);
+        ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成订阅并学习作业通知样式。" :
+                config.model() + " · 已保存 " + preferences.homeworkPatterns().mappings().size() + " 条作业规则", 13, Paper.MUTED, false), 4);
         ui.add(provider, ui.button("配置兼容模型", false, this::configureModel), 7);
         ui.add(body, provider, 10);
 
@@ -391,7 +549,19 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("罗汇 0.1.0", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.2.2", 12, Paper.MUTED, false), 14);
+    }
+
+    private void learnHomework() {
+        if (learning || System.currentTimeMillis() < learnAfter || model.configuration().url().isEmpty()) return;
+        var corpus = store.homeworkCorpus();
+        if (!corpus.usable() || preferences.homeworkPatterns().fingerprint().equals(corpus.fingerprint())) return;
+        learning = true;
+        executor.execute(() -> {
+            try { preferences.saveHomeworkPatterns(model.learnHomework(corpus)); }
+            catch (Exception unavailable) { System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName()); }
+            finally { main.post(() -> { learning = false; learnAfter = System.currentTimeMillis() + 10 * 60_000; }); }
+        });
     }
 
     private CharSequence captureStatus() {

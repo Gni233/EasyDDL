@@ -1,0 +1,165 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+
+public final class HomeworkPatterns {
+    private static final String COUNT = "{n}";
+    private static final int LIMIT = 18;
+    private static final Pattern TOKEN = Pattern.compile("\\{n\\}|[0-9一二两三四五六七八九十零〇]{1,5}|课后练习|提交入口|提交时间|已经发布|现已发布|已发布|正式发布|已经布置|已布置|已经提交|已提交|已批改|交齐|交全|任务书|阶段作业|课程设计|课程报告|课程任务|课程练习|随堂测验|小测验|期中|中期|期末|结课|作业|报告|实验|习题|练习|测验|任务|发布|布置|通知|公告|提交|截止|完成|要求|内容|附录|说明|延期|补交|请查收|请完成|第|次|章|周|节|题|份|全|[()]");
+    private static final Pattern SUBJECT = Pattern.compile("作业|练习|习题|实验|测验|报告|任务|课程设计");
+    private static final Pattern SPECIFIC = Pattern.compile("期中|中期|期末|结课|课程设计|阶段作业");
+
+    private HomeworkPatterns() {}
+
+    public record Example(String notice, String assignment) {}
+
+    public record Corpus(List<String> notices, List<String> assignments, List<Example> confirmed) {
+        public boolean usable() { return !notices.isEmpty() && !assignments.isEmpty(); }
+        public String fingerprint() { return "1\n" + String.join("\n", notices) + "\n\n" + String.join("\n", assignments); }
+    }
+
+    public record Rules(String fingerprint, List<Example> mappings) {
+        public static Rules empty() { return new Rules("", Collections.emptyList()); }
+
+        public boolean recognizes(String text) { return !keys(text).isEmpty(); }
+
+        public Set<String> keys(String text) {
+            var result = new LinkedHashSet<String>();
+            if (mappings.isEmpty()) return result;
+            for (Template template : templates(text)) for (Example mapping : mappings) {
+                if (template.values().size() != slots(template.shape())) continue;
+                if (mapping.notice().equals(template.shape()) || mapping.assignment().equals(template.shape()))
+                    result.add(mapping.assignment() + "\t" + String.join("/", template.values()));
+            }
+            return result;
+        }
+
+        public JSONObject json() throws Exception {
+            return new JSONObject().put("fingerprint", fingerprint).put("rules", examples(mappings));
+        }
+
+        public static Rules read(String raw) {
+            try {
+                var data = new JSONObject(raw);
+                String fingerprint = data.getString("fingerprint");
+                if (fingerprint.length() > 4096) return empty();
+                return new Rules(fingerprint, decode(data.getJSONArray("rules"), null));
+            } catch (Exception invalid) { return empty(); }
+        }
+    }
+
+    public static Corpus corpus(Collection<String> rawNotices, Collection<String> titles, Collection<Example> pairs) {
+        List<String> notices = shapes(rawNotices);
+        List<String> assignments = shapes(titles);
+        var confirmed = new ArrayList<Example>();
+        for (Example pair : pairs) {
+            for (Template left : templates(pair.notice())) for (Template right : templates(pair.assignment())) {
+                if (!left.values().equals(right.values()) || !notices.contains(left.shape()) || !assignments.contains(right.shape())) continue;
+                var example = new Example(left.shape(), right.shape());
+                if (!confirmed.contains(example) && confirmed.size() < 8) confirmed.add(example);
+            }
+        }
+        return new Corpus(notices, assignments, immutable(confirmed));
+    }
+
+    public static JSONObject request(String model, Corpus corpus) throws Exception {
+        var examples = new JSONObject().put("群聊通知样式", new JSONArray(corpus.notices()))
+                .put("正式标题样式", new JSONArray(corpus.assignments())).put("已确认对应", examples(corpus.confirmed()));
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", """
+                从匿名通知与正式标题样式中提炼可复用的作业识别规则。优先使用已确认对应。
+                {n} 表示一个编号，槽位的数量和顺序需要保留。题型、章节、阶段、子编号都应对应。排除提问、泛泛提醒和不确定的关系。
+                notice 必须从群聊通知样式中原样选取。assignment 必须从正式标题样式中原样选取。
+                只返回 JSON，格式为 {"rules":[{"notice":"作业{n}已经发布","assignment":"作业{n}"}]}。最多 10 条。
+                """)).put(new JSONObject().put("role", "user").put("content", examples.toString()));
+        return new JSONObject().put("model", model).put("messages", messages).put("max_tokens", 1400);
+    }
+
+    public static Rules response(String content, Corpus corpus) throws Exception {
+        var array = ModelRules.object(content).getJSONArray("rules");
+        return new Rules(corpus.fingerprint(), decode(array, corpus));
+    }
+
+    private static List<Example> decode(JSONArray array, Corpus corpus) throws Exception {
+        var mappings = new ArrayList<Example>();
+        for (int i = 0; i < Math.min(10, array.length()); i++) {
+            var item = array.optJSONObject(i);
+            if (item == null) continue;
+            String notice = item.optString("notice");
+            String assignment = item.optString("assignment");
+            int count = slots(assignment);
+            if (!validShape(notice) || !validShape(assignment) || count != slots(notice) || count > 2
+                    || count == 0 && !SPECIFIC.matcher(assignment).find()) continue;
+            if (corpus != null && (!corpus.notices().contains(notice) || !corpus.assignments().contains(assignment))) continue;
+            mappings.add(new Example(notice, assignment));
+        }
+        // A source shape must have a unique canonical title shape.
+        return immutable(mappings.stream().distinct().filter(mapping -> mappings.stream().noneMatch(other ->
+                other.notice().equals(mapping.notice()) && !other.assignment().equals(mapping.assignment()))).collect(java.util.stream.Collectors.toList()));
+    }
+
+    private static List<String> shapes(Collection<String> raw) {
+        var shapes = new TreeSet<String>();
+        for (String text : raw) for (Template template : templates(text)) if (validShape(template.shape())) shapes.add(template.shape());
+        return immutable(new ArrayList<>(shapes).subList(0, Math.min(LIMIT, shapes.size())));
+    }
+
+    private static boolean validShape(String shape) {
+        if (shape.isEmpty() || shape.length() > 52 || !SUBJECT.matcher(shape).find()) return false;
+        return TOKEN.matcher(shape).replaceAll("").isEmpty();
+    }
+
+    private static int slots(String shape) { return (shape.length() - shape.replace(COUNT, "").length()) / COUNT.length(); }
+
+    private static List<Template> templates(String raw) {
+        var result = new ArrayList<Template>();
+        String text = Intake.normalize(raw).replaceAll("【[^】]{1,80}】", "");
+        for (String line : text.split("\\R", 8)) {
+            String fragment = line.split("[，,。；;！？!?：:]", 2)[0];
+            if (!SUBJECT.matcher(fragment).find()) continue;
+            var matcher = TOKEN.matcher(fragment.substring(0, Math.min(92, fragment.length())));
+            var shape = new StringBuilder();
+            var values = new ArrayList<String>(2);
+            while (matcher.find()) {
+                String token = matcher.group();
+                if (token.equals(COUNT) || token.matches("[0-9一二两三四五六七八九十零〇]+")) {
+                    shape.append(COUNT);
+                    if (!token.equals(COUNT)) values.add(Integer.toString(ordinal(token)));
+                } else shape.append(token);
+            }
+            if (shape.length() > 2 && values.size() <= 2) result.add(new Template(shape.toString(), immutable(values)));
+        }
+        return result;
+    }
+
+    public static int ordinal(String value) {
+        if (value.matches("[0-9]+")) return Integer.parseInt(value);
+        String digits = "零一二三四五六七八九";
+        String normalized = value.replace('两', '二').replace('〇', '零');
+        int ten = normalized.indexOf('十');
+        if (ten >= 0) return (ten == 0 ? 1 : Math.max(0, digits.indexOf(normalized.charAt(0)))) * 10
+                + (ten + 1 == normalized.length() ? 0 : Math.max(0, digits.indexOf(normalized.charAt(ten + 1))));
+        int result = 0;
+        for (int i = 0; i < normalized.length(); i++) result = result * 10 + Math.max(0, digits.indexOf(normalized.charAt(i)));
+        return result;
+    }
+
+    private static JSONArray examples(List<Example> examples) throws Exception {
+        var array = new JSONArray();
+        for (Example example : examples) array.put(new JSONObject().put("notice", example.notice()).put("assignment", example.assignment()));
+        return array;
+    }
+
+    private record Template(String shape, List<String> values) {}
+
+    private static <T> List<T> immutable(Collection<T> values) { return Collections.unmodifiableList(new ArrayList<>(values)); }
+}

@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.HomeworkPatterns;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -40,6 +41,12 @@ final class Preferences {
 
     void setLastCapture(long timestamp) {
         store.edit().putLong("lastCapture", timestamp).apply();
+    }
+
+    HomeworkPatterns.Rules homeworkPatterns() { return HomeworkPatterns.Rules.read(store.getString("homeworkPatterns", "")); }
+
+    void saveHomeworkPatterns(HomeworkPatterns.Rules rules) throws Exception {
+        store.edit().putString("homeworkPatterns", rules.json().toString()).apply();
     }
 
     private static <E extends Enum<E>> EnumSet<E> fromMask(Class<E> type, int mask) {

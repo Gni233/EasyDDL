@@ -10,8 +10,8 @@ android {
         applicationId 'app.luohui.android'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 4
+        versionName '0.2.2'
     }
 
     compileOptions {
@@ -19,4 +19,5 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     sourceSets.main.java.srcDir '../core/src/main/java'
+    sourceSets.main.assets.srcDir '../core/src/main/assets'
 }

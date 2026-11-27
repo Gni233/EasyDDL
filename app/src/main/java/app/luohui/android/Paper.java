@@ -16,6 +16,7 @@ import android.widget.TextView;
 final class Paper {
     static final int BACKGROUND = 0xfff6f0e1;
     static final int SIDEBAR = 0xfff1ebda;
+    static final int SURFACE = 0xfffcf8ed;
     static final int PANEL = 0xffede5d1;
     static final int SELECTED = 0xffe5dbc3;
     static final int BORDER = 0xffded2b8;

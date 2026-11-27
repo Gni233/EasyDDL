@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.1.20'
+$version = '0.2.2'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -131,7 +131,7 @@ foreach ($file in $webViewFiles) {
     $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
     Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
 }
-Copy-Item -LiteralPath (Join-Path $nativeDir 'chaoxing-assignments.js'),(Join-Path $nativeDir 'chaoxing-courses.js'),
+Copy-Item -LiteralPath (Join-Path $repo 'core/src/main/assets/chaoxing-assignments.js'),(Join-Path $nativeDir 'chaoxing-courses.js'),
     (Join-Path $nativeDir 'chaoxing-work-detail.js') -Destination $appDir
 $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
 $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
@@ -146,12 +146,12 @@ $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64',
 & $csc @bridgeArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
-$zip = Join-Path $build "luohui-win-x64-$version.zip"
+$zip = Join-Path $build "qingsonghui-win-x64-$version.zip"
 Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Destination $appDir
 & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
 if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
-$msix = Join-Path $build "luohui-win-notifications-x64-$version.msix"
+$msix = Join-Path $build "qingsonghui-win-notifications-x64-$version.msix"
 & $makeAppx pack /d $appDir /p $msix /o
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
 if ($SigningThumbprint) {

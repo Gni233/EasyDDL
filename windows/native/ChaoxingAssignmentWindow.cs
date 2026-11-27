@@ -22,7 +22,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private ChaoxingAssignmentWindow(string profile, string reference)
     {
-        Text = "罗汇 · 作业详情与提交";
+        Text = "轻松汇 · 作业详情与提交";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(670, 480);
         Size = new Size(1100, 790);
@@ -30,7 +30,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true,
             BackColor = Color.FromArgb(246, 240, 225) };
         toolbar.Controls.Add(new Label { AutoSize = true, Text = "作业详情与提交", Padding = new Padding(4, 6, 14, 0) });
-        var close = new Button { Text = "返回罗汇", AutoSize = true };
+        var close = new Button { Text = "返回轻松汇", AutoSize = true };
         close.Click += delegate { Close(); };
         toolbar.Controls.Add(close);
         Controls.Add(browser);
@@ -62,7 +62,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string signed = new ChaoxingWorkLinks(Path.GetDirectoryName(profile)).Resolve(reference);
         if (signed == null)
         {
-            state.Text = "作业入口需要刷新。返回罗汇，打开课程平台同步一次。";
+            state.Text = "作业入口需要刷新。返回轻松汇，打开课程平台同步一次。";
             Console.WriteLine("WORK_STALE");
             return;
         }
@@ -126,7 +126,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     await Task.Delay(500);
                 }
                 if (!IsDisposed && previousDetail == null && view.Source == uri.AbsoluteUri)
-                    state.Text = "请核对官方页面提示。入口失效时可返回罗汇重新同步。";
+                    state.Text = "请核对官方页面提示。入口失效时可返回轻松汇重新同步。";
             }
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }

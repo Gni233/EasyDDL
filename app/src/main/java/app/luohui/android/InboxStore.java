@@ -1,6 +1,8 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.CourseLinks;
+import app.luohui.core.HomeworkPatterns;
 
 import android.content.ContentValues;
 import android.content.Context;
@@ -15,7 +17,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 final class InboxStore extends SQLiteOpenHelper {
@@ -66,13 +70,25 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo) {
+        return capture(source, origin, body, timestamp, chosen, demo, false);
+    }
+
+    Result captureCourse(String origin, String body, long timestamp) {
+        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true);
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo, boolean platform) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
         ZoneId zone = ZoneId.systemDefault();
         Intake.Candidate candidate = Intake.parse(source, sender, text, timestamp, zone, chosen);
         Preferences preferences = new Preferences(context);
-        if (candidate == null || !demo && source != Intake.Source.IMPORT && !preferences.rule().accepts(source, candidate.kind(), sender, text)) {
+        var learned = preferences.homeworkPatterns();
+        if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && chosen == null && learned.recognizes(text) && !text.contains("请问")) {
+            candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
+        }
+        if (candidate == null || !platform && !demo && source != Intake.Source.IMPORT && !preferences.rule().accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
         // Separate samples from live data and give identical daily deliveries an idempotent key.
@@ -88,6 +104,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) return new Result(existing.getLong(0), false, false);
             }
             Entry previous = group == null ? null : find(database, "item_key", group);
+            if (!demo && candidate.kind() == Intake.Kind.HOMEWORK) {
+                Entry matching = findHomework(database, sender, text, candidate, learned, timestamp);
+                if (matching != null) previous = matching;
+            }
             if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK) {
                 previous = findByLink(database, candidate.kind(), demo, candidate.link());
             }
@@ -108,7 +128,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 boolean differentDue = candidate.due() != null && !Objects.equals(previous.due(), candidate.due());
                 boolean canUpdateDue = differentDue && isNewer && candidate.isChange();
                 values.put("updated", Math.max(timestamp, previous.updated()));
-                if (candidate.link() != null && (previous.link() == null || canUpdateDue)) values.put("link", candidate.link());
+                if (platform) values.put("title", candidate.title());
+                if (candidate.link() != null && (previous.link() == null || platform || canUpdateDue && CourseLinks.assignmentKey(previous.link()) == null)) values.put("link", candidate.link());
                 if (canUpdateDue || previous.due() == null && candidate.due() != null && !candidate.isChange()) {
                     values.put("due", candidate.due());
                     values.put("attention", 0);
@@ -140,6 +161,61 @@ final class InboxStore extends SQLiteOpenHelper {
             if (changedEntry != null) Reminders.postChange(context, changedEntry);
         }
         return result;
+    }
+
+    private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, HomeworkPatterns.Rules learned, long now) {
+        String link = CourseLinks.assignmentKey(incoming.link());
+        Set<String> shaped = learned.keys(body);
+        String title = taskTitle(incoming.title());
+        String course = taskTitle(context);
+        if (link == null && (course.length() < 3 || shaped.isEmpty() && title.length() < 3)) return null;
+        long matched = -1;
+        int strongest = 0;
+        var identical = new HashSet<Long>();
+        try (Cursor cursor = db.rawQuery("""
+                SELECT entries.id, entries.title, entries.link, evidence.context, evidence.body
+                FROM entries JOIN evidence ON evidence.entry_id = entries.id
+                WHERE entries.kind = 'HOMEWORK' AND entries.demo = 0 AND entries.updated > ?
+                ORDER BY entries.updated DESC LIMIT 500
+                """, new String[]{Long.toString(now - 135L * 24 * HOUR)})) {
+            while (cursor.moveToNext()) {
+                String oldLink = CourseLinks.assignmentKey(cursor.getString(2));
+                String oldCourse = taskTitle(cursor.getString(3));
+                int score = 0;
+                if (link != null && oldLink != null) {
+                    if (link.equals(oldLink)) score = 4;
+                } else if (course.length() >= 3 && oldCourse.length() >= 3 && (course.contains(oldCourse) || oldCourse.contains(course))) {
+                    if (title.equals(taskTitle(cursor.getString(1))) && title.length() >= 3) score = 3;
+                    else if (shaped.stream().anyMatch(learned.keys(cursor.getString(4))::contains)) score = 2;
+                }
+                if (score == 0) continue;
+                if (score > strongest) { strongest = score; matched = cursor.getLong(0); identical.clear(); }
+                if (score == strongest) identical.add(cursor.getLong(0));
+            }
+        }
+        return matched >= 0 && identical.size() == 1 ? find(db, "id", Long.toString(matched)) : null;
+    }
+
+    private static String taskTitle(String text) {
+        return Intake.normalize(text).replaceAll("(?:已经|现已|已)?(?:发布|布置)$", "").replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    HomeworkPatterns.Corpus homeworkCorpus() {
+        var titles = new ArrayList<String>();
+        var notices = new ArrayList<String>();
+        var pairs = new ArrayList<HomeworkPatterns.Example>();
+        for (Entry item : all()) {
+            if (item.demo() || item.kind() != Intake.Kind.HOMEWORK) continue;
+            var sources = evidence(item.id());
+            boolean platform = CourseLinks.assignmentKey(item.link()) != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
+            if (platform) titles.add(item.title());
+            for (Evidence source : sources) {
+                if (source.source() == Intake.Source.CHAOXING || source.body().contains("请问")) continue;
+                notices.add(source.body());
+                if (platform) pairs.add(new HomeworkPatterns.Example(source.body(), item.title()));
+            }
+        }
+        return HomeworkPatterns.corpus(notices, titles, pairs);
     }
 
     List<Entry> all() {

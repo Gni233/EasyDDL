@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.CourseLinks;
 
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -13,6 +14,14 @@ final class LinkRouter {
     private LinkRouter() {}
 
     static boolean open(Context context, String link) {
+        if (CourseLinks.coursePage(link)) {
+            context.startActivity(new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, link));
+            return true;
+        }
+        return external(context, link);
+    }
+
+    static boolean external(Context context, String link) {
         if (link == null) return false;
         Uri target = Uri.parse(link);
         if (!"https".equalsIgnoreCase(target.getScheme()) || target.getHost() == null || target.getUserInfo() != null) {
@@ -29,6 +38,7 @@ final class LinkRouter {
 
     static String actionLabel(InboxStore.Entry entry) {
         if (entry.kind() != Intake.Kind.HOMEWORK) return entry.kind().action;
+        if (CourseLinks.assignmentKey(entry.link()) != null) return "作业详情与提交";
         Uri uri = Uri.parse(entry.link());
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
