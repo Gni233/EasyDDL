@@ -22,6 +22,7 @@ import java.util.function.Consumer;
 
 final class ChaoxingConnect {
     static final String HOME = "https://i.chaoxing.com/";
+    static final String UCAS_COURSES = "https://mooc.ucas.edu.cn/courselist/mycourse";
     private static final List<String> COURSE_FIELDS = List.of("courseId", "clazzId", "classId");
     private static final List<String> WORK_FIELDS = List.of("workId", "workAnswerId", "workRelationId", "homeworkId");
     private static final List<String> OPEN_STATES = List.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成", "去作答",
@@ -57,9 +58,15 @@ final class ChaoxingConnect {
                     started = true;
                     status.accept("学习通网页组件启动失败。");
                 } else if (line.equals("CHAO_LOGIN")) {
-                    status.accept("请在学习通窗口的官方网页登录。");
+                    status.accept("请在课程平台窗口内完成官方登录。");
                 } else if (line.equals("CHAO_NAVIGATION_ERROR")) {
                     status.accept("学习通网页加载失败，可以在网页窗口刷新。");
+                } else if (line.equals("CHAO_CATALOG_UNKNOWN")) {
+                    status.accept("课程平台 · 未确认课程列表，可以重新同步。");
+                } else if (line.equals("CHAO_EMPTY_CATALOG")) {
+                    status.accept("当前课程平台显示暂无课程。");
+                } else if (line.startsWith("CHAO_COVERAGE\t") && line.length() < 1_000) {
+                    status.accept(decode(line.substring(14)));
                 } else if (line.startsWith("CHAO_PAGE\t") && pages.size() < 25 && line.length() < 1_000_000) {
                     pages.add(new JSONObject(decode(line.substring(10))));
                 } else if (line.startsWith("CHAO_DONE\t")) {
@@ -127,6 +134,7 @@ final class ChaoxingConnect {
                     || uri.getPort() != -1 && uri.getPort() != 443) return null;
             String host = uri.getHost().toLowerCase(Locale.ROOT);
             if (!host.equals("chaoxing.com") && !host.endsWith(".chaoxing.com") && !host.equals("mooc.ucas.edu.cn")
+                    && !host.equals("mooc.mooc.ucas.edu.cn")
                     || host.startsWith("passport") || host.startsWith("sso.") || host.startsWith("cas.")) return null;
             String path = uri.getRawPath();
             String lowerPath = path.toLowerCase(Locale.ROOT);

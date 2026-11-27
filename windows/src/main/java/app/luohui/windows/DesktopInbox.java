@@ -132,7 +132,7 @@ final class DesktopInbox {
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         var candidate = candidate(input, parsingSource, origin, body);
-        if (candidate == null || automatic && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
+        if (candidate == null || automatic && input.courseWork == null && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time

@@ -217,11 +217,11 @@ public final class Workbench {
         add(management, notificationState, 7);
         add(management, notificationButton, 8);
         notificationButton.setToolTipText("可读取新到达和仍保留在 Windows 通知中心的通知。群聊历史可粘贴导入。");
-        add(management, button("连接学习通", false, event -> openChaoxing()), 8);
+        add(management, button("连接课程平台", false, event -> openChaoxing()), 8);
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.2", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.5", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -704,8 +704,12 @@ public final class Workbench {
     }
 
     private void openChaoxing() {
+        String[] platforms = {"国科大在线", "学习通", "取消"};
+        int choice = JOptionPane.showOptionDialog(frame, "请选择课程平台。登录后会直接收录可提交的作业。", "连接课程平台",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
+        if (choice < 0 || choice == 2) return;
         try {
-            boolean opened = chaoxing.open(inbox.directory(), ChaoxingConnect.HOME,
+            boolean opened = chaoxing.open(inbox.directory(), choice == 0 ? ChaoxingConnect.UCAS_COURSES : ChaoxingConnect.HOME,
                     scan -> SwingUtilities.invokeLater(() -> apply(() -> receiveCourseScan(scan))),
                     message -> SwingUtilities.invokeLater(() -> status.setText(message)));
             status.setText(opened ? "正在打开学习通官方网页…" : "学习通网页已打开，请切换到该窗口。");

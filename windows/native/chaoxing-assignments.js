@@ -1,6 +1,7 @@
 (() => {
     const isChaoxing = url => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
-        (url.hostname === 'chaoxing.com' || url.hostname.endsWith('.chaoxing.com') || url.hostname === 'mooc.ucas.edu.cn') &&
+        (url.hostname === 'chaoxing.com' || url.hostname.endsWith('.chaoxing.com') ||
+            ['mooc.ucas.edu.cn', 'mooc.mooc.ucas.edu.cn'].includes(url.hostname)) &&
         !/^(passport\d*|sso|cas)\./i.test(url.hostname);
     const here = new URL(location.href);
     if (!isChaoxing(here) || /login|signin|passport|captcha/i.test(here.pathname)) return null;

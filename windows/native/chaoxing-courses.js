@@ -1,0 +1,88 @@
+(action => {
+    const here = new URL(location.href);
+    const isStudy = url => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+        (url.hostname === 'chaoxing.com' || url.hostname.endsWith('.chaoxing.com') ||
+            ['mooc.ucas.edu.cn', 'mooc.mooc.ucas.edu.cn'].includes(url.hostname)) &&
+        !/^(passport\d*|sso|cas)\./i.test(url.hostname) && !/login|signin|passport|captcha/i.test(url.pathname);
+    if (!isStudy(here)) return null;
+
+    const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+    const visible = node => node.getClientRects().length && !node.closest('[hidden], [aria-hidden="true"]') &&
+        getComputedStyle(node).visibility === 'visible';
+    const urlOf = element => {
+        const raw = element.getAttribute('href') || element.getAttribute('data-href') || element.getAttribute('data-url');
+        if (!raw) return null;
+        try {
+            const url = new URL(raw, here);
+            // Some official course cards still emit an HTTP link. Navigate over HTTPS on the same verified host.
+            if (url.protocol === 'http:' && !url.port) url.protocol = 'https:';
+            return isStudy(url) ? url : null;
+        } catch (_) {
+            return null;
+        }
+    };
+    const interactive = 'a, button, [role="tab"], [role="button"]';
+    const courseRoute = /\/(?:mycourse\/studentstudy|visit\/stucoursemiddle)(?:[./]|$)/i;
+    const workList = /\/(?:work|homework)\//i;
+    const hasCourseId = url => [...url.searchParams.keys()].some(key => /^courseid$/i.test(key));
+
+    if (action === 'work') {
+        if (!courseRoute.test(here.pathname) || !hasCourseId(here)) return null;
+        const tabs = [...document.querySelectorAll(interactive)].filter(element =>
+            visible(element) && clean(element.innerText) === '作业');
+        const tab = tabs.find(element => element.closest('nav, aside, [role="navigation"], [role="tablist"]')) ||
+            (tabs.length === 1 ? tabs[0] : null);
+        if (!tab) return null;
+        const url = urlOf(tab);
+        if (url && workList.test(url.pathname)) return {state: 'work', next: url.href};
+        const href = tab.getAttribute('href');
+        if (!href || href.startsWith('#') || /^javascript:/i.test(href)) {
+            tab.click();
+            return {state: 'work'};
+        }
+        return null;
+    }
+
+    if (here.hostname === 'mooc.ucas.edu.cn' && /^\/portal\/?$/.test(here.pathname)) {
+        const links = [...document.querySelectorAll('a[href]')];
+        // The authenticated portal exposes these entries in a dropdown, which may be collapsed.
+        const space = links.find(element => clean(element.textContent) === '个人空间');
+        const signedIn = links.some(element => clean(element.textContent) === '退出登录');
+        return space || signedIn ? {state: 'portal'} : null;
+    }
+
+    const roots = [...document.querySelectorAll('#courselist, #courseData')].filter(visible);
+    const listRoute = /\/courselist\/(?:mycourse|courselist)(?:[./]|$)/i.test(here.pathname);
+    const courseTab = [...document.querySelectorAll('a, button, span, [role="tab"]')].some(element =>
+        element.childElementCount === 0 && clean(element.textContent) === '我学的课' && visible(element));
+    if (!roots.length && !listRoute && !courseTab) return null;
+
+    const courseLinks = new Map();
+    const containers = roots.length ? roots : [document.body];
+    let candidateCards = 0;
+    for (const root of containers) {
+        candidateCards = Math.max(candidateCards, root.querySelectorAll('li dt, .course-card, .courseCard').length);
+        for (const link of root.querySelectorAll('a[href], [data-href], [data-url]')) {
+            const url = urlOf(link);
+            if (!url || !courseRoute.test(url.pathname) || !hasCourseId(url) || !visible(link)) continue;
+            url.hash = '';
+            const card = link.closest('li, .course-card, .courseCard');
+            const title = clean(link.getAttribute('title') || card?.querySelector('dt')?.innerText || link.innerText ||
+                link.querySelector('img[alt]')?.alt).slice(0, 120);
+            if (!courseLinks.has(url.href) || title) courseLinks.set(url.href, {url: url.href, title});
+        }
+    }
+    const courses = [...courseLinks.values()];
+    const nodes = [...document.querySelectorAll('body *')].filter(node => node.childElementCount === 0 && visible(node));
+    const empty = !courses.length && nodes.some(node => /^(暂无课程|暂无数据|没有课程)[。！~～! ]*$/.test(clean(node.textContent)));
+    const more = nodes.some(node => /^(下一页|下页|加载更多|查看更多课程)$/.test(clean(node.textContent)) &&
+        !node.closest('[disabled], [aria-disabled="true"], .disabled'));
+    const nextButton = [...document.querySelectorAll('a[href]')].find(element =>
+        visible(element) && !element.closest('[aria-disabled="true"], .disabled') &&
+        /^(下一页|下页)$/.test(clean(element.innerText)));
+    const next = nextButton && urlOf(nextButton);
+    const nextPage = next && next.hostname === here.hostname && next.pathname === here.pathname && next.href !== here.href
+        ? next.href : '';
+    return {state: 'list', empty, courses: courses.slice(0, 100), next: nextPage,
+        partial: courses.length > 100 || candidateCards > courses.length || more && !nextPage};
+})('__LUOHUI_ACTION__')

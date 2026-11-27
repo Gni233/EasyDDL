@@ -20,7 +20,7 @@ Windows 11 的通知版 MSIX 声明了 `UserNotificationListener` 能力。用�
 
 ### Windows 学习通网页
 
-点「连接学习通」，在官方网页登录。顶部可以切换到「国科大在线」。在「我学的课」中打开课程的「作业」，选「全部」后点「同步当前作业页」，补收这门课里可识别、仍可提交的作业。勾选「打开作业页时自动同步」后，打开或刷新课程作业页也会触发扫描。罗汇显示检查、收录、已有和未能确认的结果。分页或用不同版本页面呈现的作业可能需要打开对应页面后逐页扫描。登录会话保存在本机 WebView2 浏览器配置里，需安装 Microsoft Edge WebView2 运行时。
+点「连接课程平台」，选择学习通或国科大在线，在内嵌的官方页面完成登录。罗汇会尝试打开课程列表，逐门读取可识别的作业页，并收录可提交的作业。平台允许时使用扫码，校内账号可以通过官方 SEP 页面登录。窗口显示课程覆盖，遇到没有识别到的课程或作业页可用「同步当前作业页」补充。连接的课程作业直接入箱，通知和网页订阅继续按订阅规则筛选。登录会话保存在本机 WebView2 浏览器配置里，需安装 Microsoft Edge WebView2 运行时。
 
 作业扫描与覆盖提示参考 [国科大课程网站作业状态查询](https://github.com/weixiaonan1/ucas_course_check) 和 [国科大校园工作台](https://github.com/JiangLing-js/UCAS-Campus-Assistant) 的做法，由 [UCAS-on-Github](https://github.com/Littlefish12138/UCAS-on-Github) 索引发现。
 

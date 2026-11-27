@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.1.2'
+$version = '0.1.5'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -131,12 +131,12 @@ foreach ($file in $webViewFiles) {
     $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
     Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
 }
-Copy-Item -LiteralPath (Join-Path $nativeDir 'chaoxing-assignments.js') -Destination $appDir
+Copy-Item -LiteralPath (Join-Path $nativeDir 'chaoxing-assignments.js'),(Join-Path $nativeDir 'chaoxing-courses.js') -Destination $appDir
 $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
 $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
     'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
 $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
-    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll', '/reference:System.Web.Extensions.dll',
     ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
     ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $nativeSources
 & $csc @bridgeArgs
