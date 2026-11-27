@@ -26,6 +26,8 @@ internal sealed class ChaoxingWindow : Form
     private readonly string script;
     private readonly string courseScript;
     private readonly ChaoxingWorkLinks workLinks;
+    private readonly bool background;
+    private readonly Stopwatch elapsed = new Stopwatch();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private bool syncing;
     private bool syncAfterLogin = true;
@@ -34,18 +36,22 @@ internal sealed class ChaoxingWindow : Form
     private int pendingNavigation;
     private string blockedHost;
     private string lastUpgrade;
+    private bool ending;
 
-    internal static int Open(int parentId, string profile, string initial)
+    protected override bool ShowWithoutActivation { get { return background; } }
+
+    internal static int Open(int parentId, string profile, string initial, bool background)
     {
         Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (var window = new ChaoxingWindow(parent, profile, initial))
+        using (var window = new ChaoxingWindow(parent, profile, initial, background))
             Application.Run(window);
         return 0;
     }
 
-    private ChaoxingWindow(Process parent, string profile, string initial)
+    private ChaoxingWindow(Process parent, string profile, string initial, bool background)
     {
+        this.background = background;
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
@@ -53,6 +59,11 @@ internal sealed class ChaoxingWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 440);
         Size = new Size(1050, 750);
+        if (background)
+        {
+            ShowInTaskbar = false;
+            Opacity = 0;
+        }
         Font = new Font("Microsoft YaHei UI", 9);
         var controls = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
         controls.Controls.Add(Button("返回", delegate { if (browser.CanGoBack) browser.GoBack(); }));
@@ -108,6 +119,7 @@ internal sealed class ChaoxingWindow : Form
         timer.Tick += async delegate
         {
             if (parent.HasExited) { Close(); return; }
+            if (background && elapsed.Elapsed >= TimeSpan.FromMinutes(3)) { EndScan("CHAO_TIMEOUT"); return; }
             if (pendingNavigation <= 0 || syncing || !syncAfterLogin || !sync.Enabled) return;
             pendingNavigation--;
             if (pendingNavigation == 0) await DiscoverAndSync();
@@ -115,6 +127,7 @@ internal sealed class ChaoxingWindow : Form
         FormClosed += delegate { timer.Dispose(); };
         Shown += async delegate
         {
+            elapsed.Start();
             timer.Start();
             CloseWithParentPipe();
             try
@@ -126,10 +139,25 @@ internal sealed class ChaoxingWindow : Form
                 view.Settings.AreHostObjectsAllowed = false;
                 view.Settings.IsWebMessageEnabled = false;
                 view.Settings.AreDevToolsEnabled = false;
+                if (background)
+                {
+                    view.Settings.AreDefaultScriptDialogsEnabled = false;
+                    view.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs args)
+                    { args.State = CoreWebView2PermissionState.Deny; };
+                    view.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs args) { args.Cancel = true; };
+                }
                 remember.Enabled = true;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
-                    if (UpgradeNavigation(view, args.Uri)) { args.Cancel = true; return; }
+                    string secure = ChaoxingNavigation.SecureTarget(args.Uri);
+                    string target = secure ?? args.Uri;
+                    if (background && !IsOfficial(target, false))
+                    {
+                        args.Cancel = true;
+                        EndScan(IsOfficial(target, true) ? "CHAO_LOGIN" : "CHAO_NAVIGATION_ERROR");
+                        return;
+                    }
+                    if (UpgradeNavigation(view, secure)) { args.Cancel = true; return; }
                     args.Cancel = !IsWebPage(args.Uri);
                     if (!args.Cancel)
                     {
@@ -152,6 +180,7 @@ internal sealed class ChaoxingWindow : Form
                 view.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args)
                 {
                     args.Handled = true;
+                    if (background && !IsOfficial(ChaoxingNavigation.SecureTarget(args.Uri) ?? args.Uri, true)) return;
                     if (!args.IsUserInitiated && !IsOfficial(view.Source, true)) return;
                     if (IsWebPage(args.Uri) || ChaoxingNavigation.SecureTarget(args.Uri) != null) view.Navigate(args.Uri);
                 };
@@ -167,11 +196,11 @@ internal sealed class ChaoxingWindow : Form
                         : blockedHost != null ? "无法打开这个网页地址 · " + blockedHost
                         : "网页加载失败 · " + args.WebErrorStatus + "。可刷新重试。";
                     if (studyPage) pendingNavigation = 2;
-                    else if (!args.IsSuccess) Console.WriteLine("CHAO_NAVIGATION_ERROR");
+                    else if (!args.IsSuccess && !syncing) EndScan("CHAO_NAVIGATION_ERROR");
                     else if (IsOfficial(view.Source, true))
                     {
                         authenticatedSession = false;
-                        Console.WriteLine("CHAO_LOGIN");
+                        EndScan("CHAO_LOGIN");
                     }
                 };
                 view.FrameCreated += delegate(object sender, CoreWebView2FrameCreatedEventArgs args) { Track(args.Frame); };
@@ -183,7 +212,7 @@ internal sealed class ChaoxingWindow : Form
                 if (IsDisposed) return;
                 status.Text = error is WebView2RuntimeNotFoundException ? "请安装 Microsoft Edge WebView2 运行时。"
                     : "无法初始化学习通网页，请关闭后重试。";
-                Console.WriteLine("CHAO_ERROR");
+                EndScan("CHAO_ERROR");
             }
         };
     }
@@ -193,7 +222,20 @@ internal sealed class ChaoxingWindow : Form
         // Closing the input pipe lets the browser profile finish shutting down normally.
         try { await Task.Run(() => Console.In.ReadLine()); }
         catch (IOException) { }
-        if (!IsDisposed) Close();
+        if (!IsDisposed)
+        {
+            ending = true;
+            Close();
+        }
+    }
+
+    private void EndScan(string line)
+    {
+        if (ending || IsDisposed) return;
+        Console.WriteLine(line);
+        if (!background) return;
+        ending = true;
+        BeginInvoke(new Action(Close));
     }
 
     private void Track(CoreWebView2Frame frame)
@@ -236,7 +278,7 @@ internal sealed class ChaoxingWindow : Form
                 {
                     syncAfterLogin = false;
                     status.Text = "学校的学期筛选未加载。可刷新课程列表后重试。";
-                    Console.WriteLine("CHAO_CATALOG_UNKNOWN");
+                    EndScan("CHAO_CATALOG_UNKNOWN");
                 }
                 return;
             }
@@ -245,17 +287,19 @@ internal sealed class ChaoxingWindow : Form
                 if (++discoveryAttempts < 8) { pendingNavigation = 1; return; }
                 syncAfterLogin = false;
                 status.Text = "未确认课程列表。再次同步时可重试。";
-                Console.WriteLine("CHAO_CATALOG_UNKNOWN");
+                EndScan("CHAO_CATALOG_UNKNOWN");
                 return;
             }
 
             syncAfterLogin = false;
+            Console.WriteLine("CHAO_SCANNING");
             authenticatedSession = true;
-            await RememberSession();
+            string provider = IsUcasHost(browser.Source.IdnHost) ? "UCAS" : "CHAOXING";
+            if (!background) await RememberSession();
             if (catalog.empty)
             {
                 status.Text = "当前课程平台显示暂无课程。";
-                Console.WriteLine("CHAO_EMPTY_CATALOG");
+                SendReport(provider, catalog.term, 0, 0, catalog.partial, new List<string>());
                 return;
             }
 
@@ -283,12 +327,13 @@ internal sealed class ChaoxingWindow : Form
             }
 
             int checkedCourses = 0;
-            int failedCourses = 0;
+            var failedCourses = new List<string>();
             foreach (CourseLink course in available.Values)
             {
-                if (IsDisposed) return;
-                status.Text = "正在同步课程作业 · " + (checkedCourses + failedCourses + 1) + " / " + available.Count;
-                if (!await Navigate(course.url)) { failedCourses++; continue; }
+                if (ending || IsDisposed) return;
+                status.Text = "正在同步课程作业 · " + (checkedCourses + failedCourses.Count + 1) + " / " + available.Count;
+                if (!await Navigate(course.url)) { failedCourses.Add(course.title); continue; }
+                if (ending || IsDisposed) return;
                 if (!IsOfficial(browser.CoreWebView2.Source, false))
                 {
                     syncAfterLogin = true;
@@ -299,35 +344,50 @@ internal sealed class ChaoxingWindow : Form
                 CourseView tab = await WaitFor(() => ReadCourseView("work"));
                 if (tab == null || !string.IsNullOrWhiteSpace(tab.next) && !await Navigate(tab.next))
                 {
-                    failedCourses++;
+                    failedCourses.Add(course.title);
                     continue;
                 }
                 var pages = await WaitFor(() => ReadAssignments(course.title, true));
-                if (pages == null) { failedCourses++; continue; }
+                if (ending || IsDisposed) return;
+                if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
                 Emit(pages);
             }
 
-            if (!syncAfterLogin)
+            if (!ending && !IsDisposed && !syncAfterLogin)
             {
-                await RememberSession();
+                if (!background) await RememberSession();
                 string summary = "课程同步" + (string.IsNullOrWhiteSpace(term) ? "" : " · " + term) +
                     " · 已检查 " + checkedCourses + " / " + available.Count + " 门" +
-                    (failedCourses > 0 ? " · " + failedCourses + " 门未能确认" : "") + (partial ? " · 课程列表可能仍有未覆盖内容" : "");
+                    (failedCourses.Count > 0 ? " · " + failedCourses.Count + " 门未能确认" : "") + (partial ? " · 课程列表可能仍有未覆盖内容" : "");
                 status.Text = summary;
-                Console.WriteLine("CHAO_COVERAGE\t" + Encode(summary));
+                SendReport(provider, term, checkedCourses, available.Count, partial || failedCourses.Count > 0 || available.Count == 0, failedCourses);
             }
         }
         catch (Exception)
         {
             syncAfterLogin = false;
             if (!IsDisposed) status.Text = "课程同步中断，可以重新同步。";
+            EndScan("CHAO_ERROR");
         }
         finally
         {
             syncing = false;
             if (!IsDisposed) syncAll.Enabled = true;
         }
+    }
+
+    private void SendReport(string provider, string term, int scanned, int total, bool partial, List<string> failures)
+    {
+        var names = new List<string>();
+        foreach (string name in failures)
+        {
+            if (names.Count == 12) break;
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            names.Add(name.Substring(0, Math.Min(name.Length, 48)));
+        }
+        var result = new { provider = provider, term = term ?? "", scanned = scanned, total = total, partial = partial, unverified = names };
+        EndScan("CHAO_REPORT\t" + Encode(json.Serialize(result)));
     }
 
     private async Task RememberSession()
@@ -483,9 +543,8 @@ internal sealed class ChaoxingWindow : Form
         return button;
     }
 
-    private bool UpgradeNavigation(CoreWebView2 view, string destination)
+    private bool UpgradeNavigation(CoreWebView2 view, string secure)
     {
-        string secure = ChaoxingNavigation.SecureTarget(destination);
         if (secure == null) return false;
         if (string.Equals(secure, lastUpgrade, StringComparison.Ordinal))
         {

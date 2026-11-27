@@ -34,8 +34,8 @@ internal static class LuohuiBridge
                 return WriteKey(args[1]);
             if (args.Length == 3 && args[0] == "watch")
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask");
-            if (args.Length == 4 && args[0] == "chaoxing")
-                return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3]);
+            if (args.Length == 5 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
+                return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background");
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
             bool qq = args.Length > 0 && args[0] == "qq-history";

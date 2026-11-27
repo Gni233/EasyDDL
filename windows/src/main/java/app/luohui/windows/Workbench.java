@@ -7,6 +7,7 @@ import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
+import app.luohui.windows.ChaoxingConnect.Provider;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Item;
 
@@ -93,12 +94,14 @@ public final class Workbench {
     private final DesktopModel model;
     private final WindowsNotifications notifications = new WindowsNotifications();
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
+    private final CourseSync courseSync;
     private final ZoneId zone;
     private final JFrame frame = new JFrame("轻松汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
     private final JLabel summary = label("", 13, INK, false);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("采集暂停", RAIL);
+    private final JTextArea courseState = wrapped("", PAPER);
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
     private final JList<Item> list = new JList<>(rows) {
@@ -120,6 +123,7 @@ public final class Workbench {
     private final Timer syncTimer = new Timer(15 * 60_000, event -> refreshFeeds(false));
     private final Timer reminderTimer = new Timer(30_000, event -> reminders());
     private final Timer chatTimer = new Timer(30_000, event -> refreshChat());
+    private final Timer courseTimer = new Timer(30_000, event -> refreshCourses(false));
     private final Timer homeworkTimer = new Timer(45_000, event -> learnHomework());
     private final LinkedHashMap<Channel, ChatSettings> chatSettings = new LinkedHashMap<>();
     private Channel channel;
@@ -131,14 +135,18 @@ public final class Workbench {
     private boolean chatBusy;
     private boolean learning;
     private long nextLearning;
+    private long courseRetryAfter;
     private int nextChat;
     private TrayIcon tray;
     private JDialog settingsWindow;
     private JDialog connectionsWindow;
+    private CourseRun courseRun;
+    private Provider queuedCourseWindow;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
+        this.courseSync = new CourseSync(inbox.directory());
         this.zone = zone;
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         build();
@@ -240,6 +248,10 @@ public final class Workbench {
         chatTimer.start();
         homeworkTimer.setInitialDelay(5000);
         homeworkTimer.start();
+        try { courseSync.restoreLegacy(inbox.items()); }
+        catch (IOException unavailable) { status.setText("课程连接状态暂时无法保存。"); }
+        courseTimer.setInitialDelay(6500);
+        courseTimer.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
@@ -275,9 +287,16 @@ public final class Workbench {
         JPanel inputs = row(PAPER, FlowLayout.LEFT);
         inputs.add(notificationButton);
         inputs.add(button("群聊同步", false, event -> selectChatSettings()));
-        inputs.add(button("课程平台", false, event -> openChaoxing()));
         inputs.add(button("网页汇入", false, event -> manageFeeds()));
-        add(setup, inputs, 19);
+        add(setup, inputs, 11);
+        updateCourseStatus();
+        courseState.setColumns(52);
+        add(setup, courseState, 6);
+        var courseActions = row(PAPER, FlowLayout.LEFT);
+        courseActions.add(button("打开课程平台", false, event -> openCourseWindow()));
+        courseActions.add(button("立即同步课程", false, event -> refreshCourses(true)));
+        courseActions.add(button("切换平台", false, event -> openChaoxing()));
+        add(setup, courseActions, 19);
         add(setup, label("模型与数据", 15, INK, true), 7);
         updateLearnedStatus();
         add(setup, learnedStatus, 8);
@@ -286,7 +305,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.1", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.2", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -876,13 +895,13 @@ public final class Workbench {
             if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
             else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
         }
-        if (plan.course() != SubscriptionConnections.Course.NONE && !chaoxing.running()) {
+        if (plan.course() != SubscriptionConnections.Course.NONE && (courseRun == null || courseRun.background)) {
             String title = plan.course() == SubscriptionConnections.Course.UCAS ? "连接国科大在线" : "连接课程作业";
             add(form, button(title, false, event -> {
                 switch (plan.course()) {
-                    case UCAS -> launchChaoxing(ChaoxingConnect.UCAS_COURSES);
-                    case CHAOXING -> launchChaoxing(ChaoxingConnect.HOME);
-                    case CHOOSE -> openChaoxing();
+                    case UCAS -> launchChaoxing(Provider.UCAS, false);
+                    case CHAOXING -> launchChaoxing(Provider.CHAOXING, false);
+                    case CHOOSE -> openCourseWindow();
                     case NONE -> { }
                 }
             }), 7);
@@ -1210,21 +1229,154 @@ public final class Workbench {
         int choice = JOptionPane.showOptionDialog(frame, "请选择课程平台。登录后会直接收录可提交的作业。", "连接课程平台",
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
         if (choice < 0 || choice == 2) return;
-        launchChaoxing(choice == 0 ? ChaoxingConnect.UCAS_COURSES : ChaoxingConnect.HOME);
+        launchChaoxing(choice == 0 ? Provider.UCAS : Provider.CHAOXING, false);
     }
 
-    private void launchChaoxing(String url) {
-        try {
-            boolean opened = chaoxing.open(inbox.directory(), url,
-                    scan -> SwingUtilities.invokeLater(() -> apply(() -> receiveCourseScan(scan))),
-                    message -> SwingUtilities.invokeLater(() -> status.setText(message)));
-            status.setText(opened ? "正在打开学习通官方网页…" : "学习通网页已打开，请切换到该窗口。");
-        } catch (IOException unavailable) {
-            error("无法启动学习通网页组件。请检查轻松汇程序文件是否完整。");
+    private void openCourseWindow() {
+        CourseSync.Snapshot saved = courseSync.snapshot();
+        if (saved == null) openChaoxing();
+        else launchChaoxing(saved.provider(), false);
+    }
+
+    private boolean includesCourses() { return inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK); }
+
+    private void refreshCourses(boolean requested) {
+        CourseSync.Snapshot saved = courseSync.snapshot();
+        long now = System.currentTimeMillis();
+        if (requested && (saved == null || saved.problem() == ChaoxingConnect.State.LOGIN || !courseSync.rememberLogin())) {
+            openCourseWindow();
+        } else if (includesCourses() && (requested || now >= courseRetryAfter && courseSync.due(now))) {
+            if (courseRun == null) launchChaoxing(saved.provider(), true);
+        } else if (requested) {
+            status.setText("当前汇入范围未包含学习通作业。");
         }
     }
 
-    private void receiveCourseScan(ChaoxingConnect.Scan scan) throws IOException {
+    private void launchChaoxing(Provider provider, boolean background) {
+        if (courseRun != null) {
+            if (!background && courseRun.background) {
+                queuedCourseWindow = provider;
+                courseRun.cancelled = true;
+                chaoxing.interruptBackground();
+            } else if (!background) status.setText("课程平台已打开，请切换到该窗口。");
+            return;
+        }
+        var run = new CourseRun(provider, background);
+        try {
+            if (!chaoxing.open(inbox.directory(), provider, background, new ChaoxingConnect.Observer() {
+                @Override public void scan(ChaoxingConnect.Scan scan) {
+                    onCourseEvent(run, () -> {
+                        run.partial |= scan.partial();
+                        receiveCourseScan(scan, run.background);
+                    });
+                }
+
+                @Override public void report(ChaoxingConnect.Report report) {
+                    onCourseEvent(run, () -> {
+                        run.finished = true;
+                        run.message = "";
+                        if (run.storageFailed) courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, System.currentTimeMillis());
+                        else courseSync.record(new ChaoxingConnect.Report(report.provider(), report.term(), report.scanned(),
+                                report.total(), report.partial() || run.partial, report.unverified()), System.currentTimeMillis());
+                        run.partial = false;
+                        updateCourseStatus();
+                    });
+                }
+
+                @Override public void state(ChaoxingConnect.State state) {
+                    onCourseEvent(run, () -> {
+                        run.message = courseMessage(state);
+                        run.finished = state != ChaoxingConnect.State.SCANNING;
+                        if (!run.finished) {
+                            run.partial = false;
+                            run.storageFailed = false;
+                        } else if (run.background) courseSync.failed(run.provider, state, System.currentTimeMillis());
+                        updateCourseStatus();
+                    });
+                }
+
+                @Override public void closed() { SwingUtilities.invokeLater(() -> courseClosed(run)); }
+            })) return;
+            courseRun = run;
+            if (!background) status.setText("正在打开课程平台…");
+            updateCourseStatus();
+        } catch (IOException unavailable) {
+            if (background) apply(() -> courseSync.failed(provider, ChaoxingConnect.State.ERROR, System.currentTimeMillis()));
+            else error("无法启动课程网页组件。");
+            updateCourseStatus();
+        }
+    }
+
+    private void onCourseEvent(CourseRun run, IoAction action) {
+        SwingUtilities.invokeLater(() -> {
+            if (courseRun != run || !frame.isDisplayable() || run.cancelled) return;
+            try { action.run(); }
+            catch (IOException unavailable) {
+                courseRetryAfter = System.currentTimeMillis() + 5 * 60_000;
+                run.storageFailed = true;
+                run.message = "课程同步结果无法保存。";
+                updateCourseStatus();
+            }
+        });
+    }
+
+    private void courseClosed(CourseRun run) {
+        if (courseRun != run) return;
+        courseRun = null;
+        if (!frame.isDisplayable()) return;
+        if (run.background && !run.cancelled && !run.finished) {
+            apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, System.currentTimeMillis()));
+        }
+        Provider queued = queuedCourseWindow;
+        queuedCourseWindow = null;
+        if (queued != null) launchChaoxing(queued, false);
+        else updateCourseStatus();
+    }
+
+    private void updateCourseStatus() {
+        CourseSync.Snapshot saved = courseSync.snapshot();
+        String activity;
+        if (courseRun != null && !courseRun.message.isEmpty()) activity = courseRun.message;
+        else if (courseRun != null && !courseRun.finished) activity = courseRun.background ? "正在后台检查课程" : "课程窗口已打开";
+        else if (saved == null) activity = "课程平台尚未连接";
+        else if (!courseSync.rememberLogin()) activity = "记住登录已关闭，自动同步暂停";
+        else if (!includesCourses()) activity = "学习通作业当前未纳入汇入范围";
+        else activity = saved.problem() == null ? "自动检查已开启" : courseMessage(saved.problem());
+        String text = (saved == null ? "" : saved.provider().label + " · ") + activity;
+        if (saved != null && saved.lastCheckedAt() > 0) text += "\n上次成功检查 · " + date(saved.lastCheckedAt());
+        if (saved != null && saved.report() != null) {
+            var report = saved.report();
+            text += "\n" + (report.term().isEmpty() ? "" : report.term() + " · ") + "已检查 " + report.scanned() + " / " + report.total()
+                    + " 门" + (report.partial() ? " · 部分内容未覆盖" : "");
+            if (!report.unverified().isEmpty()) {
+                text += "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList())
+                        + (report.unverified().size() > 3 ? " 等" : "");
+            }
+        }
+        courseState.setText(text);
+    }
+
+    private static String courseMessage(ChaoxingConnect.State state) {
+        return switch (state) {
+            case SCANNING -> "正在检查可读取的课程和作业。";
+            case LOGIN -> "登录需要更新。打开课程平台继续。";
+            case LOAD_FAILED -> "课程网页加载失败，稍后重试。";
+            case CATALOG_UNKNOWN -> "课程列表未能确认，稍后重试。";
+            case TIMEOUT -> "课程检查已超时，稍后重试。";
+            case ERROR -> "课程同步中断，稍后重试。";
+        };
+    }
+
+    private static final class CourseRun {
+        final Provider provider;
+        final boolean background;
+        boolean cancelled, finished, partial, storageFailed;
+        String message = "";
+
+        CourseRun(Provider provider, boolean background) { this.provider = provider; this.background = background; }
+    }
+
+    private void receiveCourseScan(ChaoxingConnect.Scan scan, boolean background) throws IOException {
         if (!frame.isDisplayable()) return;
         var results = inbox.capture(scan.inputs());
         Item before = inbox.item(selected);
@@ -1237,7 +1389,7 @@ public final class Workbench {
         if (justCompleted) dayFilter = null;
         if (added > 0 || completed) render(justCompleted ? -1 : selected);
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
-        status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
+        if (!background || added > 0) status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
                 + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
                 + (scan.partial() ? " · 部分内容未能确认" : ""));
         if (inbox.rule().notifyChanges()) {
@@ -1302,6 +1454,11 @@ public final class Workbench {
             }
             render(selected);
             status.setText("汇入规则已更新。");
+            if (!includesCourses() && courseRun != null && courseRun.background) {
+                courseRun.cancelled = true;
+                chaoxing.interruptBackground();
+            }
+            updateCourseStatus();
             reminders();
             if (connected != null) connected.run();
         });
@@ -1435,6 +1592,7 @@ public final class Workbench {
         reminderTimer.stop();
         chatTimer.stop();
         homeworkTimer.stop();
+        courseTimer.stop();
         notifications.stop();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);

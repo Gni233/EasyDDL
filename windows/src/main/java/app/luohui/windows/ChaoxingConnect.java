@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 final class ChaoxingConnect {
@@ -32,19 +33,60 @@ final class ChaoxingConnect {
     private static final List<String> OPEN_STATES = List.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成", "去作答",
             "继续作答", "可补交", "补交", "未作答", "待重做");
 
+    enum Provider {
+        UCAS("国科大在线", UCAS_COURSES), CHAOXING("学习通", HOME);
+
+        final String label;
+        final String url;
+
+        Provider(String label, String url) { this.label = label; this.url = url; }
+
+        static Provider forAssignment(String address) {
+            Route route = address == null ? null : route(address, true);
+            if (route == null) return null;
+            return route.host.equals("mooc.ucas.edu.cn") || route.host.equals("mooc.mooc.ucas.edu.cn") ? UCAS : CHAOXING;
+        }
+    }
+
+    record Report(Provider provider, String term, int scanned, int total, boolean partial, List<String> unverified) {
+        Report {
+            if (scanned < 0 || total < scanned || total > 120) throw new IllegalArgumentException("课程覆盖记录无效。");
+            partial |= scanned < total;
+            unverified = List.copyOf(unverified);
+        }
+
+        boolean confirmsCoverage() { return scanned > 0 || total == 0 && !partial; }
+    }
+
+    enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
     record Scan(List<Input> inputs, Set<String> completed, List<String> courses, int inspected, int skipped, boolean partial) {}
 
+    interface Observer {
+        void scan(Scan scan);
+        void report(Report report);
+        void state(State state);
+        void closed();
+    }
+
     private Process process;
+    private boolean background;
     private final Map<String, Process> workWindows = new LinkedHashMap<>();
 
-    synchronized boolean running() { return process != null && process.isAlive(); }
+    synchronized boolean running() { return process != null; }
 
-    synchronized boolean open(Path directory, String url, Consumer<Scan> completed, Consumer<String> status) throws IOException {
+    synchronized boolean open(Path directory, Provider provider, boolean background, Observer observer) throws IOException {
         if (running()) return false;
         Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
-                directory.resolve("chaoxing-webview").toString(), url);
+                directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive");
         process = current;
-        Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, completed, status));
+        this.background = background;
+        Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, observer));
+        return true;
+    }
+
+    synchronized boolean interruptBackground() {
+        if (process == null || !background) return false;
+        closeInput(process);
         return true;
     }
 
@@ -86,41 +128,54 @@ final class ChaoxingConnect {
         }
     }
 
-    private void read(Process current, Consumer<Scan> completed, Consumer<String> status) {
+    private void read(Process current, Observer observer) {
         ArrayList<JSONObject> pages = new ArrayList<>();
-        boolean started = false;
         try (var reader = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
-                if (line.equals("CHAO_READY")) {
-                    started = true;
-                } else if (line.equals("CHAO_ERROR")) {
-                    started = true;
-                    status.accept("学习通网页组件启动失败。");
-                } else if (line.equals("CHAO_LOGIN")) {
-                    status.accept("请在课程平台窗口内完成官方登录。");
-                } else if (line.equals("CHAO_NAVIGATION_ERROR")) {
-                    status.accept("学习通网页加载失败，可以在网页窗口刷新。");
-                } else if (line.equals("CHAO_CATALOG_UNKNOWN")) {
-                    status.accept("课程平台 · 未确认课程列表，可以重新同步。");
-                } else if (line.equals("CHAO_EMPTY_CATALOG")) {
-                    status.accept("当前课程平台显示暂无课程。");
-                } else if (line.startsWith("CHAO_COVERAGE\t") && line.length() < 1_000) {
-                    status.accept(decode(line.substring(14)));
+                State state = switch (line) {
+                    case "CHAO_SCANNING" -> State.SCANNING;
+                    case "CHAO_LOGIN" -> State.LOGIN;
+                    case "CHAO_NAVIGATION_ERROR" -> State.LOAD_FAILED;
+                    case "CHAO_CATALOG_UNKNOWN" -> State.CATALOG_UNKNOWN;
+                    case "CHAO_ERROR" -> State.ERROR;
+                    case "CHAO_TIMEOUT" -> State.TIMEOUT;
+                    default -> null;
+                };
+                if (state != null) observer.state(state);
+                else if (line.startsWith("CHAO_REPORT\t") && line.length() < 5_000) {
+                    var value = new JSONObject(decode(line.substring(12)));
+                    var names = new ArrayList<String>();
+                    var unverified = value.optJSONArray("unverified");
+                    if (unverified != null) for (int i = 0; i < Math.min(12, unverified.length()); i++) {
+                        String name = unverified.optString(i).replaceAll("\\s+", " ").strip();
+                        if (!name.isEmpty() && name.length() <= 48) names.add(name);
+                    }
+                    observer.report(new Report(Provider.valueOf(value.getString("provider")), field(value, "term", 80),
+                            value.getInt("scanned"), value.getInt("total"), value.getBoolean("partial"), names));
                 } else if (line.startsWith("CHAO_PAGE\t") && pages.size() < 25 && line.length() < 1_000_000) {
                     pages.add(new JSONObject(decode(line.substring(10))));
                 } else if (line.startsWith("CHAO_DONE\t")) {
-                    completed.accept(scan(pages, line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
+                    observer.scan(scan(pages, line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
                     pages.clear();
                 }
             }
-            if (!started) status.accept("无法打开学习通网页组件。");
         } catch (IOException | IllegalArgumentException | org.json.JSONException problem) {
-            status.accept("学习通同步中断，可以重试。");
+            observer.state(State.ERROR);
         } finally {
             closeInput(current);
-            synchronized (this) {
-                if (process == current) process = null;
+            try {
+                if (!current.waitFor(8, TimeUnit.SECONDS)) {
+                    current.destroyForcibly();
+                    current.waitFor();
+                }
             }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            boolean owned;
+            synchronized (this) {
+                owned = process == current;
+                if (owned) process = null;
+            }
+            if (owned) observer.closed();
         }
     }
 
