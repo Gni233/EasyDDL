@@ -4,6 +4,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.FeedReader;
 
 import android.Manifest;
 import android.app.Activity;
@@ -50,6 +51,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -156,6 +158,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         render(true);
         Reminders.schedule(this);
+        WebFeedJob.schedule(this, false);
         learnHomework();
     }
 
@@ -290,7 +293,7 @@ public final class MainActivity extends Activity {
         Intake.Source[] sources = Intake.Source.values();
         String[] names = new String[sources.length + 1];
         names[0] = "全部来源";
-        for (int index = 0; index < sources.length; index++) names[index + 1] = sources[index].label;
+        for (int index = 0; index < sources.length; index++) names[index + 1] = sourceName(sources[index]);
         new AlertDialog.Builder(this).setTitle("筛选来源")
                 .setSingleChoiceItems(names, source == null ? 0 : source.ordinal() + 1, (dialog, position) -> {
                     dialog.dismiss();
@@ -631,7 +634,8 @@ public final class MainActivity extends Activity {
 
         for (InboxStore.Evidence evidence : records) {
             LinearLayout card = ui.panel(Paper.SIDEBAR);
-            String origin = evidence.context().isEmpty() ? evidence.source().label : evidence.source().label + " · " + evidence.context();
+            String label = evidence.web() ? "网页汇入" : evidence.source().label;
+            String origin = evidence.context().isEmpty() ? label : label + " · " + evidence.context();
             ui.add(card, ui.text(origin, 13, Paper.MAROON, true), 0);
             ui.add(card, ui.text(Reminders.date(evidence.timestamp()), 12, Paper.MUTED, false), 3);
             TextView quote = ui.text(evidence.body(), 14, Paper.INK, false);
@@ -670,6 +674,14 @@ public final class MainActivity extends Activity {
         ui.add(course, platforms, 8);
         ui.add(body, course, 10);
 
+        LinearLayout web = ui.panel(Paper.SURFACE);
+        ui.add(web, ui.text("网页汇入", 17, Paper.MAROON, true), 0);
+        int feeds = preferences.webFeeds().size();
+        if (feeds > 0) ui.add(web, ui.text(feeds + " 个网页源" + (preferences.rule().sources().contains(Intake.Source.IMPORT) ? "" : " · 自动汇入已暂停"),
+                13, Paper.MUTED, false), 4);
+        ui.add(web, ui.button("管理网页源", false, this::manageFeeds), 7);
+        ui.add(body, web, 10);
+
         LinearLayout rules = ui.panel(Paper.SURFACE);
         ui.add(rules, ui.text("汇入规则与提醒", 17, Paper.MAROON, true), 0);
         ui.add(rules, ui.text(ruleSummary(preferences.rule()), 13, Paper.MUTED, false), 4);
@@ -698,7 +710,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.1", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.3", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -831,22 +843,28 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmRule(Intake.Rule proposal, String instruction) {
-        new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(ruleSummary(proposal))
+        var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
+        var addresses = plan.web() ? FeedReader.mentionedAddresses(instruction) : Collections.<String>emptyList();
+        List<String> feeds;
+        try { feeds = FeedReader.addAddresses(preferences.webFeeds(), addresses); }
+        catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
+        String summary = ruleSummary(proposal) + (addresses.isEmpty() ? "" : "\n\n网页源\n" + String.join("\n", addresses));
+        new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
-                    var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
-                    applyRule(proposal, plan.notifications());
+                    applyRule(proposal, plan.notifications(), feeds);
                     connectSubscription(plan);
                 }).show();
     }
 
     private void applyRule(Intake.Rule proposal) {
-        applyRule(proposal, false);
+        applyRule(proposal, false, preferences.webFeeds());
     }
 
-    private void applyRule(Intake.Rule proposal, boolean startCapture) {
-        preferences.saveRule(proposal, startCapture);
+    private void applyRule(Intake.Rule proposal, boolean startCapture, List<String> feeds) {
+        preferences.saveRule(proposal, startCapture, feeds);
         NotificationCapture.refreshActive();
         Reminders.schedule(this);
+        WebFeedJob.schedule(this, false);
         render(true);
         toast("汇入规则已更新");
     }
@@ -864,12 +882,44 @@ public final class MainActivity extends Activity {
                     .show()), 6);
             case NONE -> { }
         }
-        if (actions.getChildCount() == 0) {
-            if (plan.needsFeedAddress()) toast("网页汇入目前通过 Windows 接入");
-            return;
+        if (plan.web()) {
+            if (!preferences.webFeeds().isEmpty()) WebFeedJob.schedule(this, true);
+            else if (plan.needsFeedAddress()) ui.add(actions, ui.button("填写网页源地址", false, this::manageFeeds), 6);
         }
-        if (plan.needsFeedAddress()) ui.add(actions, ui.text("网页汇入目前通过 Windows 接入。", 13, Paper.MUTED, false), 7);
+        if (actions.getChildCount() == 0) return;
         new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).show();
+    }
+
+    private void manageFeeds() {
+        var urls = preferences.webFeeds();
+        var content = dialogContent();
+        var input = field("每行一个 HTTPS RSS 或 Atom 地址", String.join("\n", urls), 4);
+        ui.add(content, input, 0);
+        var lines = WebFeedJob.checks(this).describe(urls, Reminders::date);
+        if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, Paper.MUTED, false), 8);
+        var dialog = new AlertDialog.Builder(this).setTitle("网页汇入").setView(scrollDialog(content))
+                .setNegativeButton("取消", null).setNeutralButton("立即更新", (popup, which) -> requestFeedUpdate())
+                .setPositiveButton("保存并更新", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var feeds = FeedReader.addresses(input.getText().toString());
+                preferences.saveWebFeeds(feeds);
+                dialog.dismiss();
+                render(true);
+                if (feeds.isEmpty()) WebFeedJob.schedule(this, false);
+                else requestFeedUpdate();
+            } catch (IllegalArgumentException invalid) { input.setError(invalid.getMessage()); }
+        });
+    }
+
+    private void requestFeedUpdate() {
+        if (!preferences.rule().sources().contains(Intake.Source.IMPORT)) toast("请先在汇入规则中加入网页来源。");
+        else if (preferences.webFeeds().isEmpty()) toast("请先添加网页源地址。");
+        else toast(WebFeedJob.schedule(this, true) ? "已安排网页更新" : "暂时无法安排网页更新");
+    }
+
+    private static String sourceName(Intake.Source source) {
+        return source == Intake.Source.IMPORT ? "网页 / 导入" : source.label;
     }
 
     private void editRule() {
@@ -879,7 +929,7 @@ public final class MainActivity extends Activity {
         ui.add(content, ui.text("自动采集来源", 13, Paper.MAROON, true), 0);
         List<CheckBox> sourceChecks = new ArrayList<>();
         for (Intake.Source source : Intake.Source.values()) {
-            CheckBox check = check(source == Intake.Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
+            CheckBox check = check(sourceName(source), current.sources().contains(source));
             sourceChecks.add(check);
             ui.add(content, check, 1);
         }
@@ -1061,7 +1111,7 @@ public final class MainActivity extends Activity {
         }
         var sources = new ArrayList<String>();
         var kinds = new ArrayList<String>();
-        for (Intake.Source source : rule.sources()) if (source != Intake.Source.IMPORT) sources.add(source.label);
+        for (Intake.Source source : rule.sources()) sources.add(sourceName(source));
         for (Intake.Kind kind : rule.kinds()) if (kind != Intake.Kind.OTHER) kinds.add(kind.label);
         return (sources.isEmpty() ? "仅手动导入" : String.join("、", sources)) + " · " +
                 (kinds.isEmpty() ? "无自动收录类型" : String.join("、", kinds)) + " · " + timing

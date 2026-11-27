@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 
 import android.content.ContentValues;
@@ -30,7 +31,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt) {}
-    record Evidence(Intake.Source source, String context, String body, long timestamp, String link) {}
+    record Evidence(Intake.Source source, String context, String body, long timestamp, String link, boolean web) {}
     record Result(long id, boolean added, boolean changed) {
         static final Result IGNORED = new Result(-1, false, false);
     }
@@ -74,14 +75,19 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo) {
-        return capture(source, origin, body, timestamp, chosen, demo, false);
+        return capture(source, origin, body, timestamp, chosen, demo, false, null);
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
-        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true);
+        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null);
     }
 
-    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo, boolean platform) {
+    Result captureFeed(FeedReader.Entry entry) {
+        return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false, entry.key());
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
+                           boolean platform, String feedKey) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -92,13 +98,15 @@ final class InboxStore extends SQLiteOpenHelper {
         if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && chosen == null && learned.recognizes(text) && !text.contains("请问")) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
-        if (candidate == null || !platform && !demo && source != Intake.Source.IMPORT && !preferences.rule().accepts(source, candidate.kind(), sender, text)) {
+        boolean web = feedKey != null;
+        if (candidate == null || !platform && !demo && (web || source != Intake.Source.IMPORT)
+                && !preferences.rule().accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
         // Separate samples from live data and give identical daily deliveries an idempotent key.
         String scope = demo ? "demo:" : "live:";
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
-        String fingerprint = digest(scope + source.name() + '\n' + sender + '\n' + date + '\n' + text);
+        String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + date + '\n' + text);
         String group = candidate.key() == null ? null : scope + candidate.key();
         SQLiteDatabase database = getWritableDatabase();
         Result result;
@@ -146,7 +154,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             ContentValues evidence = new ContentValues();
             evidence.put("entry_id", result.id());
-            evidence.put("source", source.name());
+            evidence.put("source", web ? "WEB" : source.name());
             evidence.put("context", sender);
             evidence.put("body", text);
             evidence.put("timestamp", timestamp);
@@ -273,8 +281,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 "SELECT source, context, body, timestamp, link FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC",
                 new String[]{Long.toString(id)})) {
             while (cursor.moveToNext()) {
-                records.add(new Evidence(Intake.Source.valueOf(cursor.getString(0)), cursor.getString(1),
-                        cursor.getString(2), cursor.getLong(3), cursor.getString(4)));
+                String source = cursor.getString(0);
+                boolean web = source.equals("WEB");
+                records.add(new Evidence(web ? Intake.Source.IMPORT : Intake.Source.valueOf(source), cursor.getString(1),
+                        cursor.getString(2), cursor.getLong(3), cursor.getString(4), web));
             }
         }
         return records;
@@ -327,7 +337,7 @@ final class InboxStore extends SQLiteOpenHelper {
         OBSERVERS.remove(observer);
     }
 
-    private static void changed() {
+    static void changed() {
         for (Runnable observer : OBSERVERS) observer.run();
     }
 

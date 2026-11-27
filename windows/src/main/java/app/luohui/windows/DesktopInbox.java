@@ -168,7 +168,11 @@ final class DesktopInbox {
     }
 
     void saveRule(Rule updated) throws IOException {
-        commit(items, updated, feeds, nextId);
+        saveRule(updated, feeds);
+    }
+
+    void saveRule(Rule updated, List<String> sources) throws IOException {
+        commit(items, updated, sources, nextId);
     }
 
     void saveFeeds(List<String> updated) throws IOException {

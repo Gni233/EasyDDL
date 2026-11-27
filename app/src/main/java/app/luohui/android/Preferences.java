@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 
@@ -8,6 +9,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.util.EnumSet;
+import java.util.List;
 
 final class Preferences {
     private final SharedPreferences store;
@@ -23,14 +25,19 @@ final class Preferences {
                 ModelRules.decodeScopes(store.getString("sourceScopes", "")));
     }
 
-    void saveRule(Intake.Rule rule, boolean startCapture) {
+    void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds) {
         var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
                 .putString("keywords", String.join("\n", rule.keywords()))
-                .putString("sourceScopes", ModelRules.encodeScopes(rule));
+                .putString("sourceScopes", ModelRules.encodeScopes(rule))
+                .putString("webFeeds", String.join("\n", feeds));
         if (startCapture) edit.putBoolean("captureEnabled", true);
         edit.apply();
     }
+
+    List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
+
+    void saveWebFeeds(List<String> feeds) { store.edit().putString("webFeeds", String.join("\n", feeds)).apply(); }
 
     boolean capturing() {
         return store.getBoolean("captureEnabled", false);

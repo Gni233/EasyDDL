@@ -41,7 +41,7 @@ public final class ModelRules {
         base.put("scopes", scopeObject(current.scopes()));
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + "\nCurrent subscription: " + base));
-        messages.put(new JSONObject().put("role", "user").put("content", instruction));
+        messages.put(new JSONObject().put("role", "user").put("content", FeedReader.modelInstruction(instruction)));
         return new JSONObject().put("model", model).put("messages", messages);
     }
 

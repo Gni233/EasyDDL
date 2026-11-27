@@ -8,12 +8,13 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
 
     public static SubscriptionConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
-        String text = Intake.normalize(instruction);
+        String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes());
         boolean courseNamed = text.contains("国科大") || text.contains("ucas") || text.contains("学习通") || text.contains("超星");
         boolean chatNamed = text.contains("qq") || text.contains("微信");
-        boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("rss") || text.contains("atom");
+        boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("rss") || text.contains("atom")
+                || !FeedReader.mentionedAddresses(instruction).isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
         boolean usesNotifications = sources.contains(Source.QQ) || sources.contains(Source.WECHAT) || sources.contains(Source.CHAOXING);

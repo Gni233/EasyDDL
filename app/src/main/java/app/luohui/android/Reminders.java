@@ -33,6 +33,9 @@ public final class Reminders extends BroadcastReceiver {
                 }
             }
         }
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
+            WebFeedJob.schedule(context, false);
+        }
         schedule(context);
     }
 

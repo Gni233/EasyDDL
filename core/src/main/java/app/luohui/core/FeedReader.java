@@ -1,0 +1,242 @@
+package app.luohui.core;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.UnknownHostException;
+import javax.net.ssl.SSLException;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.SAXParserFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.SAXParseException;
+import org.xml.sax.ext.DefaultHandler2;
+
+public final class FeedReader {
+    private static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_SOURCES = 12;
+    private static final Pattern HTTPS_LITERAL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FEED_PATH = Pattern.compile("/(?:rss|atom|feed|feeds)(?:[/.?_-]|$)|\\.(?:rss|atom|xml)(?:\\?|$)", Pattern.CASE_INSENSITIVE);
+
+    public record Entry(String origin, String body, long time, String key) {}
+
+    private FeedReader() {}
+
+    public static URI address(String input) {
+        URI uri;
+        try { uri = URI.create(input.trim()); }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("请输入有效的 HTTPS 地址。"); }
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
+                || uri.getRawFragment() != null || input.length() > 2048) {
+            throw new IllegalArgumentException("请输入不含账号和锚点的 HTTPS 网页源地址。");
+        }
+        return uri;
+    }
+
+    public static List<String> addresses(String input) {
+        var addresses = new LinkedHashSet<String>();
+        for (String line : input.split("[\\r\\n]+")) {
+            if (!line.trim().isEmpty()) addresses.add(address(line).toString());
+            if (addresses.size() > MAX_SOURCES) throw new IllegalArgumentException("最多添加 12 个网页源。");
+        }
+        return new ArrayList<>(addresses);
+    }
+
+    public static List<String> addAddresses(List<String> existing, List<String> additions) {
+        var combined = new LinkedHashSet<>(existing);
+        combined.addAll(additions);
+        if (combined.size() > MAX_SOURCES) throw new IllegalArgumentException("最多添加 12 个网页源。");
+        return new ArrayList<>(combined);
+    }
+
+    public static List<String> mentionedAddresses(String instruction) {
+        var addresses = new LinkedHashSet<String>();
+        String plain = Intake.normalize(withoutLinks(instruction));
+        boolean explicit = plain.contains("网页源") || plain.contains("rss") || plain.contains("atom")
+                || plain.contains("网站") || plain.contains("网页");
+        var links = HTTPS_LITERAL.matcher(instruction);
+        while (links.find()) {
+            String candidate = links.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
+            try {
+                URI source = address(candidate);
+                if (explicit || FEED_PATH.matcher(source.getPath()).find()) addresses.add(source.toString());
+            } catch (IllegalArgumentException invalid) { }
+        }
+        return new ArrayList<>(addresses);
+    }
+
+    public static String modelInstruction(String instruction) {
+        for (String address : mentionedAddresses(instruction)) instruction = instruction.replace(address, "网页源");
+        return instruction;
+    }
+
+    static String withoutLinks(String instruction) { return HTTPS_LITERAL.matcher(instruction).replaceAll(" "); }
+
+    public static List<Entry> load(String input, long now, Proxy proxy) throws Exception {
+        URI uri = address(input);
+        var url = uri.toURL();
+        var connection = (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
+        return read(uri, now, connection);
+    }
+
+    public static List<Entry> read(URI uri, long now, HttpURLConnection connection) throws Exception {
+        connection.setConnectTimeout(8_000);
+        connection.setReadTimeout(8_000);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("User-Agent", "Qingsonghui/1.0");
+        connection.setRequestProperty("Accept", "application/rss+xml,application/atom+xml,application/xml,text/xml");
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        try {
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400) throw new FeedException("地址发生跳转，请填写最终的网页源地址。");
+            if (status != 200) throw new FeedException("网页源返回 HTTP " + status + "。");
+            try (var stream = connection.getInputStream(); var output = new ByteArrayOutputStream()) {
+                byte[] block = new byte[8192];
+                for (int size; (size = stream.read(block)) != -1; ) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    if (System.nanoTime() >= limit) throw new SocketTimeoutException();
+                    if (size > MAX_BYTES - output.size()) throw new FeedException("网页源文件超过 2 MB。");
+                    output.write(block, 0, size);
+                }
+                return parse(output.toByteArray(), uri, now);
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    public static List<Entry> parse(byte[] data, URI uri, long now) throws Exception {
+        if (data.length > MAX_BYTES) throw new FeedException("网页源文件超过 2 MB。");
+        Element root;
+        try {
+            // The Android and desktop XML factories support different feature switches. Reject DTDs in the SAX reader before reading the tree.
+            var guard = new FeedXmlGuard();
+            var sax = SAXParserFactory.newInstance().newSAXParser().getXMLReader();
+            sax.setProperty("http://xml.org/sax/properties/lexical-handler", guard);
+            sax.setContentHandler(guard);
+            sax.setEntityResolver(guard);
+            sax.setErrorHandler(guard);
+            sax.parse(new InputSource(new ByteArrayInputStream(data)));
+
+            var factory = DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(true);
+            var builder = factory.newDocumentBuilder();
+            builder.setEntityResolver(guard);
+            builder.setErrorHandler(guard);
+            root = builder.parse(new ByteArrayInputStream(data)).getDocumentElement();
+        } catch (SAXException invalid) {
+            throw new FeedException("该地址没有返回可读取的 RSS 或 Atom。");
+        }
+        String name = root.getLocalName();
+        if (!"rss".equals(name) && !"feed".equals(name) && !"RDF".equals(name)) {
+            throw new FeedException("该地址没有返回 RSS 或 Atom。");
+        }
+        Element channel = child(root, "channel");
+        String origin = plain(text(channel == null ? root : channel, "title"));
+        if (origin.isEmpty()) origin = uri.getHost();
+        NodeList entries = root.getElementsByTagNameNS("*", "feed".equals(name) ? "entry" : "item");
+        var output = new ArrayList<Entry>();
+        for (int i = 0; i < Math.min(entries.getLength(), 40); i++) {
+            Element entry = (Element) entries.item(i);
+            String title = plain(text(entry, "title"));
+            String summary = plain(first(text(entry, "description"), text(entry, "summary"), text(entry, "content")));
+            String link = "";
+            for (Node node = entry.getFirstChild(); node != null; node = node.getNextSibling()) {
+                if (node instanceof Element e && "link".equals(e.getLocalName()) &&
+                        (e.getAttribute("rel").isEmpty() || "alternate".equals(e.getAttribute("rel")))) {
+                    link = httpsLink(uri, first(e.getAttribute("href"), e.getTextContent()));
+                    if (!link.isEmpty()) break;
+                }
+            }
+            if (title.isEmpty() && summary.isEmpty() && link.isEmpty()) continue;
+            if (summary.length() > 11000) summary = summary.substring(0, 11000);
+            String stable = first(text(entry, "guid"), text(entry, "id"), link, title);
+            String stamp = first(text(entry, "pubDate"), text(entry, "published"), text(entry, "updated"), text(entry, "date"));
+            String body = title + "\n" + summary + (link.isEmpty() ? "" : "\n" + link);
+            output.add(new Entry(origin, body, timestamp(stamp, now), "feed:" + uri + "\n" + stable + "\n" + body));
+        }
+        return Collections.unmodifiableList(output);
+    }
+
+    public static String describeFailure(Exception failure) {
+        if (failure instanceof FeedException) return failure.getMessage();
+        if (failure instanceof SSLException) return "HTTPS 校验失败。";
+        if (failure instanceof SocketTimeoutException) return "读取超时。";
+        if (failure instanceof UnknownHostException) return "无法解析网页源域名。";
+        return "暂时无法读取网页源。";
+    }
+
+    private static final class FeedException extends IOException {
+        FeedException(String message) { super(message); }
+    }
+
+    private static final class FeedXmlGuard extends DefaultHandler2 {
+        @Override public void startDTD(String name, String publicId, String systemId) throws SAXException {
+            throw new SAXException("Feed DTDs are disabled");
+        }
+        @Override public InputSource resolveEntity(String name, String publicId, String base, String systemId) throws SAXException {
+            throw new SAXException("External feed entities are disabled");
+        }
+        @Override public InputSource resolveEntity(String publicId, String systemId) throws SAXException {
+            throw new SAXException("External feed entities are disabled");
+        }
+        @Override public void error(SAXParseException invalid) throws SAXException { throw invalid; }
+        @Override public void fatalError(SAXParseException invalid) throws SAXException { throw invalid; }
+    }
+
+    private static String httpsLink(URI from, String raw) {
+        if (raw.trim().isEmpty()) return "";
+        try {
+            URI resolved = from.resolve(raw.trim());
+            if ("https".equalsIgnoreCase(resolved.getScheme()) && resolved.getHost() != null && resolved.getRawUserInfo() == null) {
+                return resolved.toASCIIString();
+            }
+        } catch (IllegalArgumentException ignored) { }
+        return "";
+    }
+
+    private static long timestamp(String input, long fallback) {
+        try { return Instant.parse(input).toEpochMilli(); }
+        catch (DateTimeParseException ignored) {
+            try { return ZonedDateTime.parse(input, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli(); }
+            catch (DateTimeParseException invalid) { return fallback; }
+        }
+    }
+
+    private static String plain(String text) {
+        String stripped = text.replaceAll("(?i)<(?:br|/p|/div)\\s*/?>", "\n").replaceAll("<[^>]*>", "");
+        return stripped.replace("&nbsp;", " ").replace("&#160;", " ").replace("\r", "").trim();
+    }
+
+    private static Element child(Element parent, String name) {
+        for (Node target = parent.getFirstChild(); target != null; target = target.getNextSibling()) {
+            if (target instanceof Element element && name.equals(element.getLocalName())) return element;
+        }
+        return null;
+    }
+
+    private static String text(Element parent, String name) {
+        Element item = child(parent, name);
+        return item == null ? "" : item.getTextContent().trim();
+    }
+
+    private static String first(String... values) {
+        for (String text : values) if (!text.trim().isEmpty()) return text.trim();
+        return "";
+    }
+}

@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.FeedChecks;
+import app.luohui.core.FeedReader;
 import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Timeline;
@@ -95,6 +97,7 @@ public final class Workbench {
     private final WindowsNotifications notifications = new WindowsNotifications();
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final CourseSync courseSync;
+    private final FeedChecks feedChecks;
     private final ZoneId zone;
     private final JFrame frame = new JFrame("轻松汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
@@ -147,6 +150,7 @@ public final class Workbench {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
         this.courseSync = new CourseSync(inbox.directory());
+        this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         build();
@@ -305,7 +309,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.2", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.3", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -881,10 +885,15 @@ public final class Workbench {
     }
 
     private void confirmRule(Rule proposal, String instruction) {
-        if (ask("确认汇入范围", describe(proposal, true), "开始汇入")) {
-            var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
-            saveRule(proposal, () -> connectSubscription(connections));
-        }
+        var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
+        var addresses = connections.web() ? FeedReader.mentionedAddresses(instruction) : List.<String>of();
+        List<String> feeds;
+        try { feeds = FeedReader.addAddresses(inbox.feeds(), addresses); }
+        catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
+        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页源\n" + String.join("\n", addresses));
+        var summary = area(preview, 4);
+        summary.setEditable(false);
+        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> connectSubscription(connections));
     }
 
     private void connectSubscription(SubscriptionConnections plan) {
@@ -1436,7 +1445,7 @@ public final class Workbench {
                 if (sourceValues.isEmpty() || kindValues.isEmpty()) throw new IllegalArgumentException("请至少保留一个来源和类型。");
                 int value = Integer.parseInt(hours.getText().trim());
                 if (value < 0 || value > 168) throw new NumberFormatException();
-                saveRule(current.editCommon(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())), null);
+                saveRule(current.editCommon(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())), inbox.feeds(), null);
                 return;
             } catch (NumberFormatException invalid) {
                 error("请输入 0 到 168 小时。");
@@ -1446,9 +1455,9 @@ public final class Workbench {
         }
     }
 
-    private void saveRule(Rule proposal, Runnable connected) {
+    private void saveRule(Rule proposal, List<String> feeds, Runnable connected) {
         apply(() -> {
-            inbox.saveRule(proposal);
+            inbox.saveRule(proposal, feeds);
             for (var chat : chatSettings.entrySet()) {
                 if (chat.getValue().preference == null && proposal.sources().contains(chat.getKey().source)) chat.getValue().setAutomatic(true);
             }
@@ -1469,7 +1478,8 @@ public final class Workbench {
         JPanel panel = column(PAPER);
         add(panel, label("每行填写一个 HTTPS RSS / Atom 地址", 13, MAROON, true), 5);
         add(panel, scroll(addresses), 6);
-        add(panel, label("运行时每 15 分钟更新，按当前网页汇入规则收录。", 12, MUTED, false), 0);
+        var checks = feedChecks.describe(inbox.feeds(), this::date);
+        if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), PAPER), 5);
         int choice;
         while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                 null, new String[]{"保存并更新", "更新已保存的网页源", "取消"}, "保存并更新")) >= 0 && choice != 2) {
@@ -1478,9 +1488,7 @@ public final class Workbench {
                 return;
             }
             try {
-                List<String> normalized = addresses.getText().lines().map(String::trim).filter(line -> !line.isEmpty())
-                        .map(WebFeeds::address).map(URI::toString).distinct().toList();
-                if (normalized.size() > 12) throw new IllegalArgumentException("最多添加 12 个网页源。");
+                List<String> normalized = FeedReader.addresses(addresses.getText());
                 apply(() -> {
                     inbox.saveFeeds(normalized);
                     refreshFeeds(true);
@@ -1501,19 +1509,23 @@ public final class Workbench {
         }
         syncing = true;
         if (requested) status.setText("正在更新网页源…");
-        record Sync(List<DesktopInbox.Input> entries, List<String> failed) {}
+        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, String> checks) {}
         new SwingWorker<Sync, Void>() {
             @Override protected Sync doInBackground() {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
-                ArrayList<String> failed = new ArrayList<>();
+                var checks = new LinkedHashMap<String, String>();
                 for (String feed : feeds) {
                     try {
                         entries.addAll(WebFeeds.load(feed, System.currentTimeMillis()));
+                        checks.put(feed, "");
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                        break;
                     } catch (Exception unavailable) {
-                        failed.add(URI.create(feed).getHost());
+                        checks.put(feed, FeedReader.describeFailure(unavailable));
                     }
                 }
-                return new Sync(entries, failed);
+                return new Sync(entries, checks);
             }
 
             @Override protected void done() {
@@ -1526,11 +1538,14 @@ public final class Workbench {
                             refreshFeeds(true);
                             return;
                         }
+                        if (!inbox.rule().sources().contains(Source.IMPORT)) return;
                         var saved = inbox.capture(result.entries());
+                        feedChecks.record(feeds, result.checks(), System.currentTimeMillis());
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
                         if (added > 0) render(selected);
-                        status.setText("网页汇入 · 收录 " + added + " 条来源"
-                                + (result.failed().isEmpty() ? "" : " · 更新失败：" + String.join("、", result.failed())));
+                        long failed = result.checks().values().stream().filter(problem -> !problem.isEmpty()).count();
+                        if (requested || added > 0 || failed > 0) status.setText("网页汇入 · 收录 " + added + " 条来源"
+                                + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
                         for (var item : saved) {
                             if (item.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(item.id()).title());
                         }

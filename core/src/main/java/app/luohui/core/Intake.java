@@ -175,11 +175,12 @@ public final class Intake {
 
     private static EnumSet<Source> mentionedSources(String phrase) {
         EnumSet<Source> sources = EnumSet.noneOf(Source.class);
-        if (phrase.contains("qq")) sources.add(Source.QQ);
-        if (phrase.contains("微信")) sources.add(Source.WECHAT);
-        if (phrase.contains("学习通") || phrase.contains("超星") || phrase.contains("国科大在线")) sources.add(Source.CHAOXING);
-        if (phrase.contains("导入") || phrase.contains("分享") || phrase.contains("rss") || phrase.contains("atom")
-                || phrase.contains("网页") || phrase.contains("网站")) {
+        String text = FeedReader.withoutLinks(phrase);
+        if (text.contains("qq")) sources.add(Source.QQ);
+        if (text.contains("微信")) sources.add(Source.WECHAT);
+        if (text.contains("学习通") || text.contains("超星") || text.contains("国科大在线")) sources.add(Source.CHAOXING);
+        if (text.contains("导入") || text.contains("分享") || text.contains("rss") || text.contains("atom")
+                || text.contains("网页") || text.contains("网站") || !FeedReader.mentionedAddresses(phrase).isEmpty()) {
             sources.add(Source.IMPORT);
         }
         return sources;
@@ -289,15 +290,15 @@ public final class Intake {
                 return "course:" + normalizedCourse + ":" + (ordinal.group(3) != null ? "lab:" : "work:") + number(value);
             }
         }
-        String titleKey = normalize(title).replaceAll("[\\s:：·【】《》]+", "");
-        if ((kind == Kind.EVENT || kind == Kind.REFERENCE) && !CHANGE.matcher(title).find() && titleKey.length() >= 9) {
-            return kind.name() + ":title:" + titleKey;
-        }
         if (link != null) {
             URI uri = URI.create(link);
             if (kind != Kind.HOMEWORK || !uri.getPath().isEmpty() && !uri.getPath().equals("/") || uri.getQuery() != null) {
                 return kind.name() + ":link:" + link.split("#", 2)[0];
             }
+        }
+        String titleKey = normalize(title).replaceAll("[\\s:：·【】《》]+", "");
+        if ((kind == Kind.EVENT || kind == Kind.REFERENCE) && !CHANGE.matcher(title).find() && titleKey.length() >= 9) {
+            return kind.name() + ":title:" + titleKey;
         }
         return null;
     }
