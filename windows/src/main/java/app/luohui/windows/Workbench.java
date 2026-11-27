@@ -94,6 +94,7 @@ public final class Workbench {
     private boolean rendering;
     private boolean syncing;
     private boolean modelBusy;
+    private boolean wechatBusy;
     private TrayIcon tray;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
@@ -221,7 +222,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.10", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.12", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -230,7 +231,7 @@ public final class Workbench {
         JButton control = button(text, false, event -> {
             channel = value;
             render(selected);
-            if (value == Channel.WECHAT) status.setText("微信系统通知自动收录。历史群消息可以复制后粘贴导入。");
+            if (value == Channel.WECHAT) status.setText("用「补收微信群」按当前订阅查找群历史。新通知继续由系统采集。");
         });
         control.setHorizontalAlignment(JButton.LEFT);
         control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
@@ -245,6 +246,7 @@ public final class Workbench {
         JPanel top = panel(PAPER);
         top.add(label("聚合收件箱", 32, PEACH, true), BorderLayout.WEST);
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
+        actions.add(button("补收微信群", false, event -> syncWechat()));
         actions.add(button("体验示例", false, event -> sample()));
         actions.add(button("粘贴导入", true, event -> importText()));
         top.add(actions, BorderLayout.EAST);
@@ -730,6 +732,53 @@ public final class Workbench {
             if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
             reminders();
         });
+    }
+
+    private void syncWechat() {
+        if (wechatBusy) {
+            status.setText("正在查找微信群消息…");
+            return;
+        }
+        Rule current = inbox.rule();
+        if (!current.sources().contains(Source.WECHAT)) {
+            status.setText("请先在订阅中加入微信来源。");
+            return;
+        }
+        wechatBusy = true;
+        status.setText("正在生成微信群搜索词并读取历史…");
+        new SwingWorker<WechatHistory.Scan, Void>() {
+            @Override protected WechatHistory.Scan doInBackground() throws Exception {
+                return WechatHistory.sync(model, current, zone);
+            }
+
+            @Override protected void done() {
+                wechatBusy = false;
+                if (!frame.isDisplayable()) return;
+                try {
+                    WechatHistory.Scan scan = get();
+                    apply(() -> {
+                        var results = inbox.capture(scan.messages());
+                        long imported = results.stream().filter(DesktopInbox.Result::added).count();
+                        if (imported > 0) render(selected);
+                        status.setText(switch (scan.state()) {
+                            case "DONE" -> (scan.usedModel() ? "微信 · 模型生成搜索词" : "微信 · 按订阅搜索")
+                                    + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
+                                    + (scan.partial() ? " · 部分历史未覆盖" : "");
+                            case "NOT_OPEN" -> "打开并登录微信后，可以补收微信群。";
+                            case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
+                            case "FOCUS" -> "未能打开微信前台窗口，请检查微信窗口后重试。";
+                            case "INTERRUPTED" -> "微信搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
+                            default -> "无法读取微信聊天记录，可重试补收。";
+                        });
+                        if (imported > 0) reminders();
+                    });
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException failure) {
+                    status.setText("微信群补收失败，可重试。");
+                }
+            }
+        }.execute();
     }
 
     private void setNotificationStatus(String text, boolean active) {

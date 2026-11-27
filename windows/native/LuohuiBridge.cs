@@ -38,6 +38,8 @@ internal static class LuohuiBridge
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3]);
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
+            if (args.Length >= 2 && args.Length <= 5 && args[0] == "wechat-history" && args.Skip(1).All(term => term.Length >= 1 && term.Length <= 40))
+                return WechatSearchReader.Run(args.Skip(1).ToArray());
             return 2;
         }
         catch (Exception error)
@@ -46,6 +48,7 @@ internal static class LuohuiBridge
                 Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
             if (args.Length > 0 && args[0] == "chaoxing") Console.WriteLine("CHAO_ERROR");
             if (args.Length > 0 && args[0] == "assignment") Console.WriteLine("WORK_ERROR");
+            if (args.Length > 0 && args[0] == "wechat-history") Console.WriteLine("WECHAT_STATE\tERROR");
             return 1;
         }
     }
