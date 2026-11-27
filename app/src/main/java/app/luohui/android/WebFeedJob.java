@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.FeedChecks;
+import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.Intake;
 
@@ -107,26 +108,27 @@ public final class WebFeedJob extends JobService {
 
     private void refresh(Network network) throws Exception {
         var preferences = new Preferences(this);
-        var results = new LinkedHashMap<String, String>();
+        var sources = preferences.webFeeds();
+        var resolved = checks(this).resolved(sources);
+        var results = new LinkedHashMap<String, FeedChecks.Result>();
         try (var inbox = new InboxStore(this)) {
-            for (String source : preferences.webFeeds()) {
+            for (String source : sources) {
                 if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
                 try {
-                    var address = FeedReader.address(source);
-                    var entries = network == null ? FeedReader.load(source, System.currentTimeMillis(), null)
-                            : FeedReader.read(address, System.currentTimeMillis(), (HttpURLConnection) network.openConnection(address.toURL()));
+                    var loaded = FeedDiscovery.load(source, resolved.get(source), System.currentTimeMillis(), address ->
+                            (HttpURLConnection) (network == null ? address.toURL().openConnection() : network.openConnection(address.toURL())));
                     if (!preferences.webFeeds().contains(source)) continue;
-                    for (var entry : entries) {
+                    for (var entry : loaded.entries()) {
                         if (Thread.currentThread().isInterrupted()) return;
                         if (!preferences.webFeeds().contains(source)) break;
                         inbox.captureFeed(entry);
                     }
-                    results.put(source, "");
+                    results.put(source, new FeedChecks.Result(loaded.address(), ""));
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;
                 } catch (Exception failure) {
-                    results.put(source, FeedReader.describeFailure(failure));
+                    results.put(source, new FeedChecks.Result("", FeedReader.describeFailure(failure)));
                 }
             }
         }

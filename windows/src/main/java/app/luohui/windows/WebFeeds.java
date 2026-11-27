@@ -1,7 +1,8 @@
 package app.luohui.windows;
 
-import app.luohui.core.FeedReader;
+import app.luohui.core.FeedDiscovery;
 
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -11,12 +12,19 @@ import java.util.Locale;
 final class WebFeeds {
     private WebFeeds() {}
 
-    static List<DesktopInbox.Input> load(String input, long now) throws Exception {
-        URI target = FeedReader.address(input);
-        return FeedReader.load(input, now, configuredProxy(target)).stream()
+    record Loaded(String address, List<DesktopInbox.Input> entries) {}
+
+    static Loaded load(String input, String resolved, long now) throws Exception {
+        var loaded = FeedDiscovery.load(input, resolved, now, target -> {
+            var proxy = configuredProxy(target);
+            var url = target.toURL();
+            return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
+        });
+        var entries = loaded.entries().stream()
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed()))
                 .toList();
+        return new Loaded(loaded.address(), entries);
     }
 
     private static Proxy configuredProxy(URI target) {

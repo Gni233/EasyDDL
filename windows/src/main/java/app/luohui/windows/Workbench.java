@@ -314,7 +314,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.8", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.9", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -886,7 +886,7 @@ public final class Workbench {
         List<String> feeds;
         try { feeds = FeedReader.addAddresses(inbox.feeds(), addresses); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页源\n" + String.join("\n", addresses));
+        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后查找更新源\n" + String.join("\n", addresses));
         var summary = area(preview, 4);
         summary.setEditable(false);
         if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> {
@@ -1543,7 +1543,7 @@ public final class Workbench {
     private void manageFeeds() {
         JTextArea addresses = area(String.join("\n", inbox.feeds()), 7);
         JPanel panel = column(PAPER);
-        add(panel, label("每行填写一个 HTTPS RSS / Atom 地址", 13, MAROON, true), 5);
+        add(panel, label("每行填写一个 HTTPS 网页或更新源地址", 13, MAROON, true), 5);
         add(panel, scroll(addresses), 6);
         var checks = feedChecks.describe(inbox.feeds(), this::date);
         if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), PAPER), 5);
@@ -1576,20 +1576,22 @@ public final class Workbench {
         }
         syncing = true;
         if (requested) status.setText("正在更新网页源…");
-        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, String> checks) {}
+        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, FeedChecks.Result> checks) {}
         new SwingWorker<Sync, Void>() {
             @Override protected Sync doInBackground() {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
-                var checks = new LinkedHashMap<String, String>();
+                var checks = new LinkedHashMap<String, FeedChecks.Result>();
+                var resolved = feedChecks.resolved(feeds);
                 for (String feed : feeds) {
                     try {
-                        entries.addAll(WebFeeds.load(feed, System.currentTimeMillis()));
-                        checks.put(feed, "");
+                        var loaded = WebFeeds.load(feed, resolved.get(feed), System.currentTimeMillis());
+                        entries.addAll(loaded.entries());
+                        checks.put(feed, new FeedChecks.Result(loaded.address(), ""));
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         break;
                     } catch (Exception unavailable) {
-                        checks.put(feed, FeedReader.describeFailure(unavailable));
+                        checks.put(feed, new FeedChecks.Result("", FeedReader.describeFailure(unavailable)));
                     }
                 }
                 return new Sync(entries, checks);
@@ -1610,7 +1612,7 @@ public final class Workbench {
                         feedChecks.record(feeds, result.checks(), System.currentTimeMillis());
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
                         if (added > 0) render(selected);
-                        long failed = result.checks().values().stream().filter(problem -> !problem.isEmpty()).count();
+                        long failed = result.checks().values().stream().filter(check -> !check.problem().isEmpty()).count();
                         if (requested || added > 0 || failed > 0) status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
                         if (inbox.rule().notifyChanges()) {

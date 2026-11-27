@@ -18,25 +18,28 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 public final class FeedChecks {
-    private record Check(long lastSuccess, String problem) {}
+    public record Result(String address, String problem) {}
+    private record Check(long lastSuccess, String problem, String address) {}
 
     private final Path file;
 
     public FeedChecks(Path directory) { file = directory.resolve("web-feed-checks.properties"); }
 
-    public void record(List<String> sources, Map<String, String> results, long now) throws IOException {
+    public void record(List<String> sources, Map<String, Result> results, long now) throws IOException {
         var checks = read(sources);
         for (String source : sources) {
-            String problem = results.get(source);
-            if (problem == null) continue;
+            Result result = results.get(source);
+            if (result == null) continue;
             Check previous = checks.get(source);
-            checks.put(source, new Check(problem.isEmpty() ? now : previous == null ? 0 : previous.lastSuccess, problem));
+            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address())
+                    : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(), previous == null ? "" : previous.address));
         }
         var properties = new Properties();
         checks.forEach((source, check) -> {
             String key = key(source);
             properties.setProperty("success." + key, Long.toString(check.lastSuccess));
             properties.setProperty("problem." + key, check.problem);
+            properties.setProperty("address." + key, check.address);
         });
         Path directory = Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(directory, "feed-checks-", ".tmp");
@@ -47,6 +50,14 @@ public final class FeedChecks {
         } finally { Files.deleteIfExists(temporary); }
     }
 
+    public Map<String, String> resolved(List<String> sources) {
+        var addresses = new LinkedHashMap<String, String>();
+        read(sources).forEach((source, check) -> {
+            if (!check.address.isEmpty()) addresses.put(source, check.address);
+        });
+        return addresses;
+    }
+
     public List<String> describe(List<String> sources, LongFunction<String> date) {
         var checks = read(sources);
         var lines = new ArrayList<String>();
@@ -54,7 +65,8 @@ public final class FeedChecks {
             String label = label(source);
             Check check = checks.get(source);
             if (check == null) lines.add(label + " · 待更新");
-            else lines.add(label + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")
+            else lines.add(label + (!check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
+                    + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")
                     + (check.problem.isEmpty() ? "" : " · " + check.problem));
         }
         return lines;
@@ -76,8 +88,12 @@ public final class FeedChecks {
             String key = key(source);
             String success = properties.getProperty("success." + key);
             if (success == null) continue;
-            try { checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""))); }
-            catch (NumberFormatException invalid) { }
+            try {
+                String address = properties.getProperty("address." + key, "");
+                if (!address.isEmpty()) FeedReader.address(address);
+                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address));
+            }
+            catch (IllegalArgumentException invalid) { }
         }
         return checks;
     }

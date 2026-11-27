@@ -19,9 +19,12 @@ public final class ModelRules {
             Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, and chatGroups.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
+            网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
+            If the user says 只 or 仅 to restrict sources or kinds, omit the other sources or kinds from the draft.
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
             Use keywords for topics inside content. The filters accept any one keyword. Empty means any topic.
+            The app replaces URLs it will connect to with 网页源. This is a source marker, not a topic keyword.
             scopes is an object keyed by selected source. Each entry has its own nonempty kinds array and keywords array.
             An entry replaces the common kinds and keywords for its source. The top-level kinds must include every scoped kind.
             For "QQ assignments and WeChat event registrations", set scopes.QQ kinds to HOMEWORK and scopes.WECHAT kinds to EVENT.
@@ -33,6 +36,7 @@ public final class ModelRules {
             The app will show the JSON draft for confirmation. Output one complete JSON object as the final answer.
             Example final answer for "只收 QQ 的 C 语言课程群作业，另收微信摄影社群的报名":
             {"sources":["QQ","WECHAT"],"kinds":["HOMEWORK","EVENT"],"reminderHours":24,"notifyChanges":true,"keywords":[],"scopes":{"QQ":{"kinds":["HOMEWORK"],"keywords":[]},"WECHAT":{"kinds":["EVENT"],"keywords":[]}},"chatGroups":{"QQ":["C 语言"],"WECHAT":["摄影社"]}}
+            For "只汇入网页的公开资料，跟进网页源", use sources ["IMPORT"], kinds ["REFERENCE"], and no topic keywords.
             Do not output links, tools, credentials, or commentary.
             """;
 

@@ -734,7 +734,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.8", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.9", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -840,10 +840,11 @@ public final class MainActivity extends Activity {
                 "使用模型时，只发送这段要求和当前汇入规则。";
         ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("你想跟进哪些信息？").setView(content)
-                .setNegativeButton("取消", null).setPositiveButton("本地生成", null);
-        if (modelConfigured) builder.setNeutralButton("用模型生成", null);
+                .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "用模型生成" : "本地生成", null);
+        if (modelConfigured) builder.setNeutralButton("本地生成", null);
         AlertDialog dialog = builder.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        int localButton = modelConfigured ? AlertDialog.BUTTON_NEUTRAL : AlertDialog.BUTTON_POSITIVE;
+        dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
                 Intake.Rule proposal = Intake.interpret(phrase, preferences.rule());
@@ -854,15 +855,15 @@ public final class MainActivity extends Activity {
             }
         });
         if (modelConfigured) {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 String instruction = input.getText().toString().trim();
                 if (instruction.isEmpty() || instruction.length() > 1_000) {
                     input.setError("请输入 1 至 1000 字的汇入要求。");
                     return;
                 }
                 Intake.Rule current = preferences.rule();
-                Button remote = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-                Button local = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                Button remote = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                Button local = dialog.getButton(localButton);
                 remote.setEnabled(false);
                 local.setEnabled(false);
                 remote.setText("正在生成");
@@ -895,7 +896,7 @@ public final class MainActivity extends Activity {
         List<String> feeds;
         try { feeds = FeedReader.addAddresses(preferences.webFeeds(), addresses); }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
-        String summary = ruleSummary(proposal) + (addresses.isEmpty() ? "" : "\n\n网页源\n" + String.join("\n", addresses));
+        String summary = ruleSummary(proposal) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后查找更新源\n" + String.join("\n", addresses));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     applyRule(proposal, plan.notifications(), feeds);
@@ -954,7 +955,7 @@ public final class MainActivity extends Activity {
     private void manageFeeds() {
         var urls = preferences.webFeeds();
         var content = dialogContent();
-        var input = field("每行一个 HTTPS RSS 或 Atom 地址", String.join("\n", urls), 4);
+        var input = field("每行一个 HTTPS 网页或更新源地址", String.join("\n", urls), 4);
         ui.add(content, input, 0);
         var lines = WebFeedJob.checks(this).describe(urls, Reminders::date);
         if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, Paper.MUTED, false), 8);

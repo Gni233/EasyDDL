@@ -8,6 +8,7 @@ import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.Locale;
 import javax.net.ssl.SSLException;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -34,6 +35,8 @@ public final class FeedReader {
     private static final int MAX_SOURCES = 12;
     private static final Pattern HTTPS_LITERAL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern FEED_PATH = Pattern.compile("/(?:rss|atom|feed|feeds)(?:[/.?_-]|$)|\\.(?:rss|atom|xml)(?:\\?|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FOLLOW = Pattern.compile("跟进|关注|追踪|监测|汇入|接入");
+    static final String FEED_TYPES = "application/rss+xml,application/atom+xml,application/xml,text/xml";
 
     public record Entry(String origin, String body, long time, String key, GeneralItems.Feed feed) {
         public Entry(String origin, String body, long time, String key) { this(origin, body, time, key, null); }
@@ -70,16 +73,20 @@ public final class FeedReader {
 
     public static List<String> mentionedAddresses(String instruction) {
         var addresses = new LinkedHashSet<String>();
-        String plain = Intake.normalize(withoutLinks(instruction));
-        boolean explicit = plain.contains("网页源") || plain.contains("rss") || plain.contains("atom")
-                || plain.contains("网站") || plain.contains("网页");
-        var links = HTTPS_LITERAL.matcher(instruction);
-        while (links.find()) {
-            String candidate = links.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
-            try {
-                URI source = address(candidate);
-                if (explicit || FEED_PATH.matcher(source.getPath()).find()) addresses.add(source.toString());
-            } catch (IllegalArgumentException invalid) { }
+        for (String clause : instruction.split("[\\r\\n，。；、！？]")) {
+            String plain = Intake.normalize(withoutLinks(clause));
+            boolean nativeSource = plain.contains("qq") || plain.contains("微信") || plain.contains("学习通")
+                    || plain.contains("国科大") || plain.contains("超星");
+            boolean explicit = plain.contains("rss") || plain.contains("atom") || plain.contains("网站") || plain.contains("网页");
+            var links = HTTPS_LITERAL.matcher(clause);
+            while (links.find()) {
+                String candidate = links.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
+                try {
+                    URI source = address(candidate);
+                    if (explicit || FEED_PATH.matcher(source.getPath()).find() || !nativeSource
+                            && (plain.isEmpty() || FOLLOW.matcher(plain).find())) addresses.add(source.toString());
+                } catch (IllegalArgumentException invalid) { }
+            }
         }
         return new ArrayList<>(addresses);
     }
@@ -99,16 +106,35 @@ public final class FeedReader {
     }
 
     public static List<Entry> read(URI uri, long now, HttpURLConnection connection) throws Exception {
-        connection.setConnectTimeout(8_000);
-        connection.setReadTimeout(8_000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "Qingsonghui/1.0");
-        connection.setRequestProperty("Accept", "application/rss+xml,application/atom+xml,application/xml,text/xml");
-        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
-        try {
-            int status = connection.getResponseCode();
-            if (status >= 300 && status < 400) throw new FeedException("地址发生跳转，请填写最终的网页源地址。");
+        var reply = download(connection, FEED_TYPES, System.nanoTime() + TimeUnit.SECONDS.toNanos(25));
+        if (reply.status() >= 300 && reply.status() < 400) throw new FeedException("地址发生跳转，请填写最终的网页源地址。");
+        return parse(reply.body(), uri, now);
+    }
+
+    record Reply(int status, String location, String type, byte[] bytes) {
+        byte[] body() throws FeedException {
             if (status != 200) throw new FeedException("网页源返回 HTTP " + status + "。");
+            return bytes;
+        }
+        boolean html() {
+            return type.startsWith("text/html") || type.startsWith("application/xhtml+xml");
+        }
+    }
+
+    static Reply download(HttpURLConnection connection, String accept, long limit) throws Exception {
+        try {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            long remaining = TimeUnit.NANOSECONDS.toMillis(limit - System.nanoTime());
+            if (remaining <= 0) throw new SocketTimeoutException();
+            int timeout = (int) Math.min(8_000L, remaining);
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("User-Agent", "Qingsonghui/1.0");
+            connection.setRequestProperty("Accept", accept);
+            int status = connection.getResponseCode();
+            if (status != 200) return new Reply(status, connection.getHeaderField("Location"), "", new byte[0]);
+            String type = connection.getContentType();
             try (var stream = connection.getInputStream(); var output = new ByteArrayOutputStream()) {
                 byte[] block = new byte[8192];
                 for (int size; (size = stream.read(block)) != -1; ) {
@@ -117,12 +143,18 @@ public final class FeedReader {
                     if (size > MAX_BYTES - output.size()) throw new FeedException("网页源文件超过 2 MB。");
                     output.write(block, 0, size);
                 }
-                return parse(output.toByteArray(), uri, now);
+                return new Reply(status, null, type == null ? "" : type.toLowerCase(Locale.ROOT), output.toByteArray());
             }
         } finally { connection.disconnect(); }
     }
 
     public static List<Entry> parse(byte[] data, URI uri, long now) throws Exception {
+        return parseFeed(data, uri, now, false).entries();
+    }
+
+    record Parsed(URI address, List<Entry> entries) {}
+
+    static Parsed parseFeed(byte[] data, URI uri, long now, boolean honorSelfLink) throws Exception {
         if (data.length > MAX_BYTES) throw new FeedException("网页源文件超过 2 MB。");
         Element root;
         try {
@@ -149,6 +181,7 @@ public final class FeedReader {
             throw new FeedException("该地址没有返回 RSS 或 Atom。");
         }
         Element channel = child(root, "channel");
+        URI sourceAddress = honorSelfLink ? selfAddress(channel == null ? root : channel, uri) : uri;
         String origin = plain(text(channel == null ? root : channel, "title"));
         if (origin.isEmpty()) origin = uri.getHost();
         NodeList entries = root.getElementsByTagNameNS("*", "feed".equals(name) ? "entry" : "item");
@@ -173,16 +206,27 @@ public final class FeedReader {
             long revised = timestamp(first(text(entry, "updated"), text(entry, "modified")), Long.MIN_VALUE);
             long stamp = revised <= now + TimeUnit.DAYS.toMillis(2) && revised >= published ? revised : published;
             boolean dated = stamp > 0 && stamp <= now + TimeUnit.DAYS.toMillis(2);
-            String publisher = GeneralItems.origin(uri.toString());
+            String publisher = GeneralItems.origin(sourceAddress.toString());
             if (!publisher.equals(GeneralItems.origin(link)) || GeneralItems.linkKey(link) == null) publisher = "";
             String reference = first(explicitId, GeneralItems.linkKey(link) == null ? "" : GeneralItems.linkKey(link));
-            if (!reference.isEmpty()) reference = FeedChecks.key(uri + "\n" + reference);
+            if (!reference.isEmpty()) reference = FeedChecks.key(sourceAddress + "\n" + reference);
             String body = title + "\n" + summary + (link.isEmpty() ? "" : "\n" + link);
             String revision = dated && stamp == revised && revised != published ? "\nrevision:" + stamp : "";
-            output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + uri + "\n" + stable + "\n" + body + revision,
+            output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + sourceAddress + "\n" + stable + "\n" + body + revision,
                     new GeneralItems.Feed(reference, publisher, dated)));
         }
-        return Collections.unmodifiableList(output);
+        return new Parsed(sourceAddress, Collections.unmodifiableList(output));
+    }
+
+    private static URI selfAddress(Element feed, URI origin) {
+        for (Node node = feed.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (!(node instanceof Element link) || !"link".equals(link.getLocalName()) || !"self".equals(link.getAttribute("rel"))) continue;
+            String address = httpsLink(origin, link.getAttribute("href"));
+            if (!GeneralItems.origin(origin.toString()).equals(GeneralItems.origin(address))) continue;
+            try { return FeedReader.address(address); }
+            catch (IllegalArgumentException invalid) { }
+        }
+        return origin;
     }
 
     public static String describeFailure(Exception failure) {
@@ -193,7 +237,7 @@ public final class FeedReader {
         return "暂时无法读取网页源。";
     }
 
-    private static final class FeedException extends IOException {
+    static final class FeedException extends IOException {
         FeedException(String message) { super(message); }
     }
 
