@@ -1,5 +1,7 @@
 package app.luohui.android;
 
+import app.luohui.core.ItemActions;
+
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -57,7 +59,7 @@ public final class Reminders extends BroadcastReceiver {
     }
 
     static void postChange(Context context, InboxStore.Entry entry) {
-        if (!entry.done() && enabled(context)) post(context, entry, "截止时间已更新", true);
+        if (!entry.done() && enabled(context)) post(context, entry, ItemActions.changeHeading(entry.general().status()), true);
     }
 
     static void dismiss(Context context, long id) {
@@ -81,7 +83,7 @@ public final class Reminders extends BroadcastReceiver {
                 .putExtra(OPEN_ENTRY, entry.id());
         PendingIntent content = PendingIntent.getActivity(context, Long.hashCode(entry.id()), target,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String body = entry.title() + " · " + date(entry.due());
+        String body = entry.title() + (entry.due() == null ? "" : " · " + date(entry.due()));
         Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_reminder).setContentTitle(heading).setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true)

@@ -35,7 +35,9 @@ public final class FeedReader {
     private static final Pattern HTTPS_LITERAL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern FEED_PATH = Pattern.compile("/(?:rss|atom|feed|feeds)(?:[/.?_-]|$)|\\.(?:rss|atom|xml)(?:\\?|$)", Pattern.CASE_INSENSITIVE);
 
-    public record Entry(String origin, String body, long time, String key) {}
+    public record Entry(String origin, String body, long time, String key, GeneralItems.Feed feed) {
+        public Entry(String origin, String body, long time, String key) { this(origin, body, time, key, null); }
+    }
 
     private FeedReader() {}
 
@@ -165,10 +167,20 @@ public final class FeedReader {
             }
             if (title.isEmpty() && summary.isEmpty() && link.isEmpty()) continue;
             if (summary.length() > 11000) summary = summary.substring(0, 11000);
-            String stable = first(text(entry, "guid"), text(entry, "id"), link, title);
-            String stamp = first(text(entry, "pubDate"), text(entry, "published"), text(entry, "updated"), text(entry, "date"));
+            String explicitId = first(text(entry, "guid"), text(entry, "id"));
+            String stable = first(explicitId, link, title);
+            long published = timestamp(first(text(entry, "pubDate"), text(entry, "published"), text(entry, "date")), Long.MIN_VALUE);
+            long revised = timestamp(first(text(entry, "updated"), text(entry, "modified")), Long.MIN_VALUE);
+            long stamp = revised <= now + TimeUnit.DAYS.toMillis(2) && revised >= published ? revised : published;
+            boolean dated = stamp > 0 && stamp <= now + TimeUnit.DAYS.toMillis(2);
+            String publisher = GeneralItems.origin(uri.toString());
+            if (!publisher.equals(GeneralItems.origin(link)) || GeneralItems.linkKey(link) == null) publisher = "";
+            String reference = first(explicitId, GeneralItems.linkKey(link) == null ? "" : GeneralItems.linkKey(link));
+            if (!reference.isEmpty()) reference = FeedChecks.key(uri + "\n" + reference);
             String body = title + "\n" + summary + (link.isEmpty() ? "" : "\n" + link);
-            output.add(new Entry(origin, body, timestamp(stamp, now), "feed:" + uri + "\n" + stable + "\n" + body));
+            String revision = dated && stamp == revised && revised != published ? "\nrevision:" + stamp : "";
+            output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + uri + "\n" + stable + "\n" + body + revision,
+                    new GeneralItems.Feed(reference, publisher, dated)));
         }
         return Collections.unmodifiableList(output);
     }

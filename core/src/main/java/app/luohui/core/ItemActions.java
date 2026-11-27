@@ -18,4 +18,13 @@ public final class ItemActions {
     public static String state(boolean done, boolean submitted) {
         return submitted ? "已提交" : done ? "已处理" : "";
     }
+
+    public static String state(boolean done, boolean submitted, GeneralItems.Status status) {
+        return status == GeneralItems.Status.CANCELLED || !done && status != GeneralItems.Status.OPEN
+                ? status.label : state(done, submitted);
+    }
+
+    public static String changeHeading(GeneralItems.Status status) {
+        return status == GeneralItems.Status.REOPENED ? "报名已恢复" : "截止时间已更新";
+    }
 }

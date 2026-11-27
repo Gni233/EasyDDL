@@ -6,6 +6,7 @@ import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.ItemActions;
+import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 
 import android.Manifest;
@@ -560,13 +561,14 @@ public final class MainActivity extends Activity {
     }
 
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
+        String change = item.changed() ? "已改期" : item.general().status().label;
         LinearLayout container = ui.row();
         container.setPadding(ui.dp(13), ui.dp(11), ui.dp(13), ui.dp(11));
         container.setMinimumHeight(ui.dp(74));
         container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
-                ui.shape(item.changed() ? Paper.SELECTED : Paper.SURFACE, Paper.BORDER, 13), null));
+                ui.shape(change.isEmpty() ? Paper.SURFACE : Paper.SELECTED, Paper.BORDER, 13), null));
         LinearLayout labels = ui.column();
-        String status = item.attention() ? " · 待确认" : item.changed() ? " · 已改期" : "";
+        String status = item.attention() ? " · 待确认" : change.isEmpty() ? "" : " · " + change;
         ui.add(labels, ui.text(item.kind().label + (item.demo() ? " · 示例" : "") + status, 12, Paper.category(item.kind()), true), 0);
         TextView title = ui.text(item.title(), 16, Paper.INK, true);
         title.setMaxLines(2);
@@ -588,12 +590,14 @@ public final class MainActivity extends Activity {
 
     private void detail(LinearLayout body, InboxStore.Entry entry) {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
-        String completion = ItemActions.state(entry.done(), entry.submitted());
+        boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
+        String completion = ItemActions.state(entry.done(), entry.submitted(), entry.general().status());
         ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
                 13, entry.done() ? Paper.MUTED : Paper.category(entry.kind()), true), 0);
         ui.add(body, ui.text(entry.title(), 24, Paper.MAROON, true), 4);
-        if (entry.due() != null) {
-            ui.add(body, ui.text("截止  " + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
+        if (!cancelled && entry.due() != null) {
+            String deadline = entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
+            ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
             int hours = preferences.rule().reminderHours();
             if (hours > 0 && !entry.attention() && !entry.done()) {
                 long reminderAt = entry.due() - hours * InboxStore.HOUR;
@@ -602,12 +606,12 @@ public final class MainActivity extends Activity {
                 if (!entry.demo() && reminderAt <= System.currentTimeMillis()) time += " · 已到提醒窗口";
                 ui.add(body, ui.text(label + time, 12, Paper.MUTED, false), 4);
             }
-        } else if (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK) {
+        } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text("截止时间待确认", 13, Paper.MUTED, false), 11);
         }
         if (entry.attention()) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
-        if (entry.link() != null) {
+        if (!cancelled && entry.link() != null) {
             String action = ItemActions.label(entry.kind(), entry.link());
             ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
@@ -618,7 +622,7 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout actions = ui.row();
-        ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
+        if (!cancelled) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
             store.setDone(entry.id(), !entry.done());
             if (!entry.done()) {
                 openedId = -1;
@@ -729,7 +733,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.6", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.7", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {

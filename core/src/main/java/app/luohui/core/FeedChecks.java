@@ -82,7 +82,7 @@ public final class FeedChecks {
         return checks;
     }
 
-    private static String key(String source) {
+    static String key(String source) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);

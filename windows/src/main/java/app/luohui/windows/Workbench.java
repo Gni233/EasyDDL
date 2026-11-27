@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ItemActions;
+import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
@@ -313,7 +314,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.6", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.7", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -578,7 +579,8 @@ public final class Workbench {
         row.setBorder(BorderFactory.createEmptyBorder(8, 13, 7, 13));
         JPanel meta = column(color);
         meta.setOpaque(false);
-        String state = item.attention() ? " · 待确认" : item.amended() ? " · 已改期" : "";
+        String change = item.amended() ? "已改期" : item.general().status().label;
+        String state = item.attention() ? " · 待确认" : change.isEmpty() ? "" : " · " + change;
         add(meta, label(item.kind().label + (item.sample() ? " · 示例" : "") + state, 11, type(item.kind()), true), 3);
         add(meta, label(item.title(), 15, INK, true), 4);
         row.add(meta);
@@ -597,7 +599,8 @@ public final class Workbench {
         if (item == null) {
             add(pane, label("暂无待处理事项", 17, MUTED, false), 0);
         } else {
-            String completion = ItemActions.state(item.done(), item.submitted());
+            boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
+            String completion = ItemActions.state(item.done(), item.submitted(), item.general().status());
             add(pane, label(item.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (item.sample() ? " · 示例" : ""),
                     12, item.done() ? MUTED : type(item.kind()), true), 5);
             JTextArea title = wrapped(item.title(), SURFACE);
@@ -607,14 +610,14 @@ public final class Workbench {
             var course = item.evidence().reversed().stream().filter(source -> source.channel() == Channel.CHAOXING
                     && !source.origin().isBlank()).findFirst().orElse(null);
             if (item.kind() == Kind.HOMEWORK && course != null) add(pane, label(course.origin(), 13, MUTED, false), 8);
-            if (item.due() != null) {
+            if (!cancelled && item.due() != null) {
                 add(pane, label((item.kind() == Kind.EVENT ? "报名截止  " : "截止  ") + date(item.due()), 15, INK, true), 5);
                 int hours = inbox.rule().reminderHours();
                 if (hours > 0 && !item.done() && !item.attention()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ")
                             + date(item.due() - hours * DesktopInbox.HOUR), 12, MUTED, false), 7);
                 }
-            } else if (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT) {
+            } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, label("截止时间待确认", 13, MUTED, false), 7);
             }
             if (item.attention()) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
@@ -622,7 +625,7 @@ public final class Workbench {
             if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
                 add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
                 addWorkDetail(pane, item.workDetail());
-            } else if (item.link() != null) {
+            } else if (!cancelled && item.link() != null) {
                 String action = ItemActions.label(item.kind(), item.link());
                 add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
@@ -632,7 +635,7 @@ public final class Workbench {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
             }
             JPanel actions = row(SURFACE, FlowLayout.LEFT);
-            actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            if (!cancelled) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             actions.add(button("删除", false, event -> delete(item)));
             add(pane, actions, 8);
             addOriginals(pane, item, course);
@@ -1600,8 +1603,11 @@ public final class Workbench {
                         long failed = result.checks().values().stream().filter(problem -> !problem.isEmpty()).count();
                         if (requested || added > 0 || failed > 0) status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
-                        for (var item : saved) {
-                            if (item.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(item.id()).title());
+                        if (inbox.rule().notifyChanges()) {
+                            for (long id : saved.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct().toList()) {
+                                Item item = inbox.item(id);
+                                if (item != null && !item.done()) notice(ItemActions.changeHeading(item.general().status()), item.title());
+                            }
                         }
                         reminders();
                     });

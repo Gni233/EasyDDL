@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
@@ -57,9 +58,12 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork) {
+                 CourseWork courseWork, GeneralItems.Feed feed) {
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {
-            this(channel, origin, body, time, chosen, sample, key, null);
+            this(channel, origin, body, time, chosen, sample, key, null, null);
+        }
+        Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key, CourseWork courseWork) {
+            this(channel, origin, body, time, chosen, sample, key, courseWork, null);
         }
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
@@ -71,7 +75,7 @@ final class DesktopInbox {
     }
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
                 boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence,
-                WorkDetail workDetail, Long completedAt, boolean submitted) {}
+                WorkDetail workDetail, Long completedAt, boolean submitted, GeneralItems.State general) {}
     record Result(long id, boolean added, boolean changed) {
         static Result skipped() {
             return new Result(-1, false, false);
@@ -194,7 +198,7 @@ final class DesktopInbox {
             changed |= result.added;
             if (result.added && result.id == id) id++;
         }
-        if (changed) {
+        if (changed || !working.equals(items)) {
             var redirects = HomeworkMerge.reconcile(working, homeworkPatterns);
             results.replaceAll(result -> new Result(redirects.getOrDefault(result.id, result.id), result.added, result.changed));
             commit(working, rule, feeds, id);
@@ -209,7 +213,8 @@ final class DesktopInbox {
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         var candidate = candidate(input, parsingSource, origin, body);
-        if (candidate == null || automatic && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
+        if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
+                && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
@@ -220,13 +225,25 @@ final class DesktopInbox {
         String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
+        boolean general = GeneralItems.supported(candidate.kind());
+        String actionKey = general ? GeneralItems.linkKey(candidate.link()) : null;
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
         Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false);
         int linkedIndex = -1;
+        int matchStrength = 0;
+        boolean knownFeed = false;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
-            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key))) {
+            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key)
+                    || general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)
+                    && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
+                    && evidence.origin.equals(origin))) {
+                if (general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)) {
+                    linkedIndex = i;
+                    knownFeed = true;
+                    break;
+                }
                 if (input.courseWork == null || candidate.due() == null || Objects.equals(candidate.due(), old.due)) {
                     return new Result(old.id, false, false);
                 }
@@ -234,15 +251,28 @@ final class DesktopInbox {
                 linkedIndex = i;
                 break;
             }
-            if (old.sample == input.sample && candidate.kind() == old.kind && (sameItem(old, identity, candidate.link())
-                    || sameItem(old, noticeIdentity, null) || sameItem(old, legacyIdentity, null))) {
+            if (old.sample != input.sample || candidate.kind() != old.kind) continue;
+            if (general) {
+                int strength = old.general.matches(input.feed) ? 3
+                        : actionKey != null && (actionKey.equals(GeneralItems.linkKey(old.link))
+                        || old.evidence.stream().anyMatch(item -> actionKey.equals(GeneralItems.linkKey(item.link)))) ? 2
+                        : old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
+                if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
+            } else if (sameItem(old, identity, candidate.link()) || sameItem(old, noticeIdentity, null) || sameItem(old, legacyIdentity, null)) {
                 linkedIndex = i;
             }
         }
 
+        if (general) {
+            String scopedBody = linkedIndex < 0 ? body : working.get(linkedIndex).title + '\n' + body;
+            if (automatic && !rule.accepts(parsingSource, candidate.kind(), origin, scopedBody)) return Result.skipped();
+            return mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed);
+        }
+
         if (linkedIndex < 0) {
             Item fresh = new Item(id, candidate.kind(), candidate.title(), identity, candidate.isChange() ? null : candidate.due(),
-                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null, null, false);
+                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null, null,
+                    false, GeneralItems.State.EMPTY);
             working.add(fresh);
             return new Result(id, true, false);
         }
@@ -266,8 +296,31 @@ final class DesktopInbox {
         boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
-                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted));
+                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general));
         return new Result(old.id, true, amend);
+    }
+
+    private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
+                                Evidence evidence, boolean knownFeed) {
+        Item old = index < 0 ? null : working.get(index);
+        GeneralItems.Item previous = old == null ? null : new GeneralItems.Item(old.due, old.link, old.done, old.attention, old.completedAt, old.general);
+        var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, System.currentTimeMillis());
+        var resolved = outcome.item();
+        if (old == null) {
+            working.add(new Item(id, candidate.kind(), candidate.title(), identity, resolved.due(), resolved.link(), input.time,
+                    resolved.done(), resolved.attention(), input.sample, false, null, List.of(evidence), null,
+                    resolved.completedAt(), false, resolved.state()));
+            return new Result(id, true, false);
+        }
+        var sources = new ArrayList<>(old.evidence);
+        if (!knownFeed) sources.add(evidence);
+        long updated = outcome.alert() ? Math.max(old.updated, input.time) : old.updated;
+        boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
+                && resolved.state().status() == GeneralItems.Status.OPEN;
+        working.set(index, new Item(old.id, old.kind, firstPublisherTitle ? candidate.title() : old.title, old.identity, resolved.due(), resolved.link(), updated,
+                resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : old.remindedFor,
+                List.copyOf(sources), null, resolved.completedAt(), false, resolved.state()));
+        return new Result(old.id, !knownFeed, outcome.alert());
     }
 
     private Intake.Candidate candidate(Input input, Source source, String origin, String body) {
@@ -307,10 +360,11 @@ final class DesktopInbox {
     }
 
     private static Item withDone(Item item, boolean done, boolean submitted, long now) {
+        if (item.general.status() == GeneralItems.Status.CANCELLED) return item;
         if (item.done == done && item.submitted == submitted) return item;
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
                 item.updated, done, item.attention, item.sample, item.amended, done ? item.remindedFor : null, item.evidence,
-                item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted);
+                item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted, item.general);
     }
 
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
@@ -344,7 +398,8 @@ final class DesktopInbox {
             if (end != null) officialDue = platformDue(item, end);
         }
         return new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
-                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail, item.completedAt, item.submitted);
+                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor,
+                item.evidence, detail, item.completedAt, item.submitted, item.general);
     }
 
     private Long platformDue(Item item, String end) {
@@ -369,7 +424,7 @@ final class DesktopInbox {
 
     private static Item withReminder(Item item) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail, item.completedAt, item.submitted);
+                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail, item.completedAt, item.submitted, item.general);
     }
 
     private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {
@@ -434,7 +489,7 @@ final class DesktopInbox {
                         values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
                         yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
                         nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p),
-                        nullable(values, p + "completedAt"), yes(values, p + "submitted")));
+                        nullable(values, p + "completedAt"), yes(values, p + "submitted"), GeneralItems.State.decode(values.getProperty(p + "general"))));
             }
             items = List.copyOf(saved);
             nextId = number(values, "next");
@@ -489,6 +544,7 @@ final class DesktopInbox {
         put(values, p + "done", item.done);
         put(values, p + "completedAt", item.completedAt);
         if (item.submitted) put(values, p + "submitted", true);
+        if (!item.general.equals(GeneralItems.State.EMPTY)) put(values, p + "general", item.general.encode());
         put(values, p + "attention", item.attention);
         put(values, p + "sample", item.sample);
         put(values, p + "amended", item.amended);

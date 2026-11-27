@@ -14,7 +14,8 @@ final class WebFeeds {
     static List<DesktopInbox.Input> load(String input, long now) throws Exception {
         URI target = FeedReader.address(input);
         return FeedReader.load(input, now, configuredProxy(target)).stream()
-                .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(), null, false, entry.key()))
+                .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
+                        null, false, entry.key(), null, entry.feed()))
                 .toList();
     }
 

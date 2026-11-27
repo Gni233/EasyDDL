@@ -72,7 +72,7 @@ final class ChatHistory {
     private ChatHistory() {}
 
     static String scopeOf(Rule rule, String course) {
-        return "2\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
+        return "3\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
                 + (course.isBlank() ? "" : "\nQQ课程=" + course);
     }
@@ -199,7 +199,9 @@ final class ChatHistory {
         if (rule.kinds().contains(Kind.HOMEWORK)) terms.add("作业");
         if (rule.kinds().contains(Kind.EVENT)) terms.add("报名");
         if (rule.kinds().contains(Kind.REFERENCE)) terms.add("资料");
+        if (rule.kinds().contains(Kind.EVENT)) terms.add("取消");
         if (rule.kinds().contains(Kind.HOMEWORK)) terms.add("补交");
+        if (rule.kinds().contains(Kind.EVENT)) terms.add("改期");
         terms.addAll(suggestions);
         rule.keywords().stream().filter(ChatHistory::validTerm).limit(4).forEach(terms::add);
         if (terms.isEmpty()) terms.add("群公告");

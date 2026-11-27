@@ -151,7 +151,8 @@ public final class Intake {
     private static final Pattern COURSE = Pattern.compile("【([^】]{1,24})】|《([^》]{1,24})》\\s*(?:第|作业|实验)");
     private static final Pattern NUMBER = Pattern.compile("第\\s*([0-9一二两三四五六七八九十]{1,4})\\s*次\\s*作业|作业\\s*([0-9一二两三四五六七八九十]{1,4})(?!点|月|日)|实验\\s*([0-9一二两三四五六七八九十]{1,4})");
     private static final Pattern CHANGE = Pattern.compile("延期|延后|改期|截止(?:时间)?(?:改为|变更|调整)");
-    private static final Pattern CHANGE_TARGET = Pattern.compile("(?:延期|延后|改期)(?:至|到|为)|改(?:为|到|至)|调整(?:到|至|为)");
+    private static final Pattern CHANGE_TARGET = Pattern.compile("(?:延期|延后|改期|变更)(?:至|到|为)|改(?:为|到|至)|调整(?:到|至|为)");
+    private static final Pattern SIGNUP_CHANGE = Pattern.compile("(?:报名|登记)(?:截止(?:时间)?)?\\s*(?:延期|延后|调整|改为|变更)");
     private static final Pattern DEADLINE = Pattern.compile("截止|截至|到期|最晚|报名结束|[点时分\\d]\\s*前|前\\s*(?:交|提交|完成|填|报名)");
     private static final Pattern DATE = Pattern.compile("(?:(\\d{4})\\s*[年/.-]\\s*)?(\\d{1,2})\\s*[月/.-]\\s*(\\d{1,2})(?:\\s*[日号])?(?!\\d)");
     private static final Pattern WEEKDAY = Pattern.compile("(下)?(?:周|星期)([一二三四五六日天])");
@@ -260,20 +261,24 @@ public final class Intake {
         String text = Normalizer.normalize(URL.matcher(body).replaceAll(""), Normalizer.Form.NFKC).trim();
         Kind kind = chosen;
         if (kind == null) {
-            if (EVENT.matcher(text).find()) kind = Kind.EVENT;
+            if (GeneralItems.announceEvent(text, link) || source == Source.IMPORT && EVENT.matcher(text).find() && !GeneralItems.question(text)) kind = Kind.EVENT;
             else if (HOMEWORK.matcher(text).find()) kind = Kind.HOMEWORK;
             else if (REFERENCE.matcher(text).find() || link != null && source == Source.IMPORT) kind = Kind.REFERENCE;
             else if (source == Source.IMPORT) kind = Kind.OTHER;
             else return null;
         }
-        boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find();
+        boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find() || kind == Kind.EVENT && SIGNUP_CHANGE.matcher(text).find();
         String dateText = text;
         if (changed) {
             Matcher marker = CHANGE_TARGET.matcher(text);
             dateText = marker.find() ? text.substring(marker.end()) : "";
         }
-        boolean hasDeadline = (kind == Kind.HOMEWORK || kind == Kind.EVENT) && (changed || DEADLINE.matcher(text).find());
-        Long due = hasDeadline ? deadline(dateText, received, zone) : null;
+        Long due = null;
+        if (kind == Kind.HOMEWORK && (changed || DEADLINE.matcher(text).find())) due = deadline(dateText, received, zone);
+        if (kind == Kind.EVENT && !GeneralItems.question(text)) {
+            if (changed && (DEADLINE.matcher(text).find() || SIGNUP_CHANGE.matcher(text).find())) due = deadline(dateText, received, zone);
+            else if (!changed) due = eventDeadline(text, received, zone);
+        }
         String subject = itemTitle(text);
         String key = identity(kind, text, subject, context, link);
         return new Candidate(kind, subject, key, link, due, changed);
@@ -319,6 +324,11 @@ public final class Intake {
             }
         }
         if (link != null) {
+            if (GeneralItems.supported(kind)) {
+                String key = GeneralItems.linkKey(link);
+                if (key != null) return kind.name() + ":link:" + key;
+                return null;
+            }
             URI uri = URI.create(link);
             if (kind != Kind.HOMEWORK || !uri.getPath().isEmpty() && !uri.getPath().equals("/") || uri.getQuery() != null) {
                 return kind.name() + ":link:" + link.split("#", 2)[0];
@@ -329,6 +339,18 @@ public final class Intake {
             return kind.name() + ":title:" + titleKey;
         }
         return null;
+    }
+
+    private static Long eventDeadline(String text, long received, ZoneId zone) {
+        Long date = null;
+        for (String clause : text.split("[\\r\\n，,。；;]+")) {
+            if (!DEADLINE.matcher(clause).find()) continue;
+            Long candidate = deadline(clause, received, zone);
+            if (candidate == null) continue;
+            if (date != null && !date.equals(candidate)) return null;
+            date = candidate;
+        }
+        return date == null && DEADLINE.matcher(text).find() ? deadline(text, received, zone) : date;
     }
 
     private static Long deadline(String text, long reference, ZoneId zone) {
