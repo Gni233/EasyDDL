@@ -4,6 +4,7 @@ import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.CourseWork;
 import app.luohui.windows.DesktopInbox.Input;
+import app.luohui.windows.DesktopInbox.WorkDetail;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -24,13 +25,14 @@ final class ChaoxingConnect {
     static final String HOME = "https://i.chaoxing.com/";
     static final String UCAS_COURSES = "https://mooc.ucas.edu.cn/courselist/mycourse";
     private static final List<String> COURSE_FIELDS = List.of("courseId", "clazzId", "classId");
-    private static final List<String> WORK_FIELDS = List.of("workId", "workAnswerId", "workRelationId", "homeworkId");
+    private static final List<String> WORK_FIELDS = List.of("workId", "answerId", "workAnswerId", "workRelationId", "homeworkId");
     private static final List<String> OPEN_STATES = List.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成", "去作答",
             "继续作答", "可补交", "补交", "未作答", "待重做");
 
     record Scan(List<Input> inputs, List<String> courses, int inspected, int skipped, boolean partial) {}
 
     private Process process;
+    private final Map<String, Process> workWindows = new LinkedHashMap<>();
 
     synchronized boolean open(Path directory, String url, Consumer<Scan> completed, Consumer<String> status) throws IOException {
         if (process != null && process.isAlive()) return false;
@@ -44,6 +46,39 @@ final class ChaoxingConnect {
     synchronized void stop() {
         if (process != null) closeInput(process);
         process = null;
+        workWindows.values().forEach(ChaoxingConnect::closeInput);
+        workWindows.clear();
+    }
+
+    synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details, Consumer<String> status) throws IOException {
+        Route route = route(link, true);
+        if (route == null) throw new IOException("作业入口无法识别。");
+        Process existing = workWindows.get(route.href);
+        if (existing != null && existing.isAlive()) return false;
+        Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href);
+        workWindows.put(route.href, workWindow);
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, status));
+        return true;
+    }
+
+    private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details, Consumer<String> status) {
+        try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
+            for (String line; (line = reader.readLine()) != null; ) {
+                if (line.equals("WORK_READY")) status.accept("已在罗汇内打开作答窗口。");
+                else if (line.equals("WORK_STALE")) status.accept("作业入口需要更新。请同步课程作业后再打开。");
+                else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
+                else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
+                    JSONObject detail = new JSONObject(decode(line.substring(12)));
+                    details.accept(new WorkDetail(multiline(detail, "overview", 3000), multiline(detail, "prompts", 18_000),
+                            multiline(detail, "attachments", 3000)));
+                }
+            }
+        } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) {
+            status.accept("作业详情读取中断，可以重新打开。");
+        } finally {
+            closeInput(workWindow);
+            synchronized (this) { workWindows.remove(link, workWindow); }
+        }
     }
 
     private void read(Process current, Consumer<Scan> completed, Consumer<String> status) {
@@ -119,19 +154,23 @@ final class ChaoxingConnect {
                     skipped++;
                     continue;
                 }
-                String identity = work == null ? "chaoxing:course:" + list.host + '\n' + (scope.isEmpty() ? course : scope) + '\n' + title
-                        : "chaoxing:work:" + work.href;
+                String oldIdentity = "chaoxing:course:" + list.host + '\n' + (scope.isEmpty() ? course : scope) + '\n' + title;
+                String identity = work == null ? oldIdentity : "chaoxing:work:" + work.href;
                 String date = field(row, "deadline", 45).replace('T', ' ').replace('：', ':');
                 String origin = course.isEmpty() ? "学习通作业页" : course;
+                String timeText = field(row, "timeText", 80);
                 String body = (course.isEmpty() ? "" : "【" + course + "】") + title + '\n' + state
                         + (date.isEmpty() ? "" : "\n截止时间 " + date) + (work == null ? "" : "\n" + work.href);
-                var detail = new CourseWork(identity, title, state, date, work == null ? null : work.href);
-                inputs.put(identity, new Input(Channel.CHAOXING, origin, body, now, Kind.HOMEWORK, false,
+                var detail = new CourseWork(identity, oldIdentity, title, state, date, work == null ? null : work.href);
+                String evidence = timeText.isEmpty() || !date.isEmpty() ? body : body + "\n" + timeText + "（抓取时）";
+                inputs.put(identity, new Input(Channel.CHAOXING, origin, evidence, now, Kind.HOMEWORK, false,
                         identity + '\n' + body, detail));
             }
         }
         return new Scan(List.copyOf(inputs.values()), List.copyOf(courses), inspected, skipped, partial || skipped > 0);
     }
+
+    static boolean assignmentLink(String input) { return input != null && route(input, true) != null; }
 
     private static Route route(String input, boolean assignment) {
         if (input.length() > 2048) return null;
@@ -146,7 +185,7 @@ final class ChaoxingConnect {
             String path = uri.getRawPath();
             String lowerPath = path.toLowerCase(Locale.ROOT);
             if (lowerPath.matches(".*(?:login|signin|captcha|passport).*")) return null;
-            if (assignment && !lowerPath.matches(".*?/(?:work|homework)/.*(?:detail|answer|read|view|dohomework).*")) return null;
+            if (assignment && !lowerPath.matches(".*?/(?:work|homework)/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)/?")) return null;
             Map<String, String> identifiers = new LinkedHashMap<>();
             String query = uri.getRawQuery();
             if (query != null) {
@@ -165,6 +204,7 @@ final class ChaoxingConnect {
                 values.add(name + "=" + identifiers.get(name));
                 identifiersForCourse.add(identifiers.get(name));
             }
+            if (assignment && identifiers.containsKey("cpi")) values.add("cpi=" + identifiers.get("cpi"));
             if (assignment) for (String name : WORK_FIELDS) {
                 if (identifiers.containsKey(name)) values.add(name + "=" + identifiers.get(name));
             }
@@ -183,6 +223,11 @@ final class ChaoxingConnect {
 
     private static String field(JSONObject source, String key, int limit) {
         String value = source.optString(key).replaceAll("[\\p{Cntrl}\\p{Zl}\\p{Zp}]", " ").strip();
+        return value.length() > limit ? value.substring(0, limit) : value;
+    }
+
+    private static String multiline(JSONObject source, String key, int limit) {
+        String value = source.optString(key).replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", " ").strip();
         return value.length() > limit ? value.substring(0, limit) : value;
     }
 }

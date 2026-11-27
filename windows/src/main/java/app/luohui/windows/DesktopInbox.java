@@ -53,10 +53,12 @@ final class DesktopInbox {
             this(channel, origin, body, time, chosen, sample, key, null);
         }
     }
-    record CourseWork(String identity, String title, String status, String deadline, String link) {}
+    record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
+    record WorkDetail(String overview, String prompts, String attachments) {}
     record Evidence(Channel channel, String origin, String body, long time, String link, String key) {}
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
-                boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence) {}
+                boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence,
+                WorkDetail workDetail) {}
     record Result(long id, boolean added, boolean changed) {
         static Result skipped() {
             return new Result(-1, false, false);
@@ -144,6 +146,7 @@ final class DesktopInbox {
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
+        String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
         Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key);
         int linkedIndex = -1;
         for (int i = 0; i < working.size(); i++) {
@@ -157,14 +160,14 @@ final class DesktopInbox {
                 break;
             }
             if (old.sample == input.sample && candidate.kind() == old.kind && (sameItem(old, identity, candidate.link())
-                    || sameItem(old, noticeIdentity, null))) {
+                    || sameItem(old, noticeIdentity, null) || sameItem(old, legacyIdentity, null))) {
                 linkedIndex = i;
             }
         }
 
         if (linkedIndex < 0) {
             Item fresh = new Item(id, candidate.kind(), candidate.title(), identity, candidate.isChange() ? null : candidate.due(),
-                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source));
+                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null);
             working.add(fresh);
             return new Result(id, true, false);
         }
@@ -184,9 +187,10 @@ final class DesktopInbox {
         String link = old.link == null || (amend || input.courseWork != null) && candidate.link() != null ? candidate.link() : old.link;
         List<Evidence> sources = new ArrayList<>(old.evidence);
         if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
-        working.set(linkedIndex, new Item(old.id, old.kind, old.title, old.identity == null ? identity : old.identity,
+        boolean upgradeIdentity = candidate.link() != null && legacyIdentity != null && legacyIdentity.equals(old.identity);
+        working.set(linkedIndex, new Item(old.id, old.kind, old.title, old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
-                old.remindedFor, List.copyOf(sources)));
+                old.remindedFor, List.copyOf(sources), old.workDetail));
         return new Result(old.id, true, amend);
     }
 
@@ -212,7 +216,14 @@ final class DesktopInbox {
 
     void setDone(long id, boolean done) throws IOException {
         replace(id, item -> new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
-                item.updated, done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence));
+                item.updated, done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence, item.workDetail));
+    }
+
+    void setWorkDetail(long id, WorkDetail detail) throws IOException {
+        Item old = item(id);
+        if (old == null || detail.equals(old.workDetail)) return;
+        replace(id, item -> new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
+                item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail));
     }
 
     void delete(long id) throws IOException {
@@ -232,7 +243,7 @@ final class DesktopInbox {
 
     private static Item withReminder(Item item) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                item.attention, item.sample, item.amended, item.due, item.evidence);
+                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail);
     }
 
     private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {
@@ -290,7 +301,7 @@ final class DesktopInbox {
                         values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
                         values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
                         yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
-                        nullable(values, p + "reminded"), List.copyOf(sources)));
+                        nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p)));
             }
             items = List.copyOf(saved);
             nextId = number(values, "next");
@@ -345,6 +356,11 @@ final class DesktopInbox {
         put(values, p + "sample", item.sample);
         put(values, p + "amended", item.amended);
         put(values, p + "reminded", item.remindedFor);
+        if (item.workDetail != null) {
+            put(values, p + "work.overview", item.workDetail.overview);
+            put(values, p + "work.prompts", item.workDetail.prompts);
+            put(values, p + "work.attachments", item.workDetail.attachments);
+        }
         put(values, p + "count", item.evidence.size());
         for (int j = 0; j < item.evidence.size(); j++) {
             Evidence source = item.evidence.get(j);
@@ -356,6 +372,12 @@ final class DesktopInbox {
             put(values, e + "link", source.link);
             put(values, e + "key", source.key);
         }
+    }
+
+    private static WorkDetail readWorkDetail(Properties values, String p) {
+        if (!values.containsKey(p + "work.prompts")) return null;
+        return new WorkDetail(values.getProperty(p + "work.overview", ""),
+                values.getProperty(p + "work.prompts", ""), values.getProperty(p + "work.attachments", ""));
     }
 
     private static void put(Properties values, String key, Object value) {

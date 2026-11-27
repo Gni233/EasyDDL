@@ -25,6 +25,7 @@ internal sealed class ChaoxingWindow : Form
     private readonly Timer timer = new Timer { Interval = 800 };
     private readonly string script;
     private readonly string courseScript;
+    private readonly ChaoxingWorkLinks workLinks;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private bool syncing;
     private bool syncAfterLogin = true;
@@ -47,6 +48,7 @@ internal sealed class ChaoxingWindow : Form
     {
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
+        workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
         Text = "罗汇 · 学习通网页";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 440);
@@ -406,14 +408,23 @@ internal sealed class ChaoxingWindow : Form
     private async Task<List<string>> ReadAssignments(string course, bool waitUntilReady)
     {
         var results = new List<string>();
+        var targets = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (string result in await Evaluate(script))
         {
-            if (!waitUntilReady) { results.Add(result); continue; }
             var page = json.Deserialize<Dictionary<string, object>>(result);
-            if ((int)page["inspected"] == 0 && !(bool)page["empty"]) continue;
+            if (waitUntilReady && (int)page["inspected"] == 0 && !(bool)page["empty"]) continue;
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
+            foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
+            {
+                object full;
+                if (!row.TryGetValue("launchUrl", out full)) continue;
+                row.Remove("launchUrl");
+                string reference = row["url"] as string;
+                if (!string.IsNullOrWhiteSpace(reference) && full is string) targets[reference] = (string)full;
+            }
             results.Add(json.Serialize(page));
         }
+        workLinks.Save(targets);
         return results.Count == 0 ? null : results;
     }
 

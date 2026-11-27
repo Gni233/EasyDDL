@@ -26,6 +26,8 @@ Windows 11 的通知版 MSIX 声明了 `UserNotificationListener` 能力。用�
 
 「在此电脑记住登录」在本机专用浏览器配置中保留课程会话，最多保留七天，实际有效期由课程平台决定。取消勾选会清除这个配置中的登录 Cookie。
 
+收件箱中的「作业详情与提交」使用同一课程会话，在罗汇窗口内打开作答表单。可以在原表单查看题目、添加附件、保存或提交。打开后可读的题目正文及附件名称会保存在对应的收件箱事项中。旧事项重新同步时会补上入口。
+
 作业扫描与覆盖提示参考 [国科大课程网站作业状态查询](https://github.com/weixiaonan1/ucas_course_check) 和 [国科大校园工作台](https://github.com/JiangLing-js/UCAS-Campus-Assistant) 的做法，由 [UCAS-on-Github](https://github.com/Littlefish12138/UCAS-on-Github) 索引发现。
 
 Windows 收件箱、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型密钥使用当前用户的 Windows DPAPI 加密保存，并绑定到所配置的模型接口地址。

@@ -26,8 +26,8 @@
     const courseLabel = [...document.querySelectorAll('[data-course-name], .course-name, .courseName, .course-title, .courseTitle')]
         .find(visible);
     const course = clean(courseLabel?.getAttribute('data-course-name') || courseLabel?.innerText).slice(0, 160);
-    const ids = ['courseId', 'clazzId', 'classId', 'workId', 'workAnswerId', 'workRelationId', 'homeworkId'];
-    const workIds = ids.slice(3);
+    const ids = ['courseId', 'clazzId', 'classId', 'cpi', 'workId', 'answerId', 'workAnswerId', 'workRelationId', 'homeworkId'];
+    const workIds = ids.slice(4);
     const route = url => {
         const result = new URL(url.origin + url.pathname);
         for (const key of ids) {
@@ -38,15 +38,18 @@
     };
     const page = route(here);
     const assignmentLink = row => {
-        for (const link of [row.closest('a[href]'), ...row.querySelectorAll('a[href]')]) {
-            if (!link || !visible(link)) continue;
-            const url = new URL(link.href, here);
-            if (!isChaoxing(url) || !/\/(?:work|homework)\//i.test(url.pathname) ||
-                !/(?:detail|answer|read|view|dohomework)/i.test(url.pathname)) continue;
+        const declaredTarget = row.matches('li[data][onclick]') && /^\s*goTask\(this\)\s*;?\s*$/.test(row.getAttribute('onclick'))
+            ? row.getAttribute('data') : '';
+        const anchors = [row.closest('a[href]'), ...row.querySelectorAll('a[href]')].filter(link => link && visible(link));
+        for (const address of [declaredTarget, ...anchors.map(link => link.href)].filter(Boolean)) {
+            let url;
+            try { url = new URL(address, here); } catch (_) { continue; }
+            if (url.protocol === 'http:' && !url.port) url.protocol = 'https:';
+            if (!isChaoxing(url) || !/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(url.pathname)) continue;
             const safe = route(url);
-            if (workIds.some(key => safe.searchParams.has(key))) return safe.href;
+            if (workIds.some(key => safe.searchParams.has(key))) return {url: safe.href, launchUrl: url.href};
         }
-        return '';
+        return {url: ''};
     };
     const rowOf = node => {
         for (let row = node.parentElement, level = 0; row && level < 6 && row !== document.body; row = row.parentElement, level++) {
@@ -80,9 +83,11 @@
         const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
         const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
         if (!openStatus.test(status) && !canMakeUp || !canSubmit) continue;
-        const date = deadline.exec(clean(parsed.row.innerText))?.[1] || '';
+        const time = parsed.row.querySelector('.time');
+        const timeText = clean(time?.innerText).slice(0, 80);
+        const date = deadline.exec(clean(parsed.row.innerText + ' ' + (time?.title || '')))?.[1] || '';
         if (rows.length >= 300) { skipped++; continue; }
-        rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, url: assignmentLink(parsed.row)});
+        rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, timeText, ...assignmentLink(parsed.row)});
     }
     const empty = [...labels].some(value => emptyStatus.test(value));
     const more = [...labels].some(value => /^(下一页|下页|加载更多|查看更多作业)$/.test(value));

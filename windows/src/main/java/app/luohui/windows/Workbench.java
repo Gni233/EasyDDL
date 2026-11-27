@@ -221,7 +221,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.9", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.10", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -379,6 +379,9 @@ public final class Workbench {
             title.setFont(font(22, true));
             title.setForeground(MAROON);
             add(pane, title, 13);
+            var course = item.evidence().reversed().stream().filter(source -> source.channel() == Channel.CHAOXING
+                    && !source.origin().isBlank()).findFirst().orElse(null);
+            if (item.kind() == Kind.HOMEWORK && course != null) add(pane, label(course.origin(), 13, MUTED, false), 8);
             if (item.due() != null) {
                 add(pane, label((item.kind() == Kind.EVENT ? "报名截止  " : "截止  ") + date(item.due()), 15, INK, true), 5);
                 int hours = inbox.rule().reminderHours();
@@ -391,12 +394,15 @@ public final class Workbench {
             }
             if (item.attention()) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
-            if (item.link() != null) {
+            if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
+                add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
+                addWorkDetail(pane, item.workDetail());
+            } else if (item.link() != null) {
                 String action = action(item);
                 add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
                 add(pane, label(URI.create(item.link()).getHost(), 11, MUTED, false), 10);
             } else if (item.kind() == Kind.HOMEWORK) {
-                add(pane, label("原文里没有提交链接", 12, MUTED, false), 8);
+                add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
@@ -411,7 +417,10 @@ public final class Workbench {
                 add(card, label(date(source.time()), 11, MUTED, false), 5);
                 add(card, wrapped(source.body(), RAIL), 0);
                 if (source.link() != null && !source.link().equals(item.link())) {
-                    add(card, button("打开这条来源的链接", false, event -> openLink(source.link())), 0);
+                    add(card, button("打开这条来源的链接", false, event -> {
+                        if (ChaoxingConnect.assignmentLink(source.link())) openWork(item.id(), source.link());
+                        else openLink(source.link());
+                    }), 0);
                 }
                 add(pane, card, 7);
             }
@@ -423,6 +432,32 @@ public final class Workbench {
         details.add(pane, BorderLayout.NORTH);
         details.revalidate();
         details.repaint();
+    }
+
+    private void addWorkDetail(JPanel pane, DesktopInbox.WorkDetail work) {
+        if (work == null) return;
+        if (!work.overview().isBlank()) add(pane, wrapped(work.overview(), PAPER), 10);
+        if (!work.prompts().isBlank()) {
+            add(pane, label("作业题目", 15, MAROON, true), 5);
+            add(pane, wrapped(work.prompts(), PAPER), 10);
+        }
+        if (!work.attachments().isBlank()) {
+            add(pane, label("作业附件", 15, MAROON, true), 5);
+            add(pane, wrapped(work.attachments(), PAPER), 10);
+        }
+    }
+
+    private void openWork(long id, String link) {
+        try {
+            boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> SwingUtilities.invokeLater(() -> apply(() -> {
+                if (!frame.isDisplayable()) return;
+                inbox.setWorkDetail(id, work);
+                if (selected == id) detail();
+            })), message -> SwingUtilities.invokeLater(() -> status.setText(message)));
+            status.setText(opened ? "正在打开作业详情…" : "该作业的作答窗口已打开。");
+        } catch (IOException unavailable) {
+            error(unavailable.getMessage());
+        }
     }
 
     private static String action(Item item) {
