@@ -15,7 +15,6 @@ internal sealed class ChaoxingWindow : Form
     private const string Home = "https://i.chaoxing.com/";
     private const string UcasLogin = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
     private const string UcasCourses = ChaoxingNavigation.UcasCourses;
-    private const string UcasSecureReturn = "https://sep.ucas.ac.cn/portal/siteToUrl/441/001?toUrl=https%3A%2F%2Fmooc.ucas.edu.cn%2Fcourselist%2Fmycourse";
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Button sync = new Button { Text = "同步当前作业页", AutoSize = true, Enabled = false };
     private readonly Button syncAll = new Button { Text = "同步全部课程", AutoSize = true };
@@ -31,8 +30,6 @@ internal sealed class ChaoxingWindow : Form
     private int discoveryAttempts;
     private int pendingNavigation;
     private string blockedHost;
-    private int legacyReturns;
-    private string lastHost;
     private string lastUpgrade;
     private bool replacingNavigation;
 
@@ -58,11 +55,7 @@ internal sealed class ChaoxingWindow : Form
         controls.Controls.Add(Button("返回", delegate { if (browser.CanGoBack) browser.GoBack(); }));
         controls.Controls.Add(Button("学习通", delegate { OpenCourseEntry(Home); }));
         controls.Controls.Add(Button("国科大在线", delegate { OpenCourseEntry(UcasCourses); }));
-        controls.Controls.Add(Button("SEP 登录", delegate
-        {
-            legacyReturns = 0;
-            OpenCourseEntry(UcasLogin);
-        }));
+        controls.Controls.Add(Button("SEP 登录", delegate { OpenCourseEntry(UcasLogin); }));
         controls.Controls.Add(Button("刷新", delegate
         {
             lastUpgrade = null;
@@ -107,7 +100,7 @@ internal sealed class ChaoxingWindow : Form
                 view.Settings.AreDevToolsEnabled = false;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
-                    if (ContinueUcas(view, args.Uri) || UpgradeNavigation(view, args.Uri)) { args.Cancel = true; return; }
+                    if (UpgradeNavigation(view, args.Uri)) { args.Cancel = true; return; }
                     args.Cancel = !IsWebPage(args.Uri);
                     if (!args.Cancel)
                     {
@@ -131,18 +124,12 @@ internal sealed class ChaoxingWindow : Form
                 {
                     args.Handled = true;
                     if (!args.IsUserInitiated && !IsOfficial(view.Source, true)) return;
-                    if (ContinueUcas(view, args.Uri)) return;
                     if (IsWebPage(args.Uri) || ChaoxingNavigation.SecureTarget(args.Uri) != null) view.Navigate(args.Uri);
                 };
                 view.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
                 {
-                    Uri current;
                     if (replacingNavigation && !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
-                    if (args.IsSuccess && Uri.TryCreate(view.Source, UriKind.Absolute, out current))
-                    {
-                        lastHost = current.IdnHost;
-                        lastUpgrade = null;
-                    }
+                    if (args.IsSuccess) lastUpgrade = null;
                     bool studyPage = args.IsSuccess && IsOfficial(view.Source, false);
                     sync.Enabled = studyPage;
                     if (syncing && studyPage) return;
@@ -410,22 +397,6 @@ internal sealed class ChaoxingWindow : Form
         return button;
     }
 
-    private bool ContinueUcas(CoreWebView2 view, string destination)
-    {
-        Uri uri;
-        if (!Uri.TryCreate(destination, UriKind.Absolute, out uri) || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
-            (uri.Scheme != "http" && uri.Scheme != "https") || uri.IdnHost != "ecourse.ucas.ac.cn" || !IsSepHost(lastHost)) return false;
-        // SEP's legacy course entry can lead to HTTP or an expired TLS certificate. Ask SEP for its current HTTPS course entry.
-        string next = legacyReturns == 0 ? UcasSecureReturn : UcasCourses;
-        if (legacyReturns < 2)
-        {
-            legacyReturns++;
-            ReplaceNavigation(view, next);
-        }
-        blockedHost = "ecourse.ucas.ac.cn（旧校内入口）";
-        return true;
-    }
-
     private bool UpgradeNavigation(CoreWebView2 view, string destination)
     {
         string secure = ChaoxingNavigation.SecureTarget(destination);
@@ -465,7 +436,7 @@ internal sealed class ChaoxingWindow : Form
         if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
             return false;
         string host = uri.IdnHost.ToLowerInvariant();
-        if (IsSepHost(host) || host == "passport.mooc.ucas.edu.cn") return allowLogin;
+        if (IsSepHost(host) || host == ChaoxingNavigation.UcasPassport) return allowLogin;
         if (host != "mooc.ucas.edu.cn" && host != "mooc.mooc.ucas.edu.cn" && host != "chaoxing.com" &&
             !host.EndsWith(".chaoxing.com", StringComparison.Ordinal)) return false;
         if (allowLogin) return true;
