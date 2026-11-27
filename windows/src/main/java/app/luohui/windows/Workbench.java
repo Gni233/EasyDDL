@@ -28,8 +28,11 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
@@ -47,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 
+import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
 import javax.swing.ImageIcon;
@@ -144,7 +148,7 @@ public final class Workbench {
             try {
                 Path output = Path.of(args[1]);
                 if (args[0].equals("--write-icon")) {
-                    javax.imageio.ImageIO.write(icon(), "png", output.toFile());
+                    writeWindowsIcon(output);
                 } else {
                     Files.createDirectories(output);
                     writeLogo(output.resolve("StoreLogo.png"), 50);
@@ -195,12 +199,28 @@ public final class Workbench {
     }
 
     private static void writeLogo(Path destination, int size) throws IOException {
-        var image = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-        var graphics = image.createGraphics();
-        graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-        graphics.drawImage(icon(), 0, 0, size, size, null);
-        graphics.dispose();
-        javax.imageio.ImageIO.write(image, "png", destination.toFile());
+        ImageIO.write(icon(size), "png", destination.toFile());
+    }
+
+    private static void writeWindowsIcon(Path destination) throws IOException {
+        int[] sizes = {16, 24, 32, 48, 64, 96, 128, 256};
+        var directory = ByteBuffer.allocate(6 + 16 * sizes.length).order(ByteOrder.LITTLE_ENDIAN);
+        directory.putShort((short) 0).putShort((short) 1).putShort((short) sizes.length);
+        var frames = new ArrayList<byte[]>(sizes.length);
+        int offset = directory.capacity();
+        for (int size : sizes) {
+            var png = new ByteArrayOutputStream();
+            ImageIO.write(icon(size), "png", png);
+            byte[] pixels = png.toByteArray();
+            frames.add(pixels);
+            directory.put((byte) size).put((byte) size).putShort((short) 0);
+            directory.putShort((short) 1).putShort((short) 32).putInt(pixels.length).putInt(offset);
+            offset += pixels.length;
+        }
+        try (var output = Files.newOutputStream(destination)) {
+            output.write(directory.array());
+            for (byte[] frame : frames) output.write(frame);
+        }
     }
 
     JFrame window() {
@@ -223,7 +243,7 @@ public final class Workbench {
 
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        frame.setIconImage(icon());
+        frame.setIconImages(List.of(icon(16), icon(32), icon(48), icon(64), icon(128)));
         frame.setSize(1190, 760);
         frame.setMinimumSize(new Dimension(840, 575));
         frame.setLocationRelativeTo(null);
@@ -264,7 +284,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.2.4", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.2.5", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -292,7 +312,7 @@ public final class Workbench {
         JPanel header = column(PAPER);
         JPanel top = panel(PAPER);
         JPanel brand = panel(PAPER);
-        brand.add(new JLabel(new ImageIcon(icon().getScaledInstance(32, 32, java.awt.Image.SCALE_SMOOTH))), BorderLayout.WEST);
+        brand.add(new JLabel(new ImageIcon(icon(32))), BorderLayout.WEST);
         JLabel title = label("轻松汇", 20, INK, true);
         title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
         brand.add(title);
@@ -1345,7 +1365,7 @@ public final class Workbench {
     private void installTray() {
         if (!SystemTray.isSupported()) return;
         try {
-            tray = new TrayIcon(icon(), "轻松汇");
+            tray = new TrayIcon(icon(32), "轻松汇");
             tray.setImageAutoSize(true);
             tray.addActionListener(event -> SwingUtilities.invokeLater(() -> {
                 frame.setState(JFrame.NORMAL);

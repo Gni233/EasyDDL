@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.2.4'
+$version = '0.2.5'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -77,6 +77,8 @@ $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 
 $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
 & $javac --release 21 -encoding UTF-8 -cp $JsonJar -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
+$brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
+Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
 
 $assembly = Join-Path $inputDir 'luohui.jar'
 $manifest = Join-Path $build 'JarManifest.mf'
@@ -85,28 +87,9 @@ Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1
 if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
 Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
 
-$pngPath = Join-Path $build 'luohui.png'
 $icoPath = Join-Path $build 'luohui.ico'
-& $java -cp $classes app.luohui.windows.Workbench --write-icon $pngPath
+& $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
-$png = [System.IO.File]::ReadAllBytes($pngPath)
-$icon = [System.IO.BinaryWriter]::new([System.IO.File]::Create($icoPath))
-try {
-    $icon.Write([uint16]0)
-    $icon.Write([uint16]1)
-    $icon.Write([uint16]1)
-    $icon.Write([byte]64)
-    $icon.Write([byte]64)
-    $icon.Write([byte]0)
-    $icon.Write([byte]0)
-    $icon.Write([uint16]1)
-    $icon.Write([uint16]32)
-    $icon.Write([uint32]$png.Length)
-    $icon.Write([uint32]22)
-    $icon.Write($png)
-} finally {
-    $icon.Dispose()
-}
 
 $packageArgs = @(
     '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,

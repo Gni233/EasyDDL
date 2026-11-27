@@ -14,9 +14,11 @@ import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
-import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -29,6 +31,7 @@ import javax.swing.UIManager;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 
 final class Theme {
+    private static final BufferedImage BRAND_ICON = loadIcon();
     static final Color PAPER = new Color(0xf6f0e1);
     static final Color RAIL = new Color(0xf1ebda);
     static final Color SURFACE = new Color(0xfcf8ed);
@@ -190,51 +193,21 @@ final class Theme {
         };
     }
 
-    static BufferedImage icon() {
-        BufferedImage image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
+    static BufferedImage icon(int size) {
+        var image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
         var graphics = image.createGraphics();
-        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        graphics.setColor(SELECTED);
-        graphics.fillRoundRect(2, 2, 60, 60, 18, 18);
-        graphics.setColor(PEACH);
-        graphics.fill(paperLayer(26));
-        graphics.setColor(PAPER);
-        graphics.fill(paperLayer(16));
-        var tray = new Path2D.Double();
-        tray.moveTo(11, 39);
-        tray.lineTo(19, 39);
-        tray.quadTo(21, 39, 23, 42);
-        tray.lineTo(26, 46);
-        tray.lineTo(38, 46);
-        tray.lineTo(41, 42);
-        tray.quadTo(43, 39, 45, 39);
-        tray.lineTo(53, 39);
-        tray.quadTo(56, 39, 56, 42);
-        tray.lineTo(56, 50);
-        tray.quadTo(56, 55, 51, 55);
-        tray.lineTo(13, 55);
-        tray.quadTo(8, 55, 8, 50);
-        tray.lineTo(8, 42);
-        tray.quadTo(8, 39, 11, 39);
-        tray.closePath();
-        graphics.setColor(INK);
-        graphics.fill(tray);
+        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        graphics.drawImage(BRAND_ICON, 0, 0, size, size, null);
         graphics.dispose();
         return image;
     }
 
-    private static Path2D paperLayer(int y) {
-        var layer = new Path2D.Double();
-        layer.moveTo(21, y);
-        layer.lineTo(50, y);
-        layer.quadTo(53, y, 51, y + 3);
-        layer.lineTo(45, y + 9);
-        layer.quadTo(44, y + 10, 42, y + 10);
-        layer.lineTo(14, y + 10);
-        layer.quadTo(11, y + 10, 13, y + 7);
-        layer.lineTo(18, y + 1);
-        layer.quadTo(19, y, 21, y);
-        layer.closePath();
-        return layer;
+    private static BufferedImage loadIcon() {
+        try (var stream = Theme.class.getResourceAsStream("ic_luohui.png")) {
+            if (stream == null) throw new IOException("Missing bundled app icon");
+            return ImageIO.read(stream);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
     }
 }
