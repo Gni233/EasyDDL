@@ -314,7 +314,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.9", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.0", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -886,7 +886,7 @@ public final class Workbench {
         List<String> feeds;
         try { feeds = FeedReader.addAddresses(inbox.feeds(), addresses); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后查找更新源\n" + String.join("\n", addresses));
+        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后检查网页更新\n" + String.join("\n", addresses));
         var summary = area(preview, 4);
         summary.setEditable(false);
         if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> {
@@ -1586,7 +1586,7 @@ public final class Workbench {
                     try {
                         var loaded = WebFeeds.load(feed, resolved.get(feed), System.currentTimeMillis());
                         entries.addAll(loaded.entries());
-                        checks.put(feed, new FeedChecks.Result(loaded.address(), ""));
+                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements()));
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         break;

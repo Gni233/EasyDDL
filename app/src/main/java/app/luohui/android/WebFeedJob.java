@@ -123,7 +123,7 @@ public final class WebFeedJob extends JobService {
                         if (!preferences.webFeeds().contains(source)) break;
                         inbox.captureFeed(entry);
                     }
-                    results.put(source, new FeedChecks.Result(loaded.address(), ""));
+                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcementList() ? loaded.entries().size() : -1));
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;

@@ -12,7 +12,7 @@ import java.util.Locale;
 final class WebFeeds {
     private WebFeeds() {}
 
-    record Loaded(String address, List<DesktopInbox.Input> entries) {}
+    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements) {}
 
     static Loaded load(String input, String resolved, long now) throws Exception {
         var loaded = FeedDiscovery.load(input, resolved, now, target -> {
@@ -24,7 +24,7 @@ final class WebFeeds {
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed()))
                 .toList();
-        return new Loaded(loaded.address(), entries);
+        return new Loaded(loaded.address(), entries, loaded.announcementList() ? entries.size() : -1);
     }
 
     private static Proxy configuredProxy(URI target) {

@@ -140,6 +140,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
+        if (web && candidate.kind() == Intake.Kind.HOMEWORK
+                && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.IGNORED;
         if (notificationGroup != null && ChatGroups.supports(source) && candidate.kind() == Intake.Kind.HOMEWORK
                 && (!HomeworkPatterns.announcement(text) && !learnedNotice
                 || Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4)))) {

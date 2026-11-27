@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.3.9'
+$version = '0.4.0'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -51,6 +51,16 @@ $jsonSha = '2A3438FBF9293174EA82BDFA35E83D8B965CFE6BDDC034A1AC5D60107174C209'
 if ((Get-FileHash -LiteralPath $JsonJar -Algorithm SHA256).Hash -ne $jsonSha) {
     throw 'The JSON library does not match its pinned SHA-256.'
 }
+$htmlName = 'jsoup-1.24.1.jar'
+$htmlJar = Join-Path $cache $htmlName
+if (-not (Test-Path -LiteralPath $htmlJar)) {
+    $maven = 'https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.24.1/'
+    Invoke-WebRequest -Uri ($maven + $htmlName) -OutFile $htmlJar -TimeoutSec 25
+}
+$htmlSha = 'FABBB4AAF7FB5340AED0613826ECD110427999D765D8E0367CEDDE2950D7097C'
+if ((Get-FileHash -LiteralPath $htmlJar -Algorithm SHA256).Hash -ne $htmlSha) {
+    throw 'The HTML library does not match its pinned SHA-256.'
+}
 $webviewVersion = '1.0.3800.47'
 $webviewName = "microsoft.web.webview2.$webviewVersion.nupkg"
 if (-not $WebView2Package) {
@@ -75,17 +85,18 @@ New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
 
 $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
 $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
-& $javac --release 21 -encoding UTF-8 -cp $JsonJar -d $classes @sources
+& $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar" -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
 $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
 Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
 
 $assembly = Join-Path $inputDir 'luohui.jar'
 $manifest = Join-Path $build 'JarManifest.mf'
-Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName", '')
+Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName", '')
 & $jar --create --file $assembly --manifest $manifest -C $classes .
 if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
 Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
+Copy-Item -LiteralPath $htmlJar -Destination (Join-Path $inputDir $htmlName)
 
 $icoPath = Join-Path $build 'luohui.ico'
 & $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath

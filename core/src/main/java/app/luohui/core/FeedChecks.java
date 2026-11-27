@@ -18,8 +18,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 public final class FeedChecks {
-    public record Result(String address, String problem) {}
-    private record Check(long lastSuccess, String problem, String address) {}
+    public record Result(String address, String problem, int announcements) {
+        public Result(String address, String problem) { this(address, problem, -1); }
+    }
+    private record Check(long lastSuccess, String problem, String address, int announcements) {}
 
     private final Path file;
 
@@ -31,8 +33,9 @@ public final class FeedChecks {
             Result result = results.get(source);
             if (result == null) continue;
             Check previous = checks.get(source);
-            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address())
-                    : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(), previous == null ? "" : previous.address));
+            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), result.announcements())
+                    : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(),
+                    previous == null ? "" : previous.address, previous == null ? -1 : previous.announcements));
         }
         var properties = new Properties();
         checks.forEach((source, check) -> {
@@ -40,6 +43,7 @@ public final class FeedChecks {
             properties.setProperty("success." + key, Long.toString(check.lastSuccess));
             properties.setProperty("problem." + key, check.problem);
             properties.setProperty("address." + key, check.address);
+            properties.setProperty("announcements." + key, Integer.toString(check.announcements));
         });
         Path directory = Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(directory, "feed-checks-", ".tmp");
@@ -66,6 +70,7 @@ public final class FeedChecks {
             Check check = checks.get(source);
             if (check == null) lines.add(label + " · 待更新");
             else lines.add(label + (!check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
+                    + (check.announcements >= 0 ? " · 公告列表 " + check.announcements + " 条" : "")
                     + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")
                     + (check.problem.isEmpty() ? "" : " · " + check.problem));
         }
@@ -91,7 +96,8 @@ public final class FeedChecks {
             try {
                 String address = properties.getProperty("address." + key, "");
                 if (!address.isEmpty()) FeedReader.address(address);
-                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address));
+                int announcements = Integer.parseInt(properties.getProperty("announcements." + key, "-1"));
+                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, announcements));
             }
             catch (IllegalArgumentException invalid) { }
         }

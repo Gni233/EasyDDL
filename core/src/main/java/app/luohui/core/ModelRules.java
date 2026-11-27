@@ -20,6 +20,7 @@ public final class ModelRules {
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
+            A request for general public announcements (通知公告) can include homework, signup notices and reference items. Apply any requested type restriction.
             If the user says 只 or 仅 to restrict sources or kinds, omit the other sources or kinds from the draft.
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
