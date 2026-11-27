@@ -132,7 +132,8 @@ final class HomeworkMerge {
         updates.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), anchor.identity(), due, link,
                 Math.max(anchor.updated(), other.updated()), anchor.done() || singleAssignment && other.done(), anchor.attention() || conflict,
                 anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
-                anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt));
+                anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt,
+                anchor.submitted() || singleAssignment && other.submitted()));
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 

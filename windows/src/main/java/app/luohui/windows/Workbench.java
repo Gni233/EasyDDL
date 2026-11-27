@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.ItemActions;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.SubscriptionConnections;
@@ -310,7 +312,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.4", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.5", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -594,7 +596,8 @@ public final class Workbench {
         if (item == null) {
             add(pane, label("暂无待处理事项", 17, MUTED, false), 0);
         } else {
-            add(pane, label(item.kind().label + (item.done() ? " · 已处理" : "") + (item.sample() ? " · 示例" : ""),
+            String completion = ItemActions.state(item.done(), item.submitted());
+            add(pane, label(item.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (item.sample() ? " · 示例" : ""),
                     12, item.done() ? MUTED : type(item.kind()), true), 5);
             JTextArea title = wrapped(item.title(), SURFACE);
             title.setFont(font(24, true));
@@ -619,7 +622,7 @@ public final class Workbench {
                 add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
                 addWorkDetail(pane, item.workDetail());
             } else if (item.link() != null) {
-                String action = action(item);
+                String action = ItemActions.label(item.kind(), item.link());
                 add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
@@ -707,18 +710,6 @@ public final class Workbench {
         } catch (IOException unavailable) {
             error(unavailable.getMessage());
         }
-    }
-
-    private static String action(Item item) {
-        if (item.kind() != Kind.HOMEWORK) return item.kind().action;
-        URI uri = URI.create(item.link());
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        if (host.equals("chaoxing.com") || host.endsWith(".chaoxing.com")) {
-            String path = uri.getPath().toLowerCase(Locale.ROOT);
-            if (path.contains("work") || path.contains("assignment")) return item.kind().action;
-            if (path.isEmpty() || path.equals("/")) return "打开学习通首页";
-        }
-        return "打开作业原链接";
     }
 
     private void sample() {
@@ -1417,7 +1408,13 @@ public final class Workbench {
         if (!frame.isDisplayable()) return;
         var results = inbox.capture(scan.inputs());
         Item before = inbox.item(selected);
-        boolean completed = inbox.completeCourse(scan.completed());
+        var reopened = new java.util.HashSet<String>();
+        for (var input : scan.inputs()) {
+            var work = input.courseWork();
+            String key = CourseLinks.assignmentKey(work.link());
+            if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
+        }
+        boolean completed = inbox.reconcileCourse(scan.completed(), reopened);
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;

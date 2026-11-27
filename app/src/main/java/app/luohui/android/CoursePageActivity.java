@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseLinks.Provider;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -11,33 +12,34 @@ import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 public final class CoursePageActivity extends Activity {
     static final String ADDRESS = "courseAddress";
+    static final String CONNECT = "courseProvider";
     private static final int PICK_FILE = 21;
-    private static final Map<String, String> SESSION_TARGETS = new LinkedHashMap<>();
     private WebView page;
     private ValueCallback<Uri[]> fileRequest;
     private TextView heading;
+    private String address;
+    private Provider provider;
+    private boolean connecting;
+    private boolean assignment;
+    private boolean automaticStarted;
+    private boolean refreshEntry;
+    private CourseDiscovery discovery;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        String address = getIntent().getStringExtra(ADDRESS);
+        address = getIntent().getStringExtra(ADDRESS);
         if (!CourseLinks.coursePage(address)) { finish(); return; }
+        provider = CourseSync.provider(address);
+        connecting = provider.name().equals(getIntent().getStringExtra(CONNECT));
+        assignment = CourseLinks.assignmentKey(address) != null;
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         var ui = new Paper(this);
         var root = ui.column();
@@ -50,7 +52,11 @@ public final class CoursePageActivity extends Activity {
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.weight(bar, heading);
-        ui.marginButton(bar, ui.button("收录本页", true, () -> importPage(true)));
+        String sync = connecting ? "同步课程" : assignment ? "核对状态" : "收录本页";
+        ui.marginButton(bar, ui.button(sync, true, () -> {
+            if (connecting || assignment) startDiscovery(true);
+            else importPage(true);
+        }));
         ui.add(root, bar, 0);
         ui.line(root, 0);
         page = new WebView(this);
@@ -64,25 +70,26 @@ public final class CoursePageActivity extends Activity {
             }
             return insets;
         });
-        WebSettings web = page.getSettings();
-        web.setJavaScriptEnabled(true);
-        web.setDomStorageEnabled(true);
-        web.setAllowFileAccess(false);
-        web.setAllowContentAccess(false);
-        web.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(page, true);
+        CourseDiscovery.configure(page);
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return false;
                 String link = request.getUrl().toString();
-                if (CourseLinks.coursePage(link)) return false;
+                String secure = CourseLinks.secureCourseTarget(link);
+                if (provider.accepts(secure) || CourseLinks.authenticationPage(secure)) {
+                    if (link.equals(secure)) return false;
+                    view.post(() -> { if (!isDestroyed()) view.loadUrl(secure); });
+                    return true;
+                }
                 if (request.hasGesture()) LinkRouter.external(CoursePageActivity.this, link);
                 return true;
             }
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
-                if (url.equals(view.getUrl())) importPage(false);
+                if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
+                importPage(false);
+                if (connecting) discoverAfterLogin(url, 0);
+                if (refreshEntry && discovery == null) startDiscovery(false);
             }
         });
         page.setWebChromeClient(new WebChromeClient() {
@@ -97,8 +104,9 @@ public final class CoursePageActivity extends Activity {
             }
         });
         if (saved == null || page.restoreState(saved) == null) {
-            String key = CourseLinks.assignmentKey(address);
-            page.loadUrl(key == null ? address : SESSION_TARGETS.getOrDefault(key, address));
+            String target = CourseSync.target(address);
+            refreshEntry = assignment && target.equals(address) && new CourseSync(this).hasSession(provider);
+            page.loadUrl(target);
         }
     }
 
@@ -120,6 +128,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (discovery != null) discovery.close();
         if (fileRequest != null) fileRequest.onReceiveValue(null);
         if (page != null) {
             page.stopLoading();
@@ -129,14 +138,59 @@ public final class CoursePageActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override protected void onStop() {
+        if (isFinishing() && assignment) new CourseSync(this).checkSoon(provider);
+        super.onStop();
+    }
+
+    private void discoverAfterLogin(String url, int attempt) {
+        if (automaticStarted || discovery != null || !CourseSync.enabled(new Preferences(this).rule())) return;
+        try {
+            String script = CourseSync.asset(this, "chaoxing-courses.js").replace("__LUOHUI_ACTION__", "list");
+            page.postDelayed(() -> {
+                if (isDestroyed() || isFinishing() || automaticStarted || !url.equals(page.getUrl())) return;
+                page.evaluateJavascript(CourseDiscovery.frames(script, true), raw -> {
+                    if (isDestroyed() || !url.equals(page.getUrl())) return;
+                    var catalog = CourseDiscovery.object(raw);
+                    if (catalog != null) startDiscovery(false);
+                    else if (attempt < 7) discoverAfterLogin(url, attempt + 1);
+                });
+            }, 700);
+        } catch (java.io.IOException unavailable) { toast("无法读取课程列表"); }
+    }
+
+    private void startDiscovery(boolean requested) {
+        if (discovery != null) { if (requested) toast("正在同步课程"); return; }
+        automaticStarted = true;
+        if (assignment) refreshEntry = false;
+        try {
+            discovery = new CourseDiscovery(this, provider, report -> {
+                discovery = null;
+                if (isFinishing() || isDestroyed()) return;
+                if (report.state() == CourseSync.State.LOGIN) {
+                    automaticStarted = false;
+                    toast("请在轻松汇内完成课程平台登录");
+                    return;
+                }
+                String target = CourseSync.target(address);
+                if (assignment && !address.equals(target) && !target.equals(page.getUrl()) && !requested) page.loadUrl(target);
+                if (report.verified()) toast("已检查 " + report.checked() + "/" + report.total() + " 门 · 收录 " + report.added() + " 项");
+                else if (requested || assignment) toast("课程页暂不可用，可重试同步");
+            });
+            discovery.start();
+            if (requested) toast("正在检查课程作业");
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            discovery = null;
+            toast("无法启动课程同步");
+        }
+    }
+
     private void importPage(boolean requested) {
         if (page == null || !CourseLinks.coursePage(page.getUrl())) return;
         String address = page.getUrl();
-        try (var stream = getAssets().open("chaoxing-assignments.js"); var copy = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = stream.read(buffer)) != -1) copy.write(buffer, 0, count);
-            page.evaluateJavascript(new String(copy.toByteArray(), StandardCharsets.UTF_8), value -> {
+        try {
+            String script = CourseSync.asset(this, "chaoxing-assignments.js");
+            page.evaluateJavascript(CourseDiscovery.frames(script, false), value -> {
                 if (!isDestroyed() && address.equals(page.getUrl())) receiveAssignments(value, requested);
             });
         } catch (Exception missing) { if (requested) toast("无法读取本页作业"); }
@@ -144,39 +198,16 @@ public final class CoursePageActivity extends Activity {
 
     private void receiveAssignments(String value, boolean requested) {
         if (isFinishing() || !CourseLinks.coursePage(page.getUrl())) return;
-        if (value == null || value.equals("null")) {
+        var report = CourseDiscovery.object(value);
+        if (!CourseSync.recognizable(report)) {
             if (requested) toast("打开课程的作业列表后即可收录");
             return;
         }
-        try (var inbox = new InboxStore(this)) {
-            var report = new JSONObject(value);
-            var rows = report.getJSONArray("rows");
-            var completed = report.optJSONArray("completed");
-            var keys = new HashSet<String>();
-            if (completed != null) for (int i = 0; i < Math.min(300, completed.length()); i++) {
-                String key = CourseLinks.assignmentKey(completed.optString(i));
-                if (key != null) keys.add(key);
-            }
-            String course = report.optString("course").trim();
-            int added = 0;
-            for (int i = 0; i < Math.min(300, rows.length()); i++) {
-                var row = rows.optJSONObject(i);
-                if (row == null) continue;
-                String title = row.optString("title").trim();
-                String address = row.optString("url");
-                String key = CourseLinks.assignmentKey(address);
-                if (title.isEmpty() || key == null) continue;
-                keys.remove(key);
-                if (!requested) continue;
-                String launch = row.optString("launchUrl");
-                if (key.equals(CourseLinks.assignmentKey(launch)) && SESSION_TARGETS.size() < 1500) SESSION_TARGETS.put(key, launch);
-                String body = (course.isEmpty() ? "" : "【" + course + "】") + title;
-                if (!row.optString("deadline").trim().isEmpty()) body += "\n截止时间 " + row.optString("deadline");
-                if (inbox.captureCourse(course, body + "\n" + address, System.currentTimeMillis()).added()) added++;
-            }
-            inbox.completeCourse(keys);
-            if (requested) toast(added > 0 ? "已收录 " + added + " 项" : "当前作业列表已检查");
-        } catch (Exception invalid) { if (requested) toast("无法读取本页作业"); }
+        CourseSync.readAssignments(this, provider, report, "", requested, false, imported -> {
+            if (!requested || isDestroyed() || isFinishing()) return;
+            if (imported == null) toast("无法读取本页作业");
+            else toast(imported.added() > 0 ? "已收录 " + imported.added() + " 项" : "当前作业列表已检查");
+        });
     }
 
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }

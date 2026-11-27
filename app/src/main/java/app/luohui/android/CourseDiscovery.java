@@ -1,0 +1,299 @@
+package app.luohui.android;
+
+import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseLinks.Provider;
+import app.luohui.android.CourseSync.Report;
+import app.luohui.android.CourseSync.State;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
+
+final class CourseDiscovery {
+    private enum Step { CATALOG, COURSE, ASSIGNMENTS }
+    private record Course(String url, String title) {}
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Activity owner;
+    private final Provider provider;
+    private final Consumer<Report> result;
+    private final FrameLayout parent;
+    private final WebView view;
+    private final String catalogScript;
+    private final String workTabScript;
+    private final String assignmentsScript;
+    private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
+    private final HashSet<String> catalogPages = new HashSet<>();
+    private final Runnable check = this::check;
+    private final long started = SystemClock.elapsedRealtime();
+    private List<Course> courses = new ArrayList<>();
+    private Step step;
+    private String term = "";
+    private long since;
+    private int courseIndex = -1;
+    private int checked;
+    private int added;
+    private int navigation;
+    private boolean loading;
+    private boolean partial;
+    private boolean closed;
+
+    CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
+        this.owner = owner;
+        this.provider = provider;
+        this.result = result;
+        String raw = CourseSync.asset(owner, "chaoxing-courses.js");
+        catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
+        workTabScript = frames(raw.replace("__LUOHUI_ACTION__", "work"), false);
+        assignmentsScript = frames(CourseSync.asset(owner, "chaoxing-assignments.js"), true);
+        parent = owner.findViewById(android.R.id.content);
+        view = new WebView(owner);
+        view.setAlpha(0f);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        view.setFocusable(false);
+        configure(view);
+        view.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
+                if (!request.isForMainFrame()) return false;
+                String address = request.getUrl().toString();
+                String target = CourseLinks.secureCourseTarget(address);
+                if (CourseLinks.authenticationPage(target)) { finish(State.LOGIN); return true; }
+                if (!provider.accepts(target)) { failedPage(); return true; }
+                if (target.equals(address)) return false;
+                main.post(() -> { if (!closed) navigate(target, step); });
+                return true;
+            }
+
+            @Override public void onPageStarted(WebView web, String url, Bitmap favicon) {
+                if (closed) return;
+                if (CourseLinks.authenticationPage(url)) { finish(State.LOGIN); return; }
+                navigation++;
+                loading = true;
+            }
+
+            @Override public void onPageFinished(WebView web, String url) {
+                if (!closed && url.equals(view.getUrl())) { loading = false; again(350); }
+            }
+
+            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) failedPage();
+            }
+
+            @Override public void onReceivedHttpError(WebView web, WebResourceRequest request, WebResourceResponse error) {
+                if (!request.isForMainFrame()) return;
+                if (error.getStatusCode() == 401) finish(State.LOGIN);
+                else failedPage();
+            }
+        });
+        parent.addView(view, 0, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void start() { navigate(provider.catalog, Step.CATALOG); }
+
+    static void configure(WebView browser) {
+        var settings = browser.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(browser, true);
+    }
+
+    private void navigate(String address, Step next) {
+        if (closed) return;
+        step = next;
+        if (!provider.accepts(address) || !CourseLinks.studyPage(address)) { failedPage(); return; }
+        since = SystemClock.elapsedRealtime();
+        loading = true;
+        navigation++;
+        view.loadUrl(address);
+        again(800);
+    }
+
+    private void again(long delay) {
+        main.removeCallbacks(check);
+        if (!closed) main.postDelayed(check, delay);
+    }
+
+    private void check() {
+        if (closed) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - started > 240_000L) { finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE); return; }
+        if (now - since > 12_000L) { failedPage(); return; }
+        String address = view.getUrl();
+        if (loading || !provider.accepts(address)) { again(500); return; }
+        int page = navigation;
+        Step expected = step;
+        String script = switch (step) {
+            case CATALOG -> catalogScript;
+            case COURSE -> workTabScript;
+            case ASSIGNMENTS -> assignmentsScript;
+        };
+        view.evaluateJavascript(script, raw -> {
+            if (closed || page != navigation || expected != step) return;
+            JSONObject data = object(raw);
+            if (data == null) { again(550); return; }
+            switch (step) {
+                case CATALOG -> catalog(data);
+                case COURSE -> workTab(data);
+                case ASSIGNMENTS -> assignments(data);
+            }
+        });
+        again(1_500);
+    }
+
+    private void catalog(JSONObject data) {
+        String state = data.optString("state");
+        String frame = data.optString("frame");
+        if (provider.accepts(frame) && CourseLinks.catalogPage(frame) && catalogPages.add(frame)) {
+            navigate(frame, Step.CATALOG);
+            return;
+        }
+        if (state.equals("portal") && provider == Provider.UCAS && catalogPages.add(provider.catalog)) {
+            navigate(provider.catalog, Step.CATALOG);
+            return;
+        }
+        var rows = data.optJSONArray("courses");
+        if (!state.equals("list") || rows == null || rows.length() == 0 && !data.optBoolean("empty")) { again(550); return; }
+        partial |= data.optBoolean("partial");
+        if (term.isEmpty()) term = data.optString("term");
+        for (int i = 0; i < rows.length() && found.size() < 120; i++) {
+            var row = rows.optJSONObject(i);
+            if (row == null) continue;
+            String url = row.optString("url");
+            if (provider.accepts(url) && CourseLinks.studyPage(url)) found.putIfAbsent(url, new Course(url, row.optString("title")));
+            else partial = true;
+        }
+        String next = data.optString("next");
+        if (!next.isEmpty()) {
+            if (catalogPages.size() < 10 && found.size() < 120 && provider.accepts(next) && catalogPages.add(next)) {
+                navigate(next, Step.CATALOG);
+                return;
+            }
+            partial = true;
+        }
+        courses = new ArrayList<>(found.values());
+        if (courses.isEmpty() && !data.optBoolean("empty")) { finish(State.UNAVAILABLE); return; }
+        advance();
+    }
+
+    private void workTab(JSONObject data) {
+        if (!data.optString("state").equals("work")) { again(550); return; }
+        String next = data.optString("next");
+        if (!next.isEmpty()) navigate(next, Step.ASSIGNMENTS);
+        else {
+            step = Step.ASSIGNMENTS;
+            since = SystemClock.elapsedRealtime();
+            again(550);
+        }
+    }
+
+    private void assignments(JSONObject data) {
+        String frame = data.optString("frame");
+        if (provider.accepts(frame) && CourseLinks.assignmentList(frame) && !frame.equals(view.getUrl())) {
+            navigate(frame, Step.ASSIGNMENTS);
+            return;
+        }
+        if (!CourseSync.recognizable(data)) { again(550); return; }
+        main.removeCallbacks(check);
+        CourseSync.readAssignments(owner, provider, data, courses.get(courseIndex).title(), true, true, imported -> {
+            if (closed) return;
+            if (imported == null) partial = true;
+            else {
+                added += imported.added();
+                partial |= imported.partial();
+                checked++;
+            }
+            advance();
+        });
+    }
+
+    private void failedPage() {
+        if (closed) return;
+        if (step == Step.CATALOG && found.isEmpty()) { finish(State.UNAVAILABLE); return; }
+        partial = true;
+        if (step == Step.CATALOG) courses = new ArrayList<>(found.values());
+        int page = navigation;
+        main.post(() -> { if (!closed && page == navigation) advance(); });
+    }
+
+    private void advance() {
+        if (++courseIndex >= courses.size()) finish(partial ? State.PARTIAL : State.READY);
+        else navigate(courses.get(courseIndex).url(), Step.COURSE);
+    }
+
+    private void finish(State state) {
+        if (closed) return;
+        var report = new Report(state, term, checked, courses.size(), added);
+        close();
+        new CourseSync(owner).record(provider, report);
+        result.accept(report);
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        main.removeCallbacksAndMessages(null);
+        parent.removeView(view);
+        // WebView callbacks may be on the stack when a redirect ends this scan.
+        main.post(view::destroy);
+    }
+
+    static JSONObject object(String raw) {
+        if (raw == null || raw.length() > 1_000_000) return null;
+        try { return new JSONObject(raw); }
+        catch (Exception invalid) { return null; }
+    }
+
+    static String frames(String expression, boolean offerFrameLink) {
+        return String.format(Locale.ROOT, """
+                (() => {
+                  const read = w => {
+                    const document = w.document, location = w.location, getComputedStyle = w.getComputedStyle.bind(w);
+                    return %s;
+                  };
+                  let visited = 0;
+                  const walk = (w, depth) => {
+                    if (++visited > 20 || depth > 4) return null;
+                    try {
+                      const value = read(w);
+                      if (value && (value.rows ? value.inspected || value.empty :
+                          value.state !== 'list' || value.empty || value.courses?.length)) return value;
+                      for (let i = 0; i < Math.min(w.frames.length, 16); i++) {
+                        const child = walk(w.frames[i], depth + 1);
+                        if (child) return child;
+                      }
+                      if (%s) for (const frame of w.document.querySelectorAll('iframe[src], frame[src]')) {
+                        const url = new URL(frame.src);
+                        if (/(?:work|homework)\\/(?:studentworklist|worklist|work-list|getworklist|listwork|list)(?:[./]|$)|\\/courselist\\/(?:mycourse|courselist)(?:[./]|$)/i.test(url.pathname))
+                          return {frame: url.href};
+                      }
+                      return null;
+                    } catch (_) { return null; }
+                  };
+                  return walk(window, 0);
+                })()
+                """, expression.trim(), offerFrameLink);
+    }
+}

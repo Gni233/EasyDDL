@@ -4,6 +4,8 @@ import app.luohui.core.Intake;
 import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.ItemActions;
 import app.luohui.core.FeedReader;
 
 import android.Manifest;
@@ -69,6 +71,9 @@ public final class MainActivity extends Activity {
     private Preferences preferences;
     private InboxStore store;
     private ModelClient model;
+    private CourseSync courses;
+    private CourseDiscovery courseDiscovery;
+    private final Runnable courseTick = this::checkCourses;
     private LinearLayout root;
     private ScrollView scroll;
     private LinearLayout timeline;
@@ -108,6 +113,7 @@ public final class MainActivity extends Activity {
         preferences = new Preferences(this);
         store = new InboxStore(this);
         model = new ModelClient(this);
+        courses = new CourseSync(this);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         root = ui.column();
         root.setBackgroundColor(Paper.BACKGROUND);
@@ -160,6 +166,15 @@ public final class MainActivity extends Activity {
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
         learnHomework();
+        main.removeCallbacks(courseTick);
+        main.post(courseTick);
+    }
+
+    @Override protected void onStop() {
+        main.removeCallbacks(courseTick);
+        if (courseDiscovery != null) courseDiscovery.close();
+        courseDiscovery = null;
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
@@ -573,7 +588,8 @@ public final class MainActivity extends Activity {
 
     private void detail(LinearLayout body, InboxStore.Entry entry) {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
-        ui.add(body, ui.text(entry.kind().label + (entry.done() ? " · 已处理" : "") + (entry.demo() ? " · 示例" : ""),
+        String completion = ItemActions.state(entry.done(), entry.submitted());
+        ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
                 13, entry.done() ? Paper.MUTED : Paper.category(entry.kind()), true), 0);
         ui.add(body, ui.text(entry.title(), 24, Paper.MAROON, true), 4);
         if (entry.due() != null) {
@@ -592,7 +608,8 @@ public final class MainActivity extends Activity {
         if (entry.attention()) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
         if (entry.link() != null) {
-            ui.add(body, ui.button(LinkRouter.actionLabel(entry) + "  ↗", true, () -> openLink(entry.link())), 11);
+            String action = ItemActions.label(entry.kind(), entry.link());
+            ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
         }
@@ -668,10 +685,12 @@ public final class MainActivity extends Activity {
 
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
-        var platforms = ui.row();
-        platforms.addView(ui.button("学习通", false, () -> openLink(CourseLinks.CHAOXING)));
-        ui.marginButton(platforms, ui.button("国科大在线", false, () -> openLink(CourseLinks.UCAS)));
-        ui.add(course, platforms, 8);
+        for (Provider provider : Provider.values()) {
+            var platform = ui.row();
+            ui.weight(platform, ui.text(provider.label + " · " + courses.summary(provider), 13, Paper.MUTED, false));
+            ui.marginButton(platform, ui.button("打开", false, () -> LinkRouter.connect(this, provider)));
+            ui.add(course, platform, 8);
+        }
         ui.add(body, course, 10);
 
         LinearLayout web = ui.panel(Paper.SURFACE);
@@ -710,7 +729,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.3", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.5", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -723,6 +742,27 @@ public final class MainActivity extends Activity {
             catch (Exception unavailable) { System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName()); }
             finally { main.post(() -> { learning = false; learnAfter = System.currentTimeMillis() + 10 * 60_000; }); }
         });
+    }
+
+    private void checkCourses() {
+        main.removeCallbacks(courseTick);
+        main.postDelayed(courseTick, 60_000L);
+        if (courseDiscovery != null || !CourseSync.enabled(preferences.rule())) return;
+        for (Provider provider : Provider.values()) {
+            if (!courses.due(provider, System.currentTimeMillis())) continue;
+            try {
+                courseDiscovery = new CourseDiscovery(this, provider, report -> {
+                    courseDiscovery = null;
+                    if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
+                    main.removeCallbacks(courseTick);
+                    main.postDelayed(courseTick, 2_000L);
+                });
+                courseDiscovery.start();
+            } catch (java.io.IOException | RuntimeException unavailable) {
+                courses.record(provider, new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0));
+            }
+            break;
+        }
     }
 
     private CharSequence captureStatus() {
@@ -862,6 +902,10 @@ public final class MainActivity extends Activity {
 
     private void applyRule(Intake.Rule proposal, boolean startCapture, List<String> feeds) {
         preferences.saveRule(proposal, startCapture, feeds);
+        if (!CourseSync.enabled(proposal) && courseDiscovery != null) {
+            courseDiscovery.close();
+            courseDiscovery = null;
+        }
         NotificationCapture.refreshActive();
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
@@ -875,10 +919,10 @@ public final class MainActivity extends Activity {
             ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
         }
         switch (plan.course()) {
-            case UCAS -> ui.add(actions, ui.button("连接国科大在线", false, () -> openLink(CourseLinks.UCAS)), 6);
-            case CHAOXING -> ui.add(actions, ui.button("连接学习通", false, () -> openLink(CourseLinks.CHAOXING)), 6);
+            case UCAS -> ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);
+            case CHAOXING -> ui.add(actions, ui.button("连接学习通", false, () -> LinkRouter.connect(this, Provider.CHAOXING)), 6);
             case CHOOSE -> ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
-                    .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> openLink(choice == 0 ? CourseLinks.CHAOXING : CourseLinks.UCAS))
+                    .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> LinkRouter.connect(this, Provider.values()[choice]))
                     .show()), 6);
             case NONE -> { }
         }

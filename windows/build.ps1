@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.3.4'
+$version = '0.3.5'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -114,8 +114,9 @@ foreach ($file in $webViewFiles) {
     $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
     Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
 }
-Copy-Item -LiteralPath (Join-Path $repo 'core/src/main/assets/chaoxing-assignments.js'),(Join-Path $nativeDir 'chaoxing-courses.js'),
-    (Join-Path $nativeDir 'chaoxing-work-detail.js') -Destination $appDir
+$courseAssets = Join-Path $repo 'core/src/main/assets'
+Copy-Item -LiteralPath (Join-Path $courseAssets 'chaoxing-assignments.js'),(Join-Path $courseAssets 'chaoxing-courses.js'),
+    (Join-Path $courseAssets 'chaoxing-work-detail.js') -Destination $appDir
 $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
 $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
     'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }

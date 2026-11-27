@@ -1,0 +1,182 @@
+package app.luohui.android;
+
+import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.Intake;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+final class CourseSync {
+    enum State { READY, PARTIAL, LOGIN, UNAVAILABLE }
+
+    record Report(State state, String term, int checked, int total, int added) {
+        boolean verified() { return state == State.READY || checked > 0; }
+    }
+
+    private static final long INTERVAL = 15 * 60_000L;
+    private static final long RETRY = 5 * 60_000L;
+    private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
+            "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
+    private static final LinkedHashMap<String, String> TARGETS = new LinkedHashMap<>();
+    private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
+    private final SharedPreferences values;
+
+    CourseSync(Context context) { values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE); }
+
+    boolean due(Provider provider, long now) {
+        String key = provider.name();
+        return values.getLong(key + ".success", 0) > 0 && !state(provider).equals(State.LOGIN.name())
+                && now >= values.getLong(key + ".next", 0);
+    }
+
+    boolean hasSession(Provider provider) {
+        return values.getLong(provider.name() + ".success", 0) > 0 && !state(provider).equals(State.LOGIN.name());
+    }
+
+    void checkSoon(Provider provider) {
+        values.edit().putLong(provider.name() + ".next", 0).apply();
+    }
+
+    private String state(Provider provider) { return values.getString(provider.name() + ".state", ""); }
+
+    String summary(Provider provider) {
+        String key = provider.name();
+        long success = values.getLong(key + ".success", 0);
+        String details = success == 0 ? "" : " · 上次检查 " + Reminders.date(success)
+                + " · " + values.getInt(key + ".checked", 0) + "/" + values.getInt(key + ".total", 0) + " 门";
+        String term = values.getString(key + ".term", "");
+        if (!term.isEmpty()) details = " · " + term + details;
+        return switch (state(provider)) {
+            case "READY" -> "自动同步" + details;
+            case "PARTIAL" -> "部分课程待核对" + details;
+            case "LOGIN" -> "需要在应用内登录" + details;
+            case "UNAVAILABLE" -> "课程页暂不可用" + details;
+            default -> "等待连接";
+        };
+    }
+
+    void record(Provider provider, Report report) {
+        long now = System.currentTimeMillis();
+        String key = provider.name();
+        var edit = values.edit().putString(key + ".state", report.state().name())
+                .putLong(key + ".next", now + (report.verified() ? INTERVAL : RETRY));
+        if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term())
+                .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());
+        edit.apply();
+    }
+
+    static boolean enabled(Intake.Rule rule) {
+        return rule.forSource(Intake.Source.CHAOXING).kinds().contains(Intake.Kind.HOMEWORK);
+    }
+
+    static Provider provider(String address) {
+        for (Provider provider : Provider.values()) if (provider.accepts(address)) return provider;
+        return null;
+    }
+
+    static String target(String address) {
+        String key = CourseLinks.assignmentKey(address);
+        synchronized (TARGETS) { return key == null ? address : TARGETS.getOrDefault(key, address); }
+    }
+
+    static String asset(Context context, String name) throws IOException {
+        try (var source = context.getAssets().open(name); var buffer = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            for (int count; (count = source.read(chunk)) >= 0; ) buffer.write(chunk, 0, count);
+            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    static boolean recognizable(JSONObject page) {
+        return page != null && page.optJSONArray("rows") != null
+                && (page.optInt("inspected") > 0 || page.optBoolean("empty"));
+    }
+
+    record Imported(int added, boolean partial) {}
+
+    static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
+                                boolean includeOpen, boolean respectRule, Consumer<Imported> done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            Imported imported;
+            try { imported = importAssignments(application, provider, page, courseName, includeOpen, respectRule); }
+            catch (RuntimeException unavailable) { imported = null; }
+            Imported result = imported;
+            main.post(() -> done.accept(result));
+        });
+    }
+
+    static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
+                                      boolean includeOpen, boolean respectRule) {
+        if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
+            return new Imported(0, true);
+        }
+        String course = page.optString("course").trim();
+        if (course.isEmpty()) course = courseName;
+        final var completed = new HashSet<String>();
+        final var reopened = new HashSet<String>();
+        var positives = page.optJSONArray("completed");
+        if (positives != null) for (int i = 0; i < Math.min(300, positives.length()); i++) {
+            String address = positives.optString(i);
+            String key = CourseLinks.assignmentKey(address);
+            if (key != null && provider.accepts(address)) completed.add(key);
+        }
+        var rows = page.optJSONArray("rows");
+        long now = System.currentTimeMillis();
+        int added = 0;
+        boolean partial = page.optBoolean("more") || page.optInt("skipped") > 0;
+        try (var inbox = new InboxStore(context)) {
+            var rule = new Preferences(context).rule();
+            for (int i = 0; i < Math.min(300, rows.length()); i++) {
+                var row = rows.optJSONObject(i);
+                if (row == null) { partial = true; continue; }
+                String title = row.optString("title").trim();
+                String status = row.optString("status").trim();
+                String address = row.optString("url");
+                String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
+                if (title.isEmpty() || !OPEN.contains(status)) { partial = true; continue; }
+                if (key != null) {
+                    completed.remove(key);
+                    if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
+                    String launch = row.optString("launchUrl");
+                    if (provider.accepts(launch) && key.equals(CourseLinks.assignmentKey(launch))) {
+                        synchronized (TARGETS) {
+                            if (!TARGETS.containsKey(key) && TARGETS.size() >= 1500) TARGETS.remove(TARGETS.keySet().iterator().next());
+                            TARGETS.put(key, launch);
+                        }
+                    }
+                } else {
+                    partial = true;
+                    if (course.isEmpty()) continue;
+                }
+                if (!includeOpen) continue;
+                String deadline = row.optString("deadline").trim().replace('T', ' ').replace('：', ':');
+                String body = (course.isEmpty() ? "" : "【" + course + "】") + title + '\n' + status
+                        + (deadline.isEmpty() ? "" : "\n截止时间 " + deadline) + (key == null ? "" : "\n" + address);
+                if (respectRule && !rule.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, course, body)) continue;
+                var candidate = Intake.parse(Intake.Source.CHAOXING, course, body, now, ZoneId.systemDefault(), Intake.Kind.HOMEWORK);
+                if (candidate == null || candidate.due() != null && candidate.due() <= now
+                        && !status.equals("可补交") && !status.equals("待重做")) continue;
+                if (inbox.captureCourse(course, body, now).added()) added++;
+            }
+            inbox.reconcileCourse(completed, reopened);
+        }
+        return new Imported(added, partial);
+    }
+}
