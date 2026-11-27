@@ -6,6 +6,7 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
+import app.luohui.core.ModelRules;
 
 import java.io.IOException;
 import java.net.URI;
@@ -204,7 +205,7 @@ final class DesktopInbox {
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         var candidate = candidate(input, parsingSource, origin, body);
-        if (candidate == null || automatic && input.courseWork == null && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
+        if (candidate == null || automatic && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
@@ -402,7 +403,8 @@ final class DesktopInbox {
         try {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
-                    integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")));
+                    integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
+                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -443,6 +445,7 @@ final class DesktopInbox {
         put(values, "rule.hours", newRule.reminderHours());
         put(values, "rule.change", newRule.notifyChanges());
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
+        put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "feeds", newFeeds.size());
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());

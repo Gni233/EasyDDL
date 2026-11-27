@@ -11,11 +11,44 @@ import android.util.Log;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public final class NotificationCapture extends NotificationListenerService {
+    private static volatile NotificationCapture connected;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
 
+    @Override public void onListenerConnected() {
+        super.onListenerConnected();
+        connected = this;
+        refreshActive();
+    }
+
+    @Override public void onListenerDisconnected() {
+        if (connected == this) connected = null;
+        super.onListenerDisconnected();
+    }
+
+    static void refreshActive() {
+        NotificationCapture listener = connected;
+        if (listener != null) listener.enqueue(() -> listener.captureActive());
+    }
+
+    private void captureActive() {
+        if (connected != this || !new Preferences(this).capturing()) return;
+        try {
+            StatusBarNotification[] active = getActiveNotifications();
+            if (active == null) return;
+            for (StatusBarNotification posted : active) capture(posted, true);
+        } catch (RuntimeException unavailable) {
+            Log.w("Luohui", "Active notifications unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
     @Override public void onNotificationPosted(StatusBarNotification posted) {
+        enqueue(() -> capture(posted, false));
+    }
+
+    private void capture(StatusBarNotification posted, boolean backlog) {
         Intake.Source source = switch (posted.getPackageName()) {
             case "com.tencent.mobileqq", "com.tencent.tim" -> Intake.Source.QQ;
             case "com.tencent.mm" -> Intake.Source.WECHAT;
@@ -33,13 +66,17 @@ public final class NotificationCapture extends NotificationListenerService {
         String origin = conversation.isEmpty() ? text(extras.getCharSequence(Notification.EXTRA_TITLE)) : conversation;
         long timestamp = posted.getPostTime();
         Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
-        if (messages != null && messages.length > 0 && messages[messages.length - 1] instanceof Bundle newest) {
-            String message = text(newest.getCharSequence("text"));
-            if (!message.isEmpty()) {
-                long sentAt = newest.getLong("time", timestamp);
+        if (messages != null && messages.length > 0) {
+            boolean seen = false;
+            for (int i = backlog ? 0 : messages.length - 1; i < messages.length; i++) {
+                if (!(messages[i] instanceof Bundle entry)) continue;
+                String message = text(entry.getCharSequence("text"));
+                if (message.isEmpty()) continue;
+                long sentAt = entry.getLong("time", timestamp);
                 record(source, origin, message, sentAt > 0 ? sentAt : timestamp);
-                return;
+                seen = true;
             }
+            if (seen) return;
         }
         String body = text(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
         if (body.isEmpty()) body = text(extras.getCharSequence(Notification.EXTRA_TEXT));
@@ -51,17 +88,21 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     private void record(Intake.Source source, String origin, String body, long timestamp) {
-        writer.execute(() -> {
-            if (!new Preferences(this).capturing()) return;
-            try (InboxStore store = new InboxStore(this)) {
-                store.capture(source, origin, body, timestamp, null, false);
-            } catch (RuntimeException error) {
-                Log.w("Luohui", "Could not save a notification: " + error.getClass().getSimpleName());
-            }
-        });
+        if (!new Preferences(this).capturing()) return;
+        try (InboxStore store = new InboxStore(this)) {
+            store.capture(source, origin, body, timestamp, null, false);
+        } catch (RuntimeException error) {
+            Log.w("Luohui", "Could not save a notification: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private void enqueue(Runnable event) {
+        try { writer.execute(event); }
+        catch (RejectedExecutionException disconnected) { }
     }
 
     @Override public void onDestroy() {
+        if (connected == this) connected = null;
         writer.shutdown();
         super.onDestroy();
     }

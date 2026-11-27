@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 
@@ -206,7 +207,10 @@ public final class MainActivity extends Activity {
         brand.setPadding(ui.dp(9), 0, 0, 0);
         ui.weight(masthead, brand);
         if (openedId >= 0) ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
-        else if (!settingsOpen) ui.marginButton(masthead, ui.button("导入", true, () -> importDialog("", "")));
+        else if (!settingsOpen) {
+            ui.marginButton(masthead, ui.button("订阅", true, this::instructionDialog));
+            ui.marginButton(masthead, ui.button("导入", false, () -> importDialog("", "")));
+        }
         ui.add(root, masthead, 0);
         ui.line(root, 0);
 
@@ -694,7 +698,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.2.5", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.0", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -733,7 +737,10 @@ public final class MainActivity extends Activity {
     private void enableCapture() {
         preferences.setCapturing(true);
         if (!listenerGranted()) openCaptureSettings();
-        else render(true);
+        else {
+            NotificationCapture.refreshActive();
+            render(true);
+        }
     }
 
     private void openCaptureSettings() {
@@ -782,7 +789,7 @@ public final class MainActivity extends Activity {
                 String phrase = input.getText().toString();
                 Intake.Rule proposal = Intake.interpret(phrase, preferences.rule());
                 dialog.dismiss();
-                confirmRule(proposal);
+                confirmRule(proposal, phrase);
             } catch (IllegalArgumentException error) {
                 input.setError(error.getMessage());
             }
@@ -806,7 +813,7 @@ public final class MainActivity extends Activity {
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
-                            confirmRule(proposal);
+                            confirmRule(proposal, instruction);
                         });
                     } catch (Exception error) {
                         runOnUiThread(() -> {
@@ -823,33 +830,62 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void confirmRule(Intake.Rule proposal) {
+    private void confirmRule(Intake.Rule proposal, String instruction) {
         new AlertDialog.Builder(this).setTitle("确认订阅草案").setMessage(ruleSummary(proposal))
-                .setNegativeButton("取消", null).setPositiveButton("启用订阅", (dialog, which) -> applyRule(proposal)).show();
+                .setNegativeButton("取消", null).setPositiveButton("启用订阅", (dialog, which) -> {
+                    var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
+                    applyRule(proposal, plan.notifications());
+                    connectSubscription(plan);
+                }).show();
     }
 
     private void applyRule(Intake.Rule proposal) {
-        preferences.saveRule(proposal);
+        applyRule(proposal, false);
+    }
+
+    private void applyRule(Intake.Rule proposal, boolean startCapture) {
+        preferences.saveRule(proposal, startCapture);
+        NotificationCapture.refreshActive();
         Reminders.schedule(this);
         render(true);
         toast("订阅规则已更新");
     }
 
+    private void connectSubscription(SubscriptionConnections plan) {
+        LinearLayout actions = dialogContent();
+        if (plan.notifications() && !listenerGranted()) {
+            ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
+        }
+        switch (plan.course()) {
+            case UCAS -> ui.add(actions, ui.button("连接国科大在线", false, () -> openLink(CourseLinks.UCAS)), 6);
+            case CHAOXING -> ui.add(actions, ui.button("连接学习通", false, () -> openLink(CourseLinks.CHAOXING)), 6);
+            case CHOOSE -> ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
+                    .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> openLink(choice == 0 ? CourseLinks.CHAOXING : CourseLinks.UCAS))
+                    .show()), 6);
+            case NONE -> { }
+        }
+        if (actions.getChildCount() == 0) {
+            if (plan.needsFeedAddress()) toast("网页订阅目前通过 Windows 接入");
+            return;
+        }
+        if (plan.needsFeedAddress()) ui.add(actions, ui.text("网页订阅目前通过 Windows 接入。", 13, Paper.MUTED, false), 7);
+        new AlertDialog.Builder(this).setTitle("连接订阅来源").setView(actions).setNegativeButton("关闭", null).show();
+    }
+
     private void editRule() {
         Intake.Rule current = preferences.rule();
         LinearLayout content = dialogContent();
+        if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，将使用统一规则。", 12, Paper.MUTED, false), 0);
         ui.add(content, ui.text("自动采集来源", 13, Paper.MAROON, true), 0);
         List<CheckBox> sourceChecks = new ArrayList<>();
         for (Intake.Source source : Intake.Source.values()) {
-            if (source == Intake.Source.IMPORT) continue;
-            CheckBox check = check(source.label, current.sources().contains(source));
+            CheckBox check = check(source == Intake.Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
             sourceChecks.add(check);
             ui.add(content, check, 1);
         }
         ui.add(content, ui.text("自动收录类型", 13, Paper.MAROON, true), 8);
         List<CheckBox> kindChecks = new ArrayList<>();
         for (Intake.Kind kind : KINDS) {
-            if (kind == Intake.Kind.OTHER) continue;
             CheckBox check = check(kind.label, current.kinds().contains(kind));
             kindChecks.add(check);
             ui.add(content, check, 1);
@@ -874,7 +910,7 @@ public final class MainActivity extends Activity {
                 hours.setError("输入 0 到 168 小时。");
                 return;
             }
-            EnumSet<Intake.Source> sources = EnumSet.of(Intake.Source.IMPORT);
+            EnumSet<Intake.Source> sources = EnumSet.noneOf(Intake.Source.class);
             EnumSet<Intake.Kind> kinds = EnumSet.noneOf(Intake.Kind.class);
             for (int i = 0; i < sourceChecks.size(); i++) if (sourceChecks.get(i).isChecked()) sources.add(Intake.Source.values()[i]);
             for (int i = 0; i < kindChecks.size(); i++) if (kindChecks.get(i).isChecked()) kinds.add(KINDS[i]);
@@ -885,7 +921,7 @@ public final class MainActivity extends Activity {
             try {
                 var filter = Intake.keywords(keywords.getText().toString());
                 dialog.dismiss();
-                applyRule(new Intake.Rule(sources, kinds, offset, changed.isChecked(), filter));
+                applyRule(current.editCommon(sources, kinds, offset, changed.isChecked(), filter));
             } catch (IllegalArgumentException invalid) {
                 keywords.setError(invalid.getMessage());
             }
@@ -1019,11 +1055,14 @@ public final class MainActivity extends Activity {
     }
 
     private String ruleSummary(Intake.Rule rule) {
+        String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
+        if (!rule.scopes().isEmpty()) {
+            return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
+        }
         var sources = new ArrayList<String>();
         var kinds = new ArrayList<String>();
         for (Intake.Source source : rule.sources()) if (source != Intake.Source.IMPORT) sources.add(source.label);
         for (Intake.Kind kind : rule.kinds()) if (kind != Intake.Kind.OTHER) kinds.add(kind.label);
-        String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
         return (sources.isEmpty() ? "仅手动导入" : String.join("、", sources)) + " · " +
                 (kinds.isEmpty() ? "无自动收录类型" : String.join("、", kinds)) + " · " + timing
                 + (rule.notifyChanges() ? " · 改期提醒" : "")

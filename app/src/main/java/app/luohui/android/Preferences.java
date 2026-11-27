@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.ModelRules;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -18,13 +19,17 @@ final class Preferences {
     Intake.Rule rule() {
         return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
                 fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
-                store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")));
+                store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
+                ModelRules.decodeScopes(store.getString("sourceScopes", "")));
     }
 
-    void saveRule(Intake.Rule rule) {
-        store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
+    void saveRule(Intake.Rule rule, boolean startCapture) {
+        var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
-                .putString("keywords", String.join("\n", rule.keywords())).apply();
+                .putString("keywords", String.join("\n", rule.keywords()))
+                .putString("sourceScopes", ModelRules.encodeScopes(rule));
+        if (startCapture) edit.putBoolean("captureEnabled", true);
+        edit.apply();
     }
 
     boolean capturing() {

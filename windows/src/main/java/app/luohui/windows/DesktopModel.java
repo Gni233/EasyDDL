@@ -90,7 +90,7 @@ final class DesktopModel {
         if (!config.configured()) throw new IllegalArgumentException("请先配置订阅模型。");
         String text = instruction.strip();
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的订阅要求。");
-        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)));
+        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current);
     }
 
     List<String> chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {

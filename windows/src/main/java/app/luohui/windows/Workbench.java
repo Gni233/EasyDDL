@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
@@ -133,6 +134,7 @@ public final class Workbench {
     private int nextChat;
     private TrayIcon tray;
     private JDialog settingsWindow;
+    private JDialog connectionsWindow;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
@@ -284,7 +286,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.2.5", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.0", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -320,7 +322,8 @@ public final class Workbench {
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
         actions.add(search);
         actions.add(sourceFilter);
-        actions.add(button("导入", true, event -> importText()));
+        actions.add(button("订阅", true, event -> draft()));
+        actions.add(button("导入", false, event -> importText()));
         actions.add(button("设置", false, event -> openSettings()));
         top.add(actions, BorderLayout.EAST);
         add(header, top, 18);
@@ -794,10 +797,11 @@ public final class Workbench {
             error("无法读取订阅模型设置。");
             return;
         }
-        JTextArea instruction = area("只收网页里的报名通知，截止前两天提醒我。", 4);
+        JTextArea instruction = area("", 4);
         JPanel form = column(PAPER);
         add(form, label("说一句你想跟进的信息", 13, MAROON, true), 6);
         add(form, scroll(instruction), 5);
+        add(form, label("例如：QQ 收我的作业，微信收活动报名。", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
         add(form, label("模型只接收这段要求和当前订阅规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
@@ -815,7 +819,7 @@ public final class Workbench {
                 return;
             }
             try {
-                confirmRule(Intake.interpret(text, inbox.rule()));
+                confirmRule(Intake.interpret(text, inbox.rule()), text);
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -837,8 +841,12 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     Rule proposal = get();
+                    if (!inbox.rule().equals(current)) {
+                        status.setText("订阅已变更，请重新生成草案。");
+                        return;
+                    }
                     status.setText("模型已生成草案，请确认后启用。");
-                    confirmRule(proposal);
+                    confirmRule(proposal, text);
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException invalid) {
@@ -853,10 +861,43 @@ public final class Workbench {
         }.execute();
     }
 
-    private void confirmRule(Rule proposal) {
+    private void confirmRule(Rule proposal, String instruction) {
         if (ask("确认订阅草案", describe(proposal, true), "启用订阅")) {
-            saveRule(proposal);
+            var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
+            saveRule(proposal, () -> connectSubscription(connections));
         }
+    }
+
+    private void connectSubscription(SubscriptionConnections plan) {
+        if (connectionsWindow != null) connectionsWindow.dispose();
+        JPanel form = column(PAPER);
+        form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
+        if (plan.notifications() && !notifications.running()) {
+            if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
+            else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
+        }
+        if (plan.course() != SubscriptionConnections.Course.NONE && !chaoxing.running()) {
+            String title = plan.course() == SubscriptionConnections.Course.UCAS ? "连接国科大在线" : "连接课程作业";
+            add(form, button(title, false, event -> {
+                switch (plan.course()) {
+                    case UCAS -> launchChaoxing(ChaoxingConnect.UCAS_COURSES);
+                    case CHAOXING -> launchChaoxing(ChaoxingConnect.HOME);
+                    case CHOOSE -> openChaoxing();
+                    case NONE -> { }
+                }
+            }), 7);
+        }
+        if (plan.web()) {
+            if (!inbox.feeds().isEmpty()) refreshFeeds(true);
+            else if (plan.needsFeedAddress()) add(form, button("填写网页订阅地址", false, event -> manageFeeds()), 7);
+        }
+        if (form.getComponentCount() == 0) return;
+        connectionsWindow = new JDialog(frame, "连接订阅来源");
+        connectionsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        connectionsWindow.setContentPane(form);
+        connectionsWindow.pack();
+        connectionsWindow.setLocationRelativeTo(frame);
+        connectionsWindow.setVisible(true);
     }
 
     private void configureModel() {
@@ -908,6 +949,7 @@ public final class Workbench {
     }
 
     private void startNotifications(boolean ask) {
+        if (notifications.running()) return;
         setNotificationStatus("正在检查 Windows 通知权限…", true);
         try {
             notifications.start(ask, state -> SwingUtilities.invokeLater(() -> {
@@ -1011,7 +1053,7 @@ public final class Workbench {
     }
 
     private void manageChat(Channel chat) {
-        Rule rule = inbox.rule();
+        Rule rule = inbox.rule().forSource(chat.source);
         ChatSettings settings = chatSettings.get(chat);
         boolean enabled = settings.automatic();
         String course = settings.course(rule);
@@ -1065,7 +1107,7 @@ public final class Workbench {
             if (manual) status.setText("群聊补查正在运行…");
             return;
         }
-        Rule current = inbox.rule();
+        Rule current = inbox.rule().forSource(chat.source);
         if (!current.sources().contains(chat.source)) return;
         ChatSettings settings = chatSettings.get(chat);
         var saved = settings.saved;
@@ -1085,7 +1127,7 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     ChatHistory.Scan scan = get();
-                    Rule latest = inbox.rule();
+                    Rule latest = inbox.rule().forSource(chat.source);
                     if (!latest.sources().contains(chat.source) || !scan.plan().matches(latest, settings.course(latest)) || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
@@ -1168,8 +1210,12 @@ public final class Workbench {
         int choice = JOptionPane.showOptionDialog(frame, "请选择课程平台。登录后会直接收录可提交的作业。", "连接课程平台",
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
         if (choice < 0 || choice == 2) return;
+        launchChaoxing(choice == 0 ? ChaoxingConnect.UCAS_COURSES : ChaoxingConnect.HOME);
+    }
+
+    private void launchChaoxing(String url) {
         try {
-            boolean opened = chaoxing.open(inbox.directory(), choice == 0 ? ChaoxingConnect.UCAS_COURSES : ChaoxingConnect.HOME,
+            boolean opened = chaoxing.open(inbox.directory(), url,
                     scan -> SwingUtilities.invokeLater(() -> apply(() -> receiveCourseScan(scan))),
                     message -> SwingUtilities.invokeLater(() -> status.setText(message)));
             status.setText(opened ? "正在打开学习通官方网页…" : "学习通网页已打开，请切换到该窗口。");
@@ -1238,7 +1284,7 @@ public final class Workbench {
                 if (sourceValues.isEmpty() || kindValues.isEmpty()) throw new IllegalArgumentException("请至少保留一个来源和类型。");
                 int value = Integer.parseInt(hours.getText().trim());
                 if (value < 0 || value > 168) throw new NumberFormatException();
-                saveRule(new Rule(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())));
+                saveRule(current.editCommon(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())), null);
                 return;
             } catch (NumberFormatException invalid) {
                 error("请输入 0 到 168 小时。");
@@ -1248,7 +1294,7 @@ public final class Workbench {
         }
     }
 
-    private void saveRule(Rule proposal) {
+    private void saveRule(Rule proposal, Runnable connected) {
         apply(() -> {
             inbox.saveRule(proposal);
             for (var chat : chatSettings.entrySet()) {
@@ -1257,6 +1303,7 @@ public final class Workbench {
             render(selected);
             status.setText("订阅规则已更新。");
             reminders();
+            if (connected != null) connected.run();
         });
     }
 
@@ -1398,9 +1445,13 @@ public final class Workbench {
     }
 
     private static String describe(Rule rule, boolean detailed) {
+        String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
+        if (!rule.scopes().isEmpty()) {
+            String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
+            return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;
+        }
         String from = String.join("、", rule.sources().stream().map(source -> source == Source.IMPORT ? "网页 / 导入" : source.label).toList());
         String types = String.join("、", rule.kinds().stream().map(item -> item.label).toList());
-        String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
         String basics = from + " · " + types + " · " + offset;
         if (detailed) basics += "\n" + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒");
         if (!rule.keywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "关键词 " + String.join("、", rule.keywords());

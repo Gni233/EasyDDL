@@ -11,11 +11,14 @@ import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class Intake {
     public enum Kind {
@@ -42,9 +45,58 @@ public final class Intake {
 
     }
 
-    public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
-        public Rule {
+    public record Scope(EnumSet<Kind> kinds, List<String> keywords) {
+        public Scope {
+            kinds = kinds.clone();
             keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+            if (kinds.isEmpty()) throw new IllegalArgumentException("来源至少需要一种事项类别。");
+        }
+
+        @Override public EnumSet<Kind> kinds() { return kinds.clone(); }
+    }
+
+    public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                       List<String> keywords, Map<Source, Scope> scopes) {
+        public Rule {
+            sources = sources.clone();
+            kinds = kinds.clone();
+            keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+            Map<Source, Scope> copy = new EnumMap<>(Source.class);
+            copy.putAll(scopes);
+            scopes = Collections.unmodifiableMap(copy);
+            for (var entry : scopes.entrySet()) {
+                if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
+                    throw new IllegalArgumentException("来源专属规则超出订阅范围。");
+                }
+            }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, Collections.emptyMap());
+        }
+
+        @Override public EnumSet<Source> sources() { return sources.clone(); }
+        @Override public EnumSet<Kind> kinds() { return kinds.clone(); }
+
+        public Rule forSource(Source source) {
+            if (!sources.contains(source)) return new Rule(EnumSet.noneOf(Source.class), EnumSet.noneOf(Kind.class), reminderHours, notifyChanges, Collections.emptyList());
+            Scope scope = scopes.get(source);
+            return new Rule(EnumSet.of(source), scope == null ? kinds : scope.kinds, reminderHours, notifyChanges,
+                    scope == null ? keywords : scope.keywords);
+        }
+
+        public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
+            boolean sameScope = sources.equals(selected) && kinds.equals(types) && keywords.equals(words);
+            return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap());
+        }
+
+        public List<String> sourceSummaries() {
+            return sources.stream().map(source -> {
+                Rule effective = forSource(source);
+                String name = source == Source.IMPORT ? "网页 / 导入" : source.label;
+                return name + " · " + effective.kinds.stream().map(kind -> kind.label).collect(Collectors.joining("、"))
+                        + (effective.keywords.isEmpty() ? "" : " · " + String.join("、", effective.keywords));
+            }).collect(Collectors.toList());
         }
 
         public static Rule defaults() {
@@ -52,10 +104,13 @@ public final class Intake {
         }
 
         public boolean accepts(Source source, Kind kind, String context, String body) {
-            if (!sources.contains(source) || !kinds.contains(kind)) return false;
-            if (keywords.isEmpty()) return true;
+            if (!sources.contains(source)) return false;
+            Scope scope = scopes.get(source);
+            if (!(scope == null ? kinds : scope.kinds).contains(kind)) return false;
+            List<String> words = scope == null ? keywords : scope.keywords;
+            if (words.isEmpty()) return true;
             String searchable = normalize(context + "\n" + body);
-            return keywords.stream().anyMatch(value -> searchable.contains(normalize(value)));
+            return words.stream().anyMatch(value -> searchable.contains(normalize(value)));
         }
     }
 
@@ -75,24 +130,17 @@ public final class Intake {
     private static final Pattern TIME = Pattern.compile("(凌晨|上午|中午|下午|晚上|晚)?\\s*(\\d{1,2})[:点时](?:(\\d{1,2})\\s*分?|[整])?");
     private static final Pattern REMINDER = Pattern.compile("(?:提前|截止(?:时间)?前|到期前)\\s*([0-9一二两三四五六七八九十]{1,4})\\s*(个?小时|天|日)");
     private static final Pattern KEYWORDS = Pattern.compile("(?:关键词|包含)\\s*[：:]?\\s*[「“\"]?([^，,。；;」”\"]+)");
+    private static final Pattern EXCLUSION = Pattern.compile("不收|不要收|排除|屏蔽");
 
     private Intake() {}
 
     public static Rule interpret(String instruction, Rule current) {
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入订阅要求。");
-        EnumSet<Source> sources = EnumSet.noneOf(Source.class);
-        if (phrase.contains("qq")) sources.add(Source.QQ);
-        if (phrase.contains("微信")) sources.add(Source.WECHAT);
-        if (phrase.contains("学习通") || phrase.contains("超星")) sources.add(Source.CHAOXING);
-        if (phrase.contains("导入") || phrase.contains("分享") || phrase.contains("rss") || phrase.contains("atom") || phrase.contains("网页")) {
-            sources.add(Source.IMPORT);
-        }
+        if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请使用模型生成带排除条件的订阅。");
+        EnumSet<Source> sources = mentionedSources(phrase);
         boolean allSources = phrase.contains("全部来源") || phrase.contains("所有来源");
-        EnumSet<Kind> kinds = EnumSet.noneOf(Kind.class);
-        if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
-        if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
-        if (REFERENCE.matcher(phrase).find()) kinds.add(Kind.REFERENCE);
+        EnumSet<Kind> kinds = mentionedKinds(phrase);
         boolean allKinds = phrase.contains("全部类型") || phrase.contains("全部信息") || phrase.contains("所有信息");
         Matcher reminder = REMINDER.matcher(phrase);
         boolean hasReminder = reminder.find();
@@ -110,11 +158,58 @@ public final class Intake {
             hours = number(reminder.group(1)) * (reminder.group(2).contains("小时") ? 1 : 24);
             if (hours < 1 || hours > 168) throw new IllegalArgumentException("提醒时间支持 1 小时至 7 天。");
         }
-        return new Rule(allSources ? EnumSet.allOf(Source.class) : sources.isEmpty() ? current.sources.clone() : sources,
-                allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds.clone() : kinds,
+        List<String> words = clearKeywords ? Collections.emptyList() : hasKeywords ? keywords(wordGroup.group(1)) : current.keywords;
+        EnumSet<Source> selected = allSources ? EnumSet.allOf(Source.class) : sources.isEmpty() ? current.sources : sources;
+        Map<Source, Scope> scopes = Collections.emptyMap();
+        if (!allSources && !allKinds && sources.size() > 1) scopes = clauseScopes(phrase, sources, kinds, words);
+        if (kinds.isEmpty() && !allKinds && !hasKeywords && !clearKeywords) {
+            scopes = new EnumMap<>(Source.class);
+            for (Source source : selected) if (current.scopes.containsKey(source)) scopes.put(source, current.scopes.get(source));
+        }
+        return new Rule(selected,
+                allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds : kinds,
                 disableReminder ? 0 : hours,
                 change ? !phrase.matches(".*(?:不|关闭)(?:发送)?(?:改期|延期).*") : current.notifyChanges,
-                clearKeywords ? Collections.emptyList() : hasKeywords ? keywords(wordGroup.group(1)) : current.keywords);
+                words, scopes);
+    }
+
+    private static EnumSet<Source> mentionedSources(String phrase) {
+        EnumSet<Source> sources = EnumSet.noneOf(Source.class);
+        if (phrase.contains("qq")) sources.add(Source.QQ);
+        if (phrase.contains("微信")) sources.add(Source.WECHAT);
+        if (phrase.contains("学习通") || phrase.contains("超星") || phrase.contains("国科大在线")) sources.add(Source.CHAOXING);
+        if (phrase.contains("导入") || phrase.contains("分享") || phrase.contains("rss") || phrase.contains("atom")
+                || phrase.contains("网页") || phrase.contains("网站")) {
+            sources.add(Source.IMPORT);
+        }
+        return sources;
+    }
+
+    private static EnumSet<Kind> mentionedKinds(String phrase) {
+        EnumSet<Kind> kinds = EnumSet.noneOf(Kind.class);
+        if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
+        if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
+        if (REFERENCE.matcher(phrase).find()) kinds.add(Kind.REFERENCE);
+        return kinds;
+    }
+
+    private static Map<Source, Scope> clauseScopes(String phrase, EnumSet<Source> sources, EnumSet<Kind> kinds, List<String> words) {
+        Map<Source, Scope> scopes = new EnumMap<>(Source.class);
+        for (String clause : phrase.split("[，,、。；;]|以及|并且|[和及](?=\\s*(?:qq|微信|学习通|超星|国科大在线|网页|网站))")) {
+            var from = mentionedSources(clause);
+            var types = mentionedKinds(clause);
+            if (from.size() != 1 || types.isEmpty()) continue;
+            Source source = from.iterator().next();
+            Scope before = scopes.get(source);
+            if (before != null) types.addAll(before.kinds);
+            scopes.put(source, new Scope(types, words));
+        }
+        var covered = EnumSet.noneOf(Kind.class);
+        for (Scope scope : scopes.values()) covered.addAll(scope.kinds);
+        if (scopes.keySet().equals(sources) && !covered.equals(kinds)) {
+            throw new IllegalArgumentException("请在每段写明来源和事项类别，或请模型理解这段要求。");
+        }
+        return scopes.keySet().equals(sources) ? scopes : Collections.emptyMap();
     }
 
     public static List<String> keywords(String input) {

@@ -4,20 +4,27 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class ModelRules {
     private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
     private static final String INSTRUCTIONS = """
             Convert the user's instruction into a subscription draft for a personal information inbox.
-            Return a JSON object with sources, kinds, reminderHours, notifyChanges, and keywords.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, and scopes.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
             Use keywords for explicit topic or group restrictions. The filters accept any one keyword. Empty means unrestricted.
+            scopes is an object keyed by selected source. Each entry has its own nonempty kinds array and keywords array.
+            An entry replaces the common kinds and keywords for its source. The top-level kinds must include every scoped kind.
+            For "QQ assignments and WeChat event registrations", set scopes.QQ kinds to HOMEWORK and scopes.WECHAT kinds to EVENT.
+            For common rules, use an empty scopes object. If an existing source scope is unaffected, keep it.
             Keep current settings for aspects the user did not mention.
             The app will show the JSON draft for confirmation. Do not output links, tools, credentials, or commentary.
             """;
@@ -31,14 +38,11 @@ public final class ModelRules {
         base.put("reminderHours", current.reminderHours());
         base.put("notifyChanges", current.notifyChanges());
         base.put("keywords", new JSONArray(current.keywords()));
+        base.put("scopes", scopeObject(current.scopes()));
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + "\nCurrent subscription: " + base));
         messages.put(new JSONObject().put("role", "user").put("content", instruction));
         return new JSONObject().put("model", model).put("messages", messages);
-    }
-
-    public static Intake.Rule response(String raw) throws Exception {
-        return content(completionText(raw));
     }
 
     public static String completionText(String raw) throws Exception {
@@ -52,7 +56,7 @@ public final class ModelRules {
 
     public static JSONObject object(String content) throws Exception { return new JSONObject(objectText(content)); }
 
-    public static Intake.Rule content(String content) throws Exception {
+    public static Intake.Rule content(String content, Intake.Rule current) throws Exception {
         JSONObject values = new JSONObject(objectText(content));
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
         EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
@@ -63,7 +67,41 @@ public final class ModelRules {
         }
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
-        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")));
+        var scopes = values.has("scopes") ? scopeMap(values.getJSONObject("scopes")) : current.scopes();
+        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes);
+    }
+
+    public static String encodeScopes(Intake.Rule rule) {
+        if (rule.scopes().isEmpty()) return "";
+        try { return scopeObject(rule.scopes()).toString(); }
+        catch (Exception invalid) { throw new IllegalArgumentException("无法保存来源专属规则。", invalid); }
+    }
+
+    public static Map<Intake.Source, Intake.Scope> decodeScopes(String stored) {
+        if (stored.trim().isEmpty()) return Collections.emptyMap();
+        try { return scopeMap(new JSONObject(stored)); }
+        catch (Exception invalid) { throw new IllegalArgumentException("无法读取来源专属规则。", invalid); }
+    }
+
+    private static JSONObject scopeObject(Map<Intake.Source, Intake.Scope> scopes) throws Exception {
+        JSONObject object = new JSONObject();
+        for (var entry : scopes.entrySet()) {
+            var scope = entry.getValue();
+            object.put(entry.getKey().name(), new JSONObject().put("kinds", enumArray(scope.kinds()))
+                    .put("keywords", new JSONArray(scope.keywords())));
+        }
+        return object;
+    }
+
+    private static Map<Intake.Source, Intake.Scope> scopeMap(JSONObject values) throws Exception {
+        var scopes = new EnumMap<Intake.Source, Intake.Scope>(Intake.Source.class);
+        for (var keys = values.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            var scope = values.getJSONObject(key);
+            scopes.put(Intake.Source.valueOf(key), new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class),
+                    keywords(scope.getJSONArray("keywords"))));
+        }
+        return scopes;
     }
 
     private static List<String> keywords(JSONArray tokens) throws Exception {

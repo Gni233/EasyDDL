@@ -37,8 +37,10 @@ final class ChaoxingConnect {
     private Process process;
     private final Map<String, Process> workWindows = new LinkedHashMap<>();
 
+    synchronized boolean running() { return process != null && process.isAlive(); }
+
     synchronized boolean open(Path directory, String url, Consumer<Scan> completed, Consumer<String> status) throws IOException {
-        if (process != null && process.isAlive()) return false;
+        if (running()) return false;
         Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), url);
         process = current;

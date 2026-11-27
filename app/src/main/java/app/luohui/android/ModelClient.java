@@ -70,7 +70,7 @@ final class ModelClient {
     Intake.Rule draft(String instruction, Intake.Rule current) throws Exception {
         Configuration settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return ModelRules.content(complete(settings, ModelRules.request(settings.model(), instruction, current).toString()));
+        return ModelRules.content(complete(settings, ModelRules.request(settings.model(), instruction, current).toString()), current);
     }
 
     HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {
