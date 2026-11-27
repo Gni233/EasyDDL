@@ -1,0 +1,89 @@
+(() => {
+    const isChaoxing = url => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+        (url.hostname === 'chaoxing.com' || url.hostname.endsWith('.chaoxing.com') || url.hostname === 'mooc.ucas.edu.cn') &&
+        !/^(passport\d*|sso|cas)\./i.test(url.hostname);
+    const here = new URL(location.href);
+    if (!isChaoxing(here) || /login|signin|passport|captcha/i.test(here.pathname)) return null;
+
+    // Read the rendered list only. Some student layouts put the list in a separate frame.
+    const clean = value => (value || '').replace(/\s+/g, ' ').trim();
+    const visible = element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]') &&
+        getComputedStyle(element).visibility === 'visible';
+    const openStatus = /^(未交|未提交|未完成|待提交|待作答|待完成|去作答|继续作答|可补交|补交|未作答|待重做)$/;
+    const closedStatus = /^(已交|已提交|已完成|已批阅|待批阅|待互评|已截止|已结束|未开始|不可补交|逾期未交)$/;
+    const isStatus = value => openStatus.test(value) || closedStatus.test(value);
+    const emptyStatus = /^(暂无作业|没有作业|暂时没有作业|暂无数据|没有符合条件的作业)[。！!~～]?$/;
+    const deadline = /(?:截止|截至|结束)(?:时间|日期)?\s*[:：]?\s*((?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}\s*[日号]?\s*(?:[T ]\s*)?\d{1,2}[:：]\d{2})/;
+    const leaves = [...document.querySelectorAll('body *')].filter(node =>
+        node.childElementCount === 0 && node.textContent.length < 120 && visible(node));
+    const labels = new Set(leaves.map(node => clean(node.innerText)));
+    const listRoute = /(?:^|\/)(?:studentworklist|worklist|work-list|getworklist|listwork|list)(?:[./]|$)/i;
+    const list = /work|作业/i.test(here.pathname) && listRoute.test(here.pathname)
+        || labels.has('全部') && labels.has('已完成') && labels.has('未完成') && labels.has('作业');
+    if (!list) return null;
+
+    const courseLabel = [...document.querySelectorAll('[data-course-name], .course-name, .courseName, .course-title, .courseTitle')]
+        .find(visible);
+    const course = clean(courseLabel?.getAttribute('data-course-name') || courseLabel?.innerText).slice(0, 160);
+    const ids = ['courseId', 'clazzId', 'classId', 'workId', 'workAnswerId', 'workRelationId', 'homeworkId'];
+    const workIds = ids.slice(3);
+    const route = url => {
+        const result = new URL(url.origin + url.pathname);
+        for (const key of ids) {
+            const value = [...url.searchParams].find(([name]) => name.toLowerCase() === key.toLowerCase())?.[1];
+            if (value && /^[a-z0-9_-]{1,100}$/i.test(value)) result.searchParams.set(key, value);
+        }
+        return result;
+    };
+    const page = route(here);
+    const assignmentLink = row => {
+        for (const link of [row.closest('a[href]'), ...row.querySelectorAll('a[href]')]) {
+            if (!link || !visible(link)) continue;
+            const url = new URL(link.href, here);
+            if (!isChaoxing(url) || !/\/(?:work|homework)\//i.test(url.pathname) ||
+                !/(?:detail|answer|read|view|dohomework)/i.test(url.pathname)) continue;
+            const safe = route(url);
+            if (workIds.some(key => safe.searchParams.has(key))) return safe.href;
+        }
+        return '';
+    };
+    const rowOf = node => {
+        for (let row = node.parentElement, level = 0; row && level < 6 && row !== document.body; row = row.parentElement, level++) {
+            const lines = row.innerText?.split(/\n+/).map(clean).filter(Boolean) || [];
+            if (lines.length > 10 || row.querySelectorAll('li, tr').length > 1) break;
+            const states = lines.filter(isStatus);
+            if (!states.length || lines.some(line => /^(全部|筛选)$/.test(line))) continue;
+            const title = lines.find(line => line.length >= 2 && line.length <= 160 &&
+                !isStatus(line) && !/^(?:作业|全部|筛选|查看|详情)$|^(?:剩余\s*(?:时间|\d)|截止(?:时间|日期|[:：])|截至\s*\d|结束(?:时间|日期|[:：])|\d{4}[-/]\d)/.test(line) &&
+                !/^(\d+(?:\.\d+)?\s*分|\d+班)$/.test(line));
+            if (title) return {title, row: row.closest('li, tr, [role="row"]') || row.closest('a[href]') || row};
+        }
+        return null;
+    };
+    const rows = [];
+    const seen = new Set();
+    let skipped = 0;
+    let inspected = 0;
+    for (const node of leaves) {
+        const status = clean(node.innerText);
+        if (!isStatus(status)) continue;
+        const parsed = rowOf(node);
+        if (!parsed) {
+            if (status !== '未完成' && status !== '已完成') skipped++;
+            continue;
+        }
+        if (seen.has(parsed.row)) continue;
+        seen.add(parsed.row);
+        inspected++;
+        const lines = parsed.row.innerText.split(/\n+/).map(clean).filter(Boolean);
+        const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
+        const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
+        if (!openStatus.test(status) && !canMakeUp || !canSubmit) continue;
+        const date = deadline.exec(clean(parsed.row.innerText))?.[1] || '';
+        if (rows.length >= 300) { skipped++; continue; }
+        rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, url: assignmentLink(parsed.row)});
+    }
+    const empty = [...labels].some(value => emptyStatus.test(value));
+    const more = [...labels].some(value => /^(下一页|下页|加载更多|查看更多作业)$/.test(value));
+    return {course, page: page.href, inspected, skipped, empty, more, rows};
+})()

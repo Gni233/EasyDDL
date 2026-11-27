@@ -16,6 +16,14 @@
 
 Windows 11 的通知版 MSIX 声明了 `UserNotificationListener` 能力。用测试证书签名的包在安装前需要管理员将随包的公钥证书导入本机「受信任的人」，然后用 `Add-AppxPackage -Path <MSIX路径>` 安装。从开始菜单打开罗汇，点「开启系统通知」完成系统授权。授权后采集 QQ、微信、学习通实际发出的 Windows 通知，按用户订阅的来源、类型和关键词筛选。应用内弹窗和未含正文的通知可用粘贴导入补充。
 
+首次启用可读取仍在 Windows 通知中心里的通知。微信群的历史消息可从微信复制，选中罗汇左侧「微信」，点「粘贴导入」并填写群名。自动收录以 Windows 通知可见的标题和正文为准。
+
+### Windows 学习通网页
+
+点「连接学习通」，在官方网页登录。顶部可以切换到「国科大在线」。在「我学的课」中打开课程的「作业」，选「全部」后点「同步当前作业页」，补收这门课里可识别、仍可提交的作业。勾选「打开作业页时自动同步」后，打开或刷新课程作业页也会触发扫描。罗汇显示检查、收录、已有和未能确认的结果。分页或用不同版本页面呈现的作业可能需要打开对应页面后逐页扫描。登录会话保存在本机 WebView2 浏览器配置里，需安装 Microsoft Edge WebView2 运行时。
+
+作业扫描与覆盖提示参考 [国科大课程网站作业状态查询](https://github.com/weixiaonan1/ucas_course_check) 和 [国科大校园工作台](https://github.com/JiangLing-js/UCAS-Campus-Assistant) 的做法，由 [UCAS-on-Github](https://github.com/Littlefish12138/UCAS-on-Github) 索引发现。
+
 Windows 收件箱、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型密钥使用当前用户的 Windows DPAPI 加密保存，并绑定到所配置的模型接口地址。
 
 ### Windows 构建

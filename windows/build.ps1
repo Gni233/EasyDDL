@@ -1,6 +1,7 @@
 param(
     [string] $Jdk = $env:JAVA_HOME,
     [string] $JsonJar = '',
+    [string] $WebView2Package = '',
     [string] $WindowsSdk = '',
     [string] $SigningThumbprint = ''
 )
@@ -20,6 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
+$version = '0.1.2'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -35,9 +37,9 @@ $csc = Join-Path $netFx 'csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw 'The Windows .NET Framework compiler is missing.' }
 
 $jsonName = 'json-20251224.jar'
+$cache = Join-Path $PSScriptRoot 'build/dependencies'
+New-Item -Path $cache -ItemType Directory -Force | Out-Null
 if (-not $JsonJar) {
-    $cache = Join-Path $PSScriptRoot 'build/dependencies'
-    New-Item -Path $cache -ItemType Directory -Force | Out-Null
     $JsonJar = Join-Path $cache $jsonName
     if (-not (Test-Path -LiteralPath $JsonJar)) {
         $base = 'https://repo.maven.apache.org/maven2/org/json/json/20251224/'
@@ -48,6 +50,20 @@ $JsonJar = (Get-Item -LiteralPath $JsonJar).FullName
 $jsonSha = '2A3438FBF9293174EA82BDFA35E83D8B965CFE6BDDC034A1AC5D60107174C209'
 if ((Get-FileHash -LiteralPath $JsonJar -Algorithm SHA256).Hash -ne $jsonSha) {
     throw 'The JSON library does not match its pinned SHA-256.'
+}
+$webviewVersion = '1.0.3800.47'
+$webviewName = "microsoft.web.webview2.$webviewVersion.nupkg"
+if (-not $WebView2Package) {
+    $WebView2Package = Join-Path $cache $webviewName
+    if (-not (Test-Path -LiteralPath $WebView2Package)) {
+        $nuget = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webviewVersion/"
+        Invoke-WebRequest -Uri ($nuget + $webviewName) -OutFile $WebView2Package -TimeoutSec 25
+    }
+}
+$WebView2Package = (Get-Item -LiteralPath $WebView2Package).FullName
+$webViewSha = '56C9F26BDD07916A2D1949FB58A5C7E434DFA1173577DCA879206050C4E718DB'
+if ((Get-FileHash -LiteralPath $WebView2Package -Algorithm SHA256).Hash -ne $webViewSha) {
+    throw 'The WebView2 SDK does not match its pinned SHA-256.'
 }
 
 $tag = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
@@ -93,7 +109,7 @@ try {
 }
 
 $packageArgs = @(
-    '--type', 'app-image', '--name', 'Luohui', '--app-version', '0.1.1', '--dest', $imageDir, '--input', $inputDir,
+    '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
     '--main-jar', 'luohui.jar', '--main-class', 'app.luohui.windows.Workbench', '--icon', $icoPath,
     '--java-options', '-Djava.net.useSystemProxies=true',
     '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
@@ -103,21 +119,35 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 
 $appDir = Join-Path $imageDir 'Luohui'
 $bridge = Join-Path $appDir 'LuohuiBridge.exe'
-$source = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'native/LuohuiBridge.cs')).FullName
+$nativeDir = Join-Path $PSScriptRoot 'native'
+$nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
+$webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
+    'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt')
+$webViewDir = Join-Path $build 'webview2'
+New-Item -ItemType Directory -Path $webViewDir | Out-Null
+& tar.exe -xf $WebView2Package -C $webViewDir @webViewFiles
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the WebView2 SDK.' }
+foreach ($file in $webViewFiles) {
+    $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
+    Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
+}
+Copy-Item -LiteralPath (Join-Path $nativeDir 'chaoxing-assignments.js') -Destination $appDir
 $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
 $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
     'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
 $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
-    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll') + $references + $source
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
+    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
+    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $nativeSources
 & $csc @bridgeArgs
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification and credential component.' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
-$zip = Join-Path $build 'luohui-win-x64-0.1.1.zip'
+$zip = Join-Path $build "luohui-win-x64-$version.zip"
 Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Destination $appDir
 & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
 if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
-$msix = Join-Path $build 'luohui-win-notifications-x64-0.1.1.msix'
+$msix = Join-Path $build "luohui-win-notifications-x64-$version.msix"
 & $makeAppx pack /d $appDir /p $msix /o
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
 if ($SigningThumbprint) {

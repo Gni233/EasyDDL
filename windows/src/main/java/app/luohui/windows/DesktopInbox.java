@@ -47,7 +47,13 @@ final class DesktopInbox {
         }
     }
 
-    record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {}
+    record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
+                 CourseWork courseWork) {
+        Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {
+            this(channel, origin, body, time, chosen, sample, key, null);
+        }
+    }
+    record CourseWork(String identity, String title, String status, String deadline, String link) {}
     record Evidence(Channel channel, String origin, String body, long time, String link, String key) {}
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
                 boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence) {}
@@ -125,22 +131,33 @@ final class DesktopInbox {
         if (body.isEmpty()) return Result.skipped();
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
-        var candidate = Intake.parse(parsingSource, origin, body, input.time, zone, input.chosen);
+        var candidate = candidate(input, parsingSource, origin, body);
         if (candidate == null || automatic && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
+        if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
+                && !input.courseWork.status.equals("可补交")) return Result.skipped();
 
         String scope = input.sample ? "sample:" : "live:";
         String day = Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().toString();
         String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
+        String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key);
         int linkedIndex = -1;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
-            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key))) return new Result(old.id, false, false);
-            if (old.sample == input.sample && candidate.kind() == old.kind && sameItem(old, identity, candidate.link())) {
+            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key))) {
+                if (input.courseWork == null || candidate.due() == null || Objects.equals(candidate.due(), old.due)) {
+                    return new Result(old.id, false, false);
+                }
+                // A course can move the deadline back to a value previously seen in the same assignment.
+                linkedIndex = i;
+                break;
+            }
+            if (old.sample == input.sample && candidate.kind() == old.kind && (sameItem(old, identity, candidate.link())
+                    || sameItem(old, noticeIdentity, null))) {
                 linkedIndex = i;
             }
         }
@@ -155,7 +172,7 @@ final class DesktopInbox {
         Item old = working.get(linkedIndex);
         boolean newer = input.time >= old.updated;
         boolean different = candidate.due() != null && !Objects.equals(old.due, candidate.due());
-        boolean amend = different && newer && candidate.isChange();
+        boolean amend = different && newer && (candidate.isChange() || input.courseWork != null && old.due != null);
         Long due = old.due;
         boolean attention = old.attention;
         if (amend || old.due == null && candidate.due() != null && !candidate.isChange()) {
@@ -164,13 +181,26 @@ final class DesktopInbox {
         } else if (candidate.isChange() && candidate.due() == null || different && !candidate.isChange() && newer) {
             attention = true;
         }
-        String link = old.link == null || amend && candidate.link() != null ? candidate.link() : old.link;
+        String link = old.link == null || (amend || input.courseWork != null) && candidate.link() != null ? candidate.link() : old.link;
         List<Evidence> sources = new ArrayList<>(old.evidence);
-        sources.add(source);
+        if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
         working.set(linkedIndex, new Item(old.id, old.kind, old.title, old.identity == null ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
                 old.remindedFor, List.copyOf(sources)));
         return new Result(old.id, true, amend);
+    }
+
+    private Intake.Candidate candidate(Input input, Source source, String origin, String body) {
+        if (input.courseWork == null) return Intake.parse(source, origin, body, input.time, zone, input.chosen);
+        CourseWork work = input.courseWork;
+        Long deadline = work.deadline.isEmpty() ? null : Intake.parse(source, "", "截止时间 " + work.deadline,
+                input.time, zone, Kind.HOMEWORK).due();
+        return new Intake.Candidate(Kind.HOMEWORK, work.title, work.identity, work.link, deadline, false);
+    }
+
+    private String scopedNoticeIdentity(String scope, String origin, String body, Input input) {
+        String identity = Intake.parse(Source.CHAOXING, origin, body, input.time, zone, Kind.HOMEWORK).key();
+        return identity == null ? null : scope + identity;
     }
 
     private static boolean sameItem(Item old, String identity, String incoming) {

@@ -73,6 +73,7 @@ public final class Workbench {
     private final DesktopInbox inbox;
     private final DesktopModel model;
     private final WindowsNotifications notifications = new WindowsNotifications();
+    private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final ZoneId zone;
     private final JFrame frame = new JFrame("罗汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
@@ -215,10 +216,12 @@ public final class Workbench {
         JPanel management = column(RAIL);
         add(management, notificationState, 7);
         add(management, notificationButton, 8);
+        notificationButton.setToolTipText("可读取新到达和仍保留在 Windows 通知中心的通知。群聊历史可粘贴导入。");
+        add(management, button("连接学习通", false, event -> openChaoxing()), 8);
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.1", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.2", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -227,6 +230,7 @@ public final class Workbench {
         JButton control = button(text, false, event -> {
             channel = value;
             render(selected);
+            if (value == Channel.WECHAT) status.setText("微信系统通知自动收录。历史群消息可以复制后粘贴导入。");
         });
         control.setHorizontalAlignment(JButton.LEFT);
         control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
@@ -480,7 +484,7 @@ public final class Workbench {
         JTextArea text = area(paste.length() > 12_000 ? paste.substring(0, 12_000) : paste, 9);
         JTextField origin = new JTextField(32);
         JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT, Channel.CHAOXING});
-        sites.setSelectedItem(Channel.IMPORT);
+        if (channel == Channel.WECHAT || channel == Channel.QQ || channel == Channel.CHAOXING) sites.setSelectedItem(channel);
         JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "待归类"});
         JPanel fields = column(PAPER);
         add(fields, label("消息或 HTTPS 链接", 13, MAROON, true), 5);
@@ -699,6 +703,34 @@ public final class Workbench {
         notificationButton.setText(active ? "暂停系统通知" : "开启系统通知");
     }
 
+    private void openChaoxing() {
+        try {
+            boolean opened = chaoxing.open(inbox.directory(), ChaoxingConnect.HOME,
+                    scan -> SwingUtilities.invokeLater(() -> apply(() -> receiveCourseScan(scan))),
+                    message -> SwingUtilities.invokeLater(() -> status.setText(message)));
+            status.setText(opened ? "正在打开学习通官方网页…" : "学习通网页已打开，请切换到该窗口。");
+        } catch (IOException unavailable) {
+            error("无法启动学习通网页组件。请检查罗汇程序文件是否完整。");
+        }
+    }
+
+    private void receiveCourseScan(ChaoxingConnect.Scan scan) throws IOException {
+        if (!frame.isDisplayable()) return;
+        var results = inbox.capture(scan.inputs());
+        long added = results.stream().filter(DesktopInbox.Result::added).count();
+        long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
+        long excluded = results.size() - added - unchanged;
+        if (added > 0) render(selected);
+        String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
+        status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
+                + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
+                + (scan.partial() ? " · 部分内容未能确认" : ""));
+        if (inbox.rule().notifyChanges()) {
+            for (var result : results) if (result.changed()) notice("截止时间已更新", inbox.item(result.id()).title());
+        }
+        if (added > 0) reminders();
+    }
+
     private void editRule() {
         Rule current = inbox.rule();
         JPanel panel = column(PAPER);
@@ -883,6 +915,7 @@ public final class Workbench {
         syncTimer.stop();
         reminderTimer.stop();
         notifications.stop();
+        chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
     }
 
