@@ -329,7 +329,7 @@ final class CourseDiscovery {
         var report = new Report(state, term, checked, courses.size(), added);
         if (state == State.READY || state == State.LOGIN) clearJournal();
         close();
-        new CourseSync(owner).record(provider, report);
+        new CourseSync(owner).record(provider, report, scope);
         result.accept(report);
     }
 

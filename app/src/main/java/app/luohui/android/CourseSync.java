@@ -43,11 +43,11 @@ final class CourseSync {
         values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE);
     }
 
-    boolean due(Provider provider, long now) {
+    boolean due(Provider provider, long now, String scope) {
         String key = provider.name();
-        if (state(provider).equals(State.LOGIN.name()) || now < values.getLong(key + ".next", 0)) return false;
-        return values.getLong(key + ".success", 0) > 0
-                || progress(provider).read(CourseProgress.scope(new Preferences(context).rule()), now) != null;
+        if (state(provider).equals(State.LOGIN.name())) return false;
+        if (now < values.getLong(key + ".next", 0) && CourseProgress.hash(scope).equals(values.getString(key + ".scope", ""))) return false;
+        return hasSession(provider) || progress(provider).read(scope, now) != null;
     }
 
     CourseProgress progress(Provider provider) { return new CourseProgress(context.getFilesDir().toPath(), provider.name()); }
@@ -78,10 +78,11 @@ final class CourseSync {
         };
     }
 
-    void record(Provider provider, Report report) {
+    void record(Provider provider, Report report, String scope) {
         long now = System.currentTimeMillis();
         String key = provider.name();
         var edit = values.edit().putString(key + ".state", report.state().name())
+                .putString(key + ".scope", CourseProgress.hash(scope))
                 .putLong(key + ".next", now + (report.state() == State.READY ? INTERVAL : RETRY));
         if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term())
                 .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());

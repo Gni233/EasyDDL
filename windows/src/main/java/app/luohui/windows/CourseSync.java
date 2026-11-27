@@ -19,7 +19,7 @@ final class CourseSync {
     private static final long INTERVAL = TimeUnit.MINUTES.toMillis(15);
     private static final long RETRY = TimeUnit.MINUTES.toMillis(5);
 
-    record Snapshot(Provider provider, Report report, long lastCheckedAt, long nextAttemptAt, State problem) {}
+    record Snapshot(Provider provider, Report report, long lastCheckedAt, long nextAttemptAt, State problem, String scopeHash) {}
 
     private final Path directory;
     private final Path file;
@@ -36,7 +36,7 @@ final class CourseSync {
 
     void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
         progress(provider).remember(scope, catalog, course, now);
-        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null));
+        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope)));
     }
 
     boolean rememberLogin() {
@@ -46,8 +46,13 @@ final class CourseSync {
         catch (IOException unavailable) { return false; }
     }
 
-    boolean due(long now) {
-        return snapshot != null && snapshot.problem != State.LOGIN && snapshot.nextAttemptAt <= now && rememberLogin();
+    boolean canResume(Provider provider) {
+        return snapshot != null && snapshot.provider == provider && snapshot.problem != State.LOGIN && rememberLogin();
+    }
+
+    boolean due(long now, String scope) {
+        return snapshot != null && canResume(snapshot.provider)
+                && (snapshot.nextAttemptAt <= now || !snapshot.scopeHash.equals(CourseProgress.hash(scope)));
     }
 
     void restoreLegacy(Iterable<DesktopInbox.Item> items) throws IOException {
@@ -59,20 +64,20 @@ final class CourseSync {
             Provider provider = Provider.forAssignment(item.link());
             if (provider != null) providers.add(provider);
         }
-        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, null));
+        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, null, ""));
     }
 
-    void record(Report report, long now) throws IOException {
+    void record(Report report, String scope, long now) throws IOException {
         long previousCheck = snapshot != null && snapshot.provider == report.provider() ? snapshot.lastCheckedAt : 0;
         long checkedAt = report.confirmsCoverage() ? now : previousCheck;
-        save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null));
+        save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null, CourseProgress.hash(scope)));
         if (!report.partial()) progress(report.provider()).clear();
     }
 
-    void failed(Provider provider, State problem, long now) throws IOException {
+    void failed(Provider provider, State problem, String scope, long now) throws IOException {
         if (problem == State.LOGIN) progress(provider).clear();
         if (problem == State.SCANNING || snapshot == null || snapshot.provider != provider) return;
-        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem));
+        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope)));
     }
 
     private Snapshot read() {
@@ -85,7 +90,8 @@ final class CourseSync {
                     Boolean.parseBoolean(values.getProperty("partial")), values.getProperty("unverified", "").lines().toList()) : null;
             String problem = values.getProperty("problem", "");
             return new Snapshot(provider, report, Long.parseLong(values.getProperty("lastCheckedAt", "0")),
-                    Long.parseLong(values.getProperty("nextAttemptAt", "0")), problem.isEmpty() ? null : State.valueOf(problem));
+                    Long.parseLong(values.getProperty("nextAttemptAt", "0")), problem.isEmpty() ? null : State.valueOf(problem),
+                    values.getProperty("scope", ""));
         } catch (IOException | IllegalArgumentException | NullPointerException unavailable) {
             return null;
         }
@@ -96,6 +102,7 @@ final class CourseSync {
         values.setProperty("provider", next.provider.name());
         values.setProperty("lastCheckedAt", Long.toString(next.lastCheckedAt));
         values.setProperty("nextAttemptAt", Long.toString(next.nextAttemptAt));
+        values.setProperty("scope", next.scopeHash);
         if (next.problem != null) values.setProperty("problem", next.problem.name());
         if (next.report != null) {
             values.setProperty("term", next.report.term());

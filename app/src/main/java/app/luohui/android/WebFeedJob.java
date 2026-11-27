@@ -14,6 +14,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Build;
 import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.util.Log;
 
 import java.net.HttpURLConnection;
@@ -43,11 +45,25 @@ public final class WebFeedJob extends JobService {
             return false;
         }
         var service = new ComponentName(context, WebFeedJob.class);
-        boolean scheduled = scheduler.getPendingJob(PERIODIC) != null || scheduler.schedule(new JobInfo.Builder(PERIODIC, service)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setPeriodic(15 * 60_000L).build()) == JobScheduler.RESULT_SUCCESS;
-        if (!immediate) return scheduled;
-        return scheduler.schedule(new JobInfo.Builder(IMMEDIATE, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
-                == JobScheduler.RESULT_SUCCESS;
+        JobInfo pending = scheduler.getPendingJob(PERIODIC);
+        boolean scheduled = pending != null && !usesLegacyNetwork(pending) || scheduler.schedule(networkJob(PERIODIC, service)
+                .setPersisted(true).setPeriodic(15 * 60_000L).build()) == JobScheduler.RESULT_SUCCESS;
+        if (!immediate && !usesLegacyNetwork(scheduler.getPendingJob(IMMEDIATE))) return scheduled;
+        boolean queued = scheduler.schedule(networkJob(IMMEDIATE, service).build()) == JobScheduler.RESULT_SUCCESS;
+        return immediate ? queued : scheduled;
+    }
+
+    private static boolean usesLegacyNetwork(JobInfo job) {
+        return Build.VERSION.SDK_INT >= 28 && job != null && job.getRequiredNetwork() != null
+                && job.getRequiredNetwork().hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private static JobInfo.Builder networkJob(int id, ComponentName service) {
+        var job = new JobInfo.Builder(id, service);
+        if (Build.VERSION.SDK_INT < 28) return job.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+        // A source can be reachable on a connection that did not pass the system's Internet probe.
+        return job.setRequiredNetwork(new NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build());
     }
 
     @Override public boolean onStartJob(JobParameters parameters) {

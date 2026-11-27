@@ -11,7 +11,9 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes());
-        boolean courseNamed = text.contains("国科大") || text.contains("ucas") || text.contains("学习通") || text.contains("超星");
+        boolean campusNamed = text.contains("国科大") || text.contains("ucas");
+        boolean chaoxingNamed = text.contains("学习通") || text.contains("超星");
+        boolean courseNamed = campusNamed || chaoxingNamed || text.contains("课程平台");
         boolean chatNamed = text.contains("qq") || text.contains("微信");
         boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("rss") || text.contains("atom")
                 || !FeedReader.mentionedAddresses(instruction).isEmpty();
@@ -25,8 +27,8 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
         Rule oldCourse = previous.forSource(Source.CHAOXING);
         boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords());
         if (newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
-            if (text.contains("国科大") || text.contains("ucas")) course = Course.UCAS;
-            else if (courseNamed) course = Course.CHAOXING;
+            if (campusNamed) course = Course.UCAS;
+            else if (chaoxingNamed) course = Course.CHAOXING;
             else course = Course.CHOOSE;
         }
 

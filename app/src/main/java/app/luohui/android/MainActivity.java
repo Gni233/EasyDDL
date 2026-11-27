@@ -5,6 +5,7 @@ import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
@@ -733,7 +734,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.3.7", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.3.8", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -751,9 +752,11 @@ public final class MainActivity extends Activity {
     private void checkCourses() {
         main.removeCallbacks(courseTick);
         main.postDelayed(courseTick, 60_000L);
-        if (courseDiscovery != null || !CourseSync.enabled(preferences.rule())) return;
+        var rule = preferences.rule();
+        if (courseDiscovery != null || !CourseSync.enabled(rule)) return;
+        String scope = CourseProgress.scope(rule);
         for (Provider provider : Provider.values()) {
-            if (!courses.due(provider, System.currentTimeMillis())) continue;
+            if (!courses.due(provider, System.currentTimeMillis(), scope)) continue;
             try {
                 courseDiscovery = new CourseDiscovery(this, provider, true, report -> {
                     courseDiscovery = null;
@@ -763,7 +766,7 @@ public final class MainActivity extends Activity {
                 });
                 courseDiscovery.start();
             } catch (java.io.IOException | RuntimeException unavailable) {
-                courses.record(provider, new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0));
+                courses.record(provider, new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), scope);
             }
             break;
         }
@@ -905,10 +908,15 @@ public final class MainActivity extends Activity {
     }
 
     private void applyRule(Intake.Rule proposal, boolean startCapture, List<String> feeds) {
+        boolean courseScopeChanged = !CourseProgress.scope(preferences.rule()).equals(CourseProgress.scope(proposal));
         preferences.saveRule(proposal, startCapture, feeds);
-        if (!CourseSync.enabled(proposal) && courseDiscovery != null) {
-            courseDiscovery.close();
-            courseDiscovery = null;
+        if (courseScopeChanged) {
+            if (courseDiscovery != null) {
+                courseDiscovery.close();
+                courseDiscovery = null;
+            }
+            main.removeCallbacks(courseTick);
+            main.post(courseTick);
         }
         NotificationCapture.refreshActive();
         Reminders.schedule(this);
@@ -922,13 +930,18 @@ public final class MainActivity extends Activity {
         if (plan.notifications() && !listenerGranted()) {
             ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
         }
-        switch (plan.course()) {
-            case UCAS -> ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);
-            case CHAOXING -> ui.add(actions, ui.button("连接学习通", false, () -> LinkRouter.connect(this, Provider.CHAOXING)), 6);
-            case CHOOSE -> ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
+        Provider requested = switch (plan.course()) {
+            case CHAOXING -> Provider.CHAOXING;
+            case UCAS -> Provider.UCAS;
+            case CHOOSE, NONE -> null;
+        };
+        if (requested != null && !courses.hasSession(requested)) {
+            ui.add(actions, ui.button("打开" + requested.label, false, () -> LinkRouter.connect(this, requested)), 6);
+        } else if (plan.course() == SubscriptionConnections.Course.CHOOSE
+                && !courses.hasSession(Provider.CHAOXING) && !courses.hasSession(Provider.UCAS)) {
+            ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
                     .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> LinkRouter.connect(this, Provider.values()[choice]))
                     .show()), 6);
-            case NONE -> { }
         }
         if (plan.web()) {
             if (!preferences.webFeeds().isEmpty()) WebFeedJob.schedule(this, true);
