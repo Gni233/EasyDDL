@@ -4,6 +4,7 @@
 /app/build/
 /build/
 /out/
+/windows/build/
 *.iml
 *.apk
 *.jks

@@ -1,5 +1,7 @@
 package app.luohui.android;
 
+import app.luohui.core.Intake;
+
 import android.app.Notification;
 import android.os.Bundle;
 import android.os.Parcelable;
@@ -14,7 +16,12 @@ public final class NotificationCapture extends NotificationListenerService {
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
 
     @Override public void onNotificationPosted(StatusBarNotification posted) {
-        Intake.Source source = Intake.Source.fromPackage(posted.getPackageName());
+        Intake.Source source = switch (posted.getPackageName()) {
+            case "com.tencent.mobileqq", "com.tencent.tim" -> Intake.Source.QQ;
+            case "com.tencent.mm" -> Intake.Source.WECHAT;
+            case "com.chaoxing.mobile" -> Intake.Source.CHAOXING;
+            default -> null;
+        };
         if (source == null) return;
         Preferences preferences = new Preferences(this);
         if (!preferences.capturing() || !preferences.rule().sources().contains(source)) return;

@@ -1,4 +1,4 @@
-package app.luohui.android;
+package app.luohui.core;
 
 import java.net.URI;
 import java.text.Normalizer;
@@ -17,13 +17,13 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-final class Intake {
-    enum Kind {
+public final class Intake {
+    public enum Kind {
         HOMEWORK("作业", "去提交作业"), EVENT("报名", "前往报名"),
         REFERENCE("资料", "打开资料"), OTHER("待归类", "打开原链接");
 
-        final String label;
-        final String action;
+        public final String label;
+        public final String action;
 
         Kind(String label, String action) {
             this.label = label;
@@ -31,35 +31,27 @@ final class Intake {
         }
     }
 
-    enum Source {
+    public enum Source {
         QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), IMPORT("手动导入");
 
-        final String label;
+        public final String label;
 
         Source(String label) {
             this.label = label;
         }
 
-        static Source fromPackage(String name) {
-            return switch (name) {
-                case "com.tencent.mobileqq", "com.tencent.tim" -> QQ;
-                case "com.tencent.mm" -> WECHAT;
-                case "com.chaoxing.mobile" -> CHAOXING;
-                default -> null;
-            };
-        }
     }
 
-    record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
-        Rule {
+    public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
+        public Rule {
             keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
         }
 
-        static Rule defaults() {
+        public static Rule defaults() {
             return new Rule(EnumSet.allOf(Source.class), EnumSet.allOf(Kind.class), 24, true, Collections.emptyList());
         }
 
-        boolean accepts(Source source, Kind kind, String context, String body) {
+        public boolean accepts(Source source, Kind kind, String context, String body) {
             if (!sources.contains(source) || !kinds.contains(kind)) return false;
             if (keywords.isEmpty()) return true;
             String searchable = normalize(context + "\n" + body);
@@ -67,7 +59,7 @@ final class Intake {
         }
     }
 
-    record Candidate(Kind kind, String title, String key, String link, Long due, boolean isChange) {}
+    public record Candidate(Kind kind, String title, String key, String link, Long due, boolean isChange) {}
 
     private static final Pattern URL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern EVENT = Pattern.compile("报名|报满|招募|名额|注册截止");
@@ -86,14 +78,16 @@ final class Intake {
 
     private Intake() {}
 
-    static Rule interpret(String instruction, Rule current) {
+    public static Rule interpret(String instruction, Rule current) {
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入订阅要求。");
         EnumSet<Source> sources = EnumSet.noneOf(Source.class);
         if (phrase.contains("qq")) sources.add(Source.QQ);
         if (phrase.contains("微信")) sources.add(Source.WECHAT);
         if (phrase.contains("学习通") || phrase.contains("超星")) sources.add(Source.CHAOXING);
-        if (phrase.contains("导入") || phrase.contains("分享")) sources.add(Source.IMPORT);
+        if (phrase.contains("导入") || phrase.contains("分享") || phrase.contains("rss") || phrase.contains("atom") || phrase.contains("网页")) {
+            sources.add(Source.IMPORT);
+        }
         boolean allSources = phrase.contains("全部来源") || phrase.contains("所有来源");
         EnumSet<Kind> kinds = EnumSet.noneOf(Kind.class);
         if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
@@ -123,7 +117,7 @@ final class Intake {
                 clearKeywords ? Collections.emptyList() : hasKeywords ? keywords(wordGroup.group(1)) : current.keywords);
     }
 
-    static List<String> keywords(String input) {
+    public static List<String> keywords(String input) {
         ArrayList<String> values = new ArrayList<>();
         for (String piece : input.split("[、,，\\r\\n]+")) {
             String value = piece.trim();
@@ -137,7 +131,7 @@ final class Intake {
         return values;
     }
 
-    static Candidate parse(Source source, String context, String body, long received, ZoneId zone, Kind chosen) {
+    public static Candidate parse(Source source, String context, String body, long received, ZoneId zone, Kind chosen) {
         String link = extractLink(body);
         String text = Normalizer.normalize(URL.matcher(body).replaceAll(""), Normalizer.Form.NFKC).trim();
         Kind kind = chosen;
@@ -161,7 +155,7 @@ final class Intake {
         return new Candidate(kind, subject, key, link, due, changed);
     }
 
-    static String extractLink(String text) {
+    public static String extractLink(String text) {
         Matcher matches = URL.matcher(text);
         while (matches.find()) {
             String raw = matches.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
@@ -261,7 +255,7 @@ final class Intake {
         return "两".equals(input) ? 2 : Math.max(symbols.indexOf(input.charAt(0)), 0);
     }
 
-    static String normalize(String input) {
+    public static String normalize(String input) {
         return Normalizer.normalize(input, Normalizer.Form.NFKC).trim().toLowerCase(Locale.ROOT);
     }
 }

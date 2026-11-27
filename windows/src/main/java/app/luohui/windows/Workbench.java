@@ -1,0 +1,766 @@
+package app.luohui.windows;
+
+import app.luohui.core.Intake;
+import app.luohui.core.Intake.Kind;
+import app.luohui.core.Intake.Rule;
+import app.luohui.core.Intake.Source;
+import app.luohui.windows.DesktopInbox.Channel;
+import app.luohui.windows.DesktopInbox.Item;
+
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Desktop;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Rectangle;
+import java.awt.SystemTray;
+import java.awt.Toolkit;
+import java.awt.TrayIcon;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.event.KeyEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+
+import javax.swing.BorderFactory;
+import javax.swing.DefaultListModel;
+import javax.swing.ImageIcon;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.Scrollable;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.Timer;
+import javax.swing.WindowConstants;
+
+import static app.luohui.windows.Theme.*;
+
+public final class Workbench {
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm", Locale.SIMPLIFIED_CHINESE);
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M 月 d 日", Locale.SIMPLIFIED_CHINESE);
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.SIMPLIFIED_CHINESE);
+
+    private final DesktopInbox inbox;
+    private final ZoneId zone;
+    private final JFrame frame = new JFrame("罗汇");
+    private final JLabel status = label("本机收件箱", 12, MUTED, false);
+    private final JLabel count = label("", 12, MUTED, false);
+    private final JLabel summary = label("", 13, INK, false);
+    private final DefaultListModel<Item> rows = new DefaultListModel<>();
+    private final JList<Item> list = new JList<>(rows);
+    private final JPanel details = new DetailViewport();
+    private final LinkedHashMap<Channel, JButton> sourceButtons = new LinkedHashMap<>();
+    private final LinkedHashMap<Kind, JButton> categoryButtons = new LinkedHashMap<>();
+    private final Timer syncTimer = new Timer(15 * 60_000, event -> refreshFeeds(false));
+    private final Timer reminderTimer = new Timer(30_000, event -> reminders());
+    private Channel channel;
+    private Kind kind;
+    private long selected = -1;
+    private boolean rendering;
+    private boolean syncing;
+    private TrayIcon tray;
+
+    Workbench(DesktopInbox inbox, ZoneId zone) {
+        this.inbox = inbox;
+        this.zone = zone;
+        build();
+        render(-1);
+    }
+
+    public static void main(String[] args) {
+        if (args.length == 2 && args[0].equals("--write-icon")) {
+            try {
+                javax.imageio.ImageIO.write(icon(), "png", Path.of(args[1]).toFile());
+                return;
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        }
+        SwingUtilities.invokeLater(() -> {
+            install();
+            String appData = System.getenv("LOCALAPPDATA");
+            Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".luohui") : Path.of(appData, "Luohui");
+            Path directory = Path.of(System.getProperty("luohui.data", defaultDirectory.toString()));
+            FileChannel channel = null;
+            try {
+                Files.createDirectories(directory);
+                channel = FileChannel.open(directory.resolve("instance.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                FileLock lock = channel.tryLock();
+                if (lock == null) {
+                    channel.close();
+                    JOptionPane.showMessageDialog(null, "罗汇已在运行，请切换到原窗口。", "罗汇", JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+                ZoneId zone = ZoneId.systemDefault();
+                Workbench app = new Workbench(new DesktopInbox(directory.resolve("inbox.properties"), zone), zone);
+                FileChannel owned = channel;
+                app.frame.addWindowListener(new WindowAdapter() {
+                    @Override public void windowClosed(WindowEvent event) {
+                        app.shutdown();
+                        try {
+                            owned.close();
+                        } catch (IOException ignored) {}
+                    }
+                });
+                app.show();
+            } catch (IOException failure) {
+                if (channel != null) {
+                    try {
+                        channel.close();
+                    } catch (IOException ignored) {}
+                }
+                JOptionPane.showMessageDialog(null, "无法打开本机数据目录。\n" + failure.getMessage(), "罗汇", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+    }
+
+    JFrame window() {
+        return frame;
+    }
+
+    void show() {
+        frame.setVisible(true);
+        installTray();
+        reminderTimer.setInitialDelay(2500);
+        reminderTimer.start();
+        syncTimer.setInitialDelay(3500);
+        syncTimer.start();
+    }
+
+    private void build() {
+        frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        frame.setIconImage(icon());
+        frame.setSize(1080, 720);
+        frame.setMinimumSize(new Dimension(790, 520));
+        frame.setLocationRelativeTo(null);
+        JPanel root = panel(PAPER);
+        root.add(sidebar(), BorderLayout.WEST);
+        root.add(content(), BorderLayout.CENTER);
+        frame.setContentPane(root);
+        frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
+                Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
+    }
+
+    private JPanel sidebar() {
+        JPanel side = panel(RAIL);
+        side.setPreferredSize(new Dimension(170, 0));
+        side.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, EDGE),
+                BorderFactory.createEmptyBorder(18, 13, 15, 13)));
+        JPanel masthead = panel(RAIL);
+        JLabel mark = new JLabel(new ImageIcon(icon().getScaledInstance(32, 32, java.awt.Image.SCALE_SMOOTH)));
+        masthead.add(mark, BorderLayout.WEST);
+        JLabel name = label("罗汇", 21, INK, true);
+        name.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
+        masthead.add(name);
+        JPanel menu = column(RAIL);
+        add(menu, masthead, 25);
+        add(menu, label("信息源", 12, MUTED, true), 10);
+        source(menu, null, "全部来源");
+        for (Channel source : Channel.values()) source(menu, source, source.label);
+        side.add(menu, BorderLayout.NORTH);
+        JPanel management = column(RAIL);
+        add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
+        add(management, button("清除示例", false, event -> clearSample()), 9);
+        add(management, label("Windows 0.1.0", 11, MUTED, false), 0);
+        side.add(management, BorderLayout.SOUTH);
+        return side;
+    }
+
+    private void source(JPanel menu, Channel value, String text) {
+        JButton control = button(text, false, event -> {
+            channel = value;
+            render(selected);
+        });
+        control.setHorizontalAlignment(JButton.LEFT);
+        control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        sourceButtons.put(value, control);
+        add(menu, control, 5);
+    }
+
+    private JPanel content() {
+        JPanel page = panel(PAPER);
+        page.setBorder(BorderFactory.createEmptyBorder(18, 19, 14, 19));
+        JPanel header = column(PAPER);
+        JPanel top = panel(PAPER);
+        top.add(label("聚合收件箱", 32, PEACH, true), BorderLayout.WEST);
+        JPanel actions = row(PAPER, FlowLayout.RIGHT);
+        actions.add(button("体验示例", false, event -> sample()));
+        actions.add(button("粘贴导入", true, event -> importText()));
+        top.add(actions, BorderLayout.EAST);
+        add(header, top, 14);
+
+        JPanel rule = panel(PANEL);
+        rule.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
+                BorderFactory.createEmptyBorder(9, 11, 9, 8)));
+        JPanel text = column(PANEL);
+        add(text, label("当前订阅", 12, MAROON, true), 3);
+        add(text, summary, 0);
+        rule.add(text, BorderLayout.CENTER);
+        JPanel edit = row(PANEL, FlowLayout.RIGHT);
+        edit.add(button("生成订阅", false, event -> draft()));
+        edit.add(button("编辑规则", false, event -> editRule()));
+        rule.add(edit, BorderLayout.EAST);
+        add(header, rule, 11);
+
+        JPanel sort = panel(PAPER);
+        JPanel kinds = row(PAPER, FlowLayout.LEFT);
+        category(kinds, null, "全部");
+        for (Kind value : Kind.values()) category(kinds, value, value.label);
+        sort.add(kinds, BorderLayout.CENTER);
+        sort.add(count, BorderLayout.EAST);
+        add(header, sort, 10);
+        page.add(header, BorderLayout.NORTH);
+
+        list.setName("inbox-list");
+        list.setBackground(PAPER);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setFixedCellHeight(78);
+        list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on));
+        list.addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting() && !rendering) {
+                Item item = list.getSelectedValue();
+                selected = item == null ? -1 : item.id();
+                detail();
+            }
+        });
+        JScrollPane detailScroll = scroll(details);
+        detailScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, scroll(list), detailScroll);
+        split.setBorder(null);
+        split.setDividerSize(9);
+        split.setResizeWeight(0.49);
+        split.setDividerLocation(422);
+        page.add(split);
+        status.setBorder(BorderFactory.createEmptyBorder(9, 0, 0, 0));
+        page.add(status, BorderLayout.SOUTH);
+        return page;
+    }
+
+    private void category(JPanel panel, Kind value, String title) {
+        JButton button = button(title, false, event -> {
+            kind = value;
+            render(selected);
+        });
+        categoryButtons.put(value, button);
+        panel.add(button);
+    }
+
+    private void render(long preferred) {
+        rendering = true;
+        List<Item> visible = inbox.items().stream().filter(item -> (kind == null || item.kind() == kind)
+                && (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))).toList();
+        rows.clear();
+        for (Item item : visible) rows.addElement(item);
+        int index = 0;
+        for (int i = 0; i < visible.size(); i++) if (visible.get(i).id() == preferred) index = i;
+        if (visible.isEmpty()) {
+            selected = -1;
+        } else {
+            list.setSelectedIndex(index);
+            list.ensureIndexIsVisible(index);
+            selected = visible.get(index).id();
+        }
+        rendering = false;
+        sourceButtons.forEach((value, control) -> selected(control, channel == value));
+        categoryButtons.forEach((value, control) -> selected(control, kind == value));
+        count.setText(visible.size() + " 项");
+        summary.setText(describe(inbox.rule(), false));
+        detail();
+    }
+
+    private static void selected(JButton control, boolean active) {
+        control.setBackground(active ? SELECTED : RAIL);
+        control.setForeground(active ? MAROON : INK);
+        control.setSelected(active);
+    }
+
+    private JPanel entryRow(Item item, boolean on) {
+        var color = on ? SELECTED : PAPER;
+        JPanel row = panel(color);
+        row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
+                BorderFactory.createEmptyBorder(8, 11, 8, 11)));
+        JPanel meta = column(color);
+        String state = item.done() ? " · 已处理" : item.attention() ? " · 待确认" : item.amended() ? " · 已改期" : "";
+        add(meta, label(item.kind().label + (item.sample() ? " · 示例" : "") + state, 12, type(item.kind()), true), 4);
+        add(meta, label(item.title(), 15, INK, true), 5);
+        LinkedHashSet<String> origins = new LinkedHashSet<>();
+        item.evidence().forEach(source -> origins.add(source.channel().label));
+        add(meta, label(String.join(" + ", origins), 12, MUTED, false), 0);
+        row.add(meta);
+        if (item.due() != null) {
+            var dateTime = Instant.ofEpochMilli(item.due()).atZone(zone);
+            JPanel date = panel(color);
+            JPanel lines = column(color);
+            JLabel day = label(DAY.format(dateTime), 12, MAROON, true);
+            JLabel clock = label(CLOCK.format(dateTime), 12, MAROON, true);
+            day.setAlignmentX(Component.RIGHT_ALIGNMENT);
+            clock.setAlignmentX(Component.RIGHT_ALIGNMENT);
+            lines.add(day);
+            lines.add(clock);
+            date.add(lines, BorderLayout.EAST);
+            date.setBorder(BorderFactory.createEmptyBorder(4, 8, 0, 0));
+            row.add(date, BorderLayout.EAST);
+        }
+        return row;
+    }
+
+    private void detail() {
+        details.removeAll();
+        JPanel pane = column(PAPER);
+        pane.setBorder(BorderFactory.createEmptyBorder(10, 10, 16, 11));
+        Item item = inbox.item(selected);
+        if (item == null) {
+            add(pane, label("这里还没有要处理的事项", 18, MAROON, true), 9);
+            add(pane, wrapped("可以用示例查看归并和改期，也可以粘贴消息或订阅 RSS / Atom。", PAPER), 10);
+        } else {
+            add(pane, label(item.kind().label + (item.sample() ? " · 示例" : ""), 12, type(item.kind()), true), 5);
+            JTextArea title = wrapped(item.title(), PAPER);
+            title.setFont(font(22, true));
+            title.setForeground(MAROON);
+            add(pane, title, 13);
+            if (item.due() != null) {
+                add(pane, label((item.kind() == Kind.EVENT ? "报名截止  " : "截止  ") + date(item.due()), 15, INK, true), 5);
+                int hours = inbox.rule().reminderHours();
+                if (hours > 0 && !item.done() && !item.attention()) {
+                    add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ")
+                            + date(item.due() - hours * DesktopInbox.HOUR), 12, MUTED, false), 7);
+                }
+            } else if (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT) {
+                add(pane, label("截止时间待确认", 13, MUTED, false), 7);
+            }
+            if (item.attention()) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
+
+            if (item.link() != null) {
+                String action = action(item);
+                add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
+                add(pane, label(URI.create(item.link()).getHost(), 11, MUTED, false), 10);
+            } else if (item.kind() == Kind.HOMEWORK) {
+                add(pane, label("原文里没有提交链接", 12, MUTED, false), 8);
+            }
+            if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
+                add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
+            }
+            add(pane, label("来源原文 · " + item.evidence().size() + " 条", 15, MAROON, true), 8);
+            for (var source : item.evidence().reversed()) {
+                JPanel card = column(RAIL);
+                card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
+                        BorderFactory.createEmptyBorder(9, 9, 9, 9)));
+                String origin = source.channel().label + (source.origin().isEmpty() ? "" : " · " + source.origin());
+                add(card, label(origin, 12, MAROON, true), 4);
+                add(card, label(date(source.time()), 11, MUTED, false), 5);
+                add(card, wrapped(source.body(), RAIL), 0);
+                if (source.link() != null && !source.link().equals(item.link())) {
+                    add(card, button("打开这条来源的链接", false, event -> openLink(source.link())), 0);
+                }
+                add(pane, card, 7);
+            }
+            JPanel actions = row(PAPER, FlowLayout.LEFT);
+            actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            actions.add(button("删除", false, event -> delete(item)));
+            add(pane, actions, 0);
+        }
+        details.add(pane, BorderLayout.NORTH);
+        details.revalidate();
+        details.repaint();
+    }
+
+    private static String action(Item item) {
+        if (item.kind() != Kind.HOMEWORK) return item.kind().action;
+        URI uri = URI.create(item.link());
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.equals("chaoxing.com") || host.endsWith(".chaoxing.com")) {
+            String path = uri.getPath().toLowerCase(Locale.ROOT);
+            if (path.contains("work") || path.contains("assignment")) return item.kind().action;
+            if (path.isEmpty() || path.equals("/")) return "打开学习通首页";
+        }
+        return "打开作业原链接";
+    }
+
+    private void sample() {
+        apply(() -> {
+            long first = inbox.loadSample(System.currentTimeMillis());
+            channel = null;
+            kind = null;
+            render(first);
+            status.setText("示例已载入，可在高数作业详情里模拟延期。");
+        });
+    }
+
+    private void clearSample() {
+        apply(() -> {
+            inbox.clearSamples();
+            render(-1);
+            status.setText("示例已清除。");
+        });
+    }
+
+    private void changeSample() {
+        apply(() -> {
+            var result = inbox.sampleChange(System.currentTimeMillis());
+            render(result.id());
+            status.setText("示例截止时间和提醒时间已更新。");
+        });
+    }
+
+    private void changeDone(Item item) {
+        apply(() -> {
+            inbox.setDone(item.id(), !item.done());
+            render(item.id());
+        });
+    }
+
+    private void delete(Item item) {
+        if (ask("删除这项信息？", "将从本机收件箱移除这项信息及其来源原文。", "删除")) {
+            apply(() -> {
+                inbox.delete(item.id());
+                render(-1);
+            });
+        }
+    }
+
+    private void importText() {
+        String paste = clipboard();
+        JTextArea text = area(paste.length() > 12_000 ? paste.substring(0, 12_000) : paste, 9);
+        JTextField origin = new JTextField(32);
+        JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT, Channel.CHAOXING});
+        sites.setSelectedItem(Channel.IMPORT);
+        JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "待归类"});
+        JPanel fields = column(PAPER);
+        add(fields, label("消息或 HTTPS 链接", 13, MAROON, true), 5);
+        add(fields, scroll(text), 9);
+        JPanel selections = row(PAPER, FlowLayout.LEFT);
+        selections.add(label("来源", 12, MUTED, false));
+        selections.add(sites);
+        selections.add(label("类型", 12, MUTED, false));
+        selections.add(categories);
+        add(fields, selections, 6);
+        add(fields, label("来源标题或群名（选填）", 12, MUTED, false), 3);
+        add(fields, origin, 0);
+        while (ask("导入信息", fields, "收录")) {
+            if (text.getText().isBlank()) {
+                error("先填写一段文字或链接。");
+                continue;
+            }
+            Kind chosen = categories.getSelectedIndex() == 0 ? null : Kind.values()[categories.getSelectedIndex() - 1];
+            apply(() -> {
+                var result = inbox.capture(new DesktopInbox.Input((Channel) sites.getSelectedItem(), origin.getText(),
+                        text.getText(), System.currentTimeMillis(), chosen, false, null));
+                channel = null;
+                kind = null;
+                render(result.id());
+                status.setText(result.changed() ? "截止时间已更新。" : result.added() ? "已收录这条来源。" : "这条来源已在收件箱。");
+                if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
+                reminders();
+            });
+            break;
+        }
+    }
+
+    private String clipboard() {
+        try {
+            var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            return clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor) ? (String) clipboard.getData(DataFlavor.stringFlavor) : "";
+        } catch (Exception unavailable) {
+            return "";
+        }
+    }
+
+    private void draft() {
+        JTextArea instruction = area("只收网页里的报名通知，截止前两天提醒我。", 4);
+        JPanel form = column(PAPER);
+        add(form, label("说一句你想跟进的信息", 13, MAROON, true), 6);
+        add(form, scroll(instruction), 5);
+        add(form, label("本地识别来源、信息类型、关键词和提醒。", 12, MUTED, false), 0);
+        while (ask("生成订阅", form, "生成草案")) {
+            try {
+                Rule proposal = Intake.interpret(instruction.getText(), inbox.rule());
+                if (ask("确认订阅草案", describe(proposal, true), "启用订阅")) saveRule(proposal);
+                return;
+            } catch (IllegalArgumentException invalid) {
+                error(invalid.getMessage());
+            }
+        }
+    }
+
+    private void editRule() {
+        Rule current = inbox.rule();
+        JPanel panel = column(PAPER);
+        JPanel sources = row(PAPER, FlowLayout.LEFT);
+        LinkedHashMap<Source, JCheckBox> sourceOptions = new LinkedHashMap<>();
+        for (Source source : Source.values()) {
+            JCheckBox option = new JCheckBox(source == Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
+            sourceOptions.put(source, option);
+            sources.add(option);
+        }
+        JPanel types = row(PAPER, FlowLayout.LEFT);
+        LinkedHashMap<Kind, JCheckBox> kindOptions = new LinkedHashMap<>();
+        for (Kind type : Kind.values()) {
+            JCheckBox option = new JCheckBox(type.label, current.kinds().contains(type));
+            kindOptions.put(type, option);
+            types.add(option);
+        }
+        JTextField keywords = new JTextField(String.join("、", current.keywords()), 32);
+        JTextField hours = new JTextField(Integer.toString(current.reminderHours()), 6);
+        JCheckBox change = new JCheckBox("确认改期后提醒", current.notifyChanges());
+        add(panel, label("来源", 13, MAROON, true), 4);
+        add(panel, sources, 8);
+        add(panel, label("类型", 13, MAROON, true), 4);
+        add(panel, types, 10);
+        add(panel, label("关键词（用顿号分隔，留空不限）", 13, MAROON, true), 4);
+        add(panel, keywords, 10);
+        add(panel, label("提前多少小时提醒（0 表示关闭）", 13, MAROON, true), 4);
+        add(panel, hours, 7);
+        add(panel, change, 0);
+        while (ask("编辑订阅", panel, "保存规则")) {
+            try {
+                EnumSet<Source> sourceValues = EnumSet.noneOf(Source.class);
+                sourceOptions.forEach((source, option) -> { if (option.isSelected()) sourceValues.add(source); });
+                EnumSet<Kind> kindValues = EnumSet.noneOf(Kind.class);
+                kindOptions.forEach((type, option) -> { if (option.isSelected()) kindValues.add(type); });
+                if (sourceValues.isEmpty() || kindValues.isEmpty()) throw new IllegalArgumentException("请至少保留一个来源和类型。");
+                int value = Integer.parseInt(hours.getText().trim());
+                if (value < 0 || value > 168) throw new NumberFormatException();
+                saveRule(new Rule(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())));
+                return;
+            } catch (NumberFormatException invalid) {
+                error("请输入 0 到 168 小时。");
+            } catch (IllegalArgumentException invalid) {
+                error(invalid.getMessage());
+            }
+        }
+    }
+
+    private void saveRule(Rule proposal) {
+        apply(() -> {
+            inbox.saveRule(proposal);
+            render(selected);
+            status.setText("订阅规则已更新。");
+            reminders();
+        });
+    }
+
+    private void manageFeeds() {
+        JTextArea addresses = area(String.join("\n", inbox.feeds()), 7);
+        JPanel panel = column(PAPER);
+        add(panel, label("每行填写一个 HTTPS RSS / Atom 地址", 13, MAROON, true), 5);
+        add(panel, scroll(addresses), 6);
+        add(panel, label("运行时每 15 分钟更新，按当前网页订阅规则收录。", 12, MUTED, false), 0);
+        int choice;
+        while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页订阅", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, new String[]{"保存并更新", "立即更新已保存订阅", "取消"}, "保存并更新")) >= 0 && choice != 2) {
+            if (choice == 1) {
+                refreshFeeds(true);
+                return;
+            }
+            try {
+                List<String> normalized = addresses.getText().lines().map(String::trim).filter(line -> !line.isEmpty())
+                        .map(WebFeeds::address).map(URI::toString).distinct().toList();
+                if (normalized.size() > 12) throw new IllegalArgumentException("首版最多设置 12 个网页订阅。");
+                apply(() -> {
+                    inbox.saveFeeds(normalized);
+                    refreshFeeds(true);
+                });
+                return;
+            } catch (IllegalArgumentException invalid) {
+                error(invalid.getMessage());
+            }
+        }
+    }
+
+    private void refreshFeeds(boolean requested) {
+        if (syncing) return;
+        List<String> feeds = inbox.feeds();
+        if (feeds.isEmpty() || !inbox.rule().sources().contains(Source.IMPORT)) {
+            if (requested) status.setText(feeds.isEmpty() ? "还没有网页订阅。" : "当前规则未订阅网页来源。");
+            return;
+        }
+        syncing = true;
+        if (requested) status.setText("正在更新网页订阅…");
+        record Sync(List<DesktopInbox.Input> entries, List<String> failed) {}
+        new SwingWorker<Sync, Void>() {
+            @Override protected Sync doInBackground() {
+                ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
+                ArrayList<String> failed = new ArrayList<>();
+                for (String feed : feeds) {
+                    try {
+                        entries.addAll(WebFeeds.load(feed, System.currentTimeMillis()));
+                    } catch (Exception unavailable) {
+                        failed.add(URI.create(feed).getHost());
+                    }
+                }
+                return new Sync(entries, failed);
+            }
+
+            @Override protected void done() {
+                syncing = false;
+                if (!frame.isDisplayable()) return;
+                try {
+                    Sync result = get();
+                    apply(() -> {
+                        if (!feeds.equals(inbox.feeds())) {
+                            refreshFeeds(true);
+                            return;
+                        }
+                        var saved = inbox.capture(result.entries());
+                        long added = saved.stream().filter(DesktopInbox.Result::added).count();
+                        if (added > 0) render(selected);
+                        status.setText("网页订阅 · 收录 " + added + " 条来源"
+                                + (result.failed().isEmpty() ? "" : " · 更新失败：" + String.join("、", result.failed())));
+                        for (var item : saved) {
+                            if (item.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(item.id()).title());
+                        }
+                        reminders();
+                    });
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException failed) {
+                    status.setText("网页订阅更新失败。");
+                }
+            }
+        }.execute();
+    }
+
+    private void openLink(String text) {
+        try {
+            URI uri = URI.create(text);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null) {
+                error("这个链接无法安全打开。");
+                return;
+            }
+            Desktop.getDesktop().browse(uri);
+            status.setText("已交给 Windows 打开 " + uri.getHost());
+        } catch (IOException | RuntimeException failure) {
+            error("Windows 无法打开这个链接。");
+        }
+    }
+
+    private void reminders() {
+        apply(() -> {
+            var due = inbox.dueReminders(System.currentTimeMillis());
+            for (Item item : due) notice("即将截止", item.title() + " · " + date(item.due()));
+        });
+    }
+
+    private void installTray() {
+        if (!SystemTray.isSupported()) return;
+        try {
+            tray = new TrayIcon(icon(), "罗汇");
+            tray.setImageAutoSize(true);
+            tray.addActionListener(event -> SwingUtilities.invokeLater(() -> {
+                frame.setState(JFrame.NORMAL);
+                frame.toFront();
+            }));
+            SystemTray.getSystemTray().add(tray);
+        } catch (java.awt.AWTException unavailable) {
+            tray = null;
+        }
+    }
+
+    private void notice(String title, String message) {
+        status.setText(title + " · " + message);
+        status.setForeground(GREEN.darker());
+        if (tray != null) tray.displayMessage("罗汇 · " + title, message, TrayIcon.MessageType.INFO);
+    }
+
+    private void shutdown() {
+        syncTimer.stop();
+        reminderTimer.stop();
+        if (tray != null) SystemTray.getSystemTray().remove(tray);
+    }
+
+    private String date(long value) {
+        return TIME.format(Instant.ofEpochMilli(value).atZone(zone));
+    }
+
+    private static String describe(Rule rule, boolean detailed) {
+        String from = String.join("、", rule.sources().stream().map(source -> source == Source.IMPORT ? "网页 / 导入" : source.label).toList());
+        String types = String.join("、", rule.kinds().stream().map(item -> item.label).toList());
+        String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
+        String basics = from + " · " + types + " · " + offset;
+        if (detailed) basics += "\n" + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒");
+        if (!rule.keywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "关键词 " + String.join("、", rule.keywords());
+        return basics;
+    }
+
+    private static JTextArea wrapped(String text, java.awt.Color back) {
+        JTextArea plain = area(text, 0);
+        plain.setEditable(false);
+        plain.setColumns(0);
+        plain.setOpaque(true);
+        plain.setBackground(back);
+        plain.setMargin(new java.awt.Insets(1, 0, 1, 0));
+        plain.setBorder(null);
+        return plain;
+    }
+
+    private static JScrollPane scroll(Component component) {
+        JScrollPane pane = new JScrollPane(component);
+        pane.setBorder(BorderFactory.createLineBorder(EDGE));
+        pane.getViewport().setBackground(PAPER);
+        pane.getVerticalScrollBar().setUnitIncrement(16);
+        return pane;
+    }
+
+    private static final class DetailViewport extends JPanel implements Scrollable {
+        DetailViewport() {
+            super(new BorderLayout());
+            setBackground(PAPER);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int axis, int direction) { return 16; }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int axis, int direction) { return Math.max(16, visible.height - 16); }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
+
+    private boolean ask(String title, Object body, String confirm) {
+        return JOptionPane.showOptionDialog(frame, body, title, JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{confirm, "取消"}, confirm) == 0;
+    }
+
+    private void error(String message) {
+        JOptionPane.showMessageDialog(frame, message, "罗汇", JOptionPane.ERROR_MESSAGE);
+    }
+
+    private void apply(IoAction action) {
+        try {
+            action.run();
+        } catch (IOException problem) {
+            error("保存本机数据失败。\n" + problem.getMessage());
+        }
+    }
+
+    @FunctionalInterface
+    private interface IoAction {
+        void run() throws IOException;
+    }
+}

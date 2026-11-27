@@ -1,5 +1,7 @@
 package app.luohui.android;
 
+import app.luohui.core.Intake;
+
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;

@@ -1,0 +1,363 @@
+package app.luohui.windows;
+
+import app.luohui.core.Intake;
+import app.luohui.core.Intake.Kind;
+import app.luohui.core.Intake.Rule;
+import app.luohui.core.Intake.Source;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Properties;
+
+final class DesktopInbox {
+    static final long HOUR = 3_600_000L;
+    private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
+
+    enum Channel {
+        QQ("QQ", Source.QQ), WECHAT("微信", Source.WECHAT), CHAOXING("学习通", Source.CHAOXING),
+        WEB("网页订阅", Source.IMPORT), IMPORT("手动导入", Source.IMPORT);
+
+        final String label;
+        final Source source;
+
+        Channel(String label, Source source) {
+            this.label = label;
+            this.source = source;
+        }
+
+        @Override public String toString() {
+            return label;
+        }
+    }
+
+    record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {}
+    record Evidence(Channel channel, String origin, String body, long time, String link, String key) {}
+    record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
+                boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence) {}
+    record Result(long id, boolean added, boolean changed) {
+        static Result skipped() {
+            return new Result(-1, false, false);
+        }
+    }
+
+    private final Path path;
+    private final ZoneId zone;
+    private List<Item> items = List.of();
+    private Rule rule = Rule.defaults();
+    private List<String> feeds = List.of();
+    private long nextId = 1;
+
+    DesktopInbox(Path path, ZoneId zone) throws IOException {
+        this.path = path;
+        this.zone = zone;
+        if (Files.exists(path)) read();
+    }
+
+    List<Item> items() {
+        return items.stream().sorted(Comparator.comparing(Item::done)
+                .thenComparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
+    }
+
+    Item item(long id) {
+        return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
+    }
+
+    Rule rule() {
+        return rule;
+    }
+
+    List<String> feeds() {
+        return feeds;
+    }
+
+    void saveRule(Rule updated) throws IOException {
+        commit(items, updated, feeds, nextId);
+    }
+
+    void saveFeeds(List<String> updated) throws IOException {
+        commit(items, rule, updated, nextId);
+    }
+
+    Result capture(Input input) throws IOException {
+        return capture(List.of(input)).getFirst();
+    }
+
+    List<Result> capture(List<Input> inputs) throws IOException {
+        ArrayList<Item> working = new ArrayList<>(items);
+        ArrayList<Result> results = new ArrayList<>(inputs.size());
+        long id = nextId;
+        boolean changed = false;
+        for (Input input : inputs) {
+            Result result = merge(working, input, id);
+            results.add(result);
+            changed |= result.added;
+            if (result.added && result.id == id) id++;
+        }
+        if (changed) commit(working, rule, feeds, id);
+        return results;
+    }
+
+    private Result merge(List<Item> working, Input input, long id) {
+        String body = limited(input.body, 12_000);
+        String origin = limited(input.origin, 240);
+        if (body.isEmpty()) return Result.skipped();
+        var candidate = Intake.parse(Source.IMPORT, origin, body, input.time, zone, input.chosen);
+        if (input.channel == Channel.WEB && !input.sample && !rule.accepts(Source.IMPORT, candidate.kind(), origin, body)) {
+            return Result.skipped();
+        }
+
+        String scope = input.sample ? "sample:" : "live:";
+        String day = Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().toString();
+        String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
+        String key = digest(scope + rawKey);
+        String identity = candidate.key() == null ? null : scope + candidate.key();
+        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key);
+        int linkedIndex = -1;
+        for (int i = 0; i < working.size(); i++) {
+            Item old = working.get(i);
+            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key))) return new Result(old.id, false, false);
+            if (old.sample == input.sample && candidate.kind() == old.kind && sameItem(old, identity, candidate.link())) {
+                linkedIndex = i;
+            }
+        }
+
+        if (linkedIndex < 0) {
+            Item fresh = new Item(id, candidate.kind(), candidate.title(), identity, candidate.isChange() ? null : candidate.due(),
+                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source));
+            working.add(fresh);
+            return new Result(id, true, false);
+        }
+
+        Item old = working.get(linkedIndex);
+        boolean newer = input.time >= old.updated;
+        boolean different = candidate.due() != null && !Objects.equals(old.due, candidate.due());
+        boolean amend = different && newer && candidate.isChange();
+        Long due = old.due;
+        boolean attention = old.attention;
+        if (amend || old.due == null && candidate.due() != null && !candidate.isChange()) {
+            due = candidate.due();
+            attention = false;
+        } else if (candidate.isChange() && candidate.due() == null || different && !candidate.isChange() && newer) {
+            attention = true;
+        }
+        String link = old.link == null || amend && candidate.link() != null ? candidate.link() : old.link;
+        List<Evidence> sources = new ArrayList<>(old.evidence);
+        sources.add(source);
+        working.set(linkedIndex, new Item(old.id, old.kind, old.title, old.identity == null ? identity : old.identity,
+                due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
+                old.remindedFor, List.copyOf(sources)));
+        return new Result(old.id, true, amend);
+    }
+
+    private static boolean sameItem(Item old, String identity, String incoming) {
+        if (identity != null && identity.equals(old.identity)) return true;
+        if (incoming == null || !incoming.equals(old.link)) return false;
+        String address = URI.create(incoming).getPath();
+        return old.kind != Kind.HOMEWORK || address != null && address.length() > 1;
+    }
+
+    void setDone(long id, boolean done) throws IOException {
+        replace(id, item -> new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
+                item.updated, done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence));
+    }
+
+    void delete(long id) throws IOException {
+        commit(items.stream().filter(item -> item.id != id).toList(), rule, feeds, nextId);
+    }
+
+    List<Item> dueReminders(long now) throws IOException {
+        if (rule.reminderHours() <= 0) return List.of();
+        List<Item> due = items.stream().filter(item -> !item.done && !item.sample && !item.attention && item.due != null
+                && now < item.due && now >= item.due - rule.reminderHours() * HOUR
+                && !Objects.equals(item.remindedFor, item.due)).toList();
+        if (due.isEmpty()) return due;
+        List<Item> checked = items.stream().map(item -> due.contains(item) ? withReminder(item) : item).toList();
+        commit(checked, rule, feeds, nextId);
+        return due;
+    }
+
+    private static Item withReminder(Item item) {
+        return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
+                item.attention, item.sample, item.amended, item.due, item.evidence);
+    }
+
+    private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {
+        commit(items.stream().map(item -> item.id == id ? change.apply(item) : item).toList(), rule, feeds, nextId);
+    }
+
+    long loadSample(long now) throws IOException {
+        Item existing = items.stream().filter(item -> item.sample && item.kind == Kind.HOMEWORK).findFirst().orElse(null);
+        if (existing != null) return existing.id;
+        LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        String first = SAMPLE_DATE.format(today.plusDays(2));
+        String event = "开源工具工作坊报名，" + SAMPLE_DATE.format(today.plusDays(4)) + " 18:00 截止。";
+        return capture(List.of(
+                new Input(Channel.QQ, "高数班群", "【高数】第 6 次作业 多元函数微分，" + first + "晚上10点前提交。", now - 5000, null, true, "qq"),
+                new Input(Channel.CHAOXING, "高等数学", "【高等数学】作业 06 多元函数微分，" + first
+                        + " 22:00 截止。课程入口 https://i.chaoxing.com/", now - 4000, null, true, "homework"),
+                new Input(Channel.WECHAT, "开发者社团", event, now - 3000, null, true, "wechat"),
+                new Input(Channel.WEB, "活动公告示例", event, now - 2000, null, true, "event"),
+                new Input(Channel.IMPORT, "项目文档示例", "Git 分支协作指南 https://git-scm.com/book/zh/v2", now, null, true, "reference")
+        )).getFirst().id;
+    }
+
+    Result sampleChange(long now) throws IOException {
+        String date = SAMPLE_DATE.format(Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(5));
+        return capture(new Input(Channel.QQ, "高数班群", "【高数】第6次作业延期到 " + date + "晚上10点。", now, null, true, "change"));
+    }
+
+    void clearSamples() throws IOException {
+        commit(items.stream().filter(item -> !item.sample).toList(), rule, feeds, nextId);
+    }
+
+    private void read() throws IOException {
+        Properties values = new Properties();
+        try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            values.load(reader);
+        }
+        try {
+            if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
+            rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
+                    integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")));
+            ArrayList<String> addresses = new ArrayList<>();
+            for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
+            feeds = List.copyOf(addresses);
+            ArrayList<Item> saved = new ArrayList<>();
+            for (int i = 0; i < integer(values, "items"); i++) {
+                String p = "i." + i + ".";
+                ArrayList<Evidence> sources = new ArrayList<>();
+                for (int j = 0; j < integer(values, p + "count"); j++) {
+                    String e = p + "e." + j + ".";
+                    sources.add(new Evidence(Channel.valueOf(values.getProperty(e + "channel")), values.getProperty(e + "origin"),
+                            values.getProperty(e + "body"), number(values, e + "time"), values.getProperty(e + "link"),
+                            values.getProperty(e + "key")));
+                }
+                saved.add(new Item(number(values, p + "id"), Kind.valueOf(values.getProperty(p + "kind")),
+                        values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
+                        values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
+                        yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
+                        nullable(values, p + "reminded"), List.copyOf(sources)));
+            }
+            items = List.copyOf(saved);
+            nextId = number(values, "next");
+        } catch (RuntimeException invalid) {
+            throw new IOException("无法读取本机收件箱。原文件已保留。", invalid);
+        }
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, long newNextId) throws IOException {
+        Properties values = new Properties();
+        values.setProperty("format", "1");
+        put(values, "next", newNextId);
+        put(values, "rule.sources", String.join(",", newRule.sources().stream().map(Enum::name).toList()));
+        put(values, "rule.kinds", String.join(",", newRule.kinds().stream().map(Enum::name).toList()));
+        put(values, "rule.hours", newRule.reminderHours());
+        put(values, "rule.change", newRule.notifyChanges());
+        put(values, "rule.keywords", String.join("\n", newRule.keywords()));
+        put(values, "feeds", newFeeds.size());
+        for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
+        put(values, "items", updated.size());
+        for (int i = 0; i < updated.size(); i++) writeItem(values, "i." + i + ".", updated.get(i));
+        Files.createDirectories(path.toAbsolutePath().getParent());
+        Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "inbox-", ".tmp");
+        try {
+            try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
+                values.store(writer, "Luohui inbox");
+            }
+            try {
+                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        items = List.copyOf(updated);
+        rule = newRule;
+        feeds = List.copyOf(newFeeds);
+        nextId = newNextId;
+    }
+
+    private static void writeItem(Properties values, String p, Item item) {
+        put(values, p + "id", item.id);
+        put(values, p + "kind", item.kind.name());
+        put(values, p + "title", item.title);
+        put(values, p + "identity", item.identity);
+        put(values, p + "due", item.due);
+        put(values, p + "link", item.link);
+        put(values, p + "updated", item.updated);
+        put(values, p + "done", item.done);
+        put(values, p + "attention", item.attention);
+        put(values, p + "sample", item.sample);
+        put(values, p + "amended", item.amended);
+        put(values, p + "reminded", item.remindedFor);
+        put(values, p + "count", item.evidence.size());
+        for (int j = 0; j < item.evidence.size(); j++) {
+            Evidence source = item.evidence.get(j);
+            String e = p + "e." + j + ".";
+            put(values, e + "channel", source.channel.name());
+            put(values, e + "origin", source.origin);
+            put(values, e + "body", source.body);
+            put(values, e + "time", source.time);
+            put(values, e + "link", source.link);
+            put(values, e + "key", source.key);
+        }
+    }
+
+    private static void put(Properties values, String key, Object value) {
+        if (value != null) values.setProperty(key, value.toString());
+    }
+
+    private static int integer(Properties values, String key) {
+        return Integer.parseInt(values.getProperty(key));
+    }
+
+    private static long number(Properties values, String key) {
+        return Long.parseLong(values.getProperty(key));
+    }
+
+    private static Long nullable(Properties values, String key) {
+        return values.containsKey(key) ? number(values, key) : null;
+    }
+
+    private static boolean yes(Properties values, String key) {
+        return Boolean.parseBoolean(values.getProperty(key));
+    }
+
+    private static <E extends Enum<E>> EnumSet<E> enums(Class<E> type, String text) {
+        EnumSet<E> result = EnumSet.noneOf(type);
+        if (!text.isEmpty()) for (String name : text.split(",")) result.add(Enum.valueOf(type, name));
+        return result;
+    }
+
+    private static String limited(String input, int limit) {
+        String clean = input == null ? "" : input.trim();
+        return clean.length() <= limit ? clean : clean.substring(0, limit);
+    }
+
+    private static String digest(String input) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package app.luohui.android;
 
+import app.luohui.core.Intake;
+
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
