@@ -17,7 +17,7 @@ internal sealed class ChaoxingWindow : Form
     private const string UcasCourses = ChaoxingNavigation.UcasCourses;
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Button sync = new Button { Text = "同步当前作业页", AutoSize = true, Enabled = false };
-    private readonly Button syncAll = new Button { Text = "同步全部课程", AutoSize = true };
+    private readonly Button syncAll = new Button { Text = "同步课程作业", AutoSize = true };
     private readonly TextBox address = new TextBox { ReadOnly = true, Dock = DockStyle.Top };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
     private readonly List<CoreWebView2Frame> frames = new List<CoreWebView2Frame>();
@@ -184,6 +184,21 @@ internal sealed class ChaoxingWindow : Form
                 browser.CoreWebView2.Navigate(UcasCourses);
                 return;
             }
+            if (catalog != null && catalog.state == "term-wait")
+            {
+                if (++discoveryAttempts < 8)
+                {
+                    status.Text = "正在按学校的学期筛选课程…";
+                    pendingNavigation = 2;
+                }
+                else
+                {
+                    syncAfterLogin = false;
+                    status.Text = "学校的学期筛选未加载。可刷新课程列表后重试。";
+                    Console.WriteLine("CHAO_CATALOG_UNKNOWN");
+                }
+                return;
+            }
             if (catalog == null || !catalog.empty && (catalog.courses == null || catalog.courses.Length == 0))
             {
                 if (++discoveryAttempts < 8) { pendingNavigation = 1; return; }
@@ -203,6 +218,7 @@ internal sealed class ChaoxingWindow : Form
 
             var available = new Dictionary<string, CourseLink>(StringComparer.Ordinal);
             var seenPages = new HashSet<string>(StringComparer.Ordinal);
+            string term = catalog.term;
             bool partial = false;
             for (int page = 0; page < 10 && catalog != null; page++)
             {
@@ -215,7 +231,11 @@ internal sealed class ChaoxingWindow : Form
                     partial = true;
                     break;
                 }
-                catalog = await WaitFor(() => ReadCourseView("list"));
+                catalog = await WaitFor(async delegate
+                {
+                    CourseView next = await ReadCourseView("list");
+                    return next != null && next.state == "list" ? next : null;
+                });
                 if (catalog == null || catalog.state != "list") { partial = true; break; }
             }
 
@@ -247,7 +267,8 @@ internal sealed class ChaoxingWindow : Form
 
             if (!syncAfterLogin)
             {
-                string summary = "课程同步 · 已检查 " + checkedCourses + " / " + available.Count + " 门" +
+                string summary = "课程同步" + (string.IsNullOrWhiteSpace(term) ? "" : " · " + term) +
+                    " · 已检查 " + checkedCourses + " / " + available.Count + " 门" +
                     (failedCourses > 0 ? " · " + failedCourses + " 门未能确认" : "") + (partial ? " · 课程列表可能仍有未覆盖内容" : "");
                 status.Text = summary;
                 Console.WriteLine("CHAO_COVERAGE\t" + Encode(summary));
@@ -271,7 +292,7 @@ internal sealed class ChaoxingWindow : Form
         foreach (string result in await Evaluate(courseScript.Replace("__LUOHUI_ACTION__", action), action == "work"))
         {
             var view = json.Deserialize<CourseView>(result);
-            if (action == "work" && view.state == "work" || view.state == "portal" ||
+            if (action == "work" && view.state == "work" || view.state == "portal" || view.state == "term-wait" ||
                 view.state == "list" && (view.empty || view.courses != null && view.courses.Length > 0)) return view;
         }
         return null;
@@ -352,6 +373,7 @@ internal sealed class ChaoxingWindow : Form
     private sealed class CourseView
     {
         public string state { get; set; }
+        public string term { get; set; }
         public bool empty { get; set; }
         public bool partial { get; set; }
         public string next { get; set; }

@@ -22,12 +22,20 @@
         }
     };
     const interactive = 'a, button, [role="tab"], [role="button"]';
-    const courseRoute = /\/(?:mycourse\/studentstudy|visit\/stucoursemiddle)(?:[./]|$)/i;
+    const coursePage = /\/(?:mycourse\/(?:stu|studentstudy)|visit\/stucoursemiddle)(?:[./]|$)/i;
+    const campusCourseCard = url => url.hostname === 'mooc.ucas.edu.cn' && /^\/courselist\/opencoursenewfy\/?$/i.test(url.pathname);
     const workList = /\/(?:work|homework)\//i;
     const hasCourseId = url => [...url.searchParams.keys()].some(key => /^courseid$/i.test(key));
+    const campusCatalog = here.hostname === 'mooc.ucas.edu.cn' && /^\/courselist\/mycourse\/?$/i.test(here.pathname);
+    const semesterPattern = /^(20\d{2})\s*[-–—]\s*20\d{2}\s*([秋春夏冬])季学期$/;
+    const semesterOrder = element => {
+        const match = semesterPattern.exec(clean(element.textContent));
+        return Number(match[1]) * 10 + '秋冬春夏'.indexOf(match[2]);
+    };
 
     if (action === 'work') {
-        if (!courseRoute.test(here.pathname) || !hasCourseId(here)) return null;
+        if (!coursePage.test(here.pathname)) return null;
+        if (!hasCourseId(here) && !(here.hostname === 'mooc.mooc.ucas.edu.cn' && /\/mycourse\/stu\/?$/i.test(here.pathname))) return null;
         const tabs = [...document.querySelectorAll(interactive)].filter(element =>
             visible(element) && clean(element.innerText) === '作业');
         const tab = tabs.find(element => element.closest('nav, aside, [role="navigation"], [role="tablist"]')) ||
@@ -57,14 +65,46 @@
         element.childElementCount === 0 && clean(element.textContent) === '我学的课' && visible(element));
     if (!roots.length && !listRoute && !courseTab) return null;
 
+    let term = '';
+    if (campusCatalog) {
+        const bodyText = clean(document.body.innerText);
+        term = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText)?.[1] || '';
+        if (!term && /当前展示的是\s*全部课程/.test(bodyText)) {
+            const nativeSelect = [...document.querySelectorAll('select')].find(element => visible(element) &&
+                [...element.options].some(option => semesterPattern.test(clean(option.textContent))));
+            if (nativeSelect) {
+                const terms = [...nativeSelect.options].filter(option => !option.disabled && semesterPattern.test(clean(option.textContent)));
+                terms.sort((left, right) => semesterOrder(right) - semesterOrder(left));
+                if (!terms.length || nativeSelect.value === terms[0].value) return {state: 'term-wait'};
+                nativeSelect.value = terms[0].value;
+                nativeSelect.dispatchEvent(new Event('input', {bubbles: true}));
+                nativeSelect.dispatchEvent(new Event('change', {bubbles: true}));
+                return {state: 'term-wait'};
+            }
+
+            const nodes = [...document.querySelectorAll('li, a, button, span, div, [role="option"]')];
+            const terms = nodes.filter(element => visible(element) && semesterPattern.test(clean(element.textContent)));
+            if (terms.length) {
+                terms.sort((left, right) => semesterOrder(right) - semesterOrder(left));
+                terms[0].click();
+                return {state: 'term-wait'};
+            }
+
+            const controls = [...document.querySelectorAll('input[readonly], [role="combobox"], a, button, span, div')];
+            const all = controls.find(element => visible(element) && clean(element.value || element.textContent) === '全部');
+            if (all) all.click();
+            return {state: 'term-wait'};
+        }
+    }
+
     const courseLinks = new Map();
     const containers = roots.length ? roots : [document.body];
     let candidateCards = 0;
     for (const root of containers) {
-        candidateCards = Math.max(candidateCards, root.querySelectorAll('li dt, .course-card, .courseCard').length);
+        candidateCards = Math.max(candidateCards, [...root.querySelectorAll('li dt, .course-card, .courseCard')].filter(visible).length);
         for (const link of root.querySelectorAll('a[href], [data-href], [data-url]')) {
             const url = urlOf(link);
-            if (!url || !courseRoute.test(url.pathname) || !hasCourseId(url) || !visible(link)) continue;
+            if (!url || !(coursePage.test(url.pathname) || campusCourseCard(url)) || !hasCourseId(url) || !visible(link)) continue;
             url.hash = '';
             const card = link.closest('li, .course-card, .courseCard');
             const title = clean(link.getAttribute('title') || card?.querySelector('dt')?.innerText || link.innerText ||
@@ -83,6 +123,6 @@
     const next = nextButton && urlOf(nextButton);
     const nextPage = next && next.hostname === here.hostname && next.pathname === here.pathname && next.href !== here.href
         ? next.href : '';
-    return {state: 'list', empty, courses: courses.slice(0, 100), next: nextPage,
+    return {state: 'list', term, empty, courses: courses.slice(0, 100), next: nextPage,
         partial: courses.length > 100 || candidateCards > courses.length || more && !nextPage};
 })('__LUOHUI_ACTION__')

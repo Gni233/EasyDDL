@@ -22,6 +22,8 @@ Windows 11 的通知版 MSIX 声明了 `UserNotificationListener` 能力。用�
 
 点「连接课程平台」，选择学习通或国科大在线，在内嵌的官方页面完成登录。罗汇会尝试打开课程列表，逐门读取可识别的作业页，并收录可提交的作业。平台允许时使用扫码，校内账号可以通过官方 SEP 页面登录。窗口显示课程覆盖，遇到没有识别到的课程或作业页可用「同步当前作业页」补充。连接的课程作业直接入箱，通知和网页订阅继续按订阅规则筛选。登录会话保存在本机 WebView2 浏览器配置里，需安装 Microsoft Edge WebView2 运行时。
 
+国科大在线的课程列表默认显示「全部」时，罗汇选择学校列出的最新学期。已选择学期时，罗汇按当前选项同步，并显示学期和实际检查的课程数。
+
 作业扫描与覆盖提示参考 [国科大课程网站作业状态查询](https://github.com/weixiaonan1/ucas_course_check) 和 [国科大校园工作台](https://github.com/JiangLing-js/UCAS-Campus-Assistant) 的做法，由 [UCAS-on-Github](https://github.com/Littlefish12138/UCAS-on-Github) 索引发现。
 
 Windows 收件箱、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型密钥使用当前用户的 Windows DPAPI 加密保存，并绑定到所配置的模型接口地址。
