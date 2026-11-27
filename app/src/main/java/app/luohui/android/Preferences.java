@@ -22,7 +22,7 @@ final class Preferences {
         return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
                 fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
                 store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
-                ModelRules.decodeScopes(store.getString("sourceScopes", "")));
+                ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")));
     }
 
     void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds) {
@@ -30,6 +30,7 @@ final class Preferences {
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
                 .putString("keywords", String.join("\n", rule.keywords()))
                 .putString("sourceScopes", ModelRules.encodeScopes(rule))
+                .putString("chatGroups", ModelRules.encodeGroups(rule))
                 .putString("webFeeds", String.join("\n", feeds));
         if (startCapture) edit.putBoolean("captureEnabled", true);
         edit.apply();

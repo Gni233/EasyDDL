@@ -1106,7 +1106,7 @@ public final class MainActivity extends Activity {
 
     private String ruleSummary(Intake.Rule rule) {
         String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty()) {
             return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
         }
         var sources = new ArrayList<String>();

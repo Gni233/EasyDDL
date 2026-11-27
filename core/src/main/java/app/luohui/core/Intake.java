@@ -56,7 +56,7 @@ public final class Intake {
     }
 
     public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
-                       List<String> keywords, Map<Source, Scope> scopes) {
+                       List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups) {
         public Rule {
             sources = sources.clone();
             kinds = kinds.clone();
@@ -64,11 +64,25 @@ public final class Intake {
             Map<Source, Scope> copy = new EnumMap<>(Source.class);
             copy.putAll(scopes);
             scopes = Collections.unmodifiableMap(copy);
+            Map<Source, List<String>> groups = new EnumMap<>(Source.class);
+            for (var entry : chatGroups.entrySet()) {
+                if (!ChatGroups.supports(entry.getKey()) || !sources.contains(entry.getKey())) {
+                    throw new IllegalArgumentException("群聊范围超出汇入来源。");
+                }
+                List<String> names = ChatGroups.names(entry.getValue());
+                if (!names.isEmpty()) groups.put(entry.getKey(), names);
+            }
+            chatGroups = Collections.unmodifiableMap(groups);
             for (var entry : scopes.entrySet()) {
                 if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                    List<String> keywords, Map<Source, Scope> scopes) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, scopes, Collections.emptyMap());
         }
 
         public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges, List<String> keywords) {
@@ -78,16 +92,29 @@ public final class Intake {
         @Override public EnumSet<Source> sources() { return sources.clone(); }
         @Override public EnumSet<Kind> kinds() { return kinds.clone(); }
 
+        public List<String> groups(Source source) { return chatGroups.getOrDefault(source, Collections.emptyList()); }
+
         public Rule forSource(Source source) {
             if (!sources.contains(source)) return new Rule(EnumSet.noneOf(Source.class), EnumSet.noneOf(Kind.class), reminderHours, notifyChanges, Collections.emptyList());
             Scope scope = scopes.get(source);
             return new Rule(EnumSet.of(source), scope == null ? kinds : scope.kinds, reminderHours, notifyChanges,
-                    scope == null ? keywords : scope.keywords);
+                    scope == null ? keywords : scope.keywords, Collections.emptyMap(),
+                    chatGroups.containsKey(source) ? Collections.singletonMap(source, groups(source)) : Collections.emptyMap());
         }
 
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
             boolean sameScope = sources.equals(selected) && kinds.equals(types) && keywords.equals(words);
-            return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap());
+            return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap(),
+                    updatedGroups(selected, Collections.emptyMap()));
+        }
+
+        Map<Source, List<String>> updatedGroups(EnumSet<Source> selected, Map<Source, List<String>> changes) {
+            var groups = new EnumMap<Source, List<String>>(Source.class);
+            for (Source source : selected) {
+                var names = changes.getOrDefault(source, groups(source));
+                if (!names.isEmpty()) groups.put(source, names);
+            }
+            return groups;
         }
 
         public List<String> sourceSummaries() {
@@ -95,7 +122,8 @@ public final class Intake {
                 Rule effective = forSource(source);
                 String name = source == Source.IMPORT ? "网页 / 导入" : source.label;
                 return name + " · " + effective.kinds.stream().map(kind -> kind.label).collect(Collectors.joining("、"))
-                        + (effective.keywords.isEmpty() ? "" : " · " + String.join("、", effective.keywords));
+                        + (effective.keywords.isEmpty() ? "" : " · " + String.join("、", effective.keywords))
+                        + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」");
             }).collect(Collectors.toList());
         }
 
@@ -170,7 +198,7 @@ public final class Intake {
                 allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds : kinds,
                 disableReminder ? 0 : hours,
                 change ? !phrase.matches(".*(?:不|关闭)(?:发送)?(?:改期|延期).*") : current.notifyChanges,
-                words, scopes);
+                words, scopes, current.updatedGroups(selected, ChatGroups.localChanges(instruction)));
     }
 
     private static EnumSet<Source> mentionedSources(String phrase) {

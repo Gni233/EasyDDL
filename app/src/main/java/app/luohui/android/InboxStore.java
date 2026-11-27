@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -75,32 +77,47 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo) {
-        return capture(source, origin, body, timestamp, chosen, demo, false, null);
+        return capture(source, origin, body, timestamp, chosen, demo, false, null, null);
+    }
+
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp) {
+        return capture(source, origin, body, timestamp, null, false, false, null, group);
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
-        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null);
+        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null, null);
     }
 
     Result captureFeed(FeedReader.Entry entry) {
-        return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false, entry.key());
+        return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false, entry.key(), null);
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
-                           boolean platform, String feedKey) {
+                           boolean platform, String feedKey, String notificationGroup) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
         ZoneId zone = ZoneId.systemDefault();
         Intake.Candidate candidate = Intake.parse(source, sender, text, timestamp, zone, chosen);
         Preferences preferences = new Preferences(context);
+        var rule = preferences.rule();
+        if (notificationGroup != null && !rule.groups(source).isEmpty() && rule.groups(source).stream()
+                .noneMatch(group -> ChatGroups.key(group).equals(ChatGroups.key(notificationGroup)))) {
+            return Result.IGNORED;
+        }
         var learned = preferences.homeworkPatterns();
-        if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && chosen == null && learned.recognizes(text) && !text.contains("请问")) {
+        boolean learnedNotice = chosen == null && learned.recognizes(text) && !HomeworkPatterns.question(text);
+        if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
         boolean web = feedKey != null;
         if (candidate == null || !platform && !demo && (web || source != Intake.Source.IMPORT)
-                && !preferences.rule().accepts(source, candidate.kind(), sender, text)) {
+                && !rule.accepts(source, candidate.kind(), sender, text)) {
+            return Result.IGNORED;
+        }
+        if (notificationGroup != null && ChatGroups.supports(source) && candidate.kind() == Intake.Kind.HOMEWORK
+                && (!HomeworkPatterns.announcement(text) && !learnedNotice
+                || Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4)))) {
             return Result.IGNORED;
         }
         // Separate samples from live data and give identical daily deliveries an idempotent key.

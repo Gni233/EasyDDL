@@ -111,8 +111,8 @@ final class DesktopInbox {
 
     private boolean visible(Item item) {
         return item.evidence.stream().anyMatch(source -> !source.approximate
-                && (item.kind != Kind.HOMEWORK || !source.copiedFromWechat() || ChatHistory.homeworkNotice(source.body)
-                || !ChatHistory.question(source.body) && homeworkPatterns.recognizes(source.body)));
+                && (item.kind != Kind.HOMEWORK || !source.copiedFromWechat() || HomeworkPatterns.announcement(source.body)
+                || !HomeworkPatterns.question(source.body) && homeworkPatterns.recognizes(source.body)));
     }
 
     Item item(long id) {
@@ -135,7 +135,7 @@ final class DesktopInbox {
             boolean formal = HomeworkMerge.official(item);
             if (formal) titles.add(item.title);
             for (Evidence source : item.evidence) {
-                if (source.approximate || source.channel == Channel.CHAOXING || ChatHistory.question(source.body)) continue;
+                if (source.approximate || source.channel == Channel.CHAOXING || HomeworkPatterns.question(source.body)) continue;
                 notices.add(source.body);
                 if (formal) examples.add(new HomeworkPatterns.Example(source.body, item.title));
             }
@@ -274,7 +274,7 @@ final class DesktopInbox {
         if (input.courseWork == null) {
             var parsed = Intake.parse(source, origin, body, input.time, zone, input.chosen);
             if (input.chosen == null && (parsed == null || parsed.kind() == Kind.OTHER)
-                    && homeworkPatterns.recognizes(body) && !ChatHistory.question(body)) {
+                    && homeworkPatterns.recognizes(body) && !HomeworkPatterns.question(body)) {
                 return Intake.parse(source, origin, body, input.time, zone, Kind.HOMEWORK);
             }
             return parsed;
@@ -408,7 +408,7 @@ final class DesktopInbox {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
-                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")));
+                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -450,6 +450,7 @@ final class DesktopInbox {
         put(values, "rule.change", newRule.notifyChanges());
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
+        put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
         put(values, "feeds", newFeeds.size());
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());

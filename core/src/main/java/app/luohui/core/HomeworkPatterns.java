@@ -13,6 +13,16 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 public final class HomeworkPatterns {
+    private static final Pattern ANNOUNCEMENT = Pattern.compile("群公告|截止|截至|作业(?:要求|布置|提交|题目|如下|内容|[：:])|交作业|提交(?:到|至|前)|请.{0,20}(?:提交|完成|上交|补交)|可(?:以)?补交|开放补交|第.{1,8}次作业|必做|作业安排|作业范围|共.{1,5}题");
+    private static final Pattern QUESTION = Pattern.compile("请问|我想问|问一下|怎么(?:办|交|提交|补交)|什么情况|有人知道|还有什么办法|(?:能否|是否|还能|可以).{0,8}补交[吗么？?]");
+    private static final Pattern EXPLICIT_ASSIGNMENT = Pattern.compile("^\\s*(?:【群公告】|群公告[：:])|作业(?:已经|现已|已)(?:发布|布置)|作业(?:要求|题目|如下|范围)[：:]|请查收.{0,20}作业");
+
+    public static boolean question(String body) { return QUESTION.matcher(body).find(); }
+
+    public static boolean announcement(String body) {
+        return ANNOUNCEMENT.matcher(body).find() && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
+    }
+
     private static final String COUNT = "{n}";
     private static final int LIMIT = 18;
     private static final Pattern TOKEN = Pattern.compile("\\{n\\}|[0-9一二两三四五六七八九十零〇]{1,5}|课后练习|提交入口|提交时间|已经发布|现已发布|已发布|正式发布|已经布置|已布置|已经提交|已提交|已批改|交齐|交全|任务书|阶段作业|课程设计|课程报告|课程任务|课程练习|随堂测验|小测验|期中|中期|期末|结课|作业|报告|实验|习题|练习|测验|任务|发布|布置|通知|公告|提交|截止|完成|要求|内容|附录|说明|延期|补交|请查收|请完成|第|次|章|周|节|题|份|全|[()]");
@@ -81,7 +91,7 @@ public final class HomeworkPatterns {
                 notice 必须从群聊通知样式中原样选取。assignment 必须从正式标题样式中原样选取。
                 只返回 JSON，格式为 {"rules":[{"notice":"作业{n}已经发布","assignment":"作业{n}"}]}。最多 10 条。
                 """)).put(new JSONObject().put("role", "user").put("content", examples.toString()));
-        return new JSONObject().put("model", model).put("messages", messages).put("max_tokens", 1400);
+        return ModelRules.jsonRequest(model, messages, 1400);
     }
 
     public static Rules response(String content, Corpus corpus) throws Exception {

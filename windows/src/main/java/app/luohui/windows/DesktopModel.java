@@ -90,7 +90,7 @@ final class DesktopModel {
         if (!config.configured()) throw new IllegalArgumentException("请先配置模型。");
         String text = instruction.strip();
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的汇入要求。");
-        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current);
+        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current, text);
     }
 
     List<String> chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
@@ -101,7 +101,7 @@ final class DesktopModel {
                         + "轻松汇负责按用户指定的课程筛选群，关键词用于搜索消息正文。"
                         + "只返回形如 {\"keywords\":[\"作业\",\"截止\"]} 的 JSON。"))
                 .put(new JSONObject().put("role", "user").put("content", scope.toString()));
-        return ModelRules.keywordResponse(complete(config, new JSONObject().put("model", config.model()).put("messages", messages)));
+        return ModelRules.keywordResponse(complete(config, ModelRules.jsonRequest(config.model(), messages, 800)));
     }
 
     HomeworkPatterns.Rules learnHomework(Configuration config, HomeworkPatterns.Corpus corpus) throws Exception {
@@ -160,8 +160,9 @@ final class DesktopModel {
             }
             if (!event.isEmpty()) applyEvent(event, text);
         }
-        if (text.isEmpty()) throw new IOException("模型没有返回汇入内容。");
-        return text.toString();
+        String content = text.toString();
+        if (content.isBlank()) throw new IOException("模型没有返回汇入内容。");
+        return content;
     }
 
     private static boolean applyEvent(StringBuilder event, StringBuilder text) throws Exception {

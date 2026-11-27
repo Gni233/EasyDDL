@@ -18,21 +18,23 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private readonly DateTime? since;
     private readonly string course;
     private readonly string courseQuery;
+    private readonly ChatGroupScope scope;
 
-    private QqSearchReader(bool automatic, DateTime today, DateTime? since, string course) : base(automatic)
+    private QqSearchReader(bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope) : base(automatic)
     {
         this.today = today;
         this.since = since;
         this.courseQuery = course;
         this.course = Compact(course);
+        this.scope = scope;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, string course)
+    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope)
     {
         SetScreenCoordinates();
         var main = FindWindow(MainTitle, "QQ");
         if (main == IntPtr.Zero) return State("NOT_OPEN");
-        var reader = new QqSearchReader(automatic, today, since, course);
+        var reader = new QqSearchReader(automatic, today, since, course, scope);
         return reader.InSession("QQ", active => active == main || active == FindWindow(SearchTitle, "QQ"),
             () => reader.Search(main, terms)).GetAwaiter().GetResult();
     }
@@ -40,9 +42,11 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private async Task<int> Search(IntPtr main, string[] terms)
     {
         if (!await Focus(main)) return State("FOCUS");
-        var roster = course.Length == 0 ? await ReadRoster(main) : await SearchCourseGroups(main);
-        if (roster.Count == 0 && course.Length != 0 && CanContinue()) roster = await ReadRoster(main);
+        var roster = scope.Restricted ? await ResolveScope(main) :
+            course.Length == 0 ? await ReadRoster(main) : new HashSet<string>((await SearchGroups(main, courseQuery)).Select(Compact), StringComparer.OrdinalIgnoreCase);
+        if (!scope.Restricted && roster.Count == 0 && course.Length != 0 && CanContinue()) roster = await ReadRoster(main);
         if (!CanContinue()) return State("INTERRUPTED");
+        if (scope.Restricted && roster.Count == 0) return State("GROUP_SCOPE_PENDING");
         if (roster.Count == 0) return State(course.Length == 0 ? "GROUPS_UNAVAILABLE" : "COURSE_NOT_FOUND");
 
         var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -91,7 +95,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                         candidates++;
                     }
                 }
-                if (inspected.Count > 14 || (course.Length != 0 && inspected.Count > 0 && roster.Count == 1)) break;
+                if (inspected.Count > 14 || ((scope.Restricted || course.Length != 0) && inspected.Count >= roster.Count)) break;
                 if (page == 3) { partial = true; break; }
                 if (!Scroll(window, Center(viewport), -360)) return State("INTERRUPTED");
                 await Task.Delay(240);
@@ -107,10 +111,26 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         return 0;
     }
 
-    private async Task<HashSet<string>> SearchCourseGroups(IntPtr main)
+    private async Task<HashSet<string>> ResolveScope(IntPtr main)
     {
         var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!await SearchFor(main, courseQuery, true)) return matches;
+        foreach (var request in scope.Requests)
+        {
+            if (!CanContinue()) break;
+            var visible = await SearchGroups(main, request.PreviousTitle.Length == 0 ? request.Name : request.PreviousTitle);
+            var candidates = ChatGroupScope.Candidates(request, visible, true);
+            if (candidates.Length > 1) ChatGroupScope.Ambiguous("QQ", request);
+            if (candidates.Length != 1) continue;
+            matches.Add(Compact(candidates[0]));
+            ChatGroupScope.Bind("QQ", request, candidates[0]);
+        }
+        return matches;
+    }
+
+    private async Task<List<string>> SearchGroups(IntPtr main, string query)
+    {
+        var matches = new List<string>();
+        if (!await SearchFor(main, query, true)) return matches;
         var heading = Find(main, "群聊", ControlType.Text);
         var groupList = heading == null ? null : TreeWalker.ControlViewWalker.GetNextSibling(heading);
         if (groupList == null || groupList.Current.ControlType != ControlType.Group) return matches;
@@ -119,8 +139,8 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         {
             var match = MemberCount.Match(item.Current.Name);
             if (!match.Success) continue;
-            string title = Compact(match.Groups["title"].Value);
-            if (title.IndexOf(course, StringComparison.OrdinalIgnoreCase) >= 0) matches.Add(title);
+            string title = match.Groups["title"].Value.Trim();
+            if (Compact(title).IndexOf(Compact(query), StringComparison.OrdinalIgnoreCase) >= 0) matches.Add(title);
         }
         return matches;
     }

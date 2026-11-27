@@ -19,20 +19,22 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
     private readonly OcrEngine engine;
     private readonly DateTime today;
     private readonly DateTime? since;
+    private readonly ChatGroupScope scope;
 
-    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since) : base(automatic)
+    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope) : base(automatic)
     {
         this.engine = engine;
         this.today = today;
         this.since = since;
+        this.scope = scope;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since)
+    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope)
     {
         OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         SetScreenCoordinates();
-        var reader = new WechatSearchReader(engine, automatic, today, since);
+        var reader = new WechatSearchReader(engine, automatic, today, since, scope);
         return reader.Search(terms).GetAwaiter().GetResult();
     }
 
@@ -58,6 +60,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
     private async Task<int> ScanWindows(string[] terms, IntPtr main, IntPtr window, ClipboardBorrow clipboard)
     {
         var groups = new HashSet<string>(StringComparer.Ordinal);
+        var ambiguous = new HashSet<ChatGroupScope.Request>();
         int candidates = 0;
         int attempts = 0;
         bool partial = false;
@@ -121,6 +124,18 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             var chats = Catalog(await Read(window, menu));
             if (chats.Count == 0) { partial = true; continue; }
             partial |= chats.Count > 7 || columns.Any(l => l.Compact.Contains("查看更多"));
+            var accepted = new Dictionary<Chat, List<ChatGroupScope.Request>>();
+            foreach (var request in scope.Requests)
+            {
+                var matches = ChatGroupScope.Candidates(request, chats.Select(chat => chat.Title), false);
+                if (matches.Length > 1 && ambiguous.Add(request)) ChatGroupScope.Ambiguous("WECHAT", request);
+                if (matches.Length != 1 || ambiguous.Contains(request)) continue;
+                var room = chats.First(chat => chat.Title == matches[0]);
+                List<ChatGroupScope.Request> requests;
+                if (!accepted.TryGetValue(room, out requests)) accepted.Add(room, requests = new List<ChatGroupScope.Request>());
+                requests.Add(request);
+            }
+            if (scope.Restricted) chats = chats.Where(accepted.ContainsKey).ToList();
             foreach (var chat in chats.Take(7))
             {
                 if (!Click(window, chat.Position)) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
@@ -157,6 +172,8 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                     messages.Where(message => message.Author.Length >= 2).Select(message => message.Author).Distinct().Count() >= 3;
                 if (!verified) { partial = true; continue; }
                 groups.Add(Regex.Replace(chat.Title, @"\s+", ""));
+                if (scope.Restricted)
+                    foreach (var request in accepted[chat]) ChatGroupScope.Bind("WECHAT", request, chat.Title);
                 partial |= !reachedStart && chat.More > messages.Count;
                 foreach (var message in originals)
                 {

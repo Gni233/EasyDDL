@@ -4,6 +4,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
@@ -309,7 +310,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.3.3", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.3.4", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -893,7 +894,11 @@ public final class Workbench {
         String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页源\n" + String.join("\n", addresses));
         var summary = area(preview, 4);
         summary.setEditable(false);
-        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> connectSubscription(connections));
+        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> {
+            var qq = chatSettings.get(Channel.QQ);
+            if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
+            connectSubscription(connections);
+        });
     }
 
     private void connectSubscription(SubscriptionConnections plan) {
@@ -1013,13 +1018,17 @@ public final class Workbench {
 
     private void receiveNotification(DesktopInbox.Input message) {
         if (!frame.isDisplayable() || !notifications.running()) return;
-        if (message.channel() == Channel.QQ) {
+        // A Windows toast has a display label but no group identity. Scoped captures use the chat reader.
+        if (!inbox.rule().groups(message.channel().source).isEmpty()) return;
+        if (ChatGroups.supports(message.channel().source)) {
+            var candidate = Intake.parse(message.channel().source, message.origin(), message.body(), message.time(), zone, null);
+            boolean learned = !HomeworkPatterns.question(message.body()) && inbox.homeworkPatterns().recognizes(message.body());
+            boolean homework = candidate != null && candidate.kind() == Kind.HOMEWORK
+                    || learned && (candidate == null || candidate.kind() == Kind.OTHER);
             String course = chatSettings.get(Channel.QQ).course(inbox.rule());
-            if (!ChatHistory.groupMatchesCourse(Channel.QQ, message.origin(), course)) {
-                var candidate = Intake.parse(Source.QQ, message.origin(), message.body(), message.time(), zone, null);
-                if (candidate != null && candidate.kind() == Kind.HOMEWORK || candidate == null
-                        && !ChatHistory.question(message.body()) && inbox.homeworkPatterns().recognizes(message.body())) return;
-            }
+            if (homework && ((!HomeworkPatterns.announcement(message.body()) && !learned)
+                    || Instant.ofEpochMilli(message.time()).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))
+                    || !ChatHistory.groupMatchesCourse(message.channel(), message.origin(), course))) return;
         }
         apply(() -> {
             var result = inbox.capture(message);
@@ -1086,13 +1095,27 @@ public final class Workbench {
         boolean enabled = settings.automatic();
         String course = settings.course(rule);
         long last = settings.saved.lastCheck(rule, course);
+        var groups = new ArrayList<String>();
+        for (String requested : rule.groups(chat.source)) {
+            String key = ChatGroups.key(requested);
+            String title = settings.saved.bindings().get(key);
+            if (settings.saved.ambiguous().contains(key)) groups.add(requested + " · 有同名或多个匹配");
+            else if (title != null && settings.saved.missing().contains(key)) groups.add(title + " · 等待重新核对");
+            else if (title != null) groups.add(title + " · 曾从客户端确认");
+            else groups.add(requested + " · 等待客户端确认");
+        }
+        boolean current = settings.saved.plan() != null && settings.saved.plan().matches(rule, course);
         String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
                 + "\n轻松汇运行时，每隔 30 分钟在电脑空闲期间补查。"
                 + (rule.kinds().contains(Kind.HOMEWORK) ? "\n作业按消息发送日期补查最近 4 个月。" : "")
                 + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
-                + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在" + chat.label + "登录且电脑空闲时开始。");
+                + (groups.isEmpty() ? "" : "\n" + String.join("\n", groups))
+                + (current && settings.saved.newest() > 0 ? "\n最近收录的消息时间 · " + date(settings.saved.newest()) : "")
+                + (current && settings.saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + settings.saved.coveredThrough() : "")
+                + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
-        String[] buttons = new String[]{"立即补收", change, chat == Channel.QQ ? "修改作业课程" : "查看旧识别", "关闭"};
+        boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty();
+        String[] buttons = new String[]{"立即补收", change, legacyCourse ? "修改作业课程" : chat == Channel.QQ ? "调整汇入" : "查看旧识别", "关闭"};
         int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
         if (choice == 0) syncChat(chat, true);
@@ -1100,7 +1123,8 @@ public final class Workbench {
             settings.setAutomatic(!enabled);
             status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
         });
-        if (choice == 2 && chat == Channel.QQ) editQqCourse(settings);
+        if (choice == 2 && legacyCourse) editQqCourse(settings);
+        if (choice == 2 && chat == Channel.QQ && !legacyCourse) draft();
         if (choice == 2 && chat == Channel.WECHAT) previousWechatRecognition(inbox.previousWechatRecognition());
     }
 
@@ -1114,8 +1138,7 @@ public final class Workbench {
             return;
         }
         apply(() -> {
-            Files.writeString(settings.courseFile, value);
-            settings.course = value;
+            settings.setCourse(value);
             status.setText("QQ 作业课程范围已保存。");
         });
     }
@@ -1156,11 +1179,10 @@ public final class Workbench {
                 try {
                     ChatHistory.Scan scan = get();
                     Rule latest = inbox.rule().forSource(chat.source);
-                    if (!latest.sources().contains(chat.source) || !scan.plan().matches(latest, settings.course(latest)) || (!manual && !settings.automatic())) return;
+                    var updated = scan.progress();
+                    if (!latest.sources().contains(chat.source) || !updated.plan().matches(latest, settings.course(latest)) || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
-                    long lastCheck = scan.state().equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(current, course);
-                    var updated = new ChatHistory.Saved(scan.plan(), lastCheck);
                     if (!updated.equals(saved)) {
                         ChatHistory.save(settings.planFile, updated);
                         settings.saved = updated;
@@ -1177,6 +1199,7 @@ public final class Workbench {
                         case "INTERRUPTED" -> "搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
                         case "GROUPS_UNAVAILABLE" -> "无法读取群聊名册，请保持 QQ 主窗口打开后补收。";
                         case "COURSE_NOT_FOUND" -> "群名册暂未找到所设的作业课程。";
+                        case "GROUP_SCOPE_PENDING" -> "未确认汇入要求里的群名，可在群聊同步中查看。";
                         case "SEARCH_UNAVAILABLE" -> "QQ 没有打开本地聊天记录搜索，可重试补收。";
                         default -> "无法读取聊天记录，可重试补收。";
                     });
@@ -1219,7 +1242,12 @@ public final class Workbench {
         }
 
         boolean automatic() { return preference != null ? preference : Files.isRegularFile(notificationFlag); }
-        String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) ? course : ""; }
+        String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) && rule.groups(Source.QQ).isEmpty() ? course : ""; }
+
+        void setCourse(String value) throws IOException {
+            Files.writeString(courseFile, value);
+            course = value;
+        }
 
         void setAutomatic(boolean enabled) throws IOException {
             Files.writeString(preferenceFile, Boolean.toString(enabled));
@@ -1619,7 +1647,7 @@ public final class Workbench {
 
     private static String describe(Rule rule, boolean detailed) {
         String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty()) {
             String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
             return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;
         }

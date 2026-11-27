@@ -64,6 +64,7 @@ public final class NotificationCapture extends NotificationListenerService {
         Bundle extras = notification.extras;
         String conversation = text(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
         String origin = conversation.isEmpty() ? text(extras.getCharSequence(Notification.EXTRA_TITLE)) : conversation;
+        String group = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION) ? conversation : "";
         long timestamp = posted.getPostTime();
         Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
         if (messages != null && messages.length > 0) {
@@ -73,7 +74,7 @@ public final class NotificationCapture extends NotificationListenerService {
                 String message = text(entry.getCharSequence("text"));
                 if (message.isEmpty()) continue;
                 long sentAt = entry.getLong("time", timestamp);
-                record(source, origin, message, sentAt > 0 ? sentAt : timestamp);
+                record(source, origin, group, message, sentAt > 0 ? sentAt : timestamp);
                 seen = true;
             }
             if (seen) return;
@@ -84,13 +85,13 @@ public final class NotificationCapture extends NotificationListenerService {
             CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
             if (lines != null && lines.length == 1) body = text(lines[0]);
         }
-        if (!body.isEmpty()) record(source, origin, body, timestamp);
+        if (!body.isEmpty()) record(source, origin, group, body, timestamp);
     }
 
-    private void record(Intake.Source source, String origin, String body, long timestamp) {
+    private void record(Intake.Source source, String origin, String group, String body, long timestamp) {
         if (!new Preferences(this).capturing()) return;
         try (InboxStore store = new InboxStore(this)) {
-            store.capture(source, origin, body, timestamp, null, false);
+            store.captureNotification(source, origin, group, body, timestamp);
         } catch (RuntimeException error) {
             Log.w("Luohui", "Could not save a notification: " + error.getClass().getSimpleName());
         }

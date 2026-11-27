@@ -39,15 +39,16 @@ internal static class LuohuiBridge
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
             bool qq = args.Length > 0 && args[0] == "qq-history";
-            int termStart = qq ? 5 : 4;
+            const int termStart = 6;
             if (args.Length > termStart && args.Length <= termStart + 4 && (qq || args[0] == "wechat-history") &&
                 (args[1] == "auto" || args[1] == "manual") && args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
             {
                 var today = DateTime.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 DateTime? since = args[3] == "all" ? (DateTime?)null : DateTime.ParseExact(args[3], "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                var scope = new ChatGroupScope(args[5]);
                 var terms = args.Skip(termStart).ToArray();
-                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, since, args[4]) :
-                    WechatSearchReader.Run(terms, args[1] == "auto", today, since);
+                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, since, args[4], scope) :
+                    WechatSearchReader.Run(terms, args[1] == "auto", today, since, scope);
             }
             return 2;
         }
