@@ -55,7 +55,11 @@ final class DesktopInbox {
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
     record WorkDetail(String overview, String prompts, String attachments) {}
-    record Evidence(Channel channel, String origin, String body, long time, String link, String key) {}
+    record Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate) {
+        boolean copiedFromWechat() {
+            return channel == Channel.WECHAT && digest("live:" + ChatHistory.evidenceKey("wechat-copy", origin, body, time)).equals(key);
+        }
+    }
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
                 boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence,
                 WorkDetail workDetail) {}
@@ -75,17 +79,31 @@ final class DesktopInbox {
     DesktopInbox(Path path, ZoneId zone) throws IOException {
         this.path = path;
         this.zone = zone;
-        if (Files.exists(path)) read();
+        if (Files.exists(path)) {
+            read();
+            var working = new ArrayList<>(items);
+            if (!HomeworkMerge.reconcile(working).isEmpty()) commit(working, rule, feeds, nextId);
+        }
     }
 
     List<Item> items() {
-        return items.stream().sorted(Comparator.comparing(Item::done)
+        return items.stream().filter(DesktopInbox::visible).sorted(Comparator.comparing(Item::done)
                 .thenComparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
     }
 
+    private static boolean visible(Item item) {
+        return item.evidence.stream().anyMatch(source -> !source.approximate
+                && (item.kind != Kind.HOMEWORK || !source.copiedFromWechat() || ChatHistory.homeworkNotice(source.body)));
+    }
+
     Item item(long id) {
         return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
+    }
+
+    List<Evidence> previousWechatRecognition() {
+        return items.stream().flatMap(item -> item.evidence.stream()).filter(Evidence::approximate)
+                .distinct().sorted(Comparator.comparingLong(Evidence::time).reversed()).toList();
     }
 
     Rule rule() {
@@ -123,7 +141,11 @@ final class DesktopInbox {
             changed |= result.added;
             if (result.added && result.id == id) id++;
         }
-        if (changed) commit(working, rule, feeds, id);
+        if (changed) {
+            var redirects = HomeworkMerge.reconcile(working);
+            results.replaceAll(result -> new Result(redirects.getOrDefault(result.id, result.id), result.added, result.changed));
+            commit(working, rule, feeds, id);
+        }
         return results;
     }
 
@@ -147,7 +169,7 @@ final class DesktopInbox {
         String identity = candidate.key() == null ? null : scope + candidate.key();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
-        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key);
+        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false);
         int linkedIndex = -1;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
@@ -184,11 +206,12 @@ final class DesktopInbox {
         } else if (candidate.isChange() && candidate.due() == null || different && !candidate.isChange() && newer) {
             attention = true;
         }
-        String link = old.link == null || (amend || input.courseWork != null) && candidate.link() != null ? candidate.link() : old.link;
+        boolean preferredLink = candidate.link() != null && (input.courseWork != null || amend && !ChaoxingConnect.assignmentLink(old.link));
+        String link = old.link == null || preferredLink ? candidate.link() : old.link;
         List<Evidence> sources = new ArrayList<>(old.evidence);
         if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
-        boolean upgradeIdentity = candidate.link() != null && legacyIdentity != null && legacyIdentity.equals(old.identity);
-        working.set(linkedIndex, new Item(old.id, old.kind, old.title, old.identity == null || upgradeIdentity ? identity : old.identity,
+        boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
+        working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
                 old.remindedFor, List.copyOf(sources), old.workDetail));
         return new Result(old.id, true, amend);
@@ -208,6 +231,11 @@ final class DesktopInbox {
     }
 
     private static boolean sameItem(Item old, String identity, String incoming) {
+        if (old.kind == Kind.HOMEWORK && !old.sample) {
+            if (identity != null && identity.startsWith("live:chaoxing:") && identity.equals(old.identity)) return true;
+            String target = ChaoxingConnect.assignmentAddress(incoming);
+            return target != null && target.equals(ChaoxingConnect.assignmentAddress(old.link));
+        }
         if (identity != null && identity.equals(old.identity)) return true;
         if (incoming == null || !incoming.equals(old.link)) return false;
         String address = URI.create(incoming).getPath();
@@ -233,6 +261,7 @@ final class DesktopInbox {
     List<Item> dueReminders(long now) throws IOException {
         if (rule.reminderHours() <= 0) return List.of();
         List<Item> due = items.stream().filter(item -> !item.done && !item.sample && !item.attention && item.due != null
+                && visible(item)
                 && now < item.due && now >= item.due - rule.reminderHours() * HOUR
                 && !Objects.equals(item.remindedFor, item.due)).toList();
         if (due.isEmpty()) return due;
@@ -293,9 +322,14 @@ final class DesktopInbox {
                 ArrayList<Evidence> sources = new ArrayList<>();
                 for (int j = 0; j < integer(values, p + "count"); j++) {
                     String e = p + "e." + j + ".";
-                    sources.add(new Evidence(Channel.valueOf(values.getProperty(e + "channel")), values.getProperty(e + "origin"),
-                            values.getProperty(e + "body"), number(values, e + "time"), values.getProperty(e + "link"),
-                            values.getProperty(e + "key")));
+                    Channel channel = Channel.valueOf(values.getProperty(e + "channel"));
+                    String origin = values.getProperty(e + "origin");
+                    String body = values.getProperty(e + "body");
+                    long time = number(values, e + "time");
+                    String key = values.getProperty(e + "key");
+                    boolean approximate = yes(values, e + "approximate") || channel == Channel.WECHAT && digest("live:"
+                            + ChatHistory.evidenceKey("wechat-history", origin, body, time)).equals(key);
+                    sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate));
                 }
                 saved.add(new Item(number(values, p + "id"), Kind.valueOf(values.getProperty(p + "kind")),
                         values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
@@ -371,6 +405,7 @@ final class DesktopInbox {
             put(values, e + "time", source.time);
             put(values, e + "link", source.link);
             put(values, e + "key", source.key);
+            if (source.approximate) put(values, e + "approximate", true);
         }
     }
 

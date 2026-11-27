@@ -229,7 +229,7 @@ public final class Workbench {
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.18", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.20", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -417,12 +417,16 @@ public final class Workbench {
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
             }
-            add(pane, label("来源原文 · " + item.evidence().size() + " 条", 15, MAROON, true), 8);
+            int readable = 0;
+            for (var source : item.evidence()) if (!source.approximate()) readable++;
+            add(pane, label("来源原文 · " + readable + " 条", 15, MAROON, true), 8);
             for (var source : item.evidence().reversed()) {
+                if (source.approximate()) continue;
                 JPanel card = column(RAIL);
                 card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
                         BorderFactory.createEmptyBorder(9, 9, 9, 9)));
-                String origin = source.channel().label + (source.origin().isEmpty() ? "" : " · " + source.origin());
+                String name = source.copiedFromWechat() ? (course == null ? "群聊原文" : course.origin()) : source.origin();
+                String origin = source.channel().label + (name.isEmpty() ? "" : " · " + name);
                 add(card, label(origin, 12, MAROON, true), 4);
                 add(card, label(date(source.time()), 11, MUTED, false), 5);
                 add(card, wrapped(source.body(), RAIL), 0);
@@ -434,6 +438,8 @@ public final class Workbench {
                 }
                 add(pane, card, 7);
             }
+            if (readable < item.evidence().size()) add(pane, button("查看旧版微信识别记录", false,
+                    event -> previousWechatRecognition(item.evidence().reversed().stream().filter(DesktopInbox.Evidence::approximate).toList())), 8);
             JPanel actions = row(PAPER, FlowLayout.LEFT);
             actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             actions.add(button("删除", false, event -> delete(item)));
@@ -442,6 +448,17 @@ public final class Workbench {
         details.add(pane, BorderLayout.NORTH);
         details.revalidate();
         details.repaint();
+    }
+
+    private void previousWechatRecognition(List<DesktopInbox.Evidence> records) {
+        String message = records.isEmpty() ? "没有旧版微信截图识别记录。" : records.stream()
+                .map(source -> date(source.time()) + " · " + source.origin() + "\n" + source.body())
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+        JTextArea text = area(message, 14);
+        text.setColumns(48);
+        text.setEditable(false);
+        text.setCaretPosition(0);
+        JOptionPane.showMessageDialog(frame, scroll(text), "旧版微信识别记录", JOptionPane.PLAIN_MESSAGE);
     }
 
     private void addWorkDetail(JPanel pane, DesktopInbox.WorkDetail work) {
@@ -777,7 +794,7 @@ public final class Workbench {
                 + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在" + chat.label + "登录且电脑空闲时开始。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
-        String[] buttons = chat == Channel.QQ ? new String[]{"立即补收", change, "修改作业课程", "关闭"} : new String[]{"立即补收", change, "关闭"};
+        String[] buttons = new String[]{"立即补收", change, chat == Channel.QQ ? "修改作业课程" : "查看旧识别", "关闭"};
         int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
         if (choice == 0) syncChat(chat, true);
@@ -786,6 +803,7 @@ public final class Workbench {
             status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
         });
         if (choice == 2 && chat == Channel.QQ) editQqCourse(settings);
+        if (choice == 2 && chat == Channel.WECHAT) previousWechatRecognition(inbox.previousWechatRecognition());
     }
 
     private void editQqCourse(ChatSettings settings) {
@@ -855,6 +873,7 @@ public final class Workbench {
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
                         case "NOT_OPEN" -> "打开并登录后即可补收群聊。";
                         case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
+                        case "CLIPBOARD_UNAVAILABLE" -> "暂时无法保护剪贴板内容，可稍后补收。";
                         case "FOCUS" -> "未能将窗口切到前台，可重试补收。";
                         case "INTERRUPTED" -> "搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
                         case "GROUPS_UNAVAILABLE" -> "无法读取群聊名册，请保持 QQ 主窗口打开后补收。";

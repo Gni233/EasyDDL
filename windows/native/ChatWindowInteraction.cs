@@ -109,10 +109,10 @@ internal abstract class ChatWindowInteraction
         return success;
     }
 
-    protected bool Click(IntPtr window, Point point)
+    protected bool Click(IntPtr window, Point point, bool right = false)
     {
         if (!IsActive(window) || !CanContinue() || !Bounds(window).Contains(point)) return false;
-        return Send(new[] { PointerMove(point), MouseInput(0x0002, 0), MouseInput(0x0004, 0) });
+        return Send(new[] { PointerMove(point), MouseInput(right ? 0x0008U : 0x0002U, 0), MouseInput(right ? 0x0010U : 0x0004U, 0) });
     }
 
     protected bool Type(IntPtr window, string value)
@@ -136,6 +136,11 @@ internal abstract class ChatWindowInteraction
     {
         return IsActive(window) && CanContinue() && Send(new[] {
             KeyboardInput(0x11, 0, 0), KeyboardInput(key, 0, 0), KeyboardInput(key, 0, 2), KeyboardInput(0x11, 0, 2) });
+    }
+
+    protected bool Escape(IntPtr window)
+    {
+        return IsActive(window) && CanContinue() && Send(new[] { KeyboardInput(0x1B, 0, 0), KeyboardInput(0x1B, 0, 2) });
     }
 
     private Input KeyboardInput(ushort key, ushort scan, uint flags)

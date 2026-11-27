@@ -32,6 +32,8 @@ final class ChatHistory {
     static final long INTERVAL = TimeUnit.MINUTES.toMillis(30);
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
     private static final Pattern ANNOUNCEMENT = Pattern.compile("群公告|截止|截至|作业(?:要求|布置|提交|题目|如下|内容|[：:])|交作业|提交(?:到|至|前)|请.{0,20}(?:提交|完成|上交)|第.{1,8}次作业|必做|作业安排|作业范围|共.{1,5}题");
+    private static final Pattern QUESTION = Pattern.compile("请问|我想问|问一下|怎么(?:办|交|提交)|什么情况|有人知道|还有什么办法");
+    private static final Pattern EXPLICIT_ASSIGNMENT = Pattern.compile("群公告|作业(?:已经|现已|已|马上|现在)?(?:发布|布置)|(?:发布|布置).{0,12}作业|作业(?:要求|题目|如下|范围)|第.{1,8}(?:次|章)作业|请查收.{0,20}作业");
 
     record Plan(String scope, List<String> terms, boolean usedModel, long retryModelAfter) {
         boolean matches(Rule rule, String course) { return scope.equals(scopeOf(rule, course)); }
@@ -163,19 +165,27 @@ final class ChatHistory {
     static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince) {
         try {
             String origin = text(fields[1]).strip();
-            String body = text(fields[3]).replaceAll("(?<=\\p{IsHan})[ \\t]+(?=\\p{IsHan})", "").strip();
+            String body = text(fields[3]).strip();
             if (origin.isBlank() || origin.length() > 200 || body.isBlank() || body.length() > 12_000) return null;
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
             var candidate = Intake.parse(channel.source, origin, body, received, zone, null);
             if (candidate == null || !rule.accepts(channel.source, candidate.kind(), origin, body)) return null;
             if (candidate.kind() == Kind.HOMEWORK && (sentAt.toLocalDate().isBefore(homeworkSince)
-                    || !ANNOUNCEMENT.matcher(body).find() || !groupMatchesCourse(channel, origin, course))) return null;
+                    || !homeworkNotice(body) || !groupMatchesCourse(channel, origin, course))) return null;
             return new Input(channel, origin, body, received, candidate.kind(), false,
-                    (channel == Channel.QQ ? "qq-history:" : "wechat-history:") + origin.replaceAll("\\s+", "") + '\n' + received + '\n' + body.replaceAll("\\s+", ""));
+                    evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, received));
         } catch (DateTimeException | IllegalArgumentException malformed) {
             return null;
         }
+    }
+
+    static boolean homeworkNotice(String body) {
+        return ANNOUNCEMENT.matcher(body).find() && (!QUESTION.matcher(body).find() || EXPLICIT_ASSIGNMENT.matcher(body).find());
+    }
+
+    static String evidenceKey(String protocol, String origin, String body, long time) {
+        return protocol + ':' + origin.replaceAll("\\s+", "") + '\n' + time + '\n' + body.replaceAll("\\s+", "");
     }
 
     static boolean groupMatchesCourse(Channel channel, String origin, String course) {

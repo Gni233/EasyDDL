@@ -172,6 +172,11 @@ final class ChaoxingConnect {
 
     static boolean assignmentLink(String input) { return input != null && route(input, true) != null; }
 
+    static String assignmentAddress(String input) {
+        Route assignment = input == null ? null : route(input, true);
+        return assignment == null ? null : assignment.href;
+    }
+
     private static Route route(String input, boolean assignment) {
         if (input.length() > 2048) return null;
         try {

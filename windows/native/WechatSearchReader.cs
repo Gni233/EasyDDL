@@ -41,15 +41,25 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         IntPtr main = Find(MainTitle);
         IntPtr window = Find(SearchTitle);
         if (main == IntPtr.Zero && window == IntPtr.Zero) { Console.WriteLine("WECHAT_STATE\tNOT_OPEN"); return Task.FromResult(0); }
-        return InSession("WECHAT", active => active == main || active == Find(SearchTitle), () => ScanWindows(terms, main, window));
+        return InSession("WECHAT", active => active == main || active == Find(SearchTitle), () => CopyFromWindows(terms, main, window));
     }
 
     private static IntPtr Find(string title) { return FindWindow(title, "Weixin", "WeChat"); }
 
-    private async Task<int> ScanWindows(string[] terms, IntPtr main, IntPtr window)
+    private async Task<int> CopyFromWindows(string[] terms, IntPtr main, IntPtr window)
+    {
+        using (var clipboard = ClipboardBorrow.Capture())
+        {
+            if (clipboard == null) { Console.WriteLine("WECHAT_STATE\tCLIPBOARD_UNAVAILABLE"); return 0; }
+            return await ScanWindows(terms, main, window, clipboard);
+        }
+    }
+
+    private async Task<int> ScanWindows(string[] terms, IntPtr main, IntPtr window, ClipboardBorrow clipboard)
     {
         var groups = new HashSet<string>(StringComparer.Ordinal);
         int candidates = 0;
+        int attempts = 0;
         bool partial = false;
         if (!CanContinue()) { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
         if (!await Focus(window == IntPtr.Zero ? main : window)) { Console.WriteLine("WECHAT_STATE\tFOCUS"); return 0; }
@@ -118,6 +128,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                 if (!IsActive(window)) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
                 var panel = Rectangle.FromLTRB(split + 4, bounds.Top + bounds.Height / 4, bounds.Right - 6, bounds.Bottom - 4);
                 var messages = new List<Message>();
+                var originals = new List<Message>();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 bool reachedStart = false;
                 for (int page = 0; page < 3; page++)
@@ -127,10 +138,18 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                     foreach (Message message in slice)
                     {
                         string key = ChatHistoryDates.WireTime(message.Time) + "\n" + Regex.Replace(message.Body, @"\s+", "");
-                        if (seen.Add(key)) messages.Add(message);
+                        if (!seen.Add(key)) continue;
+                        messages.Add(message);
+                        if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
+                        if (attempts >= 48) { partial = true; break; }
+                        if (!CanContinue() || !IsActive(window) || !clipboard.Available) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
+                        attempts++;
+                        string copy = await CopyOriginal(window, message.Position, clipboard);
+                        if (string.IsNullOrWhiteSpace(copy)) { partial = true; continue; }
+                        originals.Add(new Message { Time = message.Time, Body = copy });
                     }
                     reachedStart = since.HasValue && ChatHistoryDates.ReachedStart(slice.Select(message => message.Time.Date).ToArray(), since.Value);
-                    if (reachedStart || seen.Count == before || seen.Count >= chat.More || page == 2) break;
+                    if (reachedStart || attempts >= 48 || seen.Count == before || seen.Count >= chat.More || page == 2) break;
                     if (!Scroll(window, new Point(panel.Left + panel.Width * 3 / 4, panel.Top + panel.Height / 2))) break;
                     await Task.Delay(420);
                 }
@@ -139,17 +158,41 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                 if (!verified) { partial = true; continue; }
                 groups.Add(Regex.Replace(chat.Title, @"\s+", ""));
                 partial |= !reachedStart && chat.More > messages.Count;
-                foreach (var message in messages)
+                foreach (var message in originals)
                 {
-                    if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
                     Console.WriteLine("WECHAT_MSG\t{0}\t{1}\t{2}", ChatHistoryDates.Encode(chat.Title), ChatHistoryDates.Encode(ChatHistoryDates.WireTime(message.Time)), ChatHistoryDates.Encode(message.Body));
                     candidates++;
                 }
+                if (attempts >= 48) break;
             }
+            if (attempts >= 48) break;
         }
         if (!CanContinue()) Console.WriteLine("WECHAT_STATE\tINTERRUPTED");
         else Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);
         return 0;
+    }
+
+    private async Task<string> CopyOriginal(IntPtr window, Point point, ClipboardBorrow clipboard)
+    {
+        if (!Click(window, point, true)) return null;
+        await Task.Delay(130);
+        var area = Rectangle.Intersect(Bounds(window), Rectangle.FromLTRB(point.X - 230, point.Y - 290, point.X + 270, point.Y + 320));
+        var lines = await Read(window, area);
+        var copy = lines.FirstOrDefault(row => row.Compact == "复制" && lines.Any(neighbor =>
+            Math.Abs(neighbor.Left - row.Left) < 34 && Math.Abs(neighbor.Top - row.Top) < 125 &&
+            (neighbor.Compact == "放大阅读" || neighbor.Compact == "搜一搜" || neighbor.Compact == "定位到聊天位置")));
+        if (copy == null || !clipboard.Available || !Click(window, copy.Center))
+        {
+            if (lines.Any(row => row.Compact == "复制" || row.Compact == "定位到聊天位置" || row.Compact == "放大阅读")) Escape(window);
+            return null;
+        }
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            await Task.Delay(45);
+            string copied = clipboard.ReadCopiedText(window);
+            if (copied != null) return copied;
+        }
+        return null;
     }
 
     private static List<Chat> Catalog(List<Line> lines)
@@ -192,10 +235,10 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             int stop = i + 1 < dates.Count ? dates[i + 1].Line.Top - 7 : panel.Bottom;
             var sameRow = lines.FirstOrDefault(line => Math.Abs(line.Top - date.Top) < 8 && line.Right < panel.Left + panel.Width * 2 / 3);
             string author = sameRow != null ? sameRow.Compact : Regex.Replace(date.Text.Substring(0, dates[i].Start), @"\s+", "");
-            var body = lines.Where(line => line.Top > date.Top + 8 && line.Top < stop && line.Left < panel.Left + panel.Width * 2 / 3)
-                .Select(line => Regex.Replace(line.Text, @"\s*定位到聊天位置\s*(?:预览)?\s*$", "").Trim()).Where(line => line.Length > 0);
+            var bodyLines = lines.Where(line => line.Top > date.Top + 8 && line.Top < stop && line.Left < panel.Left + panel.Width * 2 / 3).ToArray();
+            var body = bodyLines.Select(line => Regex.Replace(line.Text, @"\s*定位到聊天位置\s*(?:预览)?\s*$", "").Trim()).Where(line => line.Length > 0);
             string content = string.Join("\n", body);
-            result.Add(new Message { Author = author, Time = dates[i].Time, Body = content });
+            result.Add(new Message { Author = author, Time = dates[i].Time, Body = content, Position = bodyLines.Length == 0 ? Point.Empty : bodyLines[0].Center });
         }
         return result;
     }
@@ -262,7 +305,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         internal Point Center { get { return new Point((Left + Right) / 2, (Top + Bottom) / 2); } }
     }
     private sealed class Chat { internal string Title; internal Point Position; internal int More; }
-    private sealed class Message { internal string Author, Body; internal DateTime Time; }
+    private sealed class Message { internal string Author, Body; internal DateTime Time; internal Point Position; }
     private sealed class MessageHeader { internal Line Line; internal DateTime Time; internal int Start; }
 
 }
