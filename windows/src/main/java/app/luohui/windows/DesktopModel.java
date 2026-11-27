@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -20,6 +21,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 
@@ -87,9 +89,21 @@ final class DesktopModel {
         if (!config.configured()) throw new IllegalArgumentException("请先配置订阅模型。");
         String text = instruction.strip();
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的订阅要求。");
+        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)));
+    }
+
+    List<String> wechatTerms(Configuration config, Intake.Rule rule) throws Exception {
+        var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
+                "为微信聊天记录搜索生成一到三个中文关键词，每个不超过十字。用群公告中常见的原词。"
+                        + "只返回形如 {\"keywords\":[\"作业\",\"截止\"]} 的 JSON。"))
+                .put(new JSONObject().put("role", "user").put("content", scope.toString()));
+        return ModelRules.keywordResponse(complete(config, new JSONObject().put("model", config.model()).put("messages", messages)));
+    }
+
+    private String complete(Configuration config, JSONObject request) throws Exception {
         URI endpoint = endpoint(config.endpoint());
-        byte[] payload = ModelRules.request(config.model(), text, current)
-                .put("stream", true).put("max_tokens", 800).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] payload = request.put("stream", true).put("max_tokens", 800).toString().getBytes(StandardCharsets.UTF_8);
         String secret = WindowsBridge.readKey(keyFile(endpoint));
         if (secret.indexOf('\r') >= 0 || secret.indexOf('\n') >= 0) throw new IOException("本机模型密钥格式无效。");
         var url = endpoint.toURL();
@@ -112,11 +126,11 @@ final class DesktopModel {
             try (var input = connection.getInputStream()) {
                 String format = connection.getContentType();
                 if (format != null && format.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
-                    return ModelRules.content(streamContent(input));
+                    return streamContent(input);
                 }
                 byte[] reply = input.readNBytes(128_001);
                 if (reply.length > 128_000) throw new IOException("模型回复过长。");
-                return ModelRules.response(new String(reply, StandardCharsets.UTF_8));
+                return ModelRules.completionText(new String(reply, StandardCharsets.UTF_8));
             }
         } finally {
             connection.disconnect();

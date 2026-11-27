@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.regex.Pattern;
 
 public final class ModelRules {
@@ -37,8 +38,16 @@ public final class ModelRules {
     }
 
     public static Intake.Rule response(String raw) throws Exception {
+        return content(completionText(raw));
+    }
+
+    public static String completionText(String raw) throws Exception {
         JSONObject response = new JSONObject(raw);
-        return content(response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"));
+        return response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+    }
+
+    public static List<String> keywordResponse(String content) throws Exception {
+        return keywords(new JSONObject(objectText(content)).getJSONArray("keywords"));
     }
 
     public static Intake.Rule content(String content) throws Exception {
@@ -52,7 +61,10 @@ public final class ModelRules {
         }
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
-        JSONArray tokens = values.getJSONArray("keywords");
+        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")));
+    }
+
+    private static List<String> keywords(JSONArray tokens) throws Exception {
         ArrayList<String> keywords = new ArrayList<>();
         if (tokens.length() > 8) throw new IllegalArgumentException("模型返回的关键词过多。");
         for (int i = 0; i < tokens.length(); i++) {
@@ -62,7 +74,7 @@ public final class ModelRules {
             }
             keywords.add(word.trim());
         }
-        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords);
+        return keywords;
     }
 
     private static String objectText(String content) {

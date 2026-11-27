@@ -88,6 +88,11 @@ public final class Workbench {
     private final LinkedHashMap<Kind, JButton> categoryButtons = new LinkedHashMap<>();
     private final Timer syncTimer = new Timer(15 * 60_000, event -> refreshFeeds(false));
     private final Timer reminderTimer = new Timer(30_000, event -> reminders());
+    private final Timer wechatTimer = new Timer(30_000, event -> syncWechat(false));
+    private final Path wechatPlanFile;
+    private final Path wechatPreferenceFile;
+    private WechatHistory.Saved wechatSaved;
+    private Boolean wechatPreference;
     private Channel channel;
     private Kind kind;
     private long selected = -1;
@@ -101,6 +106,16 @@ public final class Workbench {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
         this.zone = zone;
+        wechatPlanFile = inbox.directory().resolve("wechat-history.properties");
+        wechatPreferenceFile = inbox.directory().resolve("wechat-history.preference");
+        wechatSaved = WechatHistory.read(wechatPlanFile);
+        try {
+            wechatPreference = switch (Files.readString(wechatPreferenceFile).strip()) {
+                case "true" -> true;
+                case "false" -> false;
+                default -> null;
+            };
+        } catch (IOException ignored) {}
         build();
         render(-1);
     }
@@ -180,6 +195,8 @@ public final class Workbench {
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
         syncTimer.start();
+        wechatTimer.setInitialDelay(10_000);
+        wechatTimer.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
@@ -217,12 +234,12 @@ public final class Workbench {
         JPanel management = column(RAIL);
         add(management, notificationState, 7);
         add(management, notificationButton, 8);
-        notificationButton.setToolTipText("可读取新到达和仍保留在 Windows 通知中心的通知。群聊历史可粘贴导入。");
+        notificationButton.setToolTipText("可读取新到达和仍保留在 Windows 通知中心的通知。");
         add(management, button("连接课程平台", false, event -> openChaoxing()), 8);
         add(management, button("管理网页订阅", false, event -> manageFeeds()), 8);
         add(management, button("配置订阅模型", false, event -> configureModel()), 8);
         add(management, button("清除示例", false, event -> clearSample()), 9);
-        add(management, label("Windows 0.1.12", 11, MUTED, false), 0);
+        add(management, label("Windows 0.1.14", 11, MUTED, false), 0);
         side.add(management, BorderLayout.SOUTH);
         return side;
     }
@@ -231,7 +248,8 @@ public final class Workbench {
         JButton control = button(text, false, event -> {
             channel = value;
             render(selected);
-            if (value == Channel.WECHAT) status.setText("用「补收微信群」按当前订阅查找群历史。新通知继续由系统采集。");
+            if (value == Channel.WECHAT) status.setText(wechatAutomatic() && inbox.rule().sources().contains(Source.WECHAT)
+                    ? "微信同步已开启 · 新通知实时收录，电脑空闲时补查群消息。" : "可在「微信群同步」中开启自动补收。");
         });
         control.setHorizontalAlignment(JButton.LEFT);
         control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
@@ -246,7 +264,7 @@ public final class Workbench {
         JPanel top = panel(PAPER);
         top.add(label("聚合收件箱", 32, PEACH, true), BorderLayout.WEST);
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
-        actions.add(button("补收微信群", false, event -> syncWechat()));
+        actions.add(button("微信群同步", false, event -> manageWechat()));
         actions.add(button("体验示例", false, event -> sample()));
         actions.add(button("粘贴导入", true, event -> importText()));
         top.add(actions, BorderLayout.EAST);
@@ -734,21 +752,51 @@ public final class Workbench {
         });
     }
 
-    private void syncWechat() {
-        if (wechatBusy) {
-            status.setText("正在查找微信群消息…");
-            return;
-        }
-        Rule current = inbox.rule();
-        if (!current.sources().contains(Source.WECHAT)) {
+    private boolean wechatAutomatic() {
+        return wechatPreference != null ? wechatPreference : Files.isRegularFile(inbox.directory().resolve("notifications.enabled"));
+    }
+
+    private void setWechatAutomatic(boolean enabled) throws IOException {
+        Files.writeString(wechatPreferenceFile, Boolean.toString(enabled));
+        wechatPreference = enabled;
+    }
+
+    private void manageWechat() {
+        Rule rule = inbox.rule();
+        if (!rule.sources().contains(Source.WECHAT)) {
             status.setText("请先在订阅中加入微信来源。");
             return;
         }
+        boolean enabled = wechatAutomatic();
+        long last = wechatSaved.lastCheck(rule);
+        String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
+                + "\n罗汇运行时，每隔 30 分钟在电脑空闲期间补查。"
+                + (last > 0 ? "\n上次补查 · " + date(last) : "\n首次补查将在微信登录且电脑空闲时开始。");
+        String change = enabled ? "暂停自动补收" : "开启自动补收";
+        int choice = JOptionPane.showOptionDialog(frame, info, "微信群同步", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"立即补收", change, "关闭"}, "关闭");
+        if (choice == 0) syncWechat(true);
+        if (choice == 1) apply(() -> {
+            setWechatAutomatic(!enabled);
+            status.setText(enabled ? "微信自动补收已暂停。" : "微信自动补收已开启 · 等待电脑空闲。");
+        });
+    }
+
+    private void syncWechat(boolean manual) {
+        if (wechatBusy) {
+            if (manual) status.setText("正在查找微信群消息…");
+            return;
+        }
+        Rule current = inbox.rule();
+        if (!current.sources().contains(Source.WECHAT)) return;
+        var saved = wechatSaved;
+        long timeSinceCheck = System.currentTimeMillis() - saved.lastCheck(current);
+        if (!manual && (!wechatAutomatic() || (timeSinceCheck >= 0 && timeSinceCheck < WechatHistory.INTERVAL))) return;
         wechatBusy = true;
-        status.setText("正在生成微信群搜索词并读取历史…");
+        if (manual) status.setText("正在查找微信群消息…");
         new SwingWorker<WechatHistory.Scan, Void>() {
             @Override protected WechatHistory.Scan doInBackground() throws Exception {
-                return WechatHistory.sync(model, current, zone);
+                return WechatHistory.sync(model, current, zone, saved, !manual);
             }
 
             @Override protected void done() {
@@ -756,26 +804,32 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     WechatHistory.Scan scan = get();
-                    apply(() -> {
-                        var results = inbox.capture(scan.messages());
-                        long imported = results.stream().filter(DesktopInbox.Result::added).count();
-                        if (imported > 0) render(selected);
-                        status.setText(switch (scan.state()) {
-                            case "DONE" -> (scan.usedModel() ? "微信 · 模型生成搜索词" : "微信 · 按订阅搜索")
-                                    + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
-                                    + (scan.partial() ? " · 部分历史未覆盖" : "");
-                            case "NOT_OPEN" -> "打开并登录微信后，可以补收微信群。";
-                            case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
-                            case "FOCUS" -> "未能打开微信前台窗口，请检查微信窗口后重试。";
-                            case "INTERRUPTED" -> "微信搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
-                            default -> "无法读取微信聊天记录，可重试补收。";
-                        });
-                        if (imported > 0) reminders();
+                    Rule latest = inbox.rule();
+                    if (!latest.sources().contains(Source.WECHAT) || !scan.plan().matches(latest) || (!manual && !wechatAutomatic())) return;
+                    var results = inbox.capture(scan.messages());
+                    long imported = results.stream().filter(DesktopInbox.Result::added).count();
+                    long lastCheck = scan.state().equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(current);
+                    var updated = new WechatHistory.Saved(scan.plan(), lastCheck);
+                    if (!updated.equals(saved)) {
+                        WechatHistory.save(wechatPlanFile, updated);
+                        wechatSaved = updated;
+                    }
+                    if (imported > 0) render(selected);
+                    if (manual || imported > 0 || scan.state().equals("DONE")) status.setText(switch (scan.state()) {
+                        case "DONE" -> (manual ? "微信补收" : "微信自动补查")
+                                + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
+                                + (scan.partial() ? " · 部分历史未覆盖" : "");
+                        case "NOT_OPEN" -> "打开并登录微信后，可以补收微信群。";
+                        case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
+                        case "FOCUS" -> "未能打开微信前台窗口，请检查微信窗口后重试。";
+                        case "INTERRUPTED" -> "微信搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
+                        default -> "无法读取微信聊天记录，可重试补收。";
                     });
+                    if (imported > 0) reminders();
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                } catch (ExecutionException failure) {
-                    status.setText("微信群补收失败，可重试。");
+                } catch (ExecutionException | IOException failure) {
+                    if (manual) status.setText("微信群补收失败，可重试。");
                 }
             }
         }.execute();
@@ -870,6 +924,7 @@ public final class Workbench {
     private void saveRule(Rule proposal) {
         apply(() -> {
             inbox.saveRule(proposal);
+            if (wechatPreference == null && proposal.sources().contains(Source.WECHAT)) setWechatAutomatic(true);
             render(selected);
             status.setText("订阅规则已更新。");
             reminders();
@@ -1002,6 +1057,7 @@ public final class Workbench {
     private void shutdown() {
         syncTimer.stop();
         reminderTimer.stop();
+        wechatTimer.stop();
         notifications.stop();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);

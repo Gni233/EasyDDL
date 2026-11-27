@@ -22,33 +22,61 @@ internal sealed class WechatSearchReader
     private static readonly Regex ResultCount = new Regex(@"(?:共|从)\s*\d+.{0,7}聊\s*天\s*记(?:\s*录)?");
     private static readonly Regex Time = new Regex(@"(?:刚刚|今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}[日号]?)?)?\s*\d{1,2}\s*[:：]\s*\d{2}(?!\d)");
     private readonly OcrEngine engine;
+    private readonly bool automatic;
+    private WechatInputActivity activity;
 
-    private WechatSearchReader(OcrEngine engine) { this.engine = engine; }
+    private WechatSearchReader(OcrEngine engine, bool automatic) { this.engine = engine; this.automatic = automatic; }
 
-    internal static int Run(string[] terms)
+    internal static int Run(string[] terms, bool automatic)
     {
         OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         // Keep all screen geometry in physical pixels, including on monitors with different DPI.
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
-        var reader = new WechatSearchReader(engine);
+        var reader = new WechatSearchReader(engine, automatic);
         return reader.Search(terms).GetAwaiter().GetResult();
     }
 
     private async Task<int> Search(string[] terms)
     {
         IntPtr main = Find(MainTitle);
-        if (main == IntPtr.Zero) { Console.WriteLine("WECHAT_STATE\tNOT_OPEN"); return 0; }
+        IntPtr window = Find(SearchTitle);
+        if (main == IntPtr.Zero && window == IntPtr.Zero) { Console.WriteLine("WECHAT_STATE\tNOT_OPEN"); return 0; }
+        uint inputTick = 0;
+        if (automatic && (!LastInput(out inputTick) || unchecked((uint)Environment.TickCount - inputTick) < 60000U))
+            { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
         IntPtr previousWindow = GetForegroundWindow();
+        Point pointer = Point.Empty;
+        bool restorePointer = automatic && GetCursorPos(out pointer);
+        using (activity = automatic ? new WechatInputActivity() : null)
+        {
+            uint currentInputTick;
+            if (automatic && (!activity.Available || !LastInput(out currentInputTick) || currentInputTick != inputTick))
+                { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
+            try { return await ScanWindows(terms, main, window); }
+            finally
+            {
+                IntPtr active = GetForegroundWindow();
+                if (CanContinue() && active != IntPtr.Zero && (active == main || active == Find(SearchTitle)))
+                {
+                    if (restorePointer) Send(new[] { PointerMove(pointer) });
+                    if (previousWindow != IntPtr.Zero && previousWindow != active) SetForegroundWindow(previousWindow);
+                }
+            }
+        }
+    }
+
+    private async Task<int> ScanWindows(string[] terms, IntPtr main, IntPtr window)
+    {
         var groups = new HashSet<string>(StringComparer.Ordinal);
         int candidates = 0;
         bool partial = false;
-        IntPtr window = Find(SearchTitle);
+        if (!CanContinue()) { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
         if (!await Focus(window == IntPtr.Zero ? main : window)) { Console.WriteLine("WECHAT_STATE\tFOCUS"); return 0; }
         foreach (string term in terms.Take(4))
         {
             IntPtr active = window == IntPtr.Zero ? main : window;
-            if (!IsActive(active)) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
+            if (!IsActive(active) || !CanContinue()) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
             Rectangle bounds = Bounds(active);
             if (bounds.Width < 480 || bounds.Height < 420) { partial = true; break; }
             if (window == IntPtr.Zero)
@@ -137,13 +165,8 @@ internal sealed class WechatSearchReader
                 }
             }
         }
-        Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);
-        if (IsActive(window) && previousWindow != main && previousWindow != window)
-        {
-            var priorTitle = new StringBuilder(32);
-            GetWindowText(previousWindow, priorTitle, priorTitle.Capacity);
-            if (priorTitle.ToString() == "罗汇") SetForegroundWindow(previousWindow);
-        }
+        if (!CanContinue()) Console.WriteLine("WECHAT_STATE\tINTERRUPTED");
+        else Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);
         return 0;
     }
 
@@ -194,7 +217,7 @@ internal sealed class WechatSearchReader
 
     private async Task<List<Line>> Read(IntPtr window, Rectangle area)
     {
-        if (!IsActive(window) || area.Width < 40 || area.Height < 30) return new List<Line>();
+        if (!IsActive(window) || !CanContinue() || area.Width < 40 || area.Height < 30) return new List<Line>();
         byte[] image;
         using (var bitmap = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb))
         using (var graphics = Graphics.FromImage(bitmap))
@@ -295,43 +318,69 @@ internal sealed class WechatSearchReader
 
     private static bool IsActive(IntPtr window) { return window != IntPtr.Zero && GetForegroundWindow() == window; }
 
-    private static bool Click(IntPtr window, Point point)
+    private bool CanContinue()
     {
-        if (!IsActive(window) || !Bounds(window).Contains(point) || !SetCursorPos(point.X, point.Y)) return false;
-        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
-        return true;
+        return !automatic || !activity.UserActive;
     }
 
-    private static bool Type(IntPtr window, string value)
+    private static bool LastInput(out uint tick)
     {
+        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf(typeof(LastInputInfo)) };
+        bool success = GetLastInputInfo(ref info);
+        tick = info.Time;
+        return success;
+    }
+
+    private bool Click(IntPtr window, Point point)
+    {
+        if (!IsActive(window) || !CanContinue() || !Bounds(window).Contains(point)) return false;
+        return Send(new[] { PointerMove(point), MouseInput(0x0002, 0), MouseInput(0x0004, 0) });
+    }
+
+    private bool Type(IntPtr window, string value)
+    {
+        var inputs = new List<Input>(value.Length * 2);
         foreach (char character in value)
         {
-            if (!IsActive(window)) return false;
-            var inputs = new[] { new Input { Type = 1, Data = new InputData { Keyboard = new Key { Scan = character, Flags = 4 } } },
-                new Input { Type = 1, Data = new InputData { Keyboard = new Key { Scan = character, Flags = 6 } } } };
-            if (SendInput(2, inputs, Marshal.SizeOf(typeof(Input))) != 2) return false;
+            inputs.Add(KeyboardInput(0, character, 4));
+            inputs.Add(KeyboardInput(0, character, 6));
         }
-        return true;
+        return IsActive(window) && CanContinue() && Send(inputs.ToArray());
     }
 
-    private static bool Scroll(IntPtr window, Point point)
+    private bool Scroll(IntPtr window, Point point)
     {
-        if (!IsActive(window) || !Bounds(window).Contains(point) || !SetCursorPos(point.X, point.Y)) return false;
-        mouse_event(0x0800, 0, 0, unchecked((uint)-360), UIntPtr.Zero);
-        return true;
+        if (!IsActive(window) || !CanContinue() || !Bounds(window).Contains(point)) return false;
+        return Send(new[] { PointerMove(point), MouseInput(0x0800, unchecked((uint)-360)) });
     }
 
-    private static bool Shortcut(IntPtr window, ushort key)
+    private bool Shortcut(IntPtr window, ushort key)
     {
-        if (!IsActive(window)) return false;
-        var keys = new[] { VirtualKey(0x11, false), VirtualKey(key, false), VirtualKey(key, true), VirtualKey(0x11, true) };
-        return SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(Input))) == keys.Length;
+        return IsActive(window) && CanContinue() && Send(new[] {
+            KeyboardInput(0x11, 0, 0), KeyboardInput(key, 0, 0), KeyboardInput(key, 0, 2), KeyboardInput(0x11, 0, 2) });
     }
 
-    private static Input VirtualKey(ushort key, bool released)
+    private Input KeyboardInput(ushort key, ushort scan, uint flags)
     {
-        return new Input { Type = 1, Data = new InputData { Keyboard = new Key { VirtualKey = key, Flags = released ? 2U : 0U } } };
+        return new Input { Type = 1, Data = new InputData { Keyboard = new Key { VirtualKey = key, Scan = scan, Flags = flags, Extra = WechatInputActivity.AutomationTag } } };
+    }
+
+    private Input MouseInput(uint flags, uint data, int x = 0, int y = 0)
+    {
+        return new Input { Data = new InputData { Mouse = new Mouse { X = x, Y = y, Flags = flags, Data = data, Extra = WechatInputActivity.AutomationTag } } };
+    }
+
+    private Input PointerMove(Point point)
+    {
+        Rectangle desktop = SystemInformation.VirtualScreen;
+        int x = (int)(((long)(point.X - desktop.Left) * 65536 + desktop.Width / 2) / desktop.Width);
+        int y = (int)(((long)(point.Y - desktop.Top) * 65536 + desktop.Height / 2) / desktop.Height);
+        return MouseInput(0xC001, 0, x, y);
+    }
+
+    private static bool Send(Input[] inputs)
+    {
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
     }
 
     private static string Encode(string value)
@@ -351,8 +400,10 @@ internal sealed class WechatSearchReader
 
     private delegate bool EnumWindow(IntPtr window, IntPtr extra);
     [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct LastInputInfo { public uint Size, Time; }
     [StructLayout(LayoutKind.Sequential)] private struct Key { public ushort VirtualKey, Scan; public uint Flags, Time; public UIntPtr Extra; }
-    [StructLayout(LayoutKind.Explicit, Size = 32)] private struct InputData { [FieldOffset(0)] public Key Keyboard; }
+    [StructLayout(LayoutKind.Sequential)] private struct Mouse { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Explicit, Size = 32)] private struct InputData { [FieldOffset(0)] public Key Keyboard; [FieldOffset(0)] public Mouse Mouse; }
     [StructLayout(LayoutKind.Sequential)] private struct Input { public uint Type; public InputData Data; }
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindow callback, IntPtr extra);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder value, int size);
@@ -364,8 +415,8 @@ internal sealed class WechatSearchReader
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out NativeRect rect, int size);
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInputInfo info);
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] data, int size);
 }
