@@ -125,10 +125,14 @@ final class HomeworkMerge {
         if (singleAssignment && (link == null || !ChaoxingConnect.assignmentLink(link) && ChaoxingConnect.assignmentLink(other.link()))) link = other.link();
         boolean official = official(anchor);
         boolean conflict = !official && otherReliable && anchor.due() != null && other.due() != null && !anchor.due().equals(other.due());
+        Long completedAt = anchor.completedAt();
+        if (singleAssignment && other.completedAt() != null) {
+            completedAt = completedAt == null ? other.completedAt() : Math.min(completedAt, other.completedAt());
+        }
         updates.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), anchor.identity(), due, link,
                 Math.max(anchor.updated(), other.updated()), anchor.done() || singleAssignment && other.done(), anchor.attention() || conflict,
                 anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
-                anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail()));
+                anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt));
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 

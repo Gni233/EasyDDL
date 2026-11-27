@@ -1,5 +1,6 @@
 package app.luohui.windows;
 
+import app.luohui.core.CourseLinks;
 import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.CourseWork;
@@ -16,9 +17,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 final class ChaoxingConnect {
@@ -29,7 +32,7 @@ final class ChaoxingConnect {
     private static final List<String> OPEN_STATES = List.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成", "去作答",
             "继续作答", "可补交", "补交", "未作答", "待重做");
 
-    record Scan(List<Input> inputs, List<String> courses, int inspected, int skipped, boolean partial) {}
+    record Scan(List<Input> inputs, Set<String> completed, List<String> courses, int inspected, int skipped, boolean partial) {}
 
     private Process process;
     private final Map<String, Process> workWindows = new LinkedHashMap<>();
@@ -129,6 +132,7 @@ final class ChaoxingConnect {
 
     static Scan scan(List<JSONObject> pages, boolean partial, long now) {
         Map<String, Input> inputs = new LinkedHashMap<>();
+        Set<String> completed = new LinkedHashSet<>();
         List<String> courses = new ArrayList<>();
         int inspected = 0;
         int skipped = 0;
@@ -142,6 +146,11 @@ final class ChaoxingConnect {
             inspected += Math.clamp(page.optInt("inspected"), 0, 2_000);
             skipped += Math.clamp(page.optInt("skipped"), 0, 2_000);
             partial |= page.optBoolean("more") || page.optInt("inspected") == 0 && !page.optBoolean("empty");
+            var finished = page.optJSONArray("completed");
+            if (finished != null) for (int i = 0; i < Math.min(300, finished.length()); i++) {
+                String key = CourseLinks.assignmentKey(assignmentAddress(finished.optString(i)));
+                if (key != null) completed.add(key);
+            }
             var rows = page.optJSONArray("rows");
             if (rows == null) { partial = true; continue; }
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
@@ -167,7 +176,8 @@ final class ChaoxingConnect {
                         identity + '\n' + body, detail));
             }
         }
-        return new Scan(List.copyOf(inputs.values()), List.copyOf(courses), inspected, skipped, partial || skipped > 0);
+        for (Input pending : inputs.values()) completed.remove(CourseLinks.assignmentKey(pending.courseWork().link()));
+        return new Scan(List.copyOf(inputs.values()), Set.copyOf(completed), List.copyOf(courses), inspected, skipped, partial || skipped > 0);
     }
 
     static boolean assignmentLink(String input) { return input != null && route(input, true) != null; }

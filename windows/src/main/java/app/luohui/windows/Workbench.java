@@ -10,6 +10,7 @@ import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Item;
 
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Desktop;
 import java.awt.Dimension;
@@ -23,6 +24,8 @@ import java.awt.Toolkit;
 import java.awt.TrayIcon;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.event.KeyEvent;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -40,7 +43,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
@@ -57,6 +59,8 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -87,7 +91,6 @@ public final class Workbench {
     private final ZoneId zone;
     private final JFrame frame = new JFrame("轻松汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
-    private final JLabel count = label("", 12, MUTED, false);
     private final JLabel summary = label("", 13, INK, false);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("采集暂停", RAIL);
@@ -97,22 +100,26 @@ public final class Workbench {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
     private final JTextField search = new SearchField();
+    private final JButton sourceFilter = button("来源", false, event -> showSourceFilter());
     private final JPanel dateStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     private final JButton allDates = button("全部日期", false, event -> clearDate());
     private JScrollPane dateScroll;
+    private JPanel dateTail;
+    private Timeline.Layout dateLayout;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = List.of();
+    private java.util.Map<LocalDate, List<Item>> previousBranches = java.util.Map.of();
+    private java.util.Map<LocalDate, List<Item>> previousCompleted = java.util.Map.of();
+    private int dateHeight = 70;
     private final JPanel details = new DetailViewport();
-    private final LinkedHashMap<Channel, JButton> sourceButtons = new LinkedHashMap<>();
-    private final LinkedHashMap<Kind, JButton> categoryButtons = new LinkedHashMap<>();
     private final Timer syncTimer = new Timer(15 * 60_000, event -> refreshFeeds(false));
     private final Timer reminderTimer = new Timer(30_000, event -> reminders());
     private final Timer chatTimer = new Timer(30_000, event -> refreshChat());
     private final Timer homeworkTimer = new Timer(45_000, event -> learnHomework());
     private final LinkedHashMap<Channel, ChatSettings> chatSettings = new LinkedHashMap<>();
     private Channel channel;
-    private Kind kind;
     private long selected = -1;
+    private long expandedOriginals = -1;
     private boolean rendering;
     private boolean syncing;
     private boolean modelBusy;
@@ -122,7 +129,6 @@ public final class Workbench {
     private int nextChat;
     private TrayIcon tray;
     private JDialog settingsWindow;
-    private int progress;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
@@ -222,7 +228,6 @@ public final class Workbench {
         frame.setMinimumSize(new Dimension(840, 575));
         frame.setLocationRelativeTo(null);
         JPanel root = panel(PAPER);
-        root.add(sidebar(), BorderLayout.WEST);
         root.add(content(), BorderLayout.CENTER);
         frame.setContentPane(root);
         frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
@@ -231,40 +236,12 @@ public final class Workbench {
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
     }
 
-    private JPanel sidebar() {
-        JPanel side = panel(RAIL);
-        side.setPreferredSize(new Dimension(185, 0));
-        side.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, EDGE),
-                BorderFactory.createEmptyBorder(26, 16, 18, 16)));
-        JPanel masthead = panel(RAIL);
-        JLabel mark = new JLabel(new ImageIcon(icon().getScaledInstance(32, 32, java.awt.Image.SCALE_SMOOTH)));
-        masthead.add(mark, BorderLayout.WEST);
-        JLabel name = label("轻松汇", 21, INK, true);
-        name.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
-        masthead.add(name);
-        JPanel menu = column(RAIL);
-        add(menu, masthead, 35);
-        add(menu, label("来源", 12, MUTED, true), 11);
-        source(menu, null, "全部来源");
-        for (Channel source : Channel.values()) source(menu, source, source.label);
-        side.add(menu, BorderLayout.NORTH);
-        JPanel management = column(RAIL);
-        var settings = button("设置", false, event -> openSettings());
-        settings.setHorizontalAlignment(JButton.LEFT);
-        settings.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
-        add(management, notificationState, 10);
-        add(management, settings, 0);
-        side.add(management, BorderLayout.SOUTH);
-        return side;
-    }
-
     private void openSettings() {
         if (settingsWindow != null && settingsWindow.isDisplayable()) { settingsWindow.toFront(); return; }
         settingsWindow = new JDialog(frame, "设置");
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
-        add(setup, label("设置", 26, INK, true), 21);
         add(setup, label("订阅", 15, INK, true), 6);
         add(setup, summary, 8);
         JPanel subscription = row(PAPER, FlowLayout.LEFT);
@@ -272,6 +249,7 @@ public final class Workbench {
         subscription.add(button("编辑规则", false, event -> editRule()));
         add(setup, subscription, 19);
         add(setup, label("信息源", 15, INK, true), 8);
+        add(setup, notificationState, 7);
         JPanel inputs = row(PAPER, FlowLayout.LEFT);
         inputs.add(notificationButton);
         inputs.add(button("群聊同步", false, event -> selectChatSettings()));
@@ -286,7 +264,7 @@ public final class Workbench {
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.2.2", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.2.4", 11, MUTED, false), 0);
         settingsWindow.setContentPane(setup);
         settingsWindow.setMinimumSize(new Dimension(565, 365));
         settingsWindow.pack();
@@ -294,17 +272,18 @@ public final class Workbench {
         settingsWindow.setVisible(true);
     }
 
-    private void source(JPanel menu, Channel value, String text) {
-        JButton control = button(text, false, event -> {
-            channel = value;
-            render(selected);
-            if (value != null && CHAT_SOURCES.contains(value)) status.setText(chatSettings.get(value).automatic() && inbox.rule().sources().contains(value.source)
-                    ? value.label + "同步已开启 · 新通知实时收录，电脑空闲时补查群消息。" : "可在「群聊同步」中开启自动补收。");
-        });
-        control.setHorizontalAlignment(JButton.LEFT);
-        control.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
-        sourceButtons.put(value, control);
-        add(menu, control, 5);
+    private void showSourceFilter() {
+        var choices = new JPopupMenu();
+        addSourceChoice(choices, null, "全部来源");
+        for (Channel value : Channel.values()) addSourceChoice(choices, value, value.label);
+        choices.show(sourceFilter, 0, sourceFilter.getHeight());
+    }
+
+    private void addSourceChoice(JPopupMenu choices, Channel value, String title) {
+        var option = new JRadioButtonMenuItem(title, channel == value);
+        option.setFont(font(13, false));
+        option.addActionListener(event -> { channel = value; render(selected); });
+        choices.add(option);
     }
 
     private JPanel content() {
@@ -312,10 +291,17 @@ public final class Workbench {
         page.setBorder(BorderFactory.createEmptyBorder(25, 25, 13, 25));
         JPanel header = column(PAPER);
         JPanel top = panel(PAPER);
-        top.add(label("收件箱", 31, INK, true), BorderLayout.WEST);
+        JPanel brand = panel(PAPER);
+        brand.add(new JLabel(new ImageIcon(icon().getScaledInstance(32, 32, java.awt.Image.SCALE_SMOOTH))), BorderLayout.WEST);
+        JLabel title = label("轻松汇", 20, INK, true);
+        title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
+        brand.add(title);
+        top.add(brand, BorderLayout.WEST);
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
         actions.add(search);
+        actions.add(sourceFilter);
         actions.add(button("导入", true, event -> importText()));
+        actions.add(button("设置", false, event -> openSettings()));
         top.add(actions, BorderLayout.EAST);
         add(header, top, 18);
         search.getDocument().addDocumentListener(new DocumentListener() {
@@ -324,18 +310,6 @@ public final class Workbench {
             @Override public void changedUpdate(DocumentEvent event) { render(selected); }
         });
 
-        JPanel sort = panel(PAPER);
-        JPanel kinds = row(PAPER, FlowLayout.LEFT);
-        category(kinds, null, "全部");
-        for (Kind value : Kind.values()) category(kinds, value, value.label);
-        sort.add(kinds, BorderLayout.CENTER);
-        JPanel view = row(PAPER, FlowLayout.RIGHT);
-        JComboBox<String> state = new JComboBox<>(new String[]{"全部状态", "待处理", "已处理"});
-        state.addActionListener(event -> { progress = state.getSelectedIndex(); render(selected); });
-        view.add(state);
-        view.add(count);
-        sort.add(view, BorderLayout.EAST);
-        add(header, sort, 16);
         JPanel axis = panel(SURFACE);
         axis.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
                 BorderFactory.createEmptyBorder(7, 9, 4, 6)));
@@ -343,15 +317,26 @@ public final class Workbench {
         add(axisTools, allDates, 0);
         axis.add(axisTools, BorderLayout.WEST);
         dateStrip.setBackground(SURFACE);
-        dateScroll = new JScrollPane(dateStrip, JScrollPane.VERTICAL_SCROLLBAR_NEVER, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        dateScroll = new JScrollPane(dateStrip, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         dateScroll.setBorder(BorderFactory.createEmptyBorder(0, 7, 0, 0));
-        dateScroll.setPreferredSize(new Dimension(0, 76));
+        dateScroll.setPreferredSize(new Dimension(0, 117));
         dateScroll.getAccessibleContext().setAccessibleName("横向日期时间轴");
-        dateScroll.getHorizontalScrollBar().setUnitIncrement(76);
+        dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
+        dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
+        styleScrollPane(dateScroll);
+        frame.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
+        });
         dateScroll.getViewport().setBackground(SURFACE);
+        dateScroll.getViewport().addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { resizeTimelineTail(); }
+        });
         dateScroll.addMouseWheelListener(event -> {
             var bar = dateScroll.getHorizontalScrollBar();
-            if (bar.isVisible()) { bar.setValue(bar.getValue() + event.getWheelRotation() * 55); event.consume(); }
+            if (bar.isVisible() && (event.isShiftDown() || !dateScroll.getVerticalScrollBar().isVisible())) {
+                bar.setValue(bar.getValue() + event.getWheelRotation() * DateCell.WIDTH);
+                event.consume();
+            }
         });
         axis.add(dateScroll, BorderLayout.CENTER);
         add(header, axis, 13);
@@ -360,7 +345,7 @@ public final class Workbench {
         list.setName("inbox-list");
         list.setBackground(PAPER);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setFixedCellHeight(87);
+        list.setFixedCellHeight(68);
         list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
@@ -393,30 +378,23 @@ public final class Workbench {
         return page;
     }
 
-    private void category(JPanel panel, Kind value, String title) {
-        JButton button = button(title, false, event -> {
-            kind = value;
-            render(selected);
-        });
-        categoryButtons.put(value, button);
-        panel.add(button);
-    }
-
     private void render(long preferred) {
         rendering = true;
         String query = Intake.normalize(search.getText());
-        List<Item> filtered = inbox.items().stream().filter(item -> (kind == null || item.kind() == kind)
-                && (progress == 0 || (progress == 2) == item.done())
-                && (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))
+        List<Item> filtered = inbox.items().stream().filter(item -> (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))
                 && (query.isEmpty() || Intake.normalize(item.title()).contains(query) || item.evidence().stream().anyMatch(source ->
                         !source.approximate() && Intake.normalize(source.origin()).contains(query)))).toList();
-        renderDates(Timeline.days(filtered.stream().map(this::point).toList()));
-        List<Item> visible = dayFilter == null ? filtered : filtered.stream().filter(item -> point(item).day().equals(dayFilter)).toList();
+        List<Item> pending = filtered.stream().filter(item -> !item.done()).toList();
+        renderDates(pending, filtered.stream().filter(Item::done).toList());
+        List<Item> visible = dayFilter == null ? pending : pending.stream().filter(item -> point(item).day().equals(dayFilter)).toList();
         rows.clear();
         for (Item item : visible) rows.addElement(item);
         int index = 0;
         for (int i = 0; i < visible.size(); i++) if (visible.get(i).id() == preferred) index = i;
-        if (visible.isEmpty()) {
+        if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
+            list.clearSelection();
+            selected = preferred;
+        } else if (visible.isEmpty()) {
             selected = -1;
         } else {
             list.setSelectedIndex(index);
@@ -424,9 +402,7 @@ public final class Workbench {
             selected = visible.get(index).id();
         }
         rendering = false;
-        sourceButtons.forEach((value, control) -> selected(control, channel == value));
-        categoryButtons.forEach((value, control) -> selected(control, kind == value));
-        count.setText(visible.size() + " 项");
+        selected(sourceFilter, channel != null);
         summary.setText(describe(inbox.rule(), false));
         detail();
     }
@@ -438,26 +414,103 @@ public final class Workbench {
         render(selected);
     }
 
-    private void renderDates(List<Timeline.Day> days) {
-        if (dayFilter != null && days.stream().noneMatch(day -> day.date().equals(dayFilter))) dayFilter = null;
+    private void renderDates(List<Item> items, List<Item> processed) {
+        LocalDate today = LocalDate.now(zone);
+        var branches = new LinkedHashMap<LocalDate, List<Item>>();
+        for (Item item : items) {
+            branches.computeIfAbsent(point(item).day(), ignored -> new ArrayList<>()).add(item);
+        }
+        var completed = new LinkedHashMap<LocalDate, List<Item>>();
+        for (Item item : processed) {
+            LocalDate date = Timeline.processedDay(item.completedAt(), item.due(), item.updated(), today, zone);
+            completed.computeIfAbsent(date, ignored -> new ArrayList<>()).add(item);
+        }
+        List<Timeline.Day> days = Timeline.days(items.stream().map(this::point).toList(), completed.keySet(), today);
+        if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         selected(allDates, dayFilter == null);
-        boolean changed = !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
+        boolean positionChanged = !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
+        boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted);
         previousDays = days;
+        previousBranches = branches;
+        previousCompleted = completed;
         if (!changed) { dateStrip.repaint(); return; }
+        int scroll = dateScroll.getHorizontalScrollBar().getValue();
+        int vertical = dateScroll.getVerticalScrollBar().getValue();
         dateStrip.removeAll();
+        dateTail = null;
+        dateLayout = null;
         if (days.isEmpty()) {
+            dateHeight = 70;
             dateStrip.add(label("暂无事项日期", 12, MUTED, false));
         } else {
-            LocalDate today = LocalDate.now(zone);
-            for (Timeline.Day day : days) dateStrip.add(new DateNode(day, today));
-            int selectedIndex = Timeline.nearest(days, dayFilter == null ? today : dayFilter);
+            var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, DateCell.WIDTH);
+            int axisY = 24 + layout.upperRows() * DateCell.ROW;
+            int height = axisY + 24 + layout.lowerRows() * DateCell.ROW;
+            dateHeight = height + 17;
+            int end = 0;
+            for (Timeline.Slot slot : layout.slots()) {
+                Timeline.Day day = slot.day();
+                int gap = slot.left() - end;
+                if (gap > 0) dateStrip.add(new DateGap(gap, axisY, height));
+                dateStrip.add(new DateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
+                        completed.getOrDefault(day.date(), List.of()), axisY, height));
+                end = slot.left() + DateCell.WIDTH;
+            }
+            dateLayout = layout;
+            if (layout.recentStart() > 0) {
+                dateTail = new JPanel();
+                dateTail.setOpaque(false);
+                dateStrip.add(dateTail);
+                resizeTimelineTail();
+            }
             SwingUtilities.invokeLater(() -> {
-                int center = Math.max(0, selectedIndex * DateNode.WIDTH + DateNode.WIDTH / 2 - dateScroll.getViewport().getWidth() / 2);
-                dateScroll.getHorizontalScrollBar().setValue(center);
+                if (dateLayout != layout) return;
+                resizeTimelineTail();
+                dateScroll.validate();
+                int center = layout.scrollStart(dateScroll.getViewport().getWidth(), dayFilter == null);
+                dateScroll.getHorizontalScrollBar().setValue(positionChanged ? center : scroll);
+                int verticalAnchor = Math.max(0, axisY - dateScroll.getViewport().getHeight() * 2 / 3);
+                dateScroll.getVerticalScrollBar().setValue(positionChanged ? verticalAnchor : vertical);
             });
         }
         dateStrip.revalidate();
         dateStrip.repaint();
+        resizeTimeline();
+    }
+
+    private void resizeTimeline() {
+        int height = Math.min(dateHeight, Math.max(150, frame.getHeight() / 2));
+        if (dateScroll.getPreferredSize().height != height) dateScroll.setPreferredSize(new Dimension(0, height));
+        dateScroll.revalidate();
+    }
+
+    private void resizeTimelineTail() {
+        if (dateTail == null) return;
+        int width = dateLayout.tail(dateScroll.getViewport().getWidth());
+        if (dateTail.getPreferredSize().width != width || !dateTail.isPreferredSizeSet()) {
+            dateTail.setPreferredSize(new Dimension(width, 1));
+            dateStrip.revalidate();
+        }
+    }
+
+    private void openAxisItem(Item item) {
+        dayFilter = point(item).day();
+        render(item.id());
+    }
+
+    private void showCompleted(LocalDate date, List<Item> items) {
+        if (items.size() == 1) {
+            render(items.getFirst().id());
+            return;
+        }
+        JList<String> titles = new JList<>(items.stream().map(Item::title).toArray(String[]::new));
+        titles.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        titles.setSelectedIndex(0);
+        titles.setVisibleRowCount(Math.min(items.size(), 9));
+        if (ask(Timeline.label(date, LocalDate.now(zone)) + " · 已处理", scroll(titles), "查看事项")) {
+            int index = titles.getSelectedIndex();
+            if (index >= 0) render(items.get(index).id());
+        }
     }
 
     private static void selected(JButton control, boolean active) {
@@ -475,12 +528,9 @@ public final class Workbench {
         row.setBorder(BorderFactory.createEmptyBorder(8, 13, 7, 13));
         JPanel meta = column(color);
         meta.setOpaque(false);
-        String state = item.done() ? " · 已处理" : item.attention() ? " · 待确认" : item.amended() ? " · 已改期" : "";
+        String state = item.attention() ? " · 待确认" : item.amended() ? " · 已改期" : "";
         add(meta, label(item.kind().label + (item.sample() ? " · 示例" : "") + state, 11, type(item.kind()), true), 3);
         add(meta, label(item.title(), 15, INK, true), 4);
-        LinkedHashSet<String> origins = new LinkedHashSet<>();
-        item.evidence().forEach(source -> origins.add(source.channel().label));
-        add(meta, label(String.join(" + ", origins), 12, MUTED, false), 0);
         row.add(meta);
         String date = dayFilter == null ? marker.label(LocalDate.now(zone)) + " · " : "";
         row.add(label(date + marker.basis() + " " + marker.time(), 11, item.due() == null ? MUTED : MAROON, true), BorderLayout.EAST);
@@ -489,15 +539,16 @@ public final class Workbench {
     }
 
     private void detail() {
+        if (expandedOriginals != selected) expandedOriginals = -1;
         details.removeAll();
         JPanel pane = column(SURFACE);
         pane.setBorder(BorderFactory.createEmptyBorder(20, 20, 19, 20));
         Item item = inbox.item(selected);
         if (item == null) {
-            add(pane, label("暂无匹配事项", 20, INK, true), 9);
-            add(pane, wrapped("可以调整筛选，或导入一条消息。", SURFACE), 10);
+            add(pane, label("暂无待处理事项", 17, MUTED, false), 0);
         } else {
-            add(pane, label(item.kind().label + (item.sample() ? " · 示例" : ""), 12, type(item.kind()), true), 5);
+            add(pane, label(item.kind().label + (item.done() ? " · 已处理" : "") + (item.sample() ? " · 示例" : ""),
+                    12, item.done() ? MUTED : type(item.kind()), true), 5);
             JTextArea title = wrapped(item.title(), SURFACE);
             title.setFont(font(24, true));
             title.setForeground(INK);
@@ -523,44 +574,54 @@ public final class Workbench {
             } else if (item.link() != null) {
                 String action = action(item);
                 add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
-                add(pane, label(URI.create(item.link()).getHost(), 11, MUTED, false), 10);
             } else if (item.kind() == Kind.HOMEWORK) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
             }
-            int readable = 0;
-            for (var source : item.evidence()) if (!source.approximate()) readable++;
-            add(pane, label("来源原文 · " + readable + " 条", 15, MAROON, true), 8);
-            for (var source : item.evidence().reversed()) {
-                if (source.approximate()) continue;
-                JPanel card = column(RAIL);
-                card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
-                        BorderFactory.createEmptyBorder(9, 9, 9, 9)));
-                String name = source.copiedFromWechat() ? (course == null ? "群聊原文" : course.origin()) : source.origin();
-                String origin = source.channel().label + (name.isEmpty() ? "" : " · " + name);
-                add(card, label(origin, 12, MAROON, true), 4);
-                add(card, label(date(source.time()), 11, MUTED, false), 5);
-                add(card, wrapped(source.body(), RAIL), 0);
-                if (source.link() != null && !source.link().equals(item.link())) {
-                    add(card, button("打开这条来源的链接", false, event -> {
-                        if (ChaoxingConnect.assignmentLink(source.link())) openWork(item.id(), source.link());
-                        else openLink(source.link());
-                    }), 0);
-                }
-                add(pane, card, 7);
-            }
-            if (readable < item.evidence().size()) add(pane, button("查看旧版微信识别记录", false,
-                    event -> previousWechatRecognition(item.evidence().reversed().stream().filter(DesktopInbox.Evidence::approximate).toList())), 8);
             JPanel actions = row(SURFACE, FlowLayout.LEFT);
             actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             actions.add(button("删除", false, event -> delete(item)));
-            add(pane, actions, 0);
+            add(pane, actions, 8);
+            addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);
         details.revalidate();
         details.repaint();
+    }
+
+    private void addOriginals(JPanel pane, Item item, DesktopInbox.Evidence course) {
+        List<DesktopInbox.Evidence> records = item.evidence().reversed();
+        if (records.isEmpty()) return;
+        boolean open = expandedOriginals == item.id();
+        add(pane, button((open ? "收起来源原文" : "展开来源原文") + " · " + records.size() + " 条", false, event -> {
+            expandedOriginals = open ? -1 : item.id();
+            detail();
+        }), 8);
+        if (!open) return;
+
+        for (var source : records) {
+            if (source.approximate()) continue;
+            JPanel card = column(RAIL);
+            card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
+                    BorderFactory.createEmptyBorder(9, 9, 9, 9)));
+            String name = source.copiedFromWechat() ? (course == null ? "群聊原文" : course.origin()) : source.origin();
+            String origin = source.channel().label + (name.isEmpty() ? "" : " · " + name);
+            add(card, label(origin, 12, MAROON, true), 4);
+            add(card, label(date(source.time()), 11, MUTED, false), 5);
+            add(card, wrapped(source.body(), RAIL), 0);
+            if (source.link() != null && !source.link().equals(item.link())) {
+                add(card, button("打开这条来源的链接", false, event -> {
+                    if (ChaoxingConnect.assignmentLink(source.link())) openWork(item.id(), source.link());
+                    else openLink(source.link());
+                }), 0);
+            }
+            add(pane, card, 7);
+        }
+        var approximate = records.stream().filter(DesktopInbox.Evidence::approximate).toList();
+        if (!approximate.isEmpty()) add(pane, button("查看旧版微信识别记录", false,
+                event -> previousWechatRecognition(approximate)), 8);
     }
 
     private void previousWechatRecognition(List<DesktopInbox.Evidence> records) {
@@ -617,7 +678,6 @@ public final class Workbench {
         apply(() -> {
             long first = inbox.loadSample(System.currentTimeMillis());
             channel = null;
-            kind = null;
             render(first);
             status.setText("示例已载入，可在高数作业详情里模拟延期。");
         });
@@ -642,7 +702,8 @@ public final class Workbench {
     private void changeDone(Item item) {
         apply(() -> {
             inbox.setDone(item.id(), !item.done());
-            render(item.id());
+            dayFilter = null;
+            render(item.done() ? item.id() : -1);
         });
     }
 
@@ -683,7 +744,6 @@ public final class Workbench {
                 var result = inbox.capture(new DesktopInbox.Input((Channel) sites.getSelectedItem(), origin.getText(),
                         text.getText(), System.currentTimeMillis(), chosen, false, null));
                 channel = null;
-                kind = null;
                 render(result.id());
                 status.setText(result.changed() ? "截止时间已更新。" : result.added() ? "已收录这条来源。" : "这条来源已在收件箱。");
                 if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
@@ -1101,10 +1161,15 @@ public final class Workbench {
     private void receiveCourseScan(ChaoxingConnect.Scan scan) throws IOException {
         if (!frame.isDisplayable()) return;
         var results = inbox.capture(scan.inputs());
+        Item before = inbox.item(selected);
+        boolean completed = inbox.completeCourse(scan.completed());
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;
-        if (added > 0) render(selected);
+        Item after = inbox.item(selected);
+        boolean justCompleted = before != null && !before.done() && after != null && after.done();
+        if (justCompleted) dayFilter = null;
+        if (added > 0 || completed) render(justCompleted ? -1 : selected);
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
         status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
                 + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
@@ -1374,43 +1439,126 @@ public final class Workbench {
         }
     }
 
+    private final class DateCell extends JPanel {
+        static final int WIDTH = 144;
+        static final int ROW = 22;
+        static final int DOT_X = 13;
+        private final int axisY;
+        private final int stemEnd;
+
+        DateCell(Timeline.Slot slot, LocalDate today, List<Item> branches, List<Item> completed, int axisY, int height) {
+            super(null);
+            this.axisY = axisY;
+            Timeline.Day day = slot.day();
+            setOpaque(false);
+            setPreferredSize(new Dimension(WIDTH, height));
+            int end = axisY;
+            for (int i = 0; i < branches.size(); i++) {
+                int y = slot.above() ? axisY - 22 - (i + 1) * ROW : axisY + 22 + i * ROW;
+                branch(branches.get(i), y);
+                end = y + 10;
+            }
+            stemEnd = end;
+            JButton node = new DateNode(day, today, completed);
+            node.setBounds(0, axisY - 21, WIDTH, 42);
+            add(node);
+            if (!completed.isEmpty()) {
+                JButton trace = button("已处理 " + completed.size(), false, event -> showCompleted(day.date(), completed));
+                trace.setForeground(new Color(0x64625d));
+                trace.setBackground(new Color(0xeeebe3));
+                trace.setFont(font(10, false));
+                trace.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
+                trace.setToolTipText(completed.size() == 1 ? completed.getFirst().title() : "查看当天已处理事项");
+                trace.setBounds(DOT_X + 6, axisY + 3, 74, 17);
+                add(trace, 0);
+            }
+        }
+
+        private void branch(Item item, int topY) {
+            JButton preview = button(item.title(), false, event -> openAxisItem(item));
+            preview.setBackground(SURFACE);
+            preview.setForeground(type(item.kind()));
+            preview.setFont(font(11, true));
+            preview.setHorizontalAlignment(JButton.LEFT);
+            var stamp = point(item);
+            preview.setToolTipText(item.title() + " · " + stamp.basis() + " " + stamp.time());
+            preview.setBorder(BorderFactory.createEmptyBorder(1, 6, 1, 6));
+            preview.setBounds(DOT_X, topY, WIDTH - DOT_X - 5, 20);
+            add(preview);
+        }
+
+        @Override protected void paintComponent(Graphics g) {
+            g.setColor(EDGE);
+            g.drawLine(0, axisY, getWidth(), axisY);
+            g.drawLine(DOT_X, axisY, DOT_X, stemEnd);
+        }
+    }
+
+    private static final class DateGap extends JPanel {
+        private final int axisY;
+        DateGap(int length, int axisY, int height) {
+            this.axisY = axisY;
+            setOpaque(false);
+            setPreferredSize(new Dimension(length, height));
+        }
+
+        @Override protected void paintComponent(Graphics g) {
+            g.setColor(EDGE);
+            g.drawLine(0, axisY, getWidth(), axisY);
+            var clip = g.getClipBounds();
+            int start = clip == null ? 0 : clip.x;
+            int end = clip == null ? getWidth() : Math.min(getWidth(), clip.x + clip.width);
+            int step = 7 * DateCell.WIDTH;
+            for (int x = start / step * step + DateCell.DOT_X; x < end; x += step) {
+                if (x >= start) g.drawLine(x, axisY - 3, x, axisY + 3);
+            }
+        }
+    }
+
     private final class DateNode extends JButton {
-        static final int WIDTH = 104;
         private final Timeline.Day day;
         private final String label;
 
-        DateNode(Timeline.Day day, LocalDate today) {
+        DateNode(Timeline.Day day, LocalDate today, List<Item> completed) {
             this.day = day;
             label = Timeline.label(day.date(), today);
             setOpaque(false);
             setContentAreaFilled(false);
             setBorderPainted(false);
-            setPreferredSize(new Dimension(WIDTH, 61));
-            getAccessibleContext().setAccessibleName(label + "，" + day.count() + " 项");
-            addActionListener(event -> { dayFilter = day.date().equals(dayFilter) ? null : day.date(); render(selected); });
+            getAccessibleContext().setAccessibleName(label + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
+            setEnabled(day.count() > 0 || !completed.isEmpty());
+            addActionListener(event -> {
+                if (day.count() == 0) showCompleted(day.date(), completed);
+                else {
+                    dayFilter = day.date().equals(dayFilter) ? null : day.date();
+                    render(selected);
+                }
+            });
         }
 
         @Override protected void paintComponent(Graphics canvas) {
             var g = (Graphics2D) canvas.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            int x = getWidth() / 2;
+            int x = DateCell.DOT_X;
             boolean active = day.date().equals(dayFilter);
             if (active || getModel().isRollover() || hasFocus()) {
                 g.setColor(active ? SELECTED : RAIL);
-                g.fillRoundRect(4, 1, getWidth() - 8, 59, 12, 12);
+                g.fillRoundRect(x + 5, 4, getWidth() - x - 9, 35, 12, 12);
             }
             g.setColor(EDGE);
-            g.drawLine(0, 32, getWidth(), 32);
-            g.setColor(active ? PEACH : MAROON);
+            g.drawLine(0, 21, getWidth(), 21);
+            g.setColor(active ? PEACH : day.count() > 0 || label.equals("今天") ? MAROON : MUTED);
             int radius = active ? 5 : 3;
-            g.fillOval(x - radius, 32 - radius, radius * 2, radius * 2);
+            g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
             g.setFont(font(13, true));
-            g.setColor(INK);
-            g.drawString(label, x - g.getFontMetrics().stringWidth(label) / 2, 19);
+            g.setColor(day.count() > 0 || label.equals("今天") ? INK : MUTED);
+            g.drawString(label, x + 8, 17);
             g.setFont(font(11, false));
             g.setColor(MUTED);
-            String count = day.count() + " 项";
-            g.drawString(count, x - g.getFontMetrics().stringWidth(count) / 2, 51);
+            if (day.count() > 0) {
+                String count = day.count() + " 项";
+                g.drawString(count, getWidth() - 10 - g.getFontMetrics().stringWidth(count), 35);
+            }
             g.dispose();
         }
     }

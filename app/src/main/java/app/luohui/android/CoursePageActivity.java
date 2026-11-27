@@ -22,6 +22,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -49,7 +50,7 @@ public final class CoursePageActivity extends Activity {
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.weight(bar, heading);
-        ui.marginButton(bar, ui.button("收录本页", true, this::importPage));
+        ui.marginButton(bar, ui.button("收录本页", true, () -> importPage(true)));
         ui.add(root, bar, 0);
         ui.line(root, 0);
         page = new WebView(this);
@@ -79,7 +80,10 @@ public final class CoursePageActivity extends Activity {
                 if (request.hasGesture()) LinkRouter.external(CoursePageActivity.this, link);
                 return true;
             }
-            @Override public void onPageFinished(WebView view, String url) { CookieManager.getInstance().flush(); }
+            @Override public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+                if (url.equals(view.getUrl())) importPage(false);
+            }
         });
         page.setWebChromeClient(new WebChromeClient() {
             @Override public void onReceivedTitle(WebView view, String title) {
@@ -125,22 +129,34 @@ public final class CoursePageActivity extends Activity {
         super.onDestroy();
     }
 
-    private void importPage() {
+    private void importPage(boolean requested) {
         if (page == null || !CourseLinks.coursePage(page.getUrl())) return;
+        String address = page.getUrl();
         try (var stream = getAssets().open("chaoxing-assignments.js"); var copy = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             int count;
             while ((count = stream.read(buffer)) != -1) copy.write(buffer, 0, count);
-            page.evaluateJavascript(new String(copy.toByteArray(), StandardCharsets.UTF_8), this::receiveAssignments);
-        } catch (Exception missing) { toast("无法读取本页作业"); }
+            page.evaluateJavascript(new String(copy.toByteArray(), StandardCharsets.UTF_8), value -> {
+                if (!isDestroyed() && address.equals(page.getUrl())) receiveAssignments(value, requested);
+            });
+        } catch (Exception missing) { if (requested) toast("无法读取本页作业"); }
     }
 
-    private void receiveAssignments(String value) {
+    private void receiveAssignments(String value, boolean requested) {
         if (isFinishing() || !CourseLinks.coursePage(page.getUrl())) return;
-        if (value == null || value.equals("null")) { toast("打开课程的作业列表后即可收录"); return; }
+        if (value == null || value.equals("null")) {
+            if (requested) toast("打开课程的作业列表后即可收录");
+            return;
+        }
         try (var inbox = new InboxStore(this)) {
             var report = new JSONObject(value);
             var rows = report.getJSONArray("rows");
+            var completed = report.optJSONArray("completed");
+            var keys = new HashSet<String>();
+            if (completed != null) for (int i = 0; i < Math.min(300, completed.length()); i++) {
+                String key = CourseLinks.assignmentKey(completed.optString(i));
+                if (key != null) keys.add(key);
+            }
             String course = report.optString("course").trim();
             int added = 0;
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
@@ -150,14 +166,17 @@ public final class CoursePageActivity extends Activity {
                 String address = row.optString("url");
                 String key = CourseLinks.assignmentKey(address);
                 if (title.isEmpty() || key == null) continue;
+                keys.remove(key);
+                if (!requested) continue;
                 String launch = row.optString("launchUrl");
                 if (key.equals(CourseLinks.assignmentKey(launch)) && SESSION_TARGETS.size() < 1500) SESSION_TARGETS.put(key, launch);
                 String body = (course.isEmpty() ? "" : "【" + course + "】") + title;
                 if (!row.optString("deadline").trim().isEmpty()) body += "\n截止时间 " + row.optString("deadline");
                 if (inbox.captureCourse(course, body + "\n" + address, System.currentTimeMillis()).added()) added++;
             }
-            toast(added > 0 ? "已收录 " + added + " 项" : "当前作业列表已检查");
-        } catch (Exception invalid) { toast("无法读取本页作业"); }
+            inbox.completeCourse(keys);
+            if (requested) toast(added > 0 ? "已收录 " + added + " 项" : "当前作业列表已检查");
+        } catch (Exception invalid) { if (requested) toast("无法读取本页作业"); }
     }
 
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }

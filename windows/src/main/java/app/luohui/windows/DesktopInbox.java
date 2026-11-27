@@ -1,5 +1,6 @@
 package app.luohui.windows;
 
+import app.luohui.core.CourseLinks;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
@@ -26,6 +27,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 final class DesktopInbox {
@@ -68,7 +70,7 @@ final class DesktopInbox {
     }
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
                 boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence,
-                WorkDetail workDetail) {}
+                WorkDetail workDetail, Long completedAt) {}
     record Result(long id, boolean added, boolean changed) {
         static Result skipped() {
             return new Result(-1, false, false);
@@ -235,7 +237,7 @@ final class DesktopInbox {
 
         if (linkedIndex < 0) {
             Item fresh = new Item(id, candidate.kind(), candidate.title(), identity, candidate.isChange() ? null : candidate.due(),
-                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null);
+                    candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null, null);
             working.add(fresh);
             return new Result(id, true, false);
         }
@@ -259,7 +261,7 @@ final class DesktopInbox {
         boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
-                old.remindedFor, List.copyOf(sources), old.workDetail));
+                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt));
         return new Result(old.id, true, amend);
     }
 
@@ -296,8 +298,27 @@ final class DesktopInbox {
     }
 
     void setDone(long id, boolean done) throws IOException {
-        replace(id, item -> new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
-                item.updated, done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence, item.workDetail));
+        replace(id, item -> withDone(item, done, System.currentTimeMillis()));
+    }
+
+    private static Item withDone(Item item, boolean done, long now) {
+        if (item.done == done) return item;
+        return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
+                item.updated, done, item.attention, item.sample, item.amended, item.remindedFor, item.evidence,
+                item.workDetail, done ? now : null);
+    }
+
+    boolean completeCourse(Set<String> keys) throws IOException {
+        if (keys.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        var updated = items.stream().map(item -> {
+            if (item.done || item.sample || item.kind != Kind.HOMEWORK) return item;
+            String key = CourseLinks.assignmentKey(item.link);
+            return key != null && keys.contains(key) ? withDone(item, true, now) : item;
+        }).toList();
+        if (updated.equals(items)) return false;
+        commit(updated, rule, feeds, nextId);
+        return true;
     }
 
     void setWorkDetail(long id, WorkDetail detail) throws IOException {
@@ -316,7 +337,7 @@ final class DesktopInbox {
             if (end != null) officialDue = platformDue(item, end);
         }
         return new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
-                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail);
+                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor, item.evidence, detail, item.completedAt);
     }
 
     private Long platformDue(Item item, String end) {
@@ -341,7 +362,7 @@ final class DesktopInbox {
 
     private static Item withReminder(Item item) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail);
+                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail, item.completedAt);
     }
 
     private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {
@@ -404,7 +425,7 @@ final class DesktopInbox {
                         values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
                         values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
                         yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
-                        nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p)));
+                        nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p), nullable(values, p + "completedAt")));
             }
             items = List.copyOf(saved);
             nextId = number(values, "next");
@@ -455,6 +476,7 @@ final class DesktopInbox {
         put(values, p + "link", item.link);
         put(values, p + "updated", item.updated);
         put(values, p + "done", item.done);
+        put(values, p + "completedAt", item.completedAt);
         put(values, p + "attention", item.attention);
         put(values, p + "sample", item.sample);
         put(values, p + "amended", item.amended);

@@ -2,7 +2,6 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake.Kind;
 
-import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -195,24 +194,47 @@ final class Theme {
         BufferedImage image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
         var graphics = image.createGraphics();
         graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        graphics.setColor(SELECTED);
+        graphics.fillRoundRect(2, 2, 60, 60, 18, 18);
         graphics.setColor(PEACH);
-        graphics.fillRoundRect(2, 2, 60, 60, 17, 17);
+        graphics.fill(paperLayer(26));
         graphics.setColor(PAPER);
-        graphics.setStroke(new BasicStroke(2.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        Path2D layer = new Path2D.Double();
-        layer.moveTo(16, 24);
-        layer.lineTo(32, 15);
-        layer.lineTo(48, 24);
-        layer.lineTo(32, 33);
-        layer.closePath();
-        layer.moveTo(16, 32);
-        layer.lineTo(32, 41);
-        layer.lineTo(48, 32);
-        layer.moveTo(16, 40);
-        layer.lineTo(32, 49);
-        layer.lineTo(48, 40);
-        graphics.draw(layer);
+        graphics.fill(paperLayer(16));
+        var tray = new Path2D.Double();
+        tray.moveTo(11, 39);
+        tray.lineTo(19, 39);
+        tray.quadTo(21, 39, 23, 42);
+        tray.lineTo(26, 46);
+        tray.lineTo(38, 46);
+        tray.lineTo(41, 42);
+        tray.quadTo(43, 39, 45, 39);
+        tray.lineTo(53, 39);
+        tray.quadTo(56, 39, 56, 42);
+        tray.lineTo(56, 50);
+        tray.quadTo(56, 55, 51, 55);
+        tray.lineTo(13, 55);
+        tray.quadTo(8, 55, 8, 50);
+        tray.lineTo(8, 42);
+        tray.quadTo(8, 39, 11, 39);
+        tray.closePath();
+        graphics.setColor(INK);
+        graphics.fill(tray);
         graphics.dispose();
         return image;
+    }
+
+    private static Path2D paperLayer(int y) {
+        var layer = new Path2D.Double();
+        layer.moveTo(21, y);
+        layer.lineTo(50, y);
+        layer.quadTo(53, y, 51, y + 3);
+        layer.lineTo(45, y + 9);
+        layer.quadTo(44, y + 10, 42, y + 10);
+        layer.lineTo(14, y + 10);
+        layer.quadTo(11, y + 10, 13, y + 7);
+        layer.lineTo(18, y + 1);
+        layer.quadTo(19, y, 21, y);
+        layer.closePath();
+        return layer;
     }
 }

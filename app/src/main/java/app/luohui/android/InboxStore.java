@@ -26,10 +26,10 @@ final class InboxStore extends SQLiteOpenHelper {
     static final long HOUR = 60L * 60L * 1_000L;
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
     private static final String ENTRY_COLUMNS =
-            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed";
+            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
-                 boolean demo, String link, Long reminderSentFor, boolean changed) {}
+                 boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt) {}
     record Evidence(Intake.Source source, String context, String body, long timestamp, String link) {}
     record Result(long id, boolean added, boolean changed) {
         static final Result IGNORED = new Result(-1, false, false);
@@ -38,7 +38,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 1);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 2);
         this.context = context.getApplicationContext();
     }
 
@@ -52,7 +52,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     id INTEGER PRIMARY KEY, item_key TEXT UNIQUE, kind TEXT NOT NULL, title TEXT NOT NULL,
                     due INTEGER, updated INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
                     attention INTEGER NOT NULL DEFAULT 0, demo INTEGER NOT NULL DEFAULT 0, link TEXT,
-                    remind_sent_due INTEGER, changed INTEGER NOT NULL DEFAULT 0
+                    remind_sent_due INTEGER, changed INTEGER NOT NULL DEFAULT 0, completed_at INTEGER
                 )
                 """);
         database.execSQL("""
@@ -66,6 +66,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
+        if (oldVersion == 1 && newVersion == 2) {
+            database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
+            return;
+        }
         throw new IllegalStateException("No database migration from " + oldVersion + " to " + newVersion);
     }
 
@@ -260,7 +264,7 @@ final class InboxStore extends SQLiteOpenHelper {
         return new Entry(row.getLong(0), Intake.Kind.valueOf(row.getString(1)), row.getString(2),
                 row.isNull(3) ? null : row.getLong(3), row.getLong(4), row.getInt(5) == 1,
                 row.getInt(6) == 1, row.getInt(7) == 1, row.getString(8),
-                row.isNull(9) ? null : row.getLong(9), row.getInt(10) == 1);
+                row.isNull(9) ? null : row.getLong(9), row.getInt(10) == 1, row.isNull(11) ? null : row.getLong(11));
     }
 
     List<Evidence> evidence(long id) {
@@ -286,9 +290,22 @@ final class InboxStore extends SQLiteOpenHelper {
     void setDone(long id, boolean done) {
         ContentValues values = new ContentValues();
         values.put("done", done ? 1 : 0);
-        getWritableDatabase().update("entries", values, "id = ?", new String[]{Long.toString(id)});
+        if (done) values.put("completed_at", System.currentTimeMillis());
+        else values.putNull("completed_at");
+        int changed = getWritableDatabase().update("entries", values, "id = ? AND done <> ?",
+                new String[]{Long.toString(id), done ? "1" : "0"});
+        if (changed == 0) return;
+        if (done) Reminders.dismiss(context, id);
         changed();
         Reminders.schedule(context);
+    }
+
+    void completeCourse(Set<String> keys) {
+        if (keys.isEmpty()) return;
+        for (var entry : query("kind = 'HOMEWORK' AND done = 0 AND demo = 0 AND link IS NOT NULL", null, "id")) {
+            String key = CourseLinks.assignmentKey(entry.link());
+            if (key != null && keys.contains(key)) setDone(entry.id(), true);
+        }
     }
 
     void delete(long id) {

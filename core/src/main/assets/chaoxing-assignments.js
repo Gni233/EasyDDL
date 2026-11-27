@@ -12,6 +12,7 @@
         getComputedStyle(element).visibility === 'visible';
     const openStatus = /^(未交|未提交|未完成|待提交|待作答|待完成|去作答|继续作答|可补交|补交|未作答|待重做)$/;
     const closedStatus = /^(已交|已提交|已完成|已批阅|待批阅|待互评|已截止|已结束|未开始|不可补交|逾期未交)$/;
+    const submittedStatus = /^(已交|已提交|已完成|已批阅|待批阅|待互评)$/;
     const isStatus = value => openStatus.test(value) || closedStatus.test(value);
     const emptyStatus = /^(暂无作业|没有作业|暂时没有作业|暂无数据|没有符合条件的作业)[。！!~～]?$/;
     const deadline = /(?:截止|截至|结束)(?:时间|日期)?\s*[:：]?\s*((?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}\s*[日号]?\s*(?:[T ]\s*)?\d{1,2}[:：]\d{2})/;
@@ -66,6 +67,7 @@
         return null;
     };
     const rows = [];
+    const completed = [];
     const seen = new Set();
     let skipped = 0;
     let inspected = 0;
@@ -83,7 +85,13 @@
         const lines = parsed.row.innerText.split(/\n+/).map(clean).filter(Boolean);
         const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
         const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
-        if (!openStatus.test(status) && !canMakeUp || !canSubmit) continue;
+        if (!openStatus.test(status) && !canMakeUp || !canSubmit) {
+            if (!lines.some(line => openStatus.test(line)) && lines.some(line => submittedStatus.test(line)) && completed.length < 300) {
+                const {url} = assignmentLink(parsed.row);
+                if (url) completed.push(url);
+            }
+            continue;
+        }
         const time = parsed.row.querySelector('.time');
         const timeText = clean(time?.innerText).slice(0, 80);
         const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
@@ -93,5 +101,5 @@
     }
     const empty = [...labels].some(value => emptyStatus.test(value));
     const more = [...labels].some(value => /^(下一页|下页|加载更多|查看更多作业)$/.test(value));
-    return {course, page: page.href, inspected, skipped, empty, more, rows};
+    return {course, page: page.href, inspected, skipped, empty, more, rows, completed};
 })()

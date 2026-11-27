@@ -57,6 +57,12 @@ public final class Reminders extends BroadcastReceiver {
         if (!entry.done() && enabled(context)) post(context, entry, "截止时间已更新", true);
     }
 
+    static void dismiss(Context context, long id) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        notifications.cancel("due:" + id, 1);
+        notifications.cancel("change:" + id, 1);
+    }
+
     static boolean enabled(Context context) {
         return context.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
