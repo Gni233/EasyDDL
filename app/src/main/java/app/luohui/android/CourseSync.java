@@ -62,20 +62,37 @@ final class CourseSync {
 
     private String state(Provider provider) { return values.getString(provider.name() + ".state", ""); }
 
-    String summary(Provider provider) {
+    String openLabel(Provider provider) {
+        if (state(provider).equals(State.LOGIN.name())) return "重新登录";
+        return hasSession(provider) ? "打开" : "连接";
+    }
+
+    String summary(Provider provider, Intake.Rule rule, boolean checking) {
         String key = provider.name();
         long success = values.getLong(key + ".success", 0);
         String details = success == 0 ? "" : " · 上次检查 " + Reminders.date(success)
                 + " · " + values.getInt(key + ".checked", 0) + "/" + values.getInt(key + ".total", 0) + " 门";
         String term = values.getString(key + ".term", "");
         if (!term.isEmpty()) details = " · " + term + details;
-        return switch (state(provider)) {
+        if (!enabled(rule)) return "课程作业未纳入当前汇入规则" + details;
+        if (checking) return "正在检查课程" + details;
+        String state = state(provider);
+        String activity = switch (state) {
             case "READY" -> "自动同步" + details;
             case "PARTIAL" -> "部分课程待核对" + details;
             case "LOGIN" -> "需要在应用内登录" + details;
             case "UNAVAILABLE" -> "课程页暂不可用" + details;
             default -> "等待连接";
         };
+        long now = System.currentTimeMillis();
+        String scope = CourseProgress.scope(rule);
+        if (!state.equals(State.LOGIN.name()) && (hasSession(provider) || progress(provider).read(scope, now) != null)) {
+            long planned = values.getLong(key + ".next", 0);
+            activity += planned > now && !due(provider, now, scope)
+                    ? "\n最早 " + Reminders.date(planned) + " · 打开轻松汇时复查"
+                    : "\n打开轻松汇时自动检查";
+        }
+        return activity;
     }
 
     void record(Provider provider, Report report, String scope) {

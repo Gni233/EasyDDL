@@ -106,7 +106,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp) {
-        return capture(source, origin, body, timestamp, null, false, false, null, group, null);
+        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null);
+        if (result.added()) {
+            new Preferences(context).recordNotification(source, System.currentTimeMillis());
+            changed();
+        }
+        return result;
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
@@ -212,7 +217,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
-        afterCapture(result, source, demo, false);
+        afterCapture(result, demo, false);
         return result;
     }
 
@@ -286,7 +291,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
-        afterCapture(result, source, demo, cancelled);
+        afterCapture(result, demo, cancelled);
         return result;
     }
 
@@ -304,9 +309,8 @@ final class InboxStore extends SQLiteOpenHelper {
         database.insertOrThrow("evidence", null, evidence);
     }
 
-    private void afterCapture(Result result, Intake.Source source, boolean demo, boolean cancelled) {
+    private void afterCapture(Result result, boolean demo, boolean cancelled) {
         var preferences = new Preferences(context);
-        if (!demo && source != Intake.Source.IMPORT) preferences.setLastCapture(System.currentTimeMillis());
         changed();
         if (!demo) Reminders.schedule(context);
         if (!demo && (cancelled || result.changed() && preferences.rule().notifyChanges())) {

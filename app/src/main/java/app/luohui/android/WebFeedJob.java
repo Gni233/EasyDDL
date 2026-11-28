@@ -37,6 +37,10 @@ public final class WebFeedJob extends JobService {
 
     static FeedChecks checks(Context context) { return new FeedChecks(context.getFilesDir().toPath()); }
 
+    static boolean scheduled(Context context) {
+        return context.getSystemService(JobScheduler.class).getPendingJob(PERIODIC) != null;
+    }
+
     static boolean schedule(Context context, boolean immediate) {
         var scheduler = context.getSystemService(JobScheduler.class);
         var preferences = new Preferences(context);

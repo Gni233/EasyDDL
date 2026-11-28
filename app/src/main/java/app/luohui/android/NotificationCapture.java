@@ -21,12 +21,18 @@ public final class NotificationCapture extends NotificationListenerService {
         super.onListenerConnected();
         connected = this;
         refreshActive();
+        InboxStore.changed();
     }
 
     @Override public void onListenerDisconnected() {
-        if (connected == this) connected = null;
+        if (connected == this) {
+            connected = null;
+            InboxStore.changed();
+        }
         super.onListenerDisconnected();
     }
+
+    static boolean isConnected() { return connected != null; }
 
     static void refreshActive() {
         NotificationCapture listener = connected;
@@ -103,7 +109,10 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     @Override public void onDestroy() {
-        if (connected == this) connected = null;
+        if (connected == this) {
+            connected = null;
+            InboxStore.changed();
+        }
         writer.shutdown();
         super.onDestroy();
     }

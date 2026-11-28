@@ -34,23 +34,30 @@ final class WindowsNotifications {
     }
 
     private void read(Process current, Consumer<State> status, Consumer<Input> intake) {
+        String lastState = "";
         try (var reader = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (!owns(current)) return;
                 if (line.startsWith("STATE\t")) {
                     String[] fields = line.split("\t", 3);
-                    if (fields.length == 3) status.accept(new State(fields[1], fields[2]));
+                    if (fields.length == 3) {
+                        lastState = fields[1];
+                        status.accept(new State(lastState, fields[2]));
+                    }
                 } else if (line.startsWith("TOAST\t")) {
                     Input decoded = decode(line);
                     if (decoded != null) intake.accept(decoded);
                 }
             }
-        } catch (IOException error) {
-            if (owns(current)) status.accept(new State("ERROR", ""));
+        } catch (IOException disconnected) {
+            // The same recovery action handles a closed pipe and an ordinary process exit.
         } finally {
+            boolean ended;
             synchronized (this) {
-                if (process == current) process = null;
+                ended = process == current;
+                if (ended) process = null;
             }
+            if (ended && (lastState.isEmpty() || lastState.equals("ALLOWED"))) status.accept(new State("DISCONNECTED", ""));
         }
     }
 

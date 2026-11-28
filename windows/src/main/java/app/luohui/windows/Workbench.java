@@ -53,6 +53,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,10 +107,11 @@ public final class Workbench {
     private final ZoneId zone;
     private final JFrame frame = new JFrame("轻松汇");
     private final JLabel status = label("本机收件箱", 12, MUTED, false);
-    private final JLabel summary = label("", 13, INK, false);
+    private final JTextArea summary = wrapped("", SURFACE);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
-    private final JTextArea notificationState = wrapped("采集暂停", RAIL);
-    private final JTextArea courseState = wrapped("", PAPER);
+    private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
+    private final JTextArea courseState = wrapped("", SURFACE);
+    private final JTextArea webState = wrapped("", SURFACE);
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
     private final JList<Item> list = new JList<>(rows) {
@@ -134,17 +136,19 @@ public final class Workbench {
     private final Timer courseTimer = new Timer(30_000, event -> refreshCourses(false));
     private final Timer homeworkTimer = new Timer(45_000, event -> learnHomework());
     private final LinkedHashMap<Channel, ChatSettings> chatSettings = new LinkedHashMap<>();
+    private final EnumMap<Channel, ChatPanel> chatPanels = new EnumMap<>(Channel.class);
     private Channel channel;
     private long selected = -1;
     private long expandedOriginals = -1;
     private boolean rendering;
     private boolean syncing;
     private boolean modelBusy;
-    private boolean chatBusy;
+    private Channel runningChat;
     private boolean learning;
     private long nextLearning;
     private long courseRetryAfter;
     private int nextChat;
+    private int notificationAttempt;
     private TrayIcon tray;
     private JDialog settingsWindow;
     private JDialog connectionsWindow;
@@ -285,42 +289,85 @@ public final class Workbench {
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
-        add(setup, label("汇入规则", 15, INK, true), 6);
-        add(setup, summary, 8);
-        JPanel subscription = row(PAPER, FlowLayout.LEFT);
-        subscription.add(button("设置汇入", true, event -> draft()));
-        subscription.add(button("编辑规则", false, event -> editRule()));
-        add(setup, subscription, 19);
-        add(setup, label("信息源", 15, INK, true), 8);
-        add(setup, notificationState, 7);
-        JPanel inputs = row(PAPER, FlowLayout.LEFT);
-        inputs.add(notificationButton);
-        inputs.add(button("群聊同步", false, event -> selectChatSettings()));
-        inputs.add(button("网页汇入", false, event -> manageFeeds()));
-        add(setup, inputs, 11);
-        updateCourseStatus();
-        courseState.setColumns(52);
-        add(setup, courseState, 6);
-        var courseActions = row(PAPER, FlowLayout.LEFT);
+        add(setup, label("汇入状态", 18, INK, true), 12);
+        var notice = settingsCard("系统通知");
+        add(notice, notificationState, 7);
+        add(notice, notificationButton, 0);
+        add(setup, notice, 9);
+
+        chatPanels.clear();
+        for (Channel chat : CHAT_SOURCES) {
+            var card = settingsCard(chat.label + "群聊");
+            var text = wrapped("", SURFACE);
+            add(card, text, 7);
+            var actions = row(SURFACE, FlowLayout.LEFT);
+            var refresh = button("立即补收", false, event -> syncChat(chat, true));
+            actions.add(refresh);
+            actions.add(button("同步设置", false, event -> manageChat(chat)));
+            add(card, actions, 0);
+            add(setup, card, 9);
+            chatPanels.put(chat, new ChatPanel(text, refresh));
+        }
+
+        var course = settingsCard("课程平台");
+        add(course, courseState, 7);
+        var courseActions = row(SURFACE, FlowLayout.LEFT);
         courseActions.add(button("打开课程平台", false, event -> openCourseWindow()));
         courseActions.add(button("立即同步课程", false, event -> refreshCourses(true)));
         courseActions.add(button("切换平台", false, event -> openChaoxing()));
-        add(setup, courseActions, 19);
-        add(setup, label("模型与数据", 15, INK, true), 7);
+        add(course, courseActions, 0);
+        add(setup, course, 9);
+
+        var web = settingsCard("网页汇入");
+        add(web, webState, 7);
+        var webActions = row(SURFACE, FlowLayout.LEFT);
+        webActions.add(button("管理网页源", false, event -> manageFeeds()));
+        webActions.add(button("立即更新", false, event -> refreshFeeds(true)));
+        add(web, webActions, 0);
+        add(setup, web, 14);
+
+        var rules = settingsCard("汇入规则");
+        add(rules, summary, 8);
+        var subscription = row(SURFACE, FlowLayout.LEFT);
+        subscription.add(button("设置汇入", true, event -> draft()));
+        subscription.add(button("编辑规则", false, event -> editRule()));
+        add(rules, subscription, 0);
+        add(setup, rules, 9);
+
+        var toolsCard = settingsCard("模型与数据");
         updateLearnedStatus();
-        add(setup, learnedStatus, 8);
-        JPanel tools = row(PAPER, FlowLayout.LEFT);
+        add(toolsCard, learnedStatus, 8);
+        JPanel tools = row(SURFACE, FlowLayout.LEFT);
         tools.add(button("配置模型", false, event -> configureModel()));
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
-        add(setup, tools, 19);
-        add(setup, label("轻松汇 · Windows 0.4.0", 11, MUTED, false), 0);
-        settingsWindow.setContentPane(setup);
-        settingsWindow.setMinimumSize(new Dimension(565, 365));
-        settingsWindow.pack();
+        add(toolsCard, tools, 0);
+        add(setup, toolsCard, 13);
+        add(setup, label("轻松汇 · Windows 0.4.1", 11, MUTED, false), 0);
+        var viewport = new DetailViewport();
+        viewport.add(setup, BorderLayout.CENTER);
+        var scroll = scroll(viewport);
+        scroll.setBorder(null);
+        settingsWindow.setContentPane(scroll);
+        settingsWindow.setMinimumSize(new Dimension(480, 365));
+        var screen = frame.getGraphicsConfiguration().getBounds();
+        settingsWindow.setSize(Math.min(655, screen.width - 50), Math.min(695, screen.height - 80));
         settingsWindow.setLocationRelativeTo(frame);
         settingsWindow.setVisible(true);
+        updateChatStatuses();
+        updateCourseStatus();
+        updateWebStatus();
     }
+
+    private static JPanel settingsCard(String title) {
+        JPanel card = column(SURFACE);
+        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
+                BorderFactory.createEmptyBorder(12, 14, 12, 14)));
+        add(card, label(title, 15, INK, true), 7);
+        return card;
+    }
+
+    private record ChatPanel(JTextArea status, JButton refresh) {}
 
     private void showSourceFilter() {
         var choices = new JPopupMenu();
@@ -972,6 +1019,7 @@ public final class Workbench {
 
     private void toggleNotifications() {
         if (notifications.running()) {
+            notificationAttempt++;
             notifications.stop();
             apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
             setNotificationStatus("采集暂停", false);
@@ -982,10 +1030,12 @@ public final class Workbench {
 
     private void startNotifications(boolean ask) {
         if (notifications.running()) return;
-        setNotificationStatus("正在检查 Windows 通知权限…", true);
+        int attempt = ++notificationAttempt;
+        setNotificationStatus("正在检查 Windows 通知权限…", false);
+        notificationButton.setText("取消连接");
         try {
             notifications.start(ask, state -> SwingUtilities.invokeLater(() -> {
-                if (!frame.isDisplayable()) return;
+                if (attempt != notificationAttempt || !frame.isDisplayable()) return;
                 switch (state.code()) {
                     case "ALLOWED" -> {
                         if (!notifications.running()) return;
@@ -996,6 +1046,10 @@ public final class Workbench {
                     case "DENIED", "NEEDS_PERMISSION" -> {
                         setNotificationStatus("Windows 通知权限未授权", false);
                         apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
+                    }
+                    case "DISCONNECTED" -> {
+                        setNotificationStatus("系统通知接入已断开 · 可重新接入", false);
+                        notificationButton.setText("重新接入通知");
                     }
                     default -> setNotificationStatus("通知接入失败，可重试", false);
                 }
@@ -1009,14 +1063,16 @@ public final class Workbench {
                         error("请在 Windows 设置中搜索「通知访问权限」。");
                     }
                 }
-            }), message -> SwingUtilities.invokeLater(() -> receiveNotification(message)));
+            }), message -> SwingUtilities.invokeLater(() -> {
+                if (attempt == notificationAttempt) receiveNotification(message);
+            }));
         } catch (IOException failure) {
             setNotificationStatus("无法加载通知接入组件", false);
         }
     }
 
     private void receiveNotification(DesktopInbox.Input message) {
-        if (!frame.isDisplayable() || !notifications.running()) return;
+        if (!frame.isDisplayable()) return;
         // A Windows toast has a display label but no group identity. Scoped captures use the chat reader.
         if (!inbox.rule().groups(message.channel().source).isEmpty()) return;
         if (ChatGroups.supports(message.channel().source)) {
@@ -1033,14 +1089,14 @@ public final class Workbench {
             var result = inbox.capture(message);
             if (!result.added()) return;
             render(selected);
-            setNotificationStatus("最近收录 · " + message.channel().label, true);
+            setNotificationStatus("系统通知已接入\n本次最近收录 · " + message.channel().label + " · " + date(System.currentTimeMillis()), true);
             if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
             reminders();
         });
     }
 
     private void learnHomework() {
-        if (learning || modelBusy || chatBusy || !inbox.rule().kinds().contains(Kind.HOMEWORK) || System.currentTimeMillis() < nextLearning) return;
+        if (learning || modelBusy || runningChat != null || !inbox.rule().kinds().contains(Kind.HOMEWORK) || System.currentTimeMillis() < nextLearning) return;
         var corpus = inbox.homeworkCorpus();
         if (!corpus.usable() || corpus.fingerprint().equals(inbox.homeworkPatterns().fingerprint())) return;
         DesktopModel.Configuration configuration;
@@ -1072,24 +1128,12 @@ public final class Workbench {
         learnedStatus.setText(count == 0 ? "作业规则将在模型配置完成后自动学习" : "已保存 " + count + " 条模型学习的作业规则");
     }
 
-    private void selectChatSettings() {
-        var subscribed = CHAT_SOURCES.stream().filter(chat -> inbox.rule().sources().contains(chat.source)).toList();
-        if (subscribed.isEmpty()) {
-            status.setText("请先在汇入规则中加入 QQ 或微信来源。");
-        } else if (channel != null && subscribed.contains(channel)) {
-            manageChat(channel);
-        } else if (subscribed.size() == 1) {
-            manageChat(subscribed.getFirst());
-        } else {
-            var labels = subscribed.stream().map(chat -> chat.label).toArray(String[]::new);
-            int selection = JOptionPane.showOptionDialog(frame, "选择要查看的同步设置", "群聊同步",
-                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, labels, labels[0]);
-            if (selection >= 0) manageChat(subscribed.get(selection));
-        }
-    }
-
     private void manageChat(Channel chat) {
         Rule rule = inbox.rule().forSource(chat.source);
+        if (rule.sources().isEmpty()) {
+            if (ask(chat.label + "群聊", "当前汇入规则尚未加入" + chat.label + "。", "设置汇入")) draft();
+            return;
+        }
         ChatSettings settings = chatSettings.get(chat);
         boolean enabled = settings.automatic();
         String course = settings.course(rule);
@@ -1125,6 +1169,7 @@ public final class Workbench {
         if (choice == 1) apply(() -> {
             settings.setAutomatic(!enabled);
             status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
+            updateChatStatuses();
         });
         if (choice == 2 && legacyCourse) editQqCourse(settings);
         if (choice == 2 && chat == Channel.QQ && !legacyCourse) draft();
@@ -1143,21 +1188,75 @@ public final class Workbench {
         apply(() -> {
             settings.setCourse(value);
             status.setText("QQ 作业课程范围已保存。");
+            updateChatStatuses();
         });
     }
 
+    private void updateChatStatuses() {
+        if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
+        chatPanels.forEach((chat, panel) -> {
+            Rule rule = inbox.rule().forSource(chat.source);
+            panel.refresh().setEnabled(!rule.sources().isEmpty() && runningChat == null);
+            if (rule.sources().isEmpty()) {
+                panel.status().setText("未纳入当前汇入规则");
+                return;
+            }
+            var settings = chatSettings.get(chat);
+            var saved = settings.saved;
+            String course = settings.course(rule);
+            boolean current = saved.plan() != null && saved.plan().matches(rule, course);
+            var lines = new ArrayList<String>();
+            if (runningChat == chat) lines.add("正在补查群聊");
+            else if (!settings.automatic()) lines.add("自动补收已暂停 · 可立即补收");
+            else if (settings.failed) lines.add("群聊补查失败 · 可重试");
+            else if (current && !saved.state().isEmpty() && !saved.state().equals("DONE")) lines.add(chatProblem(saved.state()));
+            else lines.add("自动补收 · 等待电脑空闲");
+            if (current) {
+                if (saved.checkedAt() > 0) lines.add("上次检查 " + date(saved.checkedAt())
+                        + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
+                        + (saved.lastPartial() ? " · 部分历史待核对" : ""));
+                if (saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
+                if (saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
+                long now = System.currentTimeMillis();
+                if (settings.automatic() && runningChat != chat && !settings.failed && !saved.due(rule, course, now)
+                        && !saved.state().equals("LOGIN_REQUIRED") && !saved.state().equals("NOT_OPEN") && saved.nextCheckAt() > now) {
+                    lines.add("最早 " + date(saved.nextCheckAt()) + " · 电脑空闲时复查");
+                }
+            }
+            if (!rule.groups(chat.source).isEmpty()) lines.add("按指定群聊补收");
+            panel.status().setText(String.join("\n", lines));
+        });
+    }
+
+    private static String chatProblem(String state) {
+        return switch (state) {
+            case "NOT_OPEN" -> "打开对应的电脑版客户端后继续";
+            case "LOGIN_REQUIRED" -> "在对应的电脑版客户端登录后继续";
+            case "BUSY" -> "等待电脑空闲";
+            case "OCR_UNAVAILABLE" -> "本机缺少中文文字识别组件";
+            case "CLIPBOARD_UNAVAILABLE" -> "暂时无法保护剪贴板内容 · 可重试";
+            case "FOCUS" -> "客户端未切到前台 · 可重试";
+            case "INTERRUPTED" -> "补查已中断 · 进度可继续";
+            case "GROUPS_UNAVAILABLE" -> "等待 QQ 主窗口提供群聊名册";
+            case "COURSE_NOT_FOUND" -> "QQ 群名册尚未匹配课程";
+            case "GROUP_SCOPE_PENDING" -> "指定群聊等待核对";
+            case "SEARCH_UNAVAILABLE" -> "客户端搜索暂不可用 · 可重试";
+            default -> "群聊补查失败 · 可重试";
+        };
+    }
+
     private void refreshChat() {
-        if (chatBusy) return;
+        if (runningChat != null) return;
         for (int i = 0; i < CHAT_SOURCES.size(); i++) {
             var chat = CHAT_SOURCES.get(nextChat);
             nextChat = (nextChat + 1) % CHAT_SOURCES.size();
             syncChat(chat, false);
-            if (chatBusy) break;
+            if (runningChat != null) break;
         }
     }
 
     private void syncChat(Channel chat, boolean manual) {
-        if (chatBusy) {
+        if (runningChat != null) {
             if (manual) status.setText("群聊补查正在运行…");
             return;
         }
@@ -1168,7 +1267,9 @@ public final class Workbench {
         var learned = inbox.homeworkPatterns();
         String course = settings.course(current);
         if (!manual && (!settings.automatic() || !saved.due(current, course, System.currentTimeMillis()))) return;
-        chatBusy = true;
+        runningChat = chat;
+        settings.failed = false;
+        updateChatStatuses();
         if (manual) status.setText("正在查找" + chat.label + "群消息…");
         new SwingWorker<ChatHistory.Scan, Void>() {
             @Override protected ChatHistory.Scan doInBackground() throws Exception {
@@ -1176,7 +1277,7 @@ public final class Workbench {
             }
 
             @Override protected void done() {
-                chatBusy = false;
+                runningChat = null;
                 if (!frame.isDisplayable()) return;
                 try {
                     ChatHistory.Scan scan = get();
@@ -1190,27 +1291,20 @@ public final class Workbench {
                         settings.saved = updated;
                     }
                     if (imported > 0) render(selected);
-                    if (manual || imported > 0 || scan.state().equals("DONE")) status.setText(chat.label + " · " + switch (scan.state()) {
-                        case "DONE" -> (manual ? "补收" : "自动补查")
+                    if (manual) status.setText(chat.label + " · " + switch (scan.state()) {
+                        case "DONE" -> "补收"
                                 + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
-                        case "NOT_OPEN" -> "打开并登录后即可补收群聊。";
-                        case "LOGIN_REQUIRED" -> "正在等待客户端登录，补查进度已保留。";
-                        case "OCR_UNAVAILABLE" -> "本机没有中文文字识别组件。";
-                        case "CLIPBOARD_UNAVAILABLE" -> "暂时无法保护剪贴板内容，可稍后补收。";
-                        case "FOCUS" -> "未能将窗口切到前台，可重试补收。";
-                        case "INTERRUPTED" -> "搜索已中断" + (imported > 0 ? " · 已收录 " + imported + " 条" : "") + " · 可重新补收。";
-                        case "GROUPS_UNAVAILABLE" -> "无法读取群聊名册，请保持 QQ 主窗口打开后补收。";
-                        case "COURSE_NOT_FOUND" -> "群名册暂未找到所设的作业课程。";
-                        case "GROUP_SCOPE_PENDING" -> "未确认汇入要求里的群名，可在群聊同步中查看。";
-                        case "SEARCH_UNAVAILABLE" -> "QQ 没有打开本地聊天记录搜索，可重试补收。";
-                        default -> "无法读取聊天记录，可重试补收。";
+                        default -> chatProblem(scan.state());
                     });
                     if (imported > 0) reminders();
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException | IOException failure) {
+                    settings.failed = true;
                     if (manual) status.setText(chat.label + "群聊补收失败，可重试。");
+                } finally {
+                    updateChatStatuses();
                 }
             }
         }.execute();
@@ -1223,6 +1317,7 @@ public final class Workbench {
         private final Path courseFile;
         private ChatHistory.Saved saved;
         private Boolean preference;
+        private boolean failed;
         private String course = "";
 
         ChatSettings(Path directory, Channel chat) {
@@ -1396,16 +1491,18 @@ public final class Workbench {
 
     private void updateCourseStatus() {
         CourseSync.Snapshot saved = courseSync.snapshot();
+        var run = courseRun != null && !courseRun.cancelled && (!courseRun.finished || !courseRun.message.isEmpty()) ? courseRun : null;
+        Provider platform = run != null ? run.provider : saved == null ? null : saved.provider();
         String activity;
-        if (courseRun != null && !courseRun.message.isEmpty()) activity = courseRun.message;
-        else if (courseRun != null && !courseRun.finished) activity = courseRun.background ? "正在后台检查课程" : "课程窗口已打开";
+        if (!includesCourses()) activity = "课程作业未纳入当前汇入规则";
+        else if (run != null && !run.message.isEmpty()) activity = run.message;
+        else if (run != null) activity = run.background ? "正在后台检查课程" : "课程窗口已打开";
         else if (saved == null) activity = "课程平台尚未连接";
         else if (!courseSync.rememberLogin()) activity = "记住登录已关闭，自动同步暂停";
-        else if (!includesCourses()) activity = "学习通作业当前未纳入汇入范围";
         else activity = saved.problem() == null ? "自动检查已开启" : courseMessage(saved.problem());
-        String text = (saved == null ? "" : saved.provider().label + " · ") + activity;
-        if (saved != null && saved.lastCheckedAt() > 0) text += "\n上次成功检查 · " + date(saved.lastCheckedAt());
-        if (saved != null && saved.report() != null) {
+        String text = (platform == null ? "" : platform.label + " · ") + activity;
+        if (saved != null && saved.provider() == platform && saved.lastCheckedAt() > 0) text += "\n上次成功检查 · " + date(saved.lastCheckedAt());
+        if (saved != null && saved.provider() == platform && saved.report() != null) {
             var report = saved.report();
             text += "\n" + (report.term().isEmpty() ? "" : report.term() + " · ") + "已检查 " + report.scanned() + " / " + report.total()
                     + " 门" + (report.partial() ? " · 部分内容未覆盖" : "");
@@ -1413,6 +1510,12 @@ public final class Workbench {
                 text += "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList())
                         + (report.unverified().size() > 3 ? " 等" : "");
             }
+        }
+        if (courseRun == null && saved != null && includesCourses() && courseSync.canResume(platform)) {
+            long now = System.currentTimeMillis();
+            long planned = courseSync.due(now, CourseProgress.scope(inbox.rule())) ? 0 : saved.nextAttemptAt();
+            long earliest = Math.max(planned, courseRetryAfter);
+            text += earliest > now ? "\n最早 " + date(earliest) + " · 运行期间复查" : "\n等待下一次自动检查";
         }
         courseState.setText(text);
     }
@@ -1534,6 +1637,8 @@ public final class Workbench {
                 chaoxing.interruptBackground();
             }
             updateCourseStatus();
+            updateChatStatuses();
+            updateWebStatus();
             reminders();
             if (connected != null) connected.run();
             if (courseScopeChanged) refreshCourses(false);
@@ -1567,7 +1672,18 @@ public final class Workbench {
         }
     }
 
+    private void updateWebStatus() {
+        if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
+        List<String> feeds = inbox.feeds();
+        String activity = feeds.isEmpty() ? "尚未添加网页源"
+                : !inbox.rule().sources().contains(Source.IMPORT) ? "网页未纳入当前汇入规则"
+                : syncing ? "正在检查网页源" : "运行期间约每 15 分钟检查";
+        var details = feedChecks.describe(feeds, this::date);
+        webState.setText(activity + (details.isEmpty() ? "" : "\n" + String.join("\n", details)));
+    }
+
     private void refreshFeeds(boolean requested) {
+        updateWebStatus();
         if (syncing) return;
         List<String> feeds = inbox.feeds();
         if (feeds.isEmpty() || !inbox.rule().sources().contains(Source.IMPORT)) {
@@ -1575,6 +1691,7 @@ public final class Workbench {
             return;
         }
         syncing = true;
+        updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
         record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, FeedChecks.Result> checks) {}
         new SwingWorker<Sync, Void>() {
@@ -1613,7 +1730,7 @@ public final class Workbench {
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
                         if (added > 0) render(selected);
                         long failed = result.checks().values().stream().filter(check -> !check.problem().isEmpty()).count();
-                        if (requested || added > 0 || failed > 0) status.setText("网页汇入 · 收录 " + added + " 条来源"
+                        if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
                         if (inbox.rule().notifyChanges()) {
                             for (long id : saved.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct().toList()) {
@@ -1626,7 +1743,9 @@ public final class Workbench {
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException failed) {
-                    status.setText("网页源更新失败。");
+                    if (requested) status.setText("网页源更新失败。");
+                } finally {
+                    updateWebStatus();
                 }
             }
         }.execute();
@@ -1706,6 +1825,8 @@ public final class Workbench {
     private static JTextArea wrapped(String text, java.awt.Color back) {
         JTextArea plain = area(text, 0);
         plain.setEditable(false);
+        if (plain.getCaret() instanceof javax.swing.text.DefaultCaret caret)
+            caret.setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
         plain.setColumns(0);
         plain.setOpaque(true);
         plain.setBackground(back);

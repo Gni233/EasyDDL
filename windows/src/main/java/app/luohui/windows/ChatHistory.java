@@ -57,8 +57,8 @@ final class ChatHistory {
     }
 
     record Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
-                 long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state) {
-        Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, ""); }
+                 long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial) {
+        Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, "", -1, false); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
         boolean due(Rule rule, String course, long now) {
             if (plan == null || !plan.matches(rule, course)) return true;
@@ -118,7 +118,8 @@ final class ChatHistory {
             }
             return new Saved(plan, Long.parseLong(values.getProperty("checkedAt", "0")), Map.copyOf(bindings), Set.copyOf(ambiguous), Set.copyOf(missing),
                     Long.parseLong(values.getProperty("newest", "0")), covered.isBlank() ? null : LocalDate.parse(covered), pass,
-                    Long.parseLong(values.getProperty("nextCheckAt", "0")), values.getProperty("state", ""));
+                    Long.parseLong(values.getProperty("nextCheckAt", "0")), values.getProperty("state", ""),
+                    Integer.parseInt(values.getProperty("checkedGroups", "-1")), Boolean.parseBoolean(values.getProperty("lastPartial")));
         } catch (IOException | IllegalArgumentException | DateTimeException invalid) {
             return new Saved(null, 0);
         }
@@ -148,6 +149,8 @@ final class ChatHistory {
         if (saved.coveredThrough() != null) values.setProperty("coveredThrough", saved.coveredThrough().toString());
         values.setProperty("nextCheckAt", Long.toString(saved.nextCheckAt()));
         values.setProperty("state", saved.state());
+        values.setProperty("checkedGroups", Integer.toString(saved.checkedGroups()));
+        values.setProperty("lastPartial", Boolean.toString(saved.lastPartial()));
         if (saved.pass() != null) {
             var pass = saved.pass();
             values.setProperty("pass.through", pass.through().toString());
@@ -319,8 +322,10 @@ final class ChatHistory {
         boolean atLimit = pass != null && pass.depths().stream().allMatch(depth -> depth == -1 || depth == MAX_DEPTH);
         long nextCheck = System.currentTimeMillis() + (pass == null && complete || atLimit || state.equals("LOGIN_REQUIRED")
                 ? INTERVAL : FOLLOW_UP);
+        int checkedGroups = state.equals("DONE") ? groups : samePlan ? saved.checkedGroups() : -1;
+        boolean lastPartial = state.equals("DONE") ? partial : samePlan && saved.lastPartial();
         var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
-                pass, nextCheck, state);
+                pass, nextCheck, state, checkedGroups, lastPartial);
         return new Scan(List.copyOf(messages), groups, partial, state, progress);
     }
 

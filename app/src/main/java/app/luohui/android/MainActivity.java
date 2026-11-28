@@ -28,13 +28,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.service.notification.NotificationListenerService;
 import android.text.InputType;
 import android.text.InputFilter;
 import android.text.TextUtils;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.text.SpannableString;
-import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -75,6 +74,7 @@ public final class MainActivity extends Activity {
     private ModelClient model;
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
+    private Provider checkingCourse;
     private final Runnable courseTick = this::checkCourses;
     private LinearLayout root;
     private ScrollView scroll;
@@ -164,9 +164,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        render(true);
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
+        render(true);
         learnHomework();
         main.removeCallbacks(courseTick);
         main.post(courseTick);
@@ -176,6 +176,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(courseTick);
         if (courseDiscovery != null) courseDiscovery.close();
         courseDiscovery = null;
+        checkingCourse = null;
         super.onStop();
     }
 
@@ -673,42 +674,74 @@ public final class MainActivity extends Activity {
     }
 
     private void settings(LinearLayout body) {
+        var rule = preferences.rule();
+        ui.add(body, ui.text("汇入状态", 19, Paper.INK, true), 0);
         LinearLayout capture = ui.panel(Paper.SURFACE);
         ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
-        ui.add(capture, ui.text(preferences.capturing() && listenerGranted() ? captureStatus() :
-                "等待授权。轻松汇只保存已选来源里识别到的事项，数据留在本机。", 13, Paper.MUTED, false), 4);
+        boolean configured = rule.sources().stream().anyMatch(source -> source != Intake.Source.IMPORT);
+        boolean granted = listenerGranted();
+        boolean enabled = preferences.capturing();
+        boolean connected = NotificationCapture.isConnected();
+        String captureState = !configured ? "当前规则未纳入通知来源"
+                : !granted ? "需要系统授权"
+                : !enabled ? "通知采集已暂停"
+                : !connected ? "已授权 · 通知服务等待连接"
+                : "已接入 · 等待系统提供通知正文";
+        ui.add(capture, ui.text(captureState, 13, Paper.MUTED, false), 4);
+        for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
+            boolean selected = rule.sources().contains(source);
+            long received = preferences.lastNotification(source);
+            String coverage = !selected ? "未纳入当前汇入规则"
+                    : received == 0 ? "等待匹配通知" : "最近收录 " + Reminders.date(received);
+            if (selected && !rule.groups(source).isEmpty()) coverage += " · 需通知提供群标识";
+            ui.add(capture, ui.text(source.label + " · " + coverage, 13, Paper.INK, false), 4);
+        }
         LinearLayout captureButtons = ui.row();
-        captureButtons.addView(ui.button(preferences.capturing() && listenerGranted() ? "暂停采集" : "开启采集", false, () -> {
-            if (preferences.capturing() && listenerGranted()) {
+        if (configured && (!granted || !enabled || !connected)) {
+            String activation = !granted ? "授权采集" : !enabled ? "开启采集" : "重新接入通知";
+            captureButtons.addView(ui.button(activation, false, this::enableCapture));
+        }
+        if (configured && granted && enabled) {
+            ui.marginButton(captureButtons, ui.button("暂停采集", false, () -> {
                 preferences.setCapturing(false);
                 render(true);
-            } else enableCapture();
-        }));
-        ui.marginButton(captureButtons, ui.button("系统授权", false, this::openCaptureSettings));
-        ui.add(capture, captureButtons, 8);
+            }));
+        }
+        if (captureButtons.getChildCount() > 0) ui.add(capture, captureButtons, 8);
         ui.add(body, capture, 11);
 
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
         for (Provider provider : Provider.values()) {
-            var platform = ui.row();
-            ui.weight(platform, ui.text(provider.label + " · " + courses.summary(provider), 13, Paper.MUTED, false));
-            ui.marginButton(platform, ui.button("打开", false, () -> LinkRouter.connect(this, provider)));
+            var platform = ui.column();
+            var actions = ui.row();
+            ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
+            ui.marginButton(actions, ui.button(courses.openLabel(provider), false, () -> LinkRouter.connect(this, provider)));
+            ui.add(platform, actions, 0);
+            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider), 13, Paper.MUTED, false), 3);
             ui.add(course, platform, 8);
         }
         ui.add(body, course, 10);
 
         LinearLayout web = ui.panel(Paper.SURFACE);
         ui.add(web, ui.text("网页汇入", 17, Paper.MAROON, true), 0);
-        int feeds = preferences.webFeeds().size();
-        if (feeds > 0) ui.add(web, ui.text(feeds + " 个网页源" + (preferences.rule().sources().contains(Intake.Source.IMPORT) ? "" : " · 自动汇入已暂停"),
-                13, Paper.MUTED, false), 4);
-        ui.add(web, ui.button("管理网页源", false, this::manageFeeds), 7);
+        var feeds = preferences.webFeeds();
+        boolean webIncluded = rule.sources().contains(Intake.Source.IMPORT);
+        String webState = feeds.isEmpty() ? "尚未添加网页源" : !webIncluded ? "网页未纳入当前汇入规则"
+                : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
+        ui.add(web, ui.text(webState, 13, Paper.MUTED, false), 4);
+        for (String details : WebFeedJob.checks(this).describe(feeds, Reminders::date)) {
+            ui.add(web, ui.text(details, 13, Paper.INK, false), 5);
+        }
+        var webActions = ui.row();
+        webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
+        if (webIncluded && !feeds.isEmpty()) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
+        ui.add(web, webActions, 8);
         ui.add(body, web, 10);
 
         LinearLayout rules = ui.panel(Paper.SURFACE);
         ui.add(rules, ui.text("汇入规则与提醒", 17, Paper.MAROON, true), 0);
-        ui.add(rules, ui.text(ruleSummary(preferences.rule()), 13, Paper.MUTED, false), 4);
+        ui.add(rules, ui.text(ruleSummary(rule), 13, Paper.MUTED, false), 4);
         var ruleActions = ui.row();
         ruleActions.addView(ui.button("设置汇入", true, this::instructionDialog));
         ui.marginButton(ruleActions, ui.button("编辑规则", false, this::editRule));
@@ -734,7 +767,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.0", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.1", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -760,24 +793,22 @@ public final class MainActivity extends Activity {
             try {
                 courseDiscovery = new CourseDiscovery(this, provider, true, report -> {
                     courseDiscovery = null;
+                    checkingCourse = null;
                     if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
                     main.removeCallbacks(courseTick);
                     main.postDelayed(courseTick, 2_000L);
                 });
+                checkingCourse = provider;
                 courseDiscovery.start();
             } catch (java.io.IOException | RuntimeException unavailable) {
+                if (courseDiscovery != null) courseDiscovery.close();
+                courseDiscovery = null;
+                checkingCourse = null;
                 courses.record(provider, new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), scope);
             }
+            if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
             break;
         }
-    }
-
-    private CharSequence captureStatus() {
-        long received = preferences.lastCapture();
-        String status = received == 0 ? "通知采集已授权 · 等待匹配的新通知" : "最近一次收录  " + Reminders.date(received);
-        SpannableString indicator = new SpannableString("●  " + status);
-        indicator.setSpan(new ForegroundColorSpan(Paper.GREEN), 0, 1, 0);
-        return indicator;
     }
 
     private boolean listenerGranted() {
@@ -797,8 +828,17 @@ public final class MainActivity extends Activity {
         preferences.setCapturing(true);
         if (!listenerGranted()) openCaptureSettings();
         else {
-            NotificationCapture.refreshActive();
+            refreshNotificationConnection();
             render(true);
+        }
+    }
+
+    private void refreshNotificationConnection() {
+        if (!preferences.capturing() || !listenerGranted()) return;
+        if (NotificationCapture.isConnected()) NotificationCapture.refreshActive();
+        else {
+            try { NotificationListenerService.requestRebind(new ComponentName(this, NotificationCapture.class)); }
+            catch (SecurityException revoked) { /* The next render shows the revoked permission. */ }
         }
     }
 
@@ -915,11 +955,12 @@ public final class MainActivity extends Activity {
             if (courseDiscovery != null) {
                 courseDiscovery.close();
                 courseDiscovery = null;
+                checkingCourse = null;
             }
             main.removeCallbacks(courseTick);
             main.post(courseTick);
         }
-        NotificationCapture.refreshActive();
+        refreshNotificationConnection();
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
         render(true);
@@ -967,9 +1008,9 @@ public final class MainActivity extends Activity {
                 var feeds = FeedReader.addresses(input.getText().toString());
                 preferences.saveWebFeeds(feeds);
                 dialog.dismiss();
-                render(true);
                 if (feeds.isEmpty()) WebFeedJob.schedule(this, false);
                 else requestFeedUpdate();
+                render(true);
             } catch (IllegalArgumentException invalid) { input.setError(invalid.getMessage()); }
         });
     }

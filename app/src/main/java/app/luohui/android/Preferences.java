@@ -48,12 +48,12 @@ final class Preferences {
         store.edit().putBoolean("captureEnabled", enabled).apply();
     }
 
-    long lastCapture() {
-        return store.getLong("lastCapture", 0);
+    long lastNotification(Intake.Source source) {
+        return store.getLong("notification." + source.name(), 0);
     }
 
-    void setLastCapture(long timestamp) {
-        store.edit().putLong("lastCapture", timestamp).apply();
+    void recordNotification(Intake.Source source, long timestamp) {
+        store.edit().putLong("notification." + source.name(), timestamp).apply();
     }
 
     HomeworkPatterns.Rules homeworkPatterns() { return HomeworkPatterns.Rules.read(store.getString("homeworkPatterns", "")); }
