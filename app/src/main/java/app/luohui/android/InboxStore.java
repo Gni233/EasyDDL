@@ -128,7 +128,8 @@ final class InboxStore extends SQLiteOpenHelper {
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
         ZoneId zone = ZoneId.systemDefault();
-        Intake.Candidate candidate = Intake.parse(source, sender, text, timestamp, zone, chosen);
+        Intake.Candidate candidate = feed != null && feed.article() != null ? feed.article().candidate()
+                : Intake.parse(source, sender, text, timestamp, zone, chosen);
         Preferences preferences = new Preferences(context);
         var rule = preferences.rule();
         if (notificationGroup != null && !rule.groups(source).isEmpty() && rule.groups(source).stream()

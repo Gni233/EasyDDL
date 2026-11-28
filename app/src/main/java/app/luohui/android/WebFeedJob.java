@@ -117,12 +117,14 @@ public final class WebFeedJob extends JobService {
         var scope = AnnouncementHistory.Scope.of(preferences.rule());
         var resolved = checks(this).resolved(sources);
         var histories = checks(this).histories(sources);
+        var articles = checks(this).articles(sources);
         var results = new LinkedHashMap<String, FeedChecks.Result>();
         try (var inbox = new InboxStore(this)) {
             for (String source : sources) {
                 if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
                 try {
                     var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
+                            articles.getOrDefault(source, java.util.Collections.emptyMap()),
                             System.currentTimeMillis(), address -> (HttpURLConnection) (network == null
                                     ? address.toURL().openConnection() : network.openConnection(address.toURL())));
                     if (!scope.equals(AnnouncementHistory.Scope.of(preferences.rule()))) return;
@@ -132,8 +134,7 @@ public final class WebFeedJob extends JobService {
                         if (!preferences.webFeeds().contains(source)) break;
                         inbox.captureFeed(entry);
                     }
-                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcementList() ? loaded.entries().size() : -1,
-                            loaded.history()));
+                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;

@@ -27,7 +27,11 @@ public final class GeneralItems {
 
     private enum Signal { NONE, CHANGED, CANCEL, REOPEN }
 
-    public record Feed(String reference, String publisher, boolean dated) {}
+    public record Article(Intake.Candidate candidate, String headline) {}
+
+    public record Feed(String reference, String publisher, boolean dated, Article article) {
+        public Feed(String reference, String publisher, boolean dated) { this(reference, publisher, dated, null); }
+    }
 
     public record State(String reference, String publisher, long decidedAt, Status status) {
         public static final State EMPTY = new State("", "", 0, Status.OPEN);
@@ -113,7 +117,7 @@ public final class GeneralItems {
                     new State(reference, state.publisher, state.decidedAt, state.status), false);
         }
 
-        Signal signal = signal(notice, body);
+        Signal signal = signal(notice, feed != null && feed.article() != null ? feed.article().headline() : body);
         boolean ownFeed = feed != null && state.matches(feed) && !state.publisher.isEmpty();
         boolean authoritative = feed != null && feed.dated && (direct || ownFeed)
                 && (state.publisher.isEmpty() || ownFeed || state.publisher.equals(feed.publisher));

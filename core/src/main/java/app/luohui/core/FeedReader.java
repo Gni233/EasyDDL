@@ -38,8 +38,9 @@ public final class FeedReader {
     private static final Pattern FOLLOW = Pattern.compile("跟进|关注|追踪|监测|汇入|接入");
     static final String FEED_TYPES = "application/rss+xml,application/atom+xml,application/xml,text/xml";
 
-    public record Entry(String origin, String body, long time, String key, GeneralItems.Feed feed) {
+    public record Entry(String origin, String body, long time, String key, GeneralItems.Feed feed, String articleAddress) {
         public Entry(String origin, String body, long time, String key) { this(origin, body, time, key, null); }
+        public Entry(String origin, String body, long time, String key, GeneralItems.Feed feed) { this(origin, body, time, key, feed, null); }
     }
 
     private FeedReader() {}

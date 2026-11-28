@@ -9,18 +9,24 @@ import java.net.Proxy;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 final class WebFeeds {
     private WebFeeds() {}
 
-    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements, AnnouncementHistory.Progress history) {}
+    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles) {}
 
     static Loaded load(String input, String resolved, long now) throws Exception {
         return load(input, resolved, null, null, now);
     }
 
     static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope, long now) throws Exception {
-        var loaded = FeedDiscovery.load(input, resolved, history, scope, now, target -> {
+        return load(input, resolved, history, scope, null, now);
+    }
+
+    static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope,
+                       Map<String, Long> articles, long now) throws Exception {
+        var loaded = FeedDiscovery.load(input, resolved, history, scope, articles, now, target -> {
             var proxy = configuredProxy(target);
             var url = target.toURL();
             return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
@@ -29,7 +35,7 @@ final class WebFeeds {
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed()))
                 .toList();
-        return new Loaded(loaded.address(), entries, loaded.announcementList() ? entries.size() : -1, loaded.history());
+        return new Loaded(loaded.address(), entries, loaded.announcements(), loaded.history(), loaded.articleChecks());
     }
 
     private static Proxy configuredProxy(URI target) {

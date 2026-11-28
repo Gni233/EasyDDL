@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,11 +19,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 public final class FeedChecks {
-    public record Result(String address, String problem, int announcements, AnnouncementHistory.Progress history) {
+    public record Result(String address, String problem, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles) {
         public Result(String address, String problem) { this(address, problem, -1); }
         public Result(String address, String problem, int announcements) { this(address, problem, announcements, null); }
+        public Result(String address, String problem, int announcements, AnnouncementHistory.Progress history) {
+            this(address, problem, announcements, history, Collections.emptyMap());
+        }
     }
-    private record Check(long lastSuccess, String problem, String address, int announcements, AnnouncementHistory.Progress history) {}
+    private record Check(long lastSuccess, String problem, String address, int announcements, AnnouncementHistory.Progress history,
+                         Map<String, Long> articles) {}
 
     private final Path file;
 
@@ -34,9 +39,10 @@ public final class FeedChecks {
             Result result = results.get(source);
             if (result == null) continue;
             Check previous = checks.get(source);
-            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), result.announcements(), result.history())
+            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), result.announcements(), result.history(), result.articles())
                     : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(),
-                    previous == null ? "" : previous.address, previous == null ? -1 : previous.announcements, previous == null ? null : previous.history));
+                    previous == null ? "" : previous.address, previous == null ? -1 : previous.announcements,
+                    previous == null ? null : previous.history, previous == null ? Collections.emptyMap() : previous.articles));
         }
         var properties = new Properties();
         checks.forEach((source, check) -> {
@@ -46,6 +52,11 @@ public final class FeedChecks {
             properties.setProperty("address." + key, check.address);
             properties.setProperty("announcements." + key, Integer.toString(check.announcements));
             if (check.history != null) properties.setProperty("history." + key, check.history.encode());
+            if (!check.articles.isEmpty()) {
+                var fields = new ArrayList<String>();
+                check.articles.forEach((article, until) -> fields.add(article + ":" + until));
+                properties.setProperty("articles." + key, String.join(",", fields));
+            }
         });
         Path directory = Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(directory, "feed-checks-", ".tmp");
@@ -70,6 +81,12 @@ public final class FeedChecks {
             if (check.history != null) histories.put(source, check.history);
         });
         return histories;
+    }
+
+    public Map<String, Map<String, Long>> articles(List<String> sources) {
+        var articles = new LinkedHashMap<String, Map<String, Long>>();
+        read(sources).forEach((source, check) -> articles.put(source, check.articles));
+        return articles;
     }
 
     public List<String> describe(List<String> sources, LongFunction<String> date) {
@@ -109,7 +126,16 @@ public final class FeedChecks {
                 if (!address.isEmpty()) FeedReader.address(address);
                 int announcements = Integer.parseInt(properties.getProperty("announcements." + key, "-1"));
                 var history = AnnouncementHistory.Progress.decode(properties.getProperty("history." + key));
-                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, announcements, history));
+                var articles = new LinkedHashMap<String, Long>();
+                for (String field : properties.getProperty("articles." + key, "").split(",")) {
+                    int dot = field.indexOf(':');
+                    if (dot != 43 || !field.substring(0, dot).matches("[A-Za-z0-9_-]{43}")) continue;
+                    try { articles.put(field.substring(0, dot), Long.parseLong(field.substring(dot + 1))); }
+                    catch (NumberFormatException invalid) { continue; }
+                    if (articles.size() >= FeedDiscovery.MAX_ARTICLE_CHECKS) break;
+                }
+                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, announcements,
+                        history, articles));
             }
             catch (IllegalArgumentException invalid) { }
         }

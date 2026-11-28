@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -24,11 +25,22 @@ public final class FeedDiscovery {
     private static final String WEB_TYPES = FeedReader.FEED_TYPES + ",text/html,application/xhtml+xml";
     private static final Pattern ALTERNATE = Pattern.compile("(?:^|\\s)alternate(?:\\s|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHARSET = Pattern.compile("(?:^|;)\\s*charset\\s*=\\s*['\"]?([^\\s'\";]+)", Pattern.CASE_INSENSITIVE);
+    private static final int ARTICLES_PER_REFRESH = 3;
+    static final int MAX_ARTICLE_CHECKS = 128;
 
     @FunctionalInterface
     public interface Connections { HttpURLConnection open(URI address) throws IOException; }
 
-    public record Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history) {}
+    public record Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history,
+                         Map<String, Long> articleChecks) {
+        Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history) {
+            this(address, entries, announcementList, history, Collections.emptyMap());
+        }
+
+        public int announcements() {
+            return announcementList ? (int) entries.stream().filter(entry -> entry.articleAddress() != null).count() : -1;
+        }
+    }
 
     private record Page(URI address, FeedReader.Reply reply) {
         Loaded feed(long now) throws Exception {
@@ -60,6 +72,11 @@ public final class FeedDiscovery {
 
     public static Loaded load(String input, String resolved, AnnouncementHistory.Progress savedHistory,
                               AnnouncementHistory.Scope scope, long now, Connections connections) throws Exception {
+        return load(input, resolved, savedHistory, scope, null, now, connections);
+    }
+
+    public static Loaded load(String input, String resolved, AnnouncementHistory.Progress savedHistory, AnnouncementHistory.Scope scope,
+                              Map<String, Long> articleChecks, long now, Connections connections) throws Exception {
         URI source = FeedReader.address(input);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
         URI saved = resolved == null ? null : sameSite(source, source, resolved);
@@ -95,10 +112,58 @@ public final class FeedDiscovery {
         var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now);
         if (!listing.entries().isEmpty()) {
             if (scope == null) return new Loaded(source.toString(), listing.entries(), true, null);
-            return backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline);
+            var firstDetails = articleChecks == null ? null : enrich(source, listing.entries(), scope, articleChecks, now, deadline,
+                    connections, ARTICLES_PER_REFRESH);
+            var loaded = backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline);
+            if (firstDetails == null) return loaded;
+            var additional = enrich(source, loaded.entries(), scope, firstDetails.checks(), now, deadline, connections,
+                    ARTICLES_PER_REFRESH - firstDetails.attempts());
+            var entries = new ArrayList<>(loaded.entries());
+            entries.addAll(firstDetails.entries());
+            entries.addAll(additional.entries());
+            return new Loaded(loaded.address(), Collections.unmodifiableList(entries), true, loaded.history(), additional.checks());
         }
         if (brokenFeed != null) throw brokenFeed;
         throw new FeedReader.FeedException("该网页未提供可读取的更新源或公告列表。");
+    }
+
+    private record Details(List<FeedReader.Entry> entries, Map<String, Long> checks, int attempts) {}
+
+    private static Details enrich(URI source, List<FeedReader.Entry> previews, AnnouncementHistory.Scope scope, Map<String, Long> oldChecks,
+                                  long now, long deadline, Connections connections, int allowance) throws InterruptedException {
+        var checks = new LinkedHashMap<String, Long>();
+        oldChecks.forEach((key, until) -> {
+            if (until > now && until <= now + TimeUnit.DAYS.toMillis(2)) checks.put(key, until);
+        });
+        var entries = new ArrayList<FeedReader.Entry>();
+        ZoneId zone = ZoneId.systemDefault();
+        long homeworkStart = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
+        int attempts = 0;
+        for (FeedReader.Entry preview : previews) {
+            if (attempts >= allowance || System.nanoTime() >= deadline) break;
+            var base = Intake.parse(Intake.Source.IMPORT, preview.origin(), preview.body(), preview.time(), zone, null);
+            if (base == null || !scope.checksDetails(base.kind()) || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart) continue;
+            URI address = sameSite(source, source, preview.articleAddress());
+            if (address == null || address.getPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar)$")) continue;
+            String key = FeedChecks.key(scope.key() + "\n" + preview.key());
+            if (checks.containsKey(key)) continue;
+            attempts++;
+            FeedReader.Entry article = null;
+            try {
+                // The listing's own detail URL is the only request. Authenticated redirects and attachments stay user actions.
+                var page = new Page(address, FeedReader.download(connections.open(address), WEB_TYPES, deadline));
+                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone);
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
+            } catch (Exception unavailable) {
+                // Preserve the listing and retry this original after a short interval.
+            }
+            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : TimeUnit.DAYS.toMillis(1);
+            checks.put(key, now + retry);
+            if (article != null) entries.add(article);
+        }
+        while (checks.size() > MAX_ARTICLE_CHECKS) checks.remove(checks.keySet().iterator().next());
+        return new Details(entries, Collections.unmodifiableMap(checks), attempts);
     }
 
     private static Loaded backfill(URI source, URI first, AnnouncementPage.Listing listing, AnnouncementHistory.Next next,

@@ -22,12 +22,17 @@ public final class AnnouncementHistory {
 
     public enum Stop { MORE, END, AGE, LIMIT, UNVERIFIED }
 
-    public record Scope(String key, boolean homeworkOnly) {
+    public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
         public static Scope of(Intake.Rule rule) {
             var web = rule.forSource(Intake.Source.IMPORT);
             var kinds = web.kinds();
             return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords())),
-                    kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK));
+                    kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
+                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT));
+        }
+
+        boolean checksDetails(Intake.Kind kind) {
+            return kind == Intake.Kind.HOMEWORK && homework || kind == Intake.Kind.EVENT && events;
         }
     }
 

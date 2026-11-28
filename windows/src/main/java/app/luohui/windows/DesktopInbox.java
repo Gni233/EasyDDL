@@ -326,6 +326,7 @@ final class DesktopInbox {
     }
 
     private Intake.Candidate candidate(Input input, Source source, String origin, String body) {
+        if (input.feed != null && input.feed.article() != null) return input.feed.article().candidate();
         if (input.courseWork == null) {
             var parsed = Intake.parse(source, origin, body, input.time, zone, input.chosen);
             if (input.chosen == null && (parsed == null || parsed.kind() == Kind.OTHER)

@@ -344,7 +344,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.2", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.4", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1702,11 +1702,13 @@ public final class Workbench {
                 var checks = new LinkedHashMap<String, FeedChecks.Result>();
                 var resolved = feedChecks.resolved(feeds);
                 var histories = feedChecks.histories(feeds);
+                var articles = feedChecks.articles(feeds);
                 for (String feed : feeds) {
                     try {
-                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scope, System.currentTimeMillis());
+                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scope,
+                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis());
                         entries.addAll(loaded.entries());
-                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history()));
+                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles()));
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         break;

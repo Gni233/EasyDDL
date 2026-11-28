@@ -103,11 +103,11 @@ final class AnnouncementPage {
         String list = listingAddress == null ? GeneralItems.origin(first.toString()) : listingAddress;
         for (Row row : rows.subList(0, Math.min(MAX_ROWS, rows.size()))) {
             Link link = row.link();
-            String bodyText = link.title() + (row.summary().isEmpty() ? "" : "\n" + row.summary()) + "\n" + link.address();
+            String bodyText = link.title() + "\n" + link.address() + (row.summary().isEmpty() ? "" : "\n" + row.summary());
             String fingerprint = "announcement:" + list + "\n" + link.key() + "\n" + row.published() + "\n" + link.title() + "\n" + row.summary();
             // List excerpts preserve a stable reference and leave official change decisions to stronger evidence.
             var evidence = new GeneralItems.Feed(FeedChecks.key("announcement:" + link.key()), "", false);
-            entries.add(new FeedReader.Entry(origin, bodyText, row.published(), fingerprint, evidence));
+            entries.add(new FeedReader.Entry(origin, bodyText, row.published(), fingerprint, evidence, link.address()));
         }
         return new Listing(Collections.unmodifiableList(entries), shape);
     }

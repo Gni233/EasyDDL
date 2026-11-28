@@ -353,7 +353,7 @@ public final class Intake {
         return date == null && DEADLINE.matcher(text).find() ? deadline(text, received, zone) : date;
     }
 
-    private static Long deadline(String text, long reference, ZoneId zone) {
+    static Long deadline(String text, long reference, ZoneId zone) {
         LocalDate today = Instant.ofEpochMilli(reference).atZone(zone).toLocalDate();
         Matcher calendar = DATE.matcher(text);
         Matcher hours = TIME.matcher(text);
