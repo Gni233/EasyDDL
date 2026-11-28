@@ -5,6 +5,7 @@ import org.json.JSONArray;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 public record AgendaSelection(List<AgendaSelection.Ref> refs) {
@@ -17,7 +18,9 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
     public static final String MISSING = "请先查出要操作的事项，再点「继续问」。";
     public static final String STALE = "预览中的事项已变化，请重新查询后再操作。";
 
-    public record Ref(long id, String evidenceKey) {}
+    public record Ref(long id, String evidenceKey) {
+        public Ref at(long currentId) { return id == currentId ? this : new Ref(currentId, evidenceKey); }
+    }
 
     public record Opened(Ref ref, long at) {
         private static final long RECENT = java.time.Duration.ofHours(24).toMillis();
@@ -40,6 +43,16 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
     }
 
     public AgendaSelection { refs = List.copyOf(refs); }
+
+    public <T extends AgendaReference.Item> List<T> targets(Function<Ref, T> read) {
+        var targets = new ArrayList<T>();
+        var used = new HashSet<Long>();
+        for (var ref : refs) {
+            var item = read.apply(ref);
+            if (item != null && used.add(item.ref().id())) targets.add(item);
+        }
+        return targets;
+    }
 
     static boolean refers(String text) {
         return POINTER.matcher(text).find() && !AgendaQuery.reads(text) && !INTAKE.matcher(text).find();

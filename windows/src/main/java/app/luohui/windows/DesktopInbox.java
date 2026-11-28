@@ -125,6 +125,7 @@ final class DesktopInbox {
     private AgendaSelection agendaSelection;
     private AgendaSelection.Opened recentlyOpened;
     private AgendaSelection.Opened recentlyDiscussed;
+    private Map<Long, Long> itemTransfers = Map.of();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -147,8 +148,9 @@ final class DesktopInbox {
             read();
             var working = new ArrayList<>(items);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
-            HomeworkMerge.reconcile(working, homeworkPatterns);
-            if (!working.equals(items)) commit(working, rule, feeds, nextId);
+            var transfers = new HashMap<Long, Long>();
+            HomeworkMerge.reconcile(working, homeworkPatterns, transfers);
+            if (!working.equals(items)) commitMerged(working, nextId, transfers);
         }
     }
 
@@ -286,7 +288,8 @@ final class DesktopInbox {
         } finally { Files.deleteIfExists(temporary); }
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
-        if (!HomeworkMerge.reconcile(working, learned).isEmpty()) commit(working, rule, feeds, nextId);
+        var transfers = new HashMap<Long, Long>();
+        if (!HomeworkMerge.reconcile(working, learned, transfers).isEmpty()) commitMerged(working, nextId, transfers);
     }
 
     Rule rule() {
@@ -343,11 +346,11 @@ final class DesktopInbox {
     List<Result> capture(List<Input> inputs, List<CalendarCoverage> calendars) throws IOException {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
-        var redirects = new HashMap<Long, Long>();
+        var transfers = new HashMap<Long, Long>();
         long id = nextId;
         boolean changed = false;
         for (Input input : inputs) {
-            Result result = merge(working, input, id, redirects);
+            Result result = merge(working, input, id, transfers);
             results.add(result);
             changed |= result.added;
             if (result.added && result.id == id) id++;
@@ -368,14 +371,15 @@ final class DesktopInbox {
             }
         }
         if (changed || !working.equals(items)) {
-            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns));
-            results.replaceAll(result -> new Result(redirects.getOrDefault(result.id, result.id), result.added, result.changed, result.evidenceChanged));
-            commit(working, rule, feeds, id);
+            var redirects = new HashMap<>(transfers);
+            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers));
+            results.replaceAll(result -> new Result(transferredId(result.id, redirects), result.added, result.changed, result.evidenceChanged));
+            commitMerged(working, id, transfers);
         }
         return results;
     }
 
-    private Result merge(List<Item> working, Input input, long id, Map<Long, Long> redirects) {
+    private Result merge(List<Item> working, Input input, long id, Map<Long, Long> transfers) {
         String body = limited(input.body, 12_000);
         String origin = limited(input.origin, 240);
         if (body.isEmpty()) return Result.skipped();
@@ -486,7 +490,7 @@ final class DesktopInbox {
             Item duplicate = duplicateIndex < 0 ? null : working.get(duplicateIndex);
             Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate);
             if (duplicate != null) {
-                redirects.put(duplicate.id, result.id);
+                transfers.put(duplicate.id, result.id);
                 working.remove(duplicateIndex);
             }
             return result;
@@ -715,7 +719,7 @@ final class DesktopInbox {
             var correction = item.correctedDeadline();
             var time = closed ? null : correction == null ? sourceDeadline(item, roster) : correction;
             var point = AgendaItemQuery.point(time, closed ? null : item.general.allDay(), item.updated, zone);
-            return new AgendaItemQuery.Target(ref, item.title, item.kind, point);
+            return new AgendaItemQuery.Target(ref.at(item.id), item.title, item.kind, point);
         });
     }
 
@@ -734,7 +738,7 @@ final class DesktopInbox {
                 : List.<AgendaItemQuery.Origin>of();
         var work = question.asksWork() && item.kind == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link) ? item.workDetail : null;
         var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview, work.prompts, work.attachments);
-        return new AgendaItemQuery.Facts(ref, item.title, item.kind, time, item.general.allDay(), correction != null,
+        return new AgendaItemQuery.Facts(ref.at(item.id), item.title, item.kind, time, item.general.allDay(), correction != null,
                 item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents);
     }
 
@@ -743,19 +747,19 @@ final class DesktopInbox {
         if (item == null || item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null
                 || item.general.status().sourceClosed()) return null;
         Long deadline = exactDeadline(item, roster);
-        return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref, deadline, item.reminderOverride, item.title, item.kind);
+        return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref.at(item.id), deadline, item.reminderOverride, item.title, item.kind);
     }
 
     AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
         var item = rememberedItem(ref);
         if (item == null || item.submitted || item.general.status().sourceClosed()) return null;
         var corrected = item.correctedDeadline();
-        return new AgendaStatus.Target(ref, item.kind, item.title, item.done, item.completedAt, item.updated,
+        return new AgendaStatus.Target(ref.at(item.id), item.kind, item.title, item.done, item.completedAt, item.updated,
                 corrected == null ? item.due : corrected.exactTime(), item.sample);
     }
 
     Item rememberedItem(AgendaSelection.Ref ref) {
-        var item = item(ref.id());
+        var item = item(itemTransfers.getOrDefault(ref.id(), ref.id()));
         return item != null && visible(item) && item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key))
                 ? item : null;
     }
@@ -776,7 +780,7 @@ final class DesktopInbox {
         var item = rememberedItem(ref);
         if (item == null || item.done || item.submitted || !DeadlineEdit.eligible(item.kind, item.general)) return null;
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), System.currentTimeMillis());
-        return new DeadlineEdit.Target(ref, item.title, item.kind, sourceDeadline(item, roster), item.localDeadline);
+        return new DeadlineEdit.Target(ref.at(item.id), item.title, item.kind, sourceDeadline(item, roster), item.localDeadline);
     }
 
     boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) throws IOException {
@@ -938,6 +942,18 @@ final class DesktopInbox {
             }
             items = List.copyOf(saved);
             nextId = number(values, "next");
+            var transfers = new HashMap<Long, Long>();
+            for (var property : values.stringPropertyNames()) {
+                if (!property.startsWith("merged.")) continue;
+                try {
+                    long from = Long.parseLong(property.substring("merged.".length()));
+                    long to = Long.parseLong(values.getProperty(property));
+                    if (from > 0 && from < nextId && to > 0) transfers.put(from, to);
+                } catch (NumberFormatException invalid) {
+                    // An invalid optional merge record cannot stop the inbox from loading.
+                }
+            }
+            itemTransfers = remainingTransfers(items, transfers, Map.of());
         } catch (RuntimeException invalid) {
             throw new IOException("无法读取本机事项。原文件已保留。", invalid);
         }
@@ -951,13 +967,45 @@ final class DesktopInbox {
         commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection, recentlyOpened, recentlyDiscussed);
     }
 
+    private void commitMerged(List<Item> updated, long newNextId, Map<Long, Long> transfers) throws IOException {
+        commit(updated, rule, feeds, pendingWebsites, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
+                recentlyOpened, recentlyDiscussed, transfers);
+    }
+
+    private static long transferredId(long id, Map<Long, Long> transfers) {
+        int remaining = transfers.size();
+        Long next;
+        while (remaining-- > 0 && (next = transfers.get(id)) != null) id = next;
+        return id;
+    }
+
+    private static Map<Long, Long> remainingTransfers(List<Item> updated, Map<Long, Long> existing, Map<Long, Long> transfers) {
+        if (existing.isEmpty() && transfers.isEmpty()) return Map.of();
+        var live = new java.util.HashSet<Long>();
+        for (var item : updated) live.add(item.id);
+        var kept = new HashMap<>(existing);
+        kept.putAll(transfers);
+        kept.replaceAll((from, to) -> transferredId(to, transfers));
+        kept.entrySet().removeIf(pair -> live.contains(pair.getKey()) || !live.contains(pair.getValue()));
+        return Map.copyOf(kept);
+    }
+
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaSelection.Opened discussed) throws IOException {
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed, Map.of());
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
+                        long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
+                        AgendaSelection selection, AgendaSelection.Opened opened, AgendaSelection.Opened discussed,
+                        Map<Long, Long> transfers) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
+        var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
         Properties values = new Properties();
         values.setProperty("format", "1");
         put(values, "next", newNextId);
+        updatedTransfers.forEach((from, to) -> put(values, "merged." + from, to));
         put(values, "rule.sources", String.join(",", newRule.sources().stream().map(Enum::name).toList()));
         put(values, "rule.kinds", String.join(",", newRule.kinds().stream().map(Enum::name).toList()));
         put(values, "rule.hours", newRule.reminderHours());
@@ -1010,6 +1058,7 @@ final class DesktopInbox {
         agendaSelection = selection;
         recentlyOpened = opened;
         recentlyDiscussed = discussed;
+        itemTransfers = updatedTransfers;
         nextId = newNextId;
     }
 

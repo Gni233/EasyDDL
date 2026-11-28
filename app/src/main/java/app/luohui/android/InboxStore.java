@@ -67,7 +67,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 7);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 8);
         this.context = context.getApplicationContext();
     }
 
@@ -96,10 +96,11 @@ final class InboxStore extends SQLiteOpenHelper {
         database.execSQL("CREATE INDEX entries_by_action ON entries(kind, demo, action_key)");
         database.execSQL("CREATE INDEX evidence_by_action ON evidence(action_key, entry_id)");
         createWorkDetails(database);
+        createEntryReferences(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 7) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 8) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -115,6 +116,38 @@ final class InboxStore extends SQLiteOpenHelper {
         if (oldVersion < 5) createWorkDetails(database);
         if (oldVersion < 6) database.execSQL("ALTER TABLE entries ADD COLUMN reminder_override INTEGER");
         if (oldVersion < 7) database.execSQL("ALTER TABLE entries ADD COLUMN local_deadline TEXT");
+        if (oldVersion < 8) createEntryReferences(database);
+    }
+
+    private void createEntryReferences(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE item_merges (
+                    old_id INTEGER NOT NULL, fingerprint TEXT NOT NULL REFERENCES evidence(fingerprint) ON DELETE CASCADE,
+                    PRIMARY KEY (old_id, fingerprint)
+                )
+                """);
+        database.execSQL("CREATE INDEX item_merges_by_evidence ON item_merges(fingerprint)");
+        // Older inboxes used a reusable SQLite row ID. A saved reference must never revive on a new item.
+        database.execSQL("CREATE TABLE entry_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), next_id INTEGER NOT NULL)");
+        database.execSQL("INSERT INTO entry_sequence (id, next_id) SELECT 1, COALESCE(MAX(id), 0) + 1 FROM entries");
+        var preferences = new Preferences(context);
+        var selection = preferences.agendaSelection();
+        long latest = selection == null ? 0 : selection.refs().stream().mapToLong(AgendaSelection.Ref::id).max().orElse(0);
+        var opened = preferences.recentlyOpened();
+        var discussed = preferences.recentlyDiscussed();
+        if (opened != null) latest = Math.max(latest, opened.ref().id());
+        if (discussed != null) latest = Math.max(latest, discussed.ref().id());
+        if (latest > 0 && latest < Long.MAX_VALUE) {
+            database.execSQL("UPDATE entry_sequence SET next_id = MAX(next_id, ?) WHERE id = 1", new Object[]{latest + 1});
+        }
+    }
+
+    private static long insertEntry(SQLiteDatabase database, ContentValues values) {
+        try (var next = database.compileStatement("SELECT next_id FROM entry_sequence WHERE id = 1")) {
+            values.put("id", next.simpleQueryForLong());
+        }
+        database.execSQL("UPDATE entry_sequence SET next_id = next_id + 1 WHERE id = 1");
+        return database.insertOrThrow("entries", null, values);
     }
 
     private static void createWorkDetails(SQLiteDatabase database) {
@@ -255,7 +288,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("attention", candidate.isChange() ? 1 : 0);
                 values.put("demo", demo ? 1 : 0);
                 values.put("link", candidate.link());
-                long id = database.insertOrThrow("entries", null, values);
+                long id = insertEntry(database, values);
                 result = new Result(id, true, false);
             } else {
                 boolean isNewer = timestamp >= previous.updated();
@@ -391,7 +424,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("title", candidate.title());
                 values.put("demo", demo ? 1 : 0);
                 values.put("updated", timestamp);
-                id = database.insertOrThrow("entries", null, values);
+                id = insertEntry(database, values);
             } else {
                 if (previous.general().publisher().isEmpty() && !item.state().publisher().isEmpty()
                         && item.state().status() == GeneralItems.Status.OPEN
@@ -420,6 +453,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 var transfer = new ContentValues();
                 transfer.put("entry_id", id);
                 String[] oldId = {Long.toString(absorbed)};
+                database.execSQL("INSERT INTO item_merges (old_id, fingerprint) SELECT entry_id, fingerprint FROM evidence WHERE entry_id = ?", oldId);
                 database.update("evidence", transfer, "entry_id = ?", oldId);
                 database.delete("entries", "id = ?", oldId);
             }
@@ -769,7 +803,7 @@ final class InboxStore extends SQLiteOpenHelper {
         if (entry == null || entry.done() || entry.demo() || entry.attention() && entry.correctedDeadline() == null || entry.general().allDay() != null
                 || entry.general().status().sourceClosed()) return null;
         Long deadline = exactDeadline(entry, rules, roster);
-        return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref, deadline, entry.reminderOverride(), entry.title(), entry.kind());
+        return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref.at(entry.id()), deadline, entry.reminderOverride(), entry.title(), entry.kind());
     }
 
     AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
@@ -780,17 +814,20 @@ final class InboxStore extends SQLiteOpenHelper {
         var entry = rememberedEntry(database, ref);
         if (entry == null || entry.submitted() || entry.general().status().sourceClosed()) return null;
         var corrected = entry.correctedDeadline();
-        return new AgendaStatus.Target(ref, entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(),
+        return new AgendaStatus.Target(ref.at(entry.id()), entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(),
                 corrected == null ? entry.due() : corrected.exactTime(), entry.demo());
     }
 
     private Entry rememberedEntry(SQLiteDatabase database, AgendaSelection.Ref ref) {
         String id = Long.toString(ref.id());
-        var entry = find(database, "id", id);
-        if (entry == null) return null;
-        try (var proof = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ? AND entry_id = ?",
-                new String[]{ref.evidenceKey(), id})) {
-            return proof.moveToFirst() ? entry : null;
+        try (var row = database.rawQuery("SELECT " + ENTRY_COLUMNS + " FROM entries WHERE id = (" + """
+                SELECT proof.entry_id FROM evidence AS proof WHERE proof.fingerprint = ? AND (
+                    proof.entry_id = ? OR EXISTS (
+                        SELECT 1 FROM item_merges AS merged WHERE merged.old_id = ? AND merged.fingerprint = proof.fingerprint
+                    )
+                ))
+                """, new String[]{ref.evidenceKey(), id, id})) {
+            return row.moveToFirst() ? entry(row) : null;
         }
     }
 
@@ -851,7 +888,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var correction = item.correctedDeadline();
             var time = closed ? null : correction == null ? sourceDeadline(item, rules, roster) : correction;
             var point = AgendaItemQuery.point(time, closed ? null : item.general().allDay(), item.updated(), zone);
-            return new AgendaItemQuery.Target(ref, item.title(), item.kind(), point);
+            return new AgendaItemQuery.Target(ref.at(item.id()), item.title(), item.kind(), point);
         });
     }
 
@@ -872,14 +909,14 @@ final class InboxStore extends SQLiteOpenHelper {
         var work = question.asksWork() && item.kind() == Intake.Kind.HOMEWORK ? workDetail(item) : null;
         var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview(), work.prompts(), work.attachments());
         if (!item.equals(rememberedEntry(ref))) return null;
-        return new AgendaItemQuery.Facts(ref, item.title(), item.kind(), time, item.general().allDay(), correction != null,
+        return new AgendaItemQuery.Facts(ref.at(item.id()), item.title(), item.kind(), time, item.general().allDay(), correction != null,
                 item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins, contents);
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {
         var entry = rememberedEntry(database, ref);
         if (entry == null || entry.done() || entry.submitted() || !DeadlineEdit.eligible(entry.kind(), entry.general())) return null;
-        return new DeadlineEdit.Target(ref, entry.title(), entry.kind(), sourceDeadline(entry, rules, roster), entry.localDeadline());
+        return new DeadlineEdit.Target(ref.at(entry.id()), entry.title(), entry.kind(), sourceDeadline(entry, rules, roster), entry.localDeadline());
     }
 
     boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {

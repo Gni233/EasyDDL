@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.52", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.53", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1296,12 +1296,12 @@ public final class MainActivity extends Activity {
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
         var facts = store.answer(question, ref, preferences);
         if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-        preferences.rememberDiscussed(ref, System.currentTimeMillis());
+        preferences.rememberDiscussed(facts.ref(), System.currentTimeMillis());
         var content = dialogContent();
         ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
-                .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, ref))
-                .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(ref, null)).create();
+                .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, facts.ref()))
+                .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null)).create();
         for (var answer : question.answer(facts, ZoneId.systemDefault())) {
             var line = ui.text(answer.text(), 14, Paper.INK, false);
             line.setTextIsSelectable(true);
@@ -1309,7 +1309,7 @@ public final class MainActivity extends Activity {
             if (answer.section() != null) {
                 ui.add(content, ui.button("查看" + answer.section().label, false, () -> {
                     dialog.dismiss();
-                    openAnswerDetails(ref, answer.section());
+                    openAnswerDetails(facts.ref(), answer.section());
                 }), 4);
             }
         }
@@ -1317,13 +1317,14 @@ public final class MainActivity extends Activity {
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
-        if (store.rememberedEntry(ref) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+        var item = store.rememberedEntry(ref);
+        if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         dayFilter = null;
-        openDetails(ref.id());
+        openDetails(item.id());
         if (section == null) return;
         var viewport = scroll;
         viewport.post(() -> {
-            if (scroll != viewport || openedId != ref.id()) return;
+            if (scroll != viewport || openedId != item.id()) return;
             View heading = viewport.findViewWithTag(section);
             if (heading == null) return;
             var bounds = new android.graphics.Rect();
@@ -1444,7 +1445,9 @@ public final class MainActivity extends Activity {
         var dialog = builder.show();
         list.setOnItemClickListener((parent, row, position, id) -> {
             dialog.dismiss();
-            openDetails(results.get(position).id());
+            var ref = refs.get(results.get(position).id());
+            if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
+            else openAnswerDetails(ref, null);
         });
     }
 
@@ -1452,7 +1455,7 @@ public final class MainActivity extends Activity {
         var selection = preferences.agendaSelection();
         if (selection == null) { toast(AgendaSelection.MISSING); return; }
         long now = System.currentTimeMillis();
-        var targets = selection.refs().stream().map(ref -> store.reminderTarget(ref, now)).filter(edit::applies)
+        var targets = selection.targets(ref -> store.reminderTarget(ref, now)).stream().filter(edit::applies)
                 .collect(java.util.stream.Collectors.toList());
         if (targets.isEmpty()) { toast("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
         previewReminder(edit, targets);
@@ -1482,7 +1485,7 @@ public final class MainActivity extends Activity {
     private void showAgendaStatus(AgendaStatus edit) {
         var selection = preferences.agendaSelection();
         if (selection == null) { toast(AgendaSelection.MISSING); return; }
-        var targets = selection.refs().stream().map(store::statusTarget).filter(edit::applies)
+        var targets = selection.targets(store::statusTarget).stream().filter(edit::applies)
                 .collect(java.util.stream.Collectors.toList());
         if (targets.isEmpty()) { toast("上次查询的结果中没有可「" + edit.description() + "」的事项。"); return; }
         previewStatus(edit, targets);

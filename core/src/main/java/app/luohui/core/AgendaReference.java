@@ -101,9 +101,10 @@ public record AgendaReference(boolean query, int ordinal, Intake.Kind kind, bool
         }
         if (refs.size() == 1) return one(refs.get(0), 1, find, unavailable);
         var choices = new ArrayList<Choice<T>>();
+        var used = new java.util.HashSet<Long>();
         for (int i = 0; i < refs.size(); i++) {
             var target = find.apply(refs.get(i));
-            if (matches(target)) choices.add(new Choice<>(i + 1, target));
+            if (matches(target) && used.add(target.ref().id())) choices.add(new Choice<>(i + 1, target));
         }
         if (choices.isEmpty()) throw new IllegalArgumentException(unavailable);
         return new Choices<>(choices, true);

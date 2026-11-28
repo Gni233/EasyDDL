@@ -38,7 +38,7 @@ final class HomeworkMerge {
 
     static boolean official(Item item) { return item.identity() != null && item.identity().contains(":chaoxing:"); }
 
-    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned) {
+    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         for (Item item : items) {
@@ -51,6 +51,7 @@ final class HomeworkMerge {
             Work anchor = uniqueMatch(notice, assignments, true);
             if (anchor != null) {
                 combine(anchor, notice, updates, redirects, true);
+                transfers.put(notice.item.id(), anchor.item.id());
             } else if (notice.signatures.size() > 1) {
                 var targets = new LinkedHashSet<Work>();
                 for (String signature : notice.signatures) {
@@ -68,7 +69,10 @@ final class HomeworkMerge {
         for (Work notice : pending) {
             Work anchor = uniqueMatch(notice, standing, false);
             if (anchor == null) standing.add(notice);
-            else combine(anchor, notice, updates, redirects, true);
+            else {
+                combine(anchor, notice, updates, redirects, true);
+                transfers.put(notice.item.id(), anchor.item.id());
+            }
         }
         if (!redirects.isEmpty()) {
             items.removeIf(item -> redirects.containsKey(item.id()));

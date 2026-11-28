@@ -1209,7 +1209,7 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var facts = inbox.answer(question, ref, now);
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-        try { inbox.rememberDiscussed(ref, now); }
+        try { inbox.rememberDiscussed(facts.ref(), now); }
         catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
         var answers = question.answer(facts, zone);
         var message = agendaItemTitle(facts) + "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
@@ -1227,9 +1227,9 @@ public final class Workbench {
         int selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
         if (selection == 0) {
-            SwingUtilities.invokeLater(() -> composeDraft(null, ref, ""));
-        } else if (selection == 1) openAnswerDetails(ref, null);
-        else if (selection >= 3) openAnswerDetails(ref, sections.get(selection - 3));
+            SwingUtilities.invokeLater(() -> composeDraft(null, facts.ref(), ""));
+        } else if (selection == 1) openAnswerDetails(facts.ref(), null);
+        else if (selection >= 3) openAnswerDetails(facts.ref(), sections.get(selection - 3));
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
@@ -1427,11 +1427,9 @@ public final class Workbench {
         if (buttons.get(action).equals("继续问")) SwingUtilities.invokeLater(this::draft);
         if (buttons.get(action).equals("预览规则")) confirmPlan(plan);
         if (buttons.get(action).equals("查看详情") && matches.getSelectedIndex() >= 0) {
-            long id = results.get(matches.getSelectedIndex()).id();
-            dayFilter = null;
-            channel = null;
-            search.setText("");
-            openDetails(id);
+            var ref = refs.get(results.get(matches.getSelectedIndex()).id());
+            if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
+            else openAnswerDetails(ref, null);
         }
     }
 
@@ -1439,7 +1437,7 @@ public final class Workbench {
         var selection = inbox.agendaSelection();
         if (selection == null) { error(AgendaSelection.MISSING); return; }
         long now = System.currentTimeMillis();
-        var targets = selection.refs().stream().map(ref -> inbox.reminderTarget(ref, now)).filter(edit::applies).toList();
+        var targets = selection.targets(ref -> inbox.reminderTarget(ref, now)).stream().filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
         previewReminder(edit, targets);
     }
@@ -1458,7 +1456,7 @@ public final class Workbench {
     private void showAgendaStatus(AgendaStatus edit) {
         var selection = inbox.agendaSelection();
         if (selection == null) { error(AgendaSelection.MISSING); return; }
-        var targets = selection.refs().stream().map(inbox::statusTarget).filter(edit::applies).toList();
+        var targets = selection.targets(inbox::statusTarget).stream().filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查询的结果中没有可「" + edit.description() + "」的事项。"); return; }
         previewStatus(edit, targets);
     }
