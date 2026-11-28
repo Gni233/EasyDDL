@@ -34,9 +34,9 @@ public final class FeedReader {
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int MAX_SOURCES = 12;
     private static final Pattern HTTPS_LITERAL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
-    private static final Pattern FEED_PATH = Pattern.compile("/(?:rss|atom|feed|feeds)(?:[/.?_-]|$)|\\.(?:rss|atom|xml)(?:\\?|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FEED_PATH = Pattern.compile("/(?:rss|atom|feed|feeds)(?:[/.?_-]|$)|\\.(?:rss|atom|xml|ics)(?:\\?|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern FOLLOW = Pattern.compile("跟进|关注|追踪|监测|汇入|接入");
-    static final String FEED_TYPES = "application/rss+xml,application/atom+xml,application/xml,text/xml";
+    static final String FEED_TYPES = "application/rss+xml,application/atom+xml,application/xml,text/xml,text/calendar";
 
     public record Entry(String origin, String body, long time, String key, GeneralItems.Feed feed, String articleAddress) {
         public Entry(String origin, String body, long time, String key) { this(origin, body, time, key, null); }
@@ -78,7 +78,7 @@ public final class FeedReader {
             String plain = Intake.normalize(withoutLinks(clause));
             boolean nativeSource = plain.contains("qq") || plain.contains("微信") || plain.contains("学习通")
                     || plain.contains("国科大") || plain.contains("超星");
-            boolean explicit = plain.contains("rss") || plain.contains("atom") || plain.contains("网站") || plain.contains("网页");
+            boolean explicit = plain.contains("rss") || plain.contains("atom") || plain.contains("网站") || plain.contains("网页") || CalendarFeed.requested(clause);
             var links = HTTPS_LITERAL.matcher(clause);
             while (links.find()) {
                 String candidate = links.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
@@ -145,6 +145,7 @@ public final class FeedReader {
     }
 
     public static List<Entry> parse(byte[] data, URI uri, long now) throws Exception {
+        if (CalendarFeed.looksLike(data)) return CalendarFeed.parse(data, uri, uri, now, java.time.ZoneId.systemDefault()).entries();
         return parseFeed(data, uri, now, false).entries();
     }
 

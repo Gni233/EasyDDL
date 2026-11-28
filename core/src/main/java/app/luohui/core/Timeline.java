@@ -21,12 +21,13 @@ public final class Timeline {
 
         public String label(LocalDate today) { return Timeline.label(day, today); }
         public String basis() { return deadline ? "截止" : "收录"; }
-        public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
+        public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.SCHEDULE ? "开始"
+                : deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
 
         public String axisTime(Intake.Kind kind) {
             if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
             if (time.isEmpty()) return "截止时刻待确认";
-            return (approximate ? "约 " : "") + time + (deadline && kind == Intake.Kind.OTHER ? "" : " " + basis());
+            return (approximate ? "约 " : "") + time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
         }
 
         public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
@@ -54,6 +55,8 @@ public final class Timeline {
         var local = Instant.ofEpochMilli(due == null ? received : due).atZone(zone);
         return new Point(local.toLocalDate(), due != null, CLOCK.format(local));
     }
+
+    public static Point allDay(LocalDate day) { return new Point(day, true, "全天"); }
 
     public static String label(LocalDate date, LocalDate today) {
         if (date.equals(today)) return "今天";

@@ -430,12 +430,14 @@ public final class MainActivity extends Activity {
     }
 
     private Timeline.Point point(InboxStore.Entry item) {
+        if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
         var zone = ZoneId.systemDefault();
         var date = recoveredDate(item);
         return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
     }
 
     private Long axisOrder(InboxStore.Entry item) {
+        if (item.general().allDay() != null) return item.general().allDay().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
         var date = recoveredDate(item);
         return date == null ? item.due() : Long.valueOf(date.order(ZoneId.systemDefault()));
     }
@@ -692,19 +694,22 @@ public final class MainActivity extends Activity {
     private void detail(LinearLayout body, InboxStore.Entry entry) {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
-        String completion = ItemActions.state(entry.done(), entry.submitted(), entry.general().status());
+        String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
         ui.add(body, ui.text(title(entry), 24, Paper.INK, true), 0);
         ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
                 13, Paper.MUTED, false), 4);
-        if (!cancelled && entry.due() != null) {
-            String deadline = entry.kind() == Intake.Kind.OTHER ? "事项时间  " : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
+        if (!cancelled && entry.general().allDay() != null) {
+            ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, Paper.INK, true), 11);
+        } else if (!cancelled && entry.due() != null) {
+            String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
+                    : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
             Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
             if (reminderAt != null && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
                 String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
                 ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
             } else if (!entry.done() && Integer.valueOf(0).equals(entry.reminderOverride())) {
-                ui.add(body, ui.text("此事项的截止提醒已关闭", 12, Paper.MUTED, false), 4);
+                ui.add(body, ui.text("此事项的时间提醒已关闭", 12, Paper.MUTED, false), 4);
             }
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
@@ -852,7 +857,8 @@ public final class MainActivity extends Activity {
         var feeds = preferences.webFeeds();
         var waiting = preferences.pendingWebsites();
         boolean webIncluded = rule.sources().contains(Intake.Source.IMPORT);
-        String webState = !webIncluded && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
+        boolean activeFeeds = !rule.activeWebFeeds(feeds).isEmpty();
+        String webState = !activeFeeds && !webIncluded && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
                 : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
         ui.add(web, ui.text(webState, 13, Paper.MUTED, false), 4);
@@ -862,7 +868,7 @@ public final class MainActivity extends Activity {
         for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, Paper.INK, false), 5);
         var webActions = ui.row();
         webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
-        if (webIncluded && !feeds.isEmpty()) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
+        if (activeFeeds) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
         ui.add(web, webActions, 8);
         if (!waiting.isEmpty()) ui.add(web, ui.button("待接入网页", false, this::managePendingWebsites), 5);
         ui.add(body, web, 10);
@@ -902,7 +908,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.40", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.41", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1176,7 +1182,7 @@ public final class MainActivity extends Activity {
                 origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp()));
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
-                    title(item), origins, item.due(), item.completedAt(), item.done(), item.submitted(),
+                    title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo()));
         }
         var results = query.find(facts, now, zone);
@@ -1221,7 +1227,8 @@ public final class MainActivity extends Activity {
         var rows = new ArrayList<String>();
         for (var target : targets) {
             var entry = store.find(target.ref().id());
-            rows.add((entry == null ? target.title() : title(entry)) + " · 截止 " + Reminders.date(target.due()));
+            rows.add((entry == null ? target.title() : title(entry)) + (target.kind() == Intake.Kind.SCHEDULE ? " · 开始 " : " · 截止 ")
+                    + Reminders.date(target.due()));
         }
         previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒", "已更新 " + targets.size() + " 项提醒",
                 () -> store.applyReminder(targets, edit));
@@ -1408,7 +1415,7 @@ public final class MainActivity extends Activity {
     private void manageFeeds() {
         var urls = preferences.webFeeds();
         var content = dialogContent();
-        var input = field("每行一个 HTTPS 网页或更新源地址", String.join("\n", urls), 4);
+        var input = field("每行一个 HTTPS 网页或日历地址", String.join("\n", urls), 4);
         ui.add(content, input, 0);
         var lines = WebFeedJob.checks(this).describe(urls, preferences.rule(), Reminders::date);
         if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, Paper.MUTED, false), 8);
@@ -1469,8 +1476,9 @@ public final class MainActivity extends Activity {
     }
 
     private void requestFeedUpdate() {
-        if (!preferences.rule().sources().contains(Intake.Source.IMPORT)) toast("请先在汇入规则中加入网页来源。");
-        else if (preferences.webFeeds().isEmpty()) toast("请先添加网页源地址。");
+        var feeds = preferences.webFeeds();
+        if (feeds.isEmpty()) toast("请先添加网页源或日历地址。");
+        else if (preferences.rule().activeWebFeeds(feeds).isEmpty()) toast("目前没有启用的更新源。");
         else toast(WebFeedJob.schedule(this, true) ? "已安排网页更新" : "暂时无法安排网页更新");
     }
 

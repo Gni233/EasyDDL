@@ -97,7 +97,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (setup != null) {
             if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());
             if (group != null) notes.add(group.preview());
-            if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
+            if (intake != null && CalendarFeed.requested(intakeText)) notes.add("日历汇入 · " + setup.connections().feedAddresses().size() + " 个");
+            else if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
             else if (intake != null) {
                 var rule = setup.rule();
                 var sources = new ArrayList<String>();
@@ -136,6 +137,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        if (CalendarFeed.requested(text)) {
+            IntakeConnections.calendarAddresses(text);
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
             var status = AgendaStatus.local(text);
@@ -173,6 +178,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        if (CalendarFeed.requested(text)) {
+            IntakeConnections.calendarAddresses(text);
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
             return new InstructionPlan(before, null, "", null, original, null, null, null, AgendaStatus.model(name, text, complete));

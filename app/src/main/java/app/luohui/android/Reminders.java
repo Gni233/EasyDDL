@@ -85,7 +85,8 @@ public final class Reminders extends BroadcastReceiver {
                     var day = Instant.ofEpochMilli(entry.due()).atZone(ZoneId.systemDefault()).toLocalDate();
                     title = settings.rules().apply(store.itemFacts(entry, roster, day)).title();
                 }
-                if (!post(context, entry, title, entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止", false)) continue;
+                String heading = entry.kind() == Intake.Kind.SCHEDULE ? "日程即将开始" : entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止";
+                if (!post(context, entry, title, heading, false)) continue;
                 boolean recorded = false;
                 try {
                     recorded = store.markReminded(entry);
@@ -116,7 +117,7 @@ public final class Reminders extends BroadcastReceiver {
     }
 
     static void postChange(Context context, InboxStore.Entry entry) {
-        if (!entry.done() && enabled(context)) post(context, entry, entry.title(), ItemActions.changeHeading(entry.general().status()), true);
+        if (!entry.done() && enabled(context)) post(context, entry, entry.title(), ItemActions.changeHeading(entry.kind(), entry.general().status()), true);
     }
 
     static void dismiss(Context context, long id) {

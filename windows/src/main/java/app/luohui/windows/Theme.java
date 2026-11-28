@@ -217,7 +217,7 @@ final class Theme {
             case HOMEWORK -> MAROON;
             case EVENT -> OCHRE;
             case REFERENCE -> TEAL;
-            case OTHER -> MAUVE;
+            case OTHER, SCHEDULE -> MAUVE;
         };
     }
 

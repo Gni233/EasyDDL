@@ -27,7 +27,7 @@ import java.util.stream.Collectors;
 public final class Intake {
     public enum Kind {
         HOMEWORK("作业", "去提交作业"), EVENT("报名", "前往报名"),
-        REFERENCE("资料", "打开资料"), OTHER("其他主题", "打开原链接");
+        REFERENCE("资料", "打开资料"), OTHER("其他主题", "打开原链接"), SCHEDULE("日程", "打开日程链接");
 
         public final String label;
         public final String action;
@@ -279,11 +279,22 @@ public final class Intake {
 
         public Rule forWeb(String address) {
             Scope scope = webScopes.get(address);
-            if (scope == null || !sources.contains(Source.IMPORT)) return forSource(Source.IMPORT);
+            if (scope == null || !usesWeb(address)) return forSource(Source.IMPORT);
             var excluded = new LinkedHashSet<>(exclusions(scopes.get(Source.IMPORT)));
             excluded.addAll(scope.excludedKeywords);
             return new Rule(EnumSet.of(Source.IMPORT), scope.kinds, reminderHours, notifyChanges, scope.keywords)
                     .withFilterWords(List.copyOf(excluded), topics(scope));
+        }
+
+        public boolean calendarFeed(String address) {
+            Scope scope = webScopes.get(address);
+            return scope != null && scope.kinds.equals(EnumSet.of(Kind.SCHEDULE));
+        }
+
+        public boolean usesWeb(String address) { return sources.contains(Source.IMPORT) || calendarFeed(address); }
+
+        public List<String> activeWebFeeds(List<String> addresses) {
+            return addresses.stream().filter(this::usesWeb).collect(Collectors.toList());
         }
 
         String webSummary(String address) {
@@ -550,6 +561,7 @@ public final class Intake {
         if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
         if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
         if (REFERENCE.matcher(phrase).find()) kinds.add(Kind.REFERENCE);
+        if (phrase.contains("日程")) kinds.add(Kind.SCHEDULE);
         return kinds;
     }
 

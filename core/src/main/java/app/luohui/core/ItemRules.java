@@ -19,7 +19,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     private static final String GUIDANCE = """
             Translate the user's requested recurring item behavior into the app's supported rules.
             Output one JSON object {"rules":[...]} describing the complete new rule list, keeping unrelated current rules.
-            Conditions on each rule are optional and ANDed: kind (HOMEWORK, EVENT, REFERENCE, OTHER), source
+            Conditions on each rule are optional and ANDed: kind (HOMEWORK, EVENT, REFERENCE, OTHER, SCHEDULE), source
             (QQ, WECHAT, CHAOXING, WEB, IMPORT, matching any attached source), contains (one literal phrase in
             the original title or course), timing (DATED or UNDATED, based on known item date).
             Supported actions are title (a display template with {title} and optional {course}, {source}, {date}, {kind}),

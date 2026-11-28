@@ -6,6 +6,7 @@ import app.luohui.core.Intake.Source;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 
@@ -16,9 +17,30 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
 
     public static Setup prepare(Rule previous, ModelRules.Draft draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction) {
+        if (CalendarFeed.requested(instruction)) {
+            var addresses = calendarAddresses(instruction);
+            var scopes = new LinkedHashMap<>(previous.webScopes());
+            for (String address : addresses) {
+                var prior = scopes.get(address);
+                if (prior == null) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE), List.of()));
+                else if (!prior.kinds().equals(EnumSet.of(Kind.SCHEDULE))) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
+                        prior.keywords(), prior.excludedKeywords()));
+            }
+            var rule = previous.withWebScopes(scopes);
+            var feeds = FeedReader.addAddresses(existing, addresses);
+            var preview = addresses.stream().map(address -> "日历 · " + FeedReader.address(address).getHost())
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            return new Setup(rule, feeds, pending, new IntakeConnections(false, Course.NONE, true, false, addresses, preview));
+        }
         if (draft.stop() == null) return prepare(previous, draft.rule(), existing, pending, instruction, draft.suggestions());
         var unchanged = new IntakeConnections(false, Course.NONE, false, false, List.of(), "");
         return new Setup(draft.stop().applyTo(previous), existing, pending, unchanged);
+    }
+
+    static List<String> calendarAddresses(String instruction) {
+        var addresses = FeedReader.mentionedAddresses(instruction);
+        if (addresses.isEmpty()) throw new IllegalArgumentException("请附上日历提供的 HTTPS 地址，例如「汇入日历 https://…/calendar.ics」。");
+        return addresses;
     }
 
     public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
@@ -53,7 +75,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         boolean courseNamed = campusNamed || chaoxingNamed || text.contains("课程平台");
         boolean chatNamed = Intake.QQ_SOURCE.matcher(text).find() || text.contains("微信");
         boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("官网") || text.contains("博客")
-                || text.contains("rss") || text.contains("atom")
+                || text.contains("rss") || text.contains("atom") || text.contains("日历")
                 || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();

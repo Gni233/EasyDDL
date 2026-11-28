@@ -24,9 +24,12 @@ public final class AnnouncementHistory {
 
     public enum Stop { MORE, END, AGE, LIMIT, UNVERIFIED }
 
-    public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule) {
+    public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule, boolean calendarOnly) {
         public Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
             this(key, homeworkOnly, homework, events, null);
+        }
+        public Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule) {
+            this(key, homeworkOnly, homework, events, topicRule, false);
         }
 
         public static Scope of(Intake.Rule rule) {
@@ -36,7 +39,8 @@ public final class AnnouncementHistory {
             String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
             return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
-                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT), topics.isEmpty() ? null : web);
+                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT), topics.isEmpty() ? null : web,
+                    kinds.size() == 1 && kinds.contains(Intake.Kind.SCHEDULE));
         }
 
         boolean checksDetails(Intake.Kind kind) {

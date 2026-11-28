@@ -31,8 +31,10 @@ final class WebIntake {
                 var all = withDefaultFilters(proposed, commonWords == null ? priorDefault.keywords() : commonWords,
                         websiteExclusions(proposed), proposed.forSource(Source.IMPORT).topicKeywords());
                 var defaults = all.forSource(Source.IMPORT);
-                web.entrySet().removeIf(entry -> entry.getValue().excludedKeywords().isEmpty() && entry.getValue().topicKeywords().isEmpty());
-                web.replaceAll((address, scope) -> new Scope(defaults.kinds(), defaults.keywords(), scope.excludedKeywords(), scope.topicKeywords()));
+                web.entrySet().removeIf(entry -> !current.calendarFeed(entry.getKey()) && entry.getValue().excludedKeywords().isEmpty()
+                        && entry.getValue().topicKeywords().isEmpty());
+                web.replaceAll((address, scope) -> current.calendarFeed(address) ? scope
+                        : new Scope(defaults.kinds(), defaults.keywords(), scope.excludedKeywords(), scope.topicKeywords()));
                 return all.withWebScopes(web);
             }
         }

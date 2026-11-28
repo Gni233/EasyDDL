@@ -9,9 +9,9 @@ import java.util.regex.Pattern;
 
 public record AgendaSelection(List<AgendaSelection.Ref> refs) {
     static final String REFERENCE = "(?:刚才查到的|刚才查的|刚查到的|上次查到的|上次查询的|查询结果中的?|刚才那些|上述|这批|这些|这几[项条]|那些|那几[项条])";
-    static final String ITEMS = "(?:的|所有|每一[项条]|每[项条]|已处理|已完成|待处理|待办|事项|作业|报名|资料|结果|通知|提醒|任务|项目)*";
+    static final String ITEMS = "(?:的|所有|每一[项条]|每[项条]|已处理|已完成|待处理|待办|事项|作业|报名|资料|日程|结果|通知|提醒|任务|项目)*";
     private static final Pattern POINTER = Pattern.compile(REFERENCE);
-    private static final Pattern KIND = Pattern.compile(REFERENCE + "(?:的|所有|每一[项条]|每[项条]|已处理|已完成|待处理|待办)*\\s*(作业|报名|资料)");
+    private static final Pattern KIND = Pattern.compile(REFERENCE + "(?:的|所有|每一[项条]|每[项条]|已处理|已完成|待处理|待办)*\\s*(作业|报名|资料|日程)");
     private static final Pattern INTAKE = Pattern.compile("^(?:请|帮我|我想)?\\s*(?:汇入|收录|只收|收(?:集|取)?|跟进|停止汇入|再收)");
     private static final Pattern EVIDENCE_KEY = Pattern.compile("[0-9a-f]{64}");
     public static final String MISSING = "请先查出要操作的事项，再点「继续问」。";
@@ -31,6 +31,7 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
         return switch (match.group(1)) {
             case "作业" -> Intake.Kind.HOMEWORK;
             case "报名" -> Intake.Kind.EVENT;
+            case "日程" -> Intake.Kind.SCHEDULE;
             default -> Intake.Kind.REFERENCE;
         };
     }

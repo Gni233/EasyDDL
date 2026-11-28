@@ -47,8 +47,10 @@ public final class FeedDiscovery {
     }
 
     private record Page(URI address, FeedReader.Reply reply) {
-        Loaded feed(long now, URI identity, boolean named) throws Exception {
-            var parsed = FeedReader.parseFeed(reply.body(), address, now, !named, identity);
+        Loaded feed(long now, URI identity, boolean named, URI source) throws Exception {
+            byte[] content = reply.body();
+            var parsed = !named && CalendarFeed.looksLike(content) ? CalendarFeed.parse(content, address, source, now, ZoneId.systemDefault())
+                    : FeedReader.parseFeed(content, address, now, !named, identity);
             return new Loaded(parsed.address().toString(), parsed.entries(), false, null);
         }
 
@@ -228,6 +230,12 @@ public final class FeedDiscovery {
                               Map<String, Long> articleChecks, long now, PublicWebSuggestions.WebsiteName website, Connections connections) throws Exception {
         URI source = FeedReader.address(input);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        if (scope != null && scope.calendarOnly()) {
+            var page = fetch(source, source, connections, deadline);
+            var content = page.reply().body();
+            var calendar = CalendarFeed.parse(content, page.address(), source, now, ZoneId.systemDefault());
+            return new Loaded(calendar.address().toString(), calendar.entries(), false, null);
+        }
         URI saved = route == null ? null : sameSite(source, source, route.address());
         URI identity = website == null || route == null ? null : sameSite(source, source, route.identity());
         try {
@@ -261,7 +269,7 @@ public final class FeedDiscovery {
                 catch (FeedReader.FeedException invalid) { if (invalid.status != 0 && !gone(invalid.status)) throw invalid; }
             }
             if (!gone(status) && !previous.reply().html()) {
-                try { return feedDetails(source, previous.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
+                try { return feedDetails(source, previous.feed(now, identity, named, source), scope, articleChecks, now, deadline, connections); }
                 catch (FeedReader.FeedException invalid) { if (status != 200) throw invalid; }
             }
         }
@@ -273,7 +281,7 @@ public final class FeedDiscovery {
                                    boolean named, Connections connections, long deadline) throws Exception {
         page.reply().body();
         if (!page.reply().html()) {
-            try { return feedDetails(source, page.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
+            try { return feedDetails(source, page.feed(now, identity, named, source), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 if (!page.looksHtml()) throw invalid;
             }
@@ -283,7 +291,7 @@ public final class FeedDiscovery {
         FeedReader.FeedException brokenFeed = null;
         if (target != null) {
             Page feed = fetch(source, target, connections, deadline);
-            try { return feedDetails(source, feed.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
+            try { return feedDetails(source, feed.feed(now, identity, named, source), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 int status = feed.reply().status();
                 if (status != 200 && !gone(status)) throw invalid;
@@ -333,6 +341,7 @@ public final class FeedDiscovery {
         int attempts = 0;
         for (FeedReader.Entry preview : previews) {
             if (attempts >= allowance || System.nanoTime() >= deadline) break;
+            if (GeneralItems.calendar(preview.feed())) continue;
             var base = Intake.parse(Intake.Source.IMPORT, preview.origin(), preview.body(), preview.time(), zone, null);
             if (base == null || !scope.checksDetails(base.kind()) && !scope.checksTopicDetails(base.kind())
                     || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart) continue;

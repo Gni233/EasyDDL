@@ -59,7 +59,7 @@ public final class WebFeedJob extends JobService {
     private static boolean scheduleFeeds(Context context, boolean immediate) {
         var scheduler = context.getSystemService(JobScheduler.class);
         var preferences = new Preferences(context);
-        if (!preferences.includesWeb() || preferences.webFeeds().isEmpty()) {
+        if (preferences.rule().activeWebFeeds(preferences.webFeeds()).isEmpty()) {
             scheduler.cancel(PERIODIC);
             scheduler.cancel(IMMEDIATE);
             return false;
@@ -177,10 +177,10 @@ public final class WebFeedJob extends JobService {
 
     private void refresh(Network network, String requested) throws Exception {
         var preferences = new Preferences(this);
-        var configured = preferences.webFeeds();
+        var rule = preferences.rule();
+        var configured = rule.activeWebFeeds(preferences.webFeeds());
         var sources = requested == null ? configured : configured.contains(requested)
                 ? Collections.singletonList(requested) : Collections.<String>emptyList();
-        var rule = preferences.rule();
         var scopes = AnnouncementHistory.webScopes(rule, sources);
         var verified = rule.verifiedWebsites();
         var websiteNames = rule.websiteNames();
@@ -192,7 +192,8 @@ public final class WebFeedJob extends JobService {
         var results = new LinkedHashMap<String, FeedChecks.Result>();
         try (var inbox = new InboxStore(this)) {
             for (String source : sources) {
-                if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
+                if (Thread.currentThread().isInterrupted()) return;
+                if (!preferences.rule().usesWeb(source)) continue;
                 var scope = scopes.get(source);
                 try {
                     var loaded = FeedDiscovery.load(source, routes.get(source), histories.get(source), scope,
@@ -200,13 +201,13 @@ public final class WebFeedJob extends JobService {
                             System.currentTimeMillis(), websiteNames.get(source), verified.contains(source) ? publicConnections : connections);
                     synchronized (FEED_WRITES) {
                         var current = preferences.rule();
-                        if (!scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
+                        if (!current.usesWeb(source) || !scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
                                 || verified.contains(source) != current.verifiedWebsites().contains(source)
                                 || !java.util.Objects.equals(websiteNames.get(source), current.websiteNames().get(source))) continue;
                         if (!preferences.webFeeds().contains(source)) continue;
                         for (var entry : loaded.entries()) {
                             if (Thread.currentThread().isInterrupted()) return;
-                            if (!preferences.webFeeds().contains(source)) break;
+                            if (!preferences.rule().usesWeb(source) || !preferences.webFeeds().contains(source)) break;
                             inbox.captureFeed(source, entry);
                         }
                         results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
@@ -222,7 +223,7 @@ public final class WebFeedJob extends JobService {
         synchronized (FEED_WRITES) {
             var latest = preferences.webFeeds();
             var applied = preferences.rule();
-            var effective = AnnouncementHistory.webScopes(applied, latest);
+            var effective = AnnouncementHistory.webScopes(applied, applied.activeWebFeeds(latest));
             results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
                     || verified.contains(source) != applied.verifiedWebsites().contains(source)
                     || !java.util.Objects.equals(websiteNames.get(source), applied.websiteNames().get(source)));

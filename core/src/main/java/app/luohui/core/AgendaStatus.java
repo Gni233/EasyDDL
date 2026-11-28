@@ -46,7 +46,7 @@ public record AgendaStatus(boolean done, Intake.Kind kind) implements AgendaActi
         String guide = """
                 Interpret a single explicit user request to change the app's local review state of its most recent query results.
                 Output exactly {"operation":"COMPLETE"} to mark items handled or {"operation":"RESTORE"} to restore them as pending.
-                The app chooses the affected records. A request for all queried items or an explicitly named kind (作业, 报名, 资料) is supported.
+                The app chooses the affected records. A request for all queried items or an explicitly named kind (作业, 报名, 资料, 日程) is supported.
                 Return {"unsupported":true} for any narrower subset, ambiguous or negative requests, requests to submit work, register,
                 send, delete, change reminders or rules, or any combination of actions. Do not treat a statement about events as a command.
                 Example: 可以把刚才查到的资料归到已处理那边吗 => {"operation":"COMPLETE"}.

@@ -39,7 +39,8 @@ final class InboxStore extends SQLiteOpenHelper {
     private static final String ENTRY_COLUMNS =
             "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override";
     private static final String PENDING_REMINDERS =
-            "done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)";
+            "done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)"
+            + " AND (general_state IS NULL OR general_state NOT LIKE '%\tcalendar:%:____-__-__\t%')";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
@@ -176,7 +177,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (selected == null) return Result.IGNORED;
             rule = selected.rule();
             candidate = selected.candidate();
-        } else if (!topicArticle && chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
+        } else if (!topicArticle && !GeneralItems.calendar(feed) && chosen == null && !platform && !demo
+                && (feedKey != null || source != Intake.Source.IMPORT)) {
             candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
         }
         boolean web = feedKey != null;
@@ -306,7 +308,8 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean topicArticle = GeneralItems.topicArticle(feed);
         database.beginTransaction();
         try {
-            String action = GeneralItems.linkKey(candidate.link());
+            boolean calendar = GeneralItems.calendar(feed);
+            String action = calendar ? null : GeneralItems.linkKey(candidate.link());
             boolean topicPreview = candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null
                     && action != null && !rule.forSource(Intake.Source.IMPORT).topicKeywords().isEmpty();
             if (candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null) {
@@ -350,6 +353,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicate = preview;
             } else if (signup != null) duplicate = findSignup(database, previous, candidate, demo, signup);
             if (previous == null) { previous = duplicate; duplicate = null; }
+            if (previous == null && calendar && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             if (duplicate != null) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, System.currentTimeMillis());
@@ -357,7 +361,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var values = new ContentValues();
             values.put("due", item.due());
             values.put("link", item.link());
-            values.put("action_key", GeneralItems.linkKey(item.link()));
+            values.put("action_key", calendar ? null : GeneralItems.linkKey(item.link()));
             values.put("done", item.done() ? 1 : 0);
             values.put("attention", item.attention() ? 1 : 0);
             values.put("completed_at", item.completedAt());
@@ -377,7 +381,8 @@ final class InboxStore extends SQLiteOpenHelper {
             } else {
                 if (previous.general().publisher().isEmpty() && !item.state().publisher().isEmpty()
                         && item.state().status() == GeneralItems.Status.OPEN
-                        || previous.general().reference().isEmpty() && signup != null) values.put("title", candidate.title());
+                        || previous.general().reference().isEmpty() && signup != null
+                        || calendar && !item.equals(before) && item.state().status() != GeneralItems.Status.CANCELLED) values.put("title", candidate.title());
                 if (duplicate != null && Objects.equals(duplicate.reminderSentFor(), item.due())) {
                     values.put("remind_sent_due", duplicate.reminderSentFor());
                 }
@@ -533,7 +538,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Long reminderAt(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster) {
-        if (entry.due() == null) return null;
+        if (entry.due() == null || entry.general().allDay() != null) return null;
         if (entry.reminderOverride() != null) return ReminderSchedule.at(entry.due(), entry.reminderOverride());
         int minutes = settings.defaultMinutes();
         if (settings.rules().hasReminderRules()) {
@@ -662,7 +667,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaSelection.Ref ref, long now) {
         var entry = rememberedEntry(database, ref);
-        if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.due() == null || entry.due() <= now
+        if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.general().allDay() != null || entry.due() == null || entry.due() <= now
                 || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
         return new AgendaReminder.Target(ref, entry.due(), entry.reminderOverride(), entry.title(), entry.kind());
     }

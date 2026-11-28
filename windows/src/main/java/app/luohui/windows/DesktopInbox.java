@@ -327,7 +327,8 @@ final class DesktopInbox {
         }
         var candidate = candidate(input, parsingSource, origin, body);
         boolean topicArticle = GeneralItems.topicArticle(input.feed);
-        if (automatic && !topicArticle && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
+        boolean calendar = GeneralItems.calendar(input.feed);
+        if (automatic && !topicArticle && !calendar && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
             candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
         }
         if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
@@ -346,7 +347,7 @@ final class DesktopInbox {
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
         boolean general = GeneralItems.supported(candidate.kind()) || topicArticle;
-        String actionKey = general ? GeneralItems.linkKey(candidate.link()) : null;
+        String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
@@ -416,7 +417,7 @@ final class DesktopInbox {
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
             String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
             if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
-            int duplicateIndex = topicArticle ? (previewMatches == 1 ? previewIndex : -1) : signupMatch(working, linkedIndex, input, candidate);
+            int duplicateIndex = calendar ? -1 : topicArticle ? (previewMatches == 1 ? previewIndex : -1) : signupMatch(working, linkedIndex, input, candidate);
             if (linkedIndex < 0) { linkedIndex = duplicateIndex; duplicateIndex = -1; }
             Item duplicate = duplicateIndex < 0 ? null : working.get(duplicateIndex);
             Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate);
@@ -499,6 +500,8 @@ final class DesktopInbox {
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
                                 Evidence evidence, boolean knownFeed, Item duplicate) {
         Item old = index < 0 ? null : working.get(index);
+        boolean calendar = GeneralItems.calendar(input.feed);
+        if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
         if (duplicate != null) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
         var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, System.currentTimeMillis());
@@ -514,12 +517,13 @@ final class DesktopInbox {
         if (!knownFeed) sources.add(evidence);
         long updated = outcome.alert() ? Math.max(old.updated, input.time) : old.updated;
         boolean titleFromArticle = GeneralItems.topicArticle(input.feed);
+        boolean calendarUpdate = calendar && !resolved.equals(previous) && resolved.state().status() != GeneralItems.Status.CANCELLED;
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
                 && resolved.state().status() == GeneralItems.Status.OPEN
                 || old.general.reference().isEmpty() && GeneralItems.articleSignup(input.feed) != null;
         Long reminded = old.remindedFor;
         if (duplicate != null && Objects.equals(duplicate.remindedFor, resolved.due())) reminded = duplicate.remindedFor;
-        working.set(index, new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle ? candidate.title() : old.title,
+        working.set(index, new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle || calendarUpdate ? candidate.title() : old.title,
                 titleFromArticle ? identity : old.identity, resolved.due(), resolved.link(), updated,
                 resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : reminded,
                 List.copyOf(sources), null, resolved.completedAt(), false, resolved.state(),
@@ -605,7 +609,7 @@ final class DesktopInbox {
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
         var item = rememberedItem(ref);
-        if (item == null || item.done || item.sample || item.attention || item.due == null || item.due <= now
+        if (item == null || item.done || item.sample || item.attention || item.general.allDay() != null || item.due == null || item.due <= now
                 || item.general.status() == GeneralItems.Status.CANCELLED) return null;
         return new AgendaReminder.Target(ref, item.due, item.reminderOverride, item.title, item.kind);
     }
@@ -669,7 +673,7 @@ final class DesktopInbox {
     }
 
     private Long reminderAt(Item item, CourseRoster roster, boolean scoped) {
-        if (item.due() == null) return null;
+        if (item.due() == null || item.general.allDay() != null) return null;
         if (item.reminderOverride != null) return ReminderSchedule.at(item.due(), item.reminderOverride);
         int minutes = rule.reminderHours() * 60;
         if (scoped) {

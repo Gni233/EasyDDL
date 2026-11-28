@@ -24,7 +24,15 @@ public final class ItemActions {
                 ? status.label : state(done, submitted);
     }
 
+    public static String state(Intake.Kind kind, boolean done, boolean submitted, GeneralItems.Status status) {
+        return kind == Intake.Kind.SCHEDULE && !done && status == GeneralItems.Status.REOPENED ? "已恢复" : state(done, submitted, status);
+    }
+
     public static String changeHeading(GeneralItems.Status status) {
         return status == GeneralItems.Status.REOPENED ? "报名已恢复" : "截止时间已更新";
+    }
+
+    public static String changeHeading(Intake.Kind kind, GeneralItems.Status status) {
+        return kind != Intake.Kind.SCHEDULE ? changeHeading(status) : status == GeneralItems.Status.REOPENED ? "日程已恢复" : "日程时间已更新";
     }
 }

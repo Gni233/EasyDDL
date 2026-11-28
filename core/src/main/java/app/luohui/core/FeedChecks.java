@@ -107,12 +107,14 @@ public final class FeedChecks {
         var checks = read(sources);
         var lines = new ArrayList<String>();
         for (String source : sources) {
-            String label = label(source);
+            boolean calendar = rule != null && rule.calendarFeed(source);
+            String label = calendar ? "日历 · " + FeedReader.address(source).getHost() : label(source);
             String scope = rule == null ? "" : rule.webSummary(source);
             if (!scope.isEmpty()) label += " · " + scope;
             Check check = checks.get(source);
-            if (check == null) lines.add(label + " · 待更新");
-            else lines.add(label + (!check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
+            if (rule != null && !rule.usesWeb(source)) lines.add(label + " · 已暂停");
+            else if (check == null) lines.add(label + " · 待更新");
+            else lines.add(label + (!calendar && !check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
                     + (check.announcements >= 0 ? (check.history == null ? " · 公告列表 " : " · 本次读取 ") + check.announcements + " 条" : "")
                     + (check.history == null ? "" : " · " + check.history.description())
                     + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")

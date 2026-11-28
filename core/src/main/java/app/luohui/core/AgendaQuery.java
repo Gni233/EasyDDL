@@ -29,7 +29,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final String GUIDANCE = """
             Convert the current request into filters for a read-only list or count of locally collected items.
             No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy.
-            kinds is an array drawn from HOMEWORK, EVENT (registrations), REFERENCE, OTHER. Empty means all.
+            kinds is an array drawn from HOMEWORK, EVENT (registrations), REFERENCE, OTHER, SCHEDULE (日程). Empty means all.
             sources is an array drawn from QQ, WECHAT, CHAOXING (includes 国科大在线), WEB, IMPORT. Empty means all.
             keywords is an array of up to eight literal phrases to match in titles, course names, or source display names.
             Do not add generic category words as keywords. A keyword can be a requested course or group name.
@@ -41,6 +41,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             Examples: 这周还有哪些作业 => HOMEWORK, OPEN, THIS_WEEK, DEADLINE.
             今天完成了哪些报名 => EVENT, DONE, TODAY, COMPLETED.
             学习通还有什么过期作业 => HOMEWORK, CHAOXING, OPEN, OVERDUE, DEADLINE.
+            这周有哪些日程 => SCHEDULE, OPEN, THIS_WEEK, DEADLINE (calendar start time).
             Use confirmedHistory only to resolve references. Translate just the current query, without applying previous actions.
             previousQuery is the last query's filters. For an explicit follow-up such as 刚才查到的里, keep its filters
             except for dimensions the current request changes. Keep its exact dates unless the user changes the period.
@@ -101,6 +102,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (phrase.contains("作业")) kinds.add(Intake.Kind.HOMEWORK);
         if (phrase.contains("报名")) kinds.add(Intake.Kind.EVENT);
         if (phrase.contains("资料")) kinds.add(Intake.Kind.REFERENCE);
+        if (phrase.contains("日程")) kinds.add(Intake.Kind.SCHEDULE);
         var sources = EnumSet.noneOf(ItemRules.Source.class);
         if (Intake.QQ_SOURCE.matcher(phrase).find()) sources.add(ItemRules.Source.QQ);
         if (phrase.contains("微信")) sources.add(ItemRules.Source.WECHAT);
@@ -113,7 +115,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 : phrase.contains("已完成") || phrase.contains("已处理") ? Status.DONE : Status.OPEN;
         String remainder = phrase.replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
                 + "|还有多少|有多少|还有几|有几|还剩哪些|还剩多少|过期|逾期|下周|这周|本周|今天|明天|已提交|已完成|已处理|还未完成|未完成|待做|待办|要交"
-                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|事项|待处理|的|和|[\\s？?！!。,.，]", "");
+                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|日程|事项|待处理|的|和|[\\s？?！!。,.，]", "");
         if (!remainder.isEmpty()) throw new IllegalArgumentException("这条查询包含更具体的条件，请用模型查询。");
         return new AgendaQuery(kinds, sources, List.of(), status, period,
                 status == Status.DONE || status == Status.SUBMITTED ? DateBy.COMPLETED : DateBy.DEADLINE, null, null);
@@ -282,7 +284,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             default -> "";
         });
         if (period != Period.ANY && period != Period.OVERDUE) tokens.add(switch (dateBy) {
-            case DEADLINE -> "按截止日";
+            case DEADLINE -> kinds.contains(Intake.Kind.SCHEDULE) ? kinds.size() == 1 ? "按开始日" : "按事项日期" : "按截止日";
             case COMPLETED -> "按处理日";
             case RECEIVED -> "按收录日";
         });

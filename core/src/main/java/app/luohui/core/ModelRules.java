@@ -21,8 +21,9 @@ public final class ModelRules {
             Convert the user's instruction into intake rules (汇入规则) for a personal information inbox. 汇入 means collecting matching information from the requested sources.
             Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional topicKeywords, excludedKeywords, webScopes and webSuggestions fields.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
-            kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
+            kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER","SCHEDULE"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
+            Explicit iCalendar feeds with a supplied URL use IMPORT with SCHEDULE (日程). A calendar is never a suggested public publisher.
             A request for general public announcements (通知公告) can include homework, signup notices and reference items. Apply any requested type restriction.
             Named public sources supplied below by the app use IMPORT when requested. A publisher or repository name identifies the source and is not a keyword.
             A repository's release announcements use REFERENCE. When the user names a public source without a topic filter, use empty keywords for that source.
@@ -381,7 +382,7 @@ public final class ModelRules {
     static JSONObject sourceScopeRequest(String model, String instruction, Intake.Scope current) throws Exception {
         String guidance = """
                 Update the filters of one website or chat group already chosen by the app. Output only one JSON object
-                with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER), keywords (up to eight literal inclusion words),
+                with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER, SCHEDULE), keywords (up to eight literal inclusion words),
                 optional excludedKeywords and topicKeywords. Keep existing filters unless the current instruction changes them.
                 If the user asks for 只收报名, set kinds to ["EVENT"]. If the user asks to remove keyword restrictions, set keywords to [].
                 Topic keywords only apply to OTHER. Do not output addresses, group names, identities, source changes, or reminders.

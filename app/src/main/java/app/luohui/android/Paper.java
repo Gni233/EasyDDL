@@ -141,7 +141,7 @@ final class Paper {
             case HOMEWORK -> PEACH;
             case EVENT -> OCHRE;
             case REFERENCE -> TEAL;
-            case OTHER -> MAUVE;
+            case OTHER, SCHEDULE -> MAUVE;
         };
     }
 }

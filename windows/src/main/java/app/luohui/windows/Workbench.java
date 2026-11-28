@@ -376,7 +376,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.40", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.41", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -575,11 +575,13 @@ public final class Workbench {
     }
 
     private Timeline.Point point(Item item) {
+        if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
         var date = recoveredDate(item);
         return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
     }
 
     private Long axisOrder(Item item) {
+        if (item.general().allDay() != null) return item.general().allDay().atStartOfDay(zone).toInstant().toEpochMilli();
         var date = recoveredDate(item);
         return date == null ? item.due() : Long.valueOf(date.order(zone));
     }
@@ -756,7 +758,7 @@ public final class Workbench {
             add(pane, label(search.getText().isBlank() && channel == null ? "暂无待处理事项" : "没有匹配的待处理事项", 16, MUTED, false), 0);
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
-            String completion = ItemActions.state(item.done(), item.submitted(), item.general().status());
+            String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
             add(pane, detailTitle(title(item)), 5);
             add(pane, label(item.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (item.sample() ? " · 示例" : ""),
                     12, MUTED, false), 13);
@@ -765,14 +767,16 @@ public final class Workbench {
             if (item.kind() == Kind.HOMEWORK && course != null && !title(item).startsWith(course.origin() + "：")) {
                 add(pane, label(course.origin(), 13, MUTED, false), 8);
             }
-            if (!cancelled && item.due() != null) {
-                String when = item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
+            if (!cancelled && item.general().allDay() != null) {
+                add(pane, label(item.general().allDay() + "  全天", 15, INK, true), 5);
+            } else if (!cancelled && item.due() != null) {
+                String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
                 add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
                 Long reminderAt = inbox.reminderAt(item, itemRoster);
                 if (reminderAt != null && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
                 } else if (!item.done() && Integer.valueOf(0).equals(item.reminderOverride())) {
-                    add(pane, label("此事项的截止提醒已关闭", 12, MUTED, false), 7);
+                    add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
                 }
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
@@ -1140,7 +1144,7 @@ public final class Workbench {
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
-                    title(item), origins, item.due(), item.completedAt(), item.done(), item.submitted(),
+                    title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
         }
         var results = query.find(facts, now, zone);
@@ -1186,7 +1190,8 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var targets = selection.refs().stream().map(ref -> inbox.reminderTarget(ref, now)).filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
-        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id())) + " · 截止 " + date(target.due())).toList();
+        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id()))
+                + (target.kind() == Kind.SCHEDULE ? " · 开始 " : " · 截止 ") + date(target.due())).toList();
         if (!previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒")) return;
         apply(() -> {
             if (!inbox.applyReminder(targets, edit)) { error(AgendaSelection.STALE); return; }
@@ -2073,7 +2078,7 @@ public final class Workbench {
     private void manageFeeds() {
         JTextArea addresses = area(String.join("\n", inbox.feeds()), 7);
         JPanel panel = column(PAPER);
-        add(panel, label("每行填写一个 HTTPS 网页或更新源地址", 13, MAROON, true), 5);
+        add(panel, label("每行填写一个 HTTPS 网页或日历地址", 13, MAROON, true), 5);
         add(panel, scroll(addresses), 6);
         var checks = feedChecks.describe(inbox.feeds(), inbox.rule(), this::date);
         if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), PAPER), 5);
@@ -2103,7 +2108,7 @@ public final class Workbench {
         boolean enabled = inbox.rule().sources().contains(Source.IMPORT);
         var waiting = inbox.pendingWebsites();
         pendingWebButton.setVisible(!waiting.isEmpty());
-        String activity = !enabled && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
+        String activity = inbox.rule().activeWebFeeds(feeds).isEmpty() && !enabled && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
                 : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : syncing ? "正在检查网页源" : "运行期间约每 15 分钟检查";
         var details = new ArrayList<>(feedChecks.describe(feeds, inbox.rule(), this::date));
@@ -2163,11 +2168,12 @@ public final class Workbench {
     private void refreshFeeds(boolean requested, List<String> feeds) {
         updateWebStatus();
         if (syncing) return;
-        if (feeds.isEmpty() || !inbox.rule().sources().contains(Source.IMPORT)) {
+        var activeFeeds = inbox.rule().activeWebFeeds(feeds);
+        if (activeFeeds.isEmpty()) {
             if (requested) status.setText(feeds.isEmpty() ? "还没有添加网页源。" : "当前规则未包含网页来源。");
             return;
         }
-        var scopes = AnnouncementHistory.webScopes(inbox.rule(), inbox.feeds());
+        var scopes = AnnouncementHistory.webScopes(inbox.rule(), activeFeeds);
         var publicSites = inbox.rule().verifiedWebsites();
         var websiteNames = inbox.rule().websiteNames();
         syncing = true;
@@ -2178,10 +2184,10 @@ public final class Workbench {
             @Override protected Sync doInBackground() {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
                 var checks = new LinkedHashMap<String, FeedChecks.Result>();
-                var routes = feedChecks.routes(feeds);
-                var histories = feedChecks.histories(feeds);
-                var articles = feedChecks.articles(feeds);
-                for (String feed : feeds) {
+                var routes = feedChecks.routes(activeFeeds);
+                var histories = feedChecks.histories(activeFeeds);
+                var articles = feedChecks.articles(activeFeeds);
+                for (String feed : activeFeeds) {
                     try {
                         var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), scopes.get(feed),
                                 articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed), websiteNames.get(feed));
@@ -2203,15 +2209,15 @@ public final class Workbench {
                 try {
                     Sync result = get();
                     apply(() -> {
-                        if (!inbox.rule().sources().contains(Source.IMPORT)) return;
                         var configured = inbox.feeds();
-                        var live = AnnouncementHistory.webScopes(inbox.rule(), configured);
+                        var active = inbox.rule().activeWebFeeds(configured);
+                        var live = AnnouncementHistory.webScopes(inbox.rule(), active);
                         var checked = inbox.rule().verifiedWebsites();
                         var liveNames = inbox.rule().websiteNames();
-                        var changed = configured.stream().filter(site -> !live.get(site).equals(scopes.get(site))
+                        var changed = active.stream().filter(site -> !live.get(site).equals(scopes.get(site))
                                 || publicSites.contains(site) != checked.contains(site)
                                 || !java.util.Objects.equals(websiteNames.get(site), liveNames.get(site))).toList();
-                        var settled = new java.util.HashSet<>(configured);
+                        var settled = new java.util.HashSet<>(active);
                         settled.removeAll(changed);
                         var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList());
                         var kept = new LinkedHashMap<>(result.checks());
@@ -2225,7 +2231,7 @@ public final class Workbench {
                         if (inbox.rule().notifyChanges()) {
                             for (long id : saved.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct().toList()) {
                                 Item item = inbox.item(id);
-                                if (item != null && !item.done()) notice(ItemActions.changeHeading(item.general().status()), item.title());
+                                if (item != null && !item.done()) notice(ItemActions.changeHeading(item.kind(), item.general().status()), item.title());
                             }
                         }
                         reminders();
@@ -2259,7 +2265,8 @@ public final class Workbench {
     private void reminders() {
         apply(() -> {
             var due = inbox.dueReminders(System.currentTimeMillis());
-            for (Item item : due) notice(item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止", title(item) + " · " + date(item.due()));
+            for (Item item : due) notice(item.kind() == Kind.SCHEDULE ? "日程即将开始" : item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止",
+                    title(item) + " · " + date(item.due()));
         });
     }
 
