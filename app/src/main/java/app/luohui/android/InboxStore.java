@@ -619,10 +619,14 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date) {
+        return itemFacts(item, roster, date, evidence(item.id()));
+    }
+
+    ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date, List<Evidence> originals) {
         var sources = java.util.EnumSet.noneOf(ItemRules.Source.class);
         String course = "";
         String rosterCourse = "";
-        for (var evidence : evidence(item.id())) {
+        for (var evidence : originals) {
             sources.add(evidence.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(evidence.source().name()));
             if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
             if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {

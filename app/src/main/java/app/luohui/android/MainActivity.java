@@ -4,6 +4,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.AgendaQuery;
 import app.luohui.core.ModelRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
@@ -60,6 +61,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.time.LocalDate;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -895,7 +897,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.36", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.37", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1068,7 +1070,7 @@ public final class MainActivity extends Activity {
 
     private void instructionDialog() {
         LinearLayout content = dialogContent();
-        EditText input = field("例如：汇入微信报名，把它们排在前面", "", 3);
+        EditText input = field("例如：这周还有哪些作业？", "", 3);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1_000)});
         ui.add(content, input, 0);
         var options = ui.row();
@@ -1084,12 +1086,12 @@ public final class MainActivity extends Activity {
         ui.marginButton(options, ui.button("记忆", false, this::instructionMemory));
         ui.add(content, options, 5);
         boolean modelConfigured = !model.configuration().url().isEmpty();
-        String hint = !modelConfigured ? "本地可生成常见汇入要求及「学科：作业」标题规则。" :
+        String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
                 "模型会参考近期记忆和已应用的规则。";
         ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("汇入").setView(content)
-                .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "用模型生成" : "本地生成", null);
-        if (modelConfigured) builder.setNeutralButton("本地生成", null);
+                .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
+        if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.show();
         int localButton = modelConfigured ? AlertDialog.BUTTON_NEUTRAL : AlertDialog.BUTTON_POSITIVE;
         dialog.getButton(localButton).setOnClickListener(view -> {
@@ -1097,7 +1099,7 @@ public final class MainActivity extends Activity {
                 String phrase = input.getText().toString();
                 var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot());
                 dialog.dismiss();
-                confirmPlan(proposal);
+                presentPlan(proposal);
             } catch (IllegalArgumentException error) {
                 input.setError(error.getMessage());
             }
@@ -1114,29 +1116,84 @@ public final class MainActivity extends Activity {
                 Button local = dialog.getButton(localButton);
                 remote.setEnabled(false);
                 local.setEnabled(false);
-                remote.setText("正在生成");
+                remote.setText("正在理解");
                 executor.execute(() -> {
                     try {
                         var proposal = model.instructionPlan(instruction, current);
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
-                            confirmPlan(proposal);
+                            presentPlan(proposal);
                         });
                     } catch (Exception error) {
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             remote.setEnabled(true);
                             local.setEnabled(true);
-                            remote.setText("用模型生成");
+                            remote.setText("继续");
                             String reason = error instanceof IllegalStateException || error instanceof IllegalArgumentException
-                                    ? error.getMessage() : "模型连接失败或返回格式无效。可以使用本地生成。";
+                                    ? error.getMessage() : "模型连接失败或返回格式无效。可以使用本地处理。";
                             input.setError(reason);
                         });
                     }
                 });
             });
         }
+    }
+
+    private void presentPlan(InstructionPlan plan) {
+        if (plan.query() == null) confirmPlan(plan);
+        else showAgenda(plan);
+    }
+
+    private void showAgenda(InstructionPlan plan) {
+        var query = plan.query();
+        dates.clear();
+        displays.clear();
+        long now = System.currentTimeMillis();
+        var zone = ZoneId.systemDefault();
+        var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        var roster = QqCourseGroups.roster(this);
+        var indexed = new LinkedHashMap<Long, Timeline.Point>();
+        var facts = new ArrayList<AgendaQuery.Fact>();
+        for (var item : store.all()) {
+            var point = point(item);
+            indexed.put(item.id(), point);
+            var originals = store.evidence(item.id());
+            var origins = new ArrayList<AgendaQuery.Origin>();
+            for (var record : originals) {
+                var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
+                origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp()));
+            }
+            facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
+                    title(item), origins, item.due(), item.completedAt(), item.done(), item.submitted(),
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo()));
+        }
+        var results = query.find(facts, now, zone);
+        var pane = dialogContent();
+        ui.add(pane, ui.text(query.summary() + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
+        var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null);
+        if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
+        if (results.isEmpty()) {
+            ui.add(pane, ui.text("没有符合条件的已收录事项。", 14, Paper.INK, false), 9);
+            builder.show();
+            return;
+        }
+        var labels = new ArrayList<String>();
+        for (var found : results) {
+            String details = query.caption(found, indexed.get(found.id()), today, zone);
+            labels.add(found.displayTitle() + (details.isEmpty() ? "" : "\n" + details));
+        }
+        var list = new android.widget.ListView(this);
+        list.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
+        pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
+        var dialog = builder.show();
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            dialog.dismiss();
+            openedId = results.get(position).id();
+            settingsOpen = false;
+            render(false);
+        });
     }
 
     private void instructionMemory() {

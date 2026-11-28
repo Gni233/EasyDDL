@@ -11,6 +11,7 @@ import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.AgendaQuery;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -372,7 +373,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.36", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.37", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1013,7 +1014,7 @@ public final class Workbench {
 
     private void draft() {
         if (modelBusy) {
-            status.setText("正在生成规则…");
+            status.setText("正在理解要求…");
             return;
         }
         DesktopModel.Configuration config;
@@ -1038,10 +1039,10 @@ public final class Workbench {
         options.add(itemHint);
         options.add(button("记忆", false, event -> instructionMemory()));
         add(form, options, 0);
-        add(form, label("例如：汇入微信报名，把它们排在前面", 12, MUTED, false), 4);
+        add(form, label("例如：这周还有哪些作业？", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
         if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
-        String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
+        String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
         while (true) {
             int choice = JOptionPane.showOptionDialog(frame, form, "汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
@@ -1056,7 +1057,7 @@ public final class Workbench {
                 return;
             }
             try {
-                confirmPlan(InstructionPlan.local(text, inbox.ruleSnapshot()));
+                presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot()));
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -1079,7 +1080,7 @@ public final class Workbench {
     private void startModelDraft(DesktopModel.Configuration configuration, String text) {
         var current = inbox.ruleSnapshot();
         modelBusy = true;
-        status.setText("正在等待 " + configuration.model() + " 生成规则…");
+        status.setText("正在等待 " + configuration.model() + " 理解要求…");
         new SwingWorker<InstructionPlan, Void>() {
             @Override protected InstructionPlan doInBackground() throws Exception {
                 return model.instructionPlan(configuration, text, current);
@@ -1090,20 +1091,75 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     status.setText("");
-                    confirmPlan(get());
+                    presentPlan(get());
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException invalid) {
-                    status.setText("规则生成失败，可以尝试本地生成。");
+                    status.setText("无法完成这条要求，可以尝试本地处理。");
                     Throwable cause = invalid.getCause();
                     if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
                     else if (cause instanceof IllegalArgumentException) error(cause.getMessage());
                     else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {
                         error(cause.getMessage());
-                    } else error("无法连接或验证模型结果。请检查设置，或使用本地生成。");
+                    } else error("无法连接或验证模型结果。请检查设置，或使用本地处理。");
                 }
             }
         }.execute();
+    }
+
+    private void presentPlan(InstructionPlan plan) {
+        if (plan.query() == null) confirmPlan(plan);
+        else showAgenda(plan);
+    }
+
+    private void showAgenda(InstructionPlan plan) {
+        var query = plan.query();
+        dates.clear();
+        displays.clear();
+        long now = System.currentTimeMillis();
+        var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        var roster = CourseRoster.read(inbox.directory(), now);
+        var indexed = new LinkedHashMap<Long, Timeline.Point>();
+        var facts = new ArrayList<AgendaQuery.Fact>();
+        for (Item item : inbox.items()) {
+            var point = point(item);
+            indexed.put(item.id(), point);
+            var origins = item.evidence().stream().filter(source -> !source.approximate())
+                    .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
+            facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
+                    title(item), origins, item.due(), item.completedAt(), item.done(), item.submitted(),
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
+        }
+        var results = query.find(facts, now, zone);
+        var body = column(PAPER);
+        add(body, label(query.summary() + " · " + results.size() + " 项", 13, INK, false), 8);
+        JList<String> matches = new JList<>(results.stream().map(item -> {
+            String caption = query.caption(item, indexed.get(item.id()), today, zone);
+            return item.displayTitle() + (caption.isEmpty() ? "" : "   ·   " + caption);
+        }).toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        matches.setCellRenderer(renderer);
+        matches.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        matches.setSelectedIndex(0);
+        matches.setVisibleRowCount(Math.min(12, results.size()));
+        if (results.isEmpty()) add(body, label("没有符合条件的已收录事项。", 13, MUTED, false), 0);
+        else add(body, scroll(matches), 0);
+        var buttons = new ArrayList<String>();
+        if (!results.isEmpty()) buttons.add("查看详情");
+        if (plan.hasRuleChanges()) buttons.add("预览规则");
+        buttons.add("关闭");
+        int action = JOptionPane.showOptionDialog(frame, body, "事项查询", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, buttons.toArray(), buttons.getFirst());
+        if (action < 0) return;
+        if (buttons.get(action).equals("预览规则")) confirmPlan(plan);
+        if (buttons.get(action).equals("查看详情") && matches.getSelectedIndex() >= 0) {
+            long id = results.get(matches.getSelectedIndex()).id();
+            dayFilter = null;
+            channel = null;
+            search.setText("");
+            render(id);
+        }
     }
 
     private void stopChatRule() {

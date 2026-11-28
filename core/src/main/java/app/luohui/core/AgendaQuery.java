@@ -1,0 +1,247 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.time.DayOfWeek;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords,
+                          Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through) {
+    private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through");
+    private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)");
+    private static final Pattern SEARCH = Pattern.compile("^\\s*(?:请|帮我|我想|现在)?\\s*(?:查(?:一下|一查|查|看)|看看|列出|给我看|查看)");
+    private static final Pattern MUTATION = Pattern.compile("^\\s*(?:(?:请|帮我|我想)\\s*)?(?:把|将|汇入|收录|只收|停止|暂停|开启|关闭|设置|修改|调整|删除)");
+    private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
+    private static final String GUIDANCE = """
+            Convert the current request into filters for a read-only list or count of locally collected items.
+            No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy.
+            kinds is an array drawn from HOMEWORK, EVENT (registrations), REFERENCE, OTHER. Empty means all.
+            sources is an array drawn from QQ, WECHAT, CHAOXING (includes 国科大在线), WEB, IMPORT. Empty means all.
+            keywords is an array of up to eight literal phrases to match in titles, course names, or source display names.
+            Do not add generic category words as keywords. A keyword can be a requested course or group name.
+            status is OPEN (default), DONE (handled), SUBMITTED (confirmed homework submission), CANCELLED, or ALL.
+            period is ANY, TODAY, TOMORROW, THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS, OVERDUE, NO_DATE or RANGE.
+            dateBy is DEADLINE (default), COMPLETED (for when items were handled or submitted), or RECEIVED (for items received during a period).
+            For a custom RANGE return both from and through as inclusive local YYYY-MM-DD dates, using today to resolve missing years.
+            OVERDUE uses DEADLINE and OPEN. NO_DATE means items lacking the requested date.
+            Examples: 这周还有哪些作业 => HOMEWORK, OPEN, THIS_WEEK, DEADLINE.
+            今天完成了哪些报名 => EVENT, DONE, TODAY, COMPLETED.
+            学习通还有什么过期作业 => HOMEWORK, CHAOXING, OPEN, OVERDUE, DEADLINE.
+            Use confirmedHistory only to resolve references. Translate just the current query, without applying previous actions.
+            If this cannot be answered by filters over existing items, return {"unsupported":true}.
+            """;
+
+    public enum Status { OPEN, DONE, SUBMITTED, CANCELLED, ALL }
+    public enum Period { ANY, TODAY, TOMORROW, THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS, OVERDUE, NO_DATE, RANGE }
+    public enum DateBy { DEADLINE, COMPLETED, RECEIVED }
+
+    public record Origin(ItemRules.Source source, String name, long receivedAt) {}
+    public record Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins,
+                       Long preciseDue, Long completed, boolean done, boolean submitted, boolean cancelled,
+                       boolean sample) {}
+
+    public AgendaQuery {
+        kinds = Collections.unmodifiableSet(kinds.isEmpty() ? EnumSet.noneOf(Intake.Kind.class) : EnumSet.copyOf(kinds));
+        sources = Collections.unmodifiableSet(sources.isEmpty() ? EnumSet.noneOf(ItemRules.Source.class) : EnumSet.copyOf(sources));
+        keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+    }
+
+    static boolean reads(String text) {
+        String plain = QUOTED.matcher(text).replaceAll(" ");
+        return !MUTATION.matcher(plain).find() && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find());
+    }
+
+    static AgendaQuery local(String text) {
+        String phrase = Intake.normalize(text);
+        var kinds = EnumSet.noneOf(Intake.Kind.class);
+        if (phrase.contains("作业")) kinds.add(Intake.Kind.HOMEWORK);
+        if (phrase.contains("报名")) kinds.add(Intake.Kind.EVENT);
+        if (phrase.contains("资料")) kinds.add(Intake.Kind.REFERENCE);
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        if (Intake.QQ_SOURCE.matcher(phrase).find()) sources.add(ItemRules.Source.QQ);
+        if (phrase.contains("微信")) sources.add(ItemRules.Source.WECHAT);
+        if (phrase.contains("学习通") || phrase.contains("国科大在线")) sources.add(ItemRules.Source.CHAOXING);
+        if (phrase.contains("网页")) sources.add(ItemRules.Source.WEB);
+        Period period = phrase.contains("过期") || phrase.contains("逾期") ? Period.OVERDUE
+                : phrase.contains("下周") ? Period.NEXT_WEEK : phrase.contains("这周") || phrase.contains("本周") ? Period.THIS_WEEK
+                : phrase.contains("明天") ? Period.TOMORROW : phrase.contains("今天") ? Period.TODAY : Period.ANY;
+        Status status = period == Period.OVERDUE ? Status.OPEN : phrase.contains("已提交") ? Status.SUBMITTED
+                : phrase.contains("已完成") || phrase.contains("已处理") ? Status.DONE : Status.OPEN;
+        String remainder = phrase.replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
+                + "|还有多少|有多少|还有几|有几|还剩哪些|还剩多少|过期|逾期|下周|这周|本周|今天|明天|已提交|已完成|已处理|还未完成|未完成|待做|待办|要交"
+                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|的|和|[\\s？?！!。,.，]", "");
+        if (!remainder.isEmpty()) throw new IllegalArgumentException("这条查询包含更具体的条件，请用模型查询。");
+        return new AgendaQuery(kinds, sources, List.of(), status, period,
+                status == Status.DONE || status == Status.SUBMITTED ? DateBy.COMPLETED : DateBy.DEADLINE, null, null);
+    }
+
+    static JSONObject request(String model, String instruction, LocalDate today, JSONArray history) throws Exception {
+        var data = new JSONObject().put("instruction", instruction).put("today", today.toString());
+        if (history.length() > 0) data.put("confirmedHistory", history);
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
+                .put(new JSONObject().put("role", "user").put("content", data.toString()));
+        return ModelRules.jsonRequest(model, messages, 800).put("stream", false).put("temperature", 0);
+    }
+
+    static AgendaQuery response(String content) throws Exception {
+        var data = ModelRules.object(content);
+        if (data.has("unsupported")) throw new IllegalArgumentException("可以查询本机事项的类型、来源、标题、日期和处理状态。");
+        for (var keys = data.keys(); keys.hasNext(); ) if (!FIELDS.contains(keys.next())) {
+            throw new IllegalArgumentException("模型返回了查询范围之外的设置。");
+        }
+        var kinds = names(data.getJSONArray("kinds"), Intake.Kind.class);
+        var sources = names(data.getJSONArray("sources"), ItemRules.Source.class);
+        var words = data.getJSONArray("keywords");
+        if (words.length() > 8) throw new IllegalArgumentException("查询最多使用八个关键词。");
+        var keywords = new ArrayList<String>();
+        for (int i = 0; i < words.length(); i++) {
+            String value = words.getString(i).trim();
+            if (value.isBlank() || value.length() > 60 || value.codePoints().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("查询关键词格式无效。");
+            }
+            keywords.add(value);
+        }
+        var status = Status.valueOf(data.getString("status"));
+        var period = Period.valueOf(data.getString("period"));
+        var basis = DateBy.valueOf(data.getString("dateBy"));
+        LocalDate from = null;
+        LocalDate through = null;
+        if (period == Period.RANGE) {
+            from = LocalDate.parse(data.getString("from"));
+            through = LocalDate.parse(data.getString("through"));
+            if (from.isAfter(through)) throw new IllegalArgumentException("查询的开始日期应早于或等于结束日期。");
+        }
+        if (period == Period.OVERDUE && (status != Status.OPEN || basis != DateBy.DEADLINE)) {
+            throw new IllegalArgumentException("逾期查询需要使用待处理事项的截止时间。");
+        }
+        return new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through);
+    }
+
+    private static <E extends Enum<E>> EnumSet<E> names(JSONArray choices, Class<E> type) throws Exception {
+        var values = EnumSet.noneOf(type);
+        if (choices.length() > type.getEnumConstants().length) throw new IllegalArgumentException("查询范围超出可用选项。");
+        for (int i = 0; i < choices.length(); i++) values.add(Enum.valueOf(type, choices.getString(i).toUpperCase(Locale.ROOT)));
+        return values;
+    }
+
+    public List<Fact> find(List<Fact> items, long time, ZoneId zone) {
+        LocalDate today = day(time, zone);
+        LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        LocalDate start = switch (period) {
+            case TODAY, NEXT_7_DAYS -> today;
+            case TOMORROW -> today.plusDays(1);
+            case THIS_WEEK -> monday;
+            case NEXT_WEEK -> monday.plusWeeks(1);
+            case RANGE -> from;
+            default -> null;
+        };
+        LocalDate end = switch (period) {
+            case TODAY, TOMORROW -> start;
+            case THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS -> start.plusDays(6);
+            case RANGE -> through;
+            default -> null;
+        };
+        return items.stream().filter(item -> matches(item, today, time, zone, start, end))
+                .sorted(Comparator.comparing((Fact item) -> basis(item, zone), Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(item -> item.preciseDue, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparingLong(Fact::id)).collect(java.util.stream.Collectors.toList());
+    }
+
+    private boolean matches(Fact row, LocalDate today, long time, ZoneId zone, LocalDate start, LocalDate end) {
+        if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
+        boolean matchesStatus = switch (status) {
+            case OPEN -> !row.done && !row.cancelled;
+            case DONE -> row.done && !row.cancelled;
+            case SUBMITTED -> row.submitted;
+            case CANCELLED -> row.cancelled;
+            case ALL -> true;
+        };
+        if (!matchesStatus) return false;
+        if (!keywords.isEmpty()) {
+            String origins = row.origins.stream().filter(this::chosenOrigin).map(Origin::name).collect(java.util.stream.Collectors.joining("\n"));
+            String haystack = Intake.normalize(row.displayTitle + "\n" + row.item.title() + "\n" + row.item.course() + "\n" + origins);
+            if (keywords.stream().anyMatch(word -> !haystack.contains(Intake.normalize(word)))) return false;
+        }
+        LocalDate date = basis(row, zone);
+        return switch (period) {
+            case ANY -> true;
+            case NO_DATE -> date == null;
+            case OVERDUE -> row.preciseDue != null ? row.preciseDue < time : date != null && date.isBefore(today);
+            default -> date != null && !date.isBefore(start) && !date.isAfter(end);
+        };
+    }
+
+    public LocalDate basis(Fact fact, ZoneId zone) {
+        return switch (dateBy) {
+            case DEADLINE -> fact.item.date();
+            case COMPLETED -> day(fact.completed, zone);
+            case RECEIVED -> day(fact.origins.stream().filter(this::chosenOrigin).map(Origin::receivedAt).min(Long::compare).orElse(null), zone);
+        };
+    }
+
+    private boolean chosenOrigin(Origin origin) {
+        return sources.isEmpty() || sources.contains(origin.source);
+    }
+
+    public String caption(Fact fact, Timeline.Point point, LocalDate today, ZoneId zone) {
+        LocalDate date = basis(fact, zone);
+        String when = switch (dateBy) {
+            case DEADLINE -> point.scanTime(fact.item.kind(), today, true);
+            case COMPLETED -> date == null ? "" : Timeline.label(date, today) + "处理";
+            case RECEIVED -> date == null ? "" : Timeline.label(date, today) + "收录";
+        };
+        String state = fact.cancelled ? "已取消" : fact.submitted ? "已提交" : fact.done ? "已处理" : "";
+        var details = new ArrayList<String>();
+        if (!when.isEmpty()) details.add(when);
+        if (!state.isEmpty()) details.add(state);
+        if (fact.sample) details.add("示例");
+        return String.join(" · ", details);
+    }
+
+    public String summary() {
+        var tokens = new ArrayList<String>();
+        if (!sources.isEmpty()) tokens.add(String.join("、", sources.stream().map(source -> source.label).collect(java.util.stream.Collectors.toList())));
+        tokens.add(kinds.isEmpty() ? "事项" : String.join("、", kinds.stream().map(kind -> kind.label).collect(java.util.stream.Collectors.toList())));
+        if (status != Status.ALL) tokens.add(switch (status) {
+            case OPEN -> "待处理";
+            case DONE -> "已处理";
+            case SUBMITTED -> "已提交";
+            case CANCELLED -> "已取消";
+            default -> "";
+        });
+        if (period != Period.ANY) tokens.add(switch (period) {
+            case TODAY -> "今天";
+            case TOMORROW -> "明天";
+            case THIS_WEEK -> "本周";
+            case NEXT_WEEK -> "下周";
+            case NEXT_7_DAYS -> "未来七天";
+            case NO_DATE -> "日期待确认";
+            case OVERDUE -> "已逾期";
+            case RANGE -> from + " 至 " + through;
+            default -> "";
+        });
+        if (period != Period.ANY && period != Period.OVERDUE) tokens.add(switch (dateBy) {
+            case DEADLINE -> "按截止日";
+            case COMPLETED -> "按处理日";
+            case RECEIVED -> "按收录日";
+        });
+        if (!keywords.isEmpty()) tokens.add(String.join("、", keywords));
+        return String.join(" · ", tokens);
+    }
+
+    private static LocalDate day(Long time, ZoneId zone) {
+        return time == null ? null : Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
+    }
+}

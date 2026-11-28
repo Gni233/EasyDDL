@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
-                              RememberedWebsite.Change website, RememberedGroup.Change group) {
+                              RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -21,6 +21,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             that mark a homework deadline. Reminder settings for a named category, source, course, or previously mentioned subset
             belong to ITEMS. Merely mentioning a source when ordering items or changing its reminder does not request collection.
             BOTH only if a clause explicitly requests both intake and item rules.
+            QUERY for asking which existing items match, opening a list of items, or counting them. It is read-only.
+            Include time, source, and status qualifiers for a query in QUERY.
             CONTEXT only for supporting words unrelated to any additional requested action. Preserve the reach of
             pronouns such as 它们: clauses that order a prior target still belong to ITEMS.
             UNSUPPORTED for unsupported actions such as submitting homework or sending messages automatically.
@@ -41,12 +43,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["刚才那个网页只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
             Example ["刚才那个群只收报名","并把网页报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["刚才那个群只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
+            Example ["这周还有哪些作业"] => {"routes":["QUERY"]}.
+            Example ["看看明天的报名","同时把微信报名排在最前面"] => {"routes":["QUERY","ITEMS"]}.
             """;
     private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
     private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
-    private static final Pattern JOIN = Pattern.compile("(?:并|并且|同时|另外|然后|再)(?:把|将|让)");
+    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再)(?:把|将|让|查查|看看|查看|关闭|开启|修改)");
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
 
@@ -59,12 +63,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
-        this(before, intake, intakeText, items, "", null, null);
+        this(before, intake, intakeText, items, "", null, null, null);
     }
 
     public interface Complete { String run(JSONObject request) throws Exception; }
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
+    public boolean hasRuleChanges() { return intake != null || website != null || group != null || changesItems(); }
     public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null; }
 
     public IntakeConnections.Setup prepare() {
@@ -120,19 +125,22 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
-        return new InstructionPlan(before, draft, instruction, null, instruction, null, null);
+        return new InstructionPlan(before, draft, instruction, null, instruction, null, null, null);
     }
 
     public static InstructionPlan local(String instruction, Snapshot before) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        if (AgendaQuery.reads(text)) {
+            return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text));
+        }
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
         if (RememberedGroup.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的群聊范围。");
-        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null); }
+        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null); }
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
-            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null);
+            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null, null);
         }
     }
 
@@ -152,25 +160,32 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
         var intakeParts = new ArrayList<String>();
         var itemParts = new ArrayList<String>();
+        var queryParts = new ArrayList<String>();
         var context = new ArrayList<String>();
         for (int i = 0; i < routes.length(); i++) {
             String clause = parts.clauses.get(i);
-            switch (routes.getString(i)) {
+            String route = AgendaQuery.reads(clause) ? "QUERY" : routes.getString(i);
+            switch (route) {
                 case "INTAKE" -> intakeParts.add(clause);
                 case "ITEMS" -> itemParts.add(clause);
                 case "BOTH" -> { intakeParts.add(clause); itemParts.add(clause); }
+                case "QUERY" -> queryParts.add(clause);
                 case "CONTEXT" -> context.add(clause);
                 case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
                 default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");
             }
         }
-        if (intakeParts.isEmpty() && itemParts.isEmpty()) throw new IllegalArgumentException("请说明要汇入的信息，或想怎样处理事项。");
+        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty()) {
+            throw new IllegalArgumentException("请说明想查看、汇入或处理的事项。");
+        }
         String websiteText = extractSource(intakeParts, RememberedWebsite::referred, "网页");
         String groupText = extractSource(intakeParts, RememberedGroup::referred, "群聊");
-        if (itemParts.stream().anyMatch(RememberedWebsite::referred) || websiteText.isEmpty() && RememberedWebsite.referred(original)) {
+        if (itemParts.stream().anyMatch(RememberedWebsite::referred)
+                || websiteText.isEmpty() && context.stream().anyMatch(RememberedWebsite::referred)) {
             throw new IllegalArgumentException("请说明记忆中这个网页的汇入范围要怎样修改。");
         }
-        if (itemParts.stream().anyMatch(RememberedGroup::referred) || groupText.isEmpty() && RememberedGroup.referred(original)) {
+        if (itemParts.stream().anyMatch(RememberedGroup::referred)
+                || groupText.isEmpty() && context.stream().anyMatch(RememberedGroup::referred)) {
             throw new IllegalArgumentException("请说明记忆中这个群的汇入范围要怎样修改。");
         }
         RememberedWebsite.Change website = null;
@@ -199,7 +214,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
                 complete.run(request), before.intake, intakeText);
-        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group);
+        AgendaQuery query = null;
+        if (!queryParts.isEmpty()) {
+            var text = String.join("，", queryParts);
+            if (intakeParts.isEmpty() && itemParts.isEmpty() && website == null && group == null && !context.isEmpty()) {
+                text += "，" + String.join("，", context);
+            }
+            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, text, java.time.LocalDate.now(), history)));
+        }
+        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query);
     }
 
     private static Intake.Scope compileScope(String model, String instruction, Intake.Scope current, Intake.Source source,
