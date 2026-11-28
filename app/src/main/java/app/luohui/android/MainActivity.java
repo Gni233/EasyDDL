@@ -5,6 +5,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
@@ -943,7 +944,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.67", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.68", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1167,6 +1168,16 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
         if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.create();
+        var connectionMessage = ui.text("", 13, Paper.MAROON, false);
+        var modelSettings = ui.button("配置模型", false, () -> {
+            String saved = input.getText().toString();
+            dialog.dismiss();
+            showModelSettings(() -> composeInstruction(target, scope, saved));
+        });
+        connectionMessage.setVisibility(View.GONE);
+        modelSettings.setVisibility(View.GONE);
+        ui.add(content, connectionMessage, 5);
+        ui.add(content, modelSettings, 4);
         if (target == null && scope == null) {
             var options = ui.row();
             var itemHint = ui.button("事项规则", false, () -> {
@@ -1239,6 +1250,8 @@ public final class MainActivity extends Activity {
                 remote.setEnabled(false);
                 local.setEnabled(false);
                 remote.setText("正在理解");
+                connectionMessage.setVisibility(View.GONE);
+                modelSettings.setVisibility(View.GONE);
                 executor.execute(() -> {
                     try {
                         var present = proposal.call();
@@ -1253,7 +1266,11 @@ public final class MainActivity extends Activity {
                             remote.setEnabled(true);
                             local.setEnabled(true);
                             remote.setText("继续");
-                            input.setError(instructionError(error));
+                            if (error instanceof ModelConnection.Failure) {
+                                connectionMessage.setText(error.getMessage());
+                                connectionMessage.setVisibility(View.VISIBLE);
+                                modelSettings.setVisibility(View.VISIBLE);
+                            } else input.setError(instructionError(error));
                         });
                     }
                 });
@@ -1262,7 +1279,7 @@ public final class MainActivity extends Activity {
     }
 
     private static String instructionError(Exception error) {
-        return error instanceof IllegalStateException || error instanceof IllegalArgumentException
+        return error instanceof IllegalStateException || error instanceof IllegalArgumentException || error instanceof ModelConnection.Failure
                 ? error.getMessage() : "无法理解这次要求，请核对后再试。";
     }
 
@@ -2098,23 +2115,62 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void configureModel() {
+    private void configureModel() { showModelSettings(null); }
+
+    private void showModelSettings(Runnable returnToDraft) {
         ModelClient.Configuration config = model.configuration();
         LinearLayout content = dialogContent();
         EditText url = field("HTTPS 地址，例如 https://服务商域名/v1", config.url(), 1);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText name = field("模型名称", config.model(), 1);
-        EditText key = field(model.hasKey() ? "API Key 已保存；留空保留" : "API Key（如服务端需要）", "", 1);
+        EditText key = field(model.hasKey() ? "此地址已有 API Key" : "API Key（如服务端需要）", "", 1);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         ui.add(content, url, 0);
         ui.add(content, name, 5);
         ui.add(content, key, 5);
         ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", 12, Paper.MUTED, false), 6);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("配置模型").setView(content).setNegativeButton("取消", null)
+        var state = ui.text(ModelConnection.TEST_HINT, 13, Paper.MUTED, false);
+        var test = ui.button(ModelConnection.TEST, false, (View.OnClickListener) null);
+        ui.add(content, test, 6);
+        ui.add(content, state, 3);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("配置模型").setView(scrollDialog(content)).setNegativeButton("取消", null)
                 .setNeutralButton("清除配置", (popup, which) -> {
                     model.clear();
                     render(true);
                 }).setPositiveButton("保存", null).show();
+        if (returnToDraft != null) dialog.setOnDismissListener(ignored -> {
+            if (!isFinishing() && !isDestroyed()) returnToDraft.run();
+        });
+        var reset = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { state.setText(ModelConnection.TEST_HINT); }
+            @Override public void afterTextChanged(android.text.Editable text) {}
+        };
+        for (var field : List.of(url, name, key)) field.addTextChangedListener(reset);
+        test.setOnClickListener(view -> {
+            String address = url.getText().toString();
+            String identifier = name.getText().toString();
+            String typed = key.getText().toString();
+            var fields = List.of(url, name, key, test, dialog.getButton(AlertDialog.BUTTON_POSITIVE), dialog.getButton(AlertDialog.BUTTON_NEUTRAL));
+            fields.forEach(field -> field.setEnabled(false));
+            state.setText(ModelConnection.TESTING);
+            executor.execute(() -> {
+                String result;
+                try {
+                    model.testConnection(address, identifier, typed);
+                    result = ModelConnection.READY;
+                } catch (Exception invalid) {
+                    result = invalid instanceof ModelConnection.Failure || invalid instanceof IllegalArgumentException ? invalid.getMessage()
+                            : "无法完成连接测试，请检查模型设置。";
+                }
+                String message = result;
+                runOnUiThread(() -> {
+                    if (!dialog.isShowing() || isDestroyed()) return;
+                    fields.forEach(field -> field.setEnabled(true));
+                    state.setText(message);
+                });
+            });
+        });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 model.configure(url.getText().toString(), name.getText().toString(), key.getText().toString());

@@ -1,6 +1,6 @@
 package app.luohui.android;
 
-import app.luohui.core.ModelRules;
+import app.luohui.core.ModelConnection;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
@@ -18,6 +18,7 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
@@ -31,6 +32,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.net.ssl.HttpsURLConnection;
 
 final class ModelClient {
+    private static final Object MODEL_SETTINGS = new Object();
     private static final String KEY_ALIAS = "luohui-model-key";
     private static final String CIPHER = "AES/GCM/NoPadding";
 
@@ -43,7 +45,9 @@ final class ModelClient {
     }
 
     Configuration configuration() {
-        return new Configuration(store.getString("url", ""), store.getString("model", ""));
+        synchronized (MODEL_SETTINGS) {
+            return new Configuration(store.getString("url", ""), store.getString("model", ""));
+        }
     }
 
     boolean hasKey() {
@@ -51,27 +55,42 @@ final class ModelClient {
     }
 
     void configure(String url, String model, String suppliedKey) throws Exception {
-        URI endpoint = endpoint(url);
-        String name = model.trim();
-        if (name.isEmpty() || name.length() > 160) throw new IllegalArgumentException("请输入模型名称。");
-        if (suppliedKey.length() > 2_048 || suppliedKey.indexOf('\n') >= 0 || suppliedKey.indexOf('\r') >= 0) {
-            throw new IllegalArgumentException("API Key 格式无效。");
+        var draft = draft(url, model, suppliedKey);
+        synchronized (MODEL_SETTINGS) {
+            Configuration old = configuration();
+            SharedPreferences.Editor editor = store.edit().putString("url", draft.url()).putString("model", draft.model());
+            if (!old.url().equals(draft.url())) editor.remove("encrypted").remove("iv");
+            if (!suppliedKey.trim().isEmpty()) {
+                Cipher cipher = Cipher.getInstance(CIPHER);
+                cipher.init(Cipher.ENCRYPT_MODE, key(true));
+                String ciphertext = Base64.encodeToString(cipher.doFinal(suppliedKey.trim().getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+                editor.putString("encrypted", ciphertext).putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP));
+            }
+            editor.apply();
         }
-        Configuration old = configuration();
-        SharedPreferences.Editor editor = store.edit().putString("url", endpoint.toString()).putString("model", name);
-        // Never forward an existing provider credential to a newly configured origin.
-        if (!old.url().equals(endpoint.toString())) editor.remove("encrypted").remove("iv");
-        if (!suppliedKey.trim().isEmpty()) {
-            Cipher cipher = Cipher.getInstance(CIPHER);
-            cipher.init(Cipher.ENCRYPT_MODE, key(true));
-            String ciphertext = Base64.encodeToString(cipher.doFinal(suppliedKey.trim().getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-            editor.putString("encrypted", ciphertext).putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP));
-        }
-        editor.apply();
     }
 
     void clear() {
-        store.edit().clear().apply();
+        synchronized (MODEL_SETTINGS) { store.edit().clear().apply(); }
+    }
+
+    void testConnection(String url, String model, String suppliedKey) throws Exception {
+        var draft = draft(url, model, suppliedKey);
+        String secret = suppliedKey.trim();
+        if (secret.isEmpty()) synchronized (MODEL_SETTINGS) {
+            if (configuration().url().equals(draft.url())) secret = readSecret();
+        }
+        ModelConnection.checkTestReply(complete(URI.create(draft.url()), ModelConnection.testRequest(draft.model()).toString(), secret, 4_000, 10_000));
+    }
+
+    private static Configuration draft(String url, String model, String suppliedKey) {
+        URI endpoint = endpoint(url);
+        String name = model.trim();
+        if (name.isEmpty() || name.length() > 160) throw new IllegalArgumentException("请输入模型名称。");
+        if (suppliedKey.length() > 2_048 || suppliedKey.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("API Key 格式无效。");
+        }
+        return new Configuration(endpoint.toString(), name);
     }
 
     HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {
@@ -111,14 +130,29 @@ final class ModelClient {
 
     private String complete(Configuration settings, String request) throws Exception {
         URI endpoint = endpoint(settings.url());
+        String secret;
+        synchronized (MODEL_SETTINGS) {
+            if (!configuration().equals(settings)) throw ModelConnection.settingsChanged();
+            secret = readSecret();
+        }
+        return complete(endpoint, request, secret, 10_000, 30_000);
+    }
+
+    private String readSecret() throws ModelConnection.Failure {
+        try { return readKey(); }
+        catch (Exception unavailable) { throw ModelConnection.keyUnavailable(); }
+    }
+
+    private static String complete(URI endpoint, String request, String secret, int connectTimeout, int readTimeout) throws Exception {
+        if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
         byte[] payload = request.getBytes(StandardCharsets.UTF_8);
-        String secret = readKey();
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection();
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(30_000);
+        connection.setConnectTimeout(connectTimeout);
+        connection.setReadTimeout(readTimeout);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        connection.setRequestProperty("Accept", "application/json");
         if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(payload.length);
@@ -127,10 +161,12 @@ final class ModelClient {
                 output.write(payload);
             }
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new IllegalStateException("模型接口返回 HTTP " + status + "。");
+            if (status < 200 || status >= 300) throw ModelConnection.http(status);
             try (InputStream input = connection.getInputStream()) {
-                return ModelRules.completionText(readBounded(input));
+                return ModelConnection.content(readBounded(input));
             }
+        } catch (IOException failure) {
+            throw ModelConnection.network(endpoint, failure);
         } finally {
             connection.disconnect();
         }
@@ -142,6 +178,9 @@ final class ModelClient {
             uri = URI.create(raw.trim());
         } catch (IllegalArgumentException invalid) {
             throw new IllegalArgumentException("请输入有效的 HTTPS 模型地址。");
+        }
+        if ("http".equalsIgnoreCase(uri.getScheme()) && ModelConnection.loopback(uri)) {
+            throw new IllegalArgumentException("此地址指向当前 Android 设备。请填写这台设备可访问的 HTTPS 模型地址。");
         }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
                 uri.getRawQuery() != null || uri.getRawFragment() != null) {
@@ -177,7 +216,7 @@ final class ModelClient {
         byte[] buffer = new byte[4_096];
         int count;
         while ((count = input.read(buffer)) != -1) {
-            if (output.size() + count > 128_000) throw new IllegalStateException("模型回复过长。");
+            if (output.size() + count > 128_000) throw ModelConnection.tooLong();
             output.write(buffer, 0, count);
         }
         return new String(output.toByteArray(), StandardCharsets.UTF_8);

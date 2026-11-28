@@ -17,6 +17,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
@@ -1202,7 +1203,7 @@ public final class Workbench {
                     presentItemQuery(question, inbox.questionTargets(question, now));
                     return;
                 }
-                Runnable retry = scope == null ? null : () -> composeDraft(null, scope, text);
+                Runnable retry = () -> composeDraft(target, scope, text);
                 var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
                 if (action != null) {
                     var items = inbox.itemTargets(action, scope, now);
@@ -1225,7 +1226,7 @@ public final class Workbench {
                 } else {
                     var current = inbox.ruleSnapshot();
                     var previous = inbox.recentAgenda();
-                    if (remote) startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan);
+                    if (remote) startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan, retry);
                     else presentPlan(InstructionPlan.local(text, current, previous));
                 }
                 return;
@@ -1599,11 +1600,6 @@ public final class Workbench {
     }
 
     private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
-                                     java.util.function.Consumer<T> show) {
-        startModelDraft(configuration, read, show, null);
-    }
-
-    private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
                                      java.util.function.Consumer<T> show, Runnable onFailure) {
         modelBusy = true;
         status.setText("正在等待 " + configuration.model() + " 理解要求…");
@@ -1623,12 +1619,15 @@ public final class Workbench {
                 } catch (ExecutionException invalid) {
                     status.setText("无法完成这条要求，可以尝试本地处理。");
                     Throwable cause = invalid.getCause();
-                    if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
-                    else if (cause instanceof IllegalArgumentException) error(cause.getMessage());
-                    else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {
-                        error(cause.getMessage());
-                    } else error("无法连接或验证模型结果。请检查设置，或使用本地处理。");
-                    if (onFailure != null) SwingUtilities.invokeLater(onFailure);
+                    if (cause instanceof ModelConnection.Failure failure) {
+                        int choice = JOptionPane.showOptionDialog(frame, failure.getMessage(), "模型连接", JOptionPane.DEFAULT_OPTION,
+                                JOptionPane.WARNING_MESSAGE, null, new String[]{"返回草稿", "配置模型", "关闭"}, "返回草稿");
+                        if (choice == 1) configureModel();
+                        if (choice == 0 || choice == 1) SwingUtilities.invokeLater(onFailure);
+                    } else {
+                        error(cause instanceof IllegalArgumentException ? cause.getMessage() : "无法验证模型结果。可调整表述或使用本地处理。");
+                        SwingUtilities.invokeLater(onFailure);
+                    }
                 }
             }
         }.execute();
@@ -1908,7 +1907,50 @@ public final class Workbench {
         add(form, label(model.hasKey(current) ? "API Key 已保存，留空保留" : "API Key（如服务需要）", 13, MAROON, true), 4);
         add(form, secret, 4);
         add(form, clear, 7);
-        add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 0);
+        add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 7);
+        var connectionState = wrapped(ModelConnection.TEST_HINT, PAPER);
+        connectionState.setRows(3);
+        var test = button(ModelConnection.TEST, false, event -> {
+            JButton control = (JButton) event.getSource();
+            String target = address.getText();
+            String identifier = modelName.getText();
+            char[] typed = secret.getPassword();
+            boolean clearSaved = clear.isSelected();
+            var fields = List.of(address, modelName, secret, clear, control);
+            fields.forEach(field -> field.setEnabled(false));
+            connectionState.setText(ModelConnection.TESTING);
+            new SwingWorker<Void, Void>() {
+                @Override protected Void doInBackground() throws Exception {
+                    try { model.testConnection(target, identifier, typed, clearSaved); }
+                    finally { Arrays.fill(typed, '\0'); }
+                    return null;
+                }
+
+                @Override protected void done() {
+                    fields.forEach(field -> field.setEnabled(true));
+                    try {
+                        get();
+                        connectionState.setText(ModelConnection.READY);
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException invalid) {
+                        var cause = invalid.getCause();
+                        connectionState.setText(cause instanceof ModelConnection.Failure || cause instanceof IllegalArgumentException
+                                ? cause.getMessage() : "无法完成连接测试，请检查模型设置。");
+                    }
+                }
+            }.execute();
+        });
+        add(form, test, 4);
+        add(form, connectionState, 0);
+        var reset = new javax.swing.event.DocumentListener() {
+            private void edited() { connectionState.setText(ModelConnection.TEST_HINT); }
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { edited(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { edited(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { edited(); }
+        };
+        for (var field : List.of(address, modelName, secret)) field.getDocument().addDocumentListener(reset);
+        clear.addActionListener(event -> connectionState.setText(ModelConnection.TEST_HINT));
         while (ask("配置模型", form, "保存")) {
             char[] typed = secret.getPassword();
             try {

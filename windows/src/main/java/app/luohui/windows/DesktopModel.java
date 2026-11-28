@@ -11,6 +11,7 @@ import app.luohui.core.AgendaItemQuery;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
+import app.luohui.core.ModelConnection;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ScopeAdjustment;
 import org.json.JSONArray;
@@ -63,16 +64,14 @@ final class DesktopModel {
     }
 
     void configure(String input, String model, char[] key, boolean clearKey) throws Exception {
-        URI target = endpoint(input);
-        String modelName = model.trim();
-        if (modelName.isBlank() || modelName.length() > 160) throw new IllegalArgumentException("请输入有效的模型名称。");
-        if (key.length > 2048) throw new IllegalArgumentException("API Key 超出可保存长度。");
+        var draft = draft(input, model, key);
+        URI target = URI.create(draft.endpoint());
         Path protectedKey = keyFile(target);
         if (key.length != 0) WindowsBridge.writeKey(protectedKey, key);
         else if (clearKey) Files.deleteIfExists(protectedKey);
         Properties values = new Properties();
         values.put("endpoint", target.toString());
-        values.put("model", modelName);
+        values.put("model", draft.model());
         Files.createDirectories(directory);
         Path pending = Files.createTempFile(directory, "model-", ".tmp");
         try {
@@ -88,6 +87,22 @@ final class DesktopModel {
         } finally {
             Files.deleteIfExists(pending);
         }
+    }
+
+    void testConnection(String address, String model, char[] typed, boolean clearKey) throws Exception {
+        var draft = draft(address, model, typed);
+        var endpoint = URI.create(draft.endpoint());
+        String secret = typed.length != 0 ? new String(typed) : clearKey ? "" : secret(endpoint);
+        ModelConnection.checkTestReply(complete(endpoint, ModelConnection.testRequest(draft.model()), secret, 4_000, 10_000));
+    }
+
+    private static Configuration draft(String address, String model, char[] key) {
+        URI endpoint = endpoint(address);
+        String name = model.trim();
+        if (name.isBlank() || name.length() > 160) throw new IllegalArgumentException("请输入有效的模型名称。");
+        if (key.length > 2048) throw new IllegalArgumentException("API Key 超出可保存长度。");
+        for (char value : key) if (Character.isISOControl(value)) throw new IllegalArgumentException("API Key 格式无效。");
+        return new Configuration(endpoint.toString(), name);
     }
 
     boolean hasKey(Configuration config) {
@@ -148,14 +163,22 @@ final class DesktopModel {
 
     private String complete(Configuration config, JSONObject request) throws Exception {
         URI endpoint = endpoint(config.endpoint());
+        return complete(endpoint, request, secret(endpoint), 8_000, 90_000);
+    }
+
+    private String secret(URI endpoint) throws Exception {
+        try { return WindowsBridge.readKey(keyFile(endpoint)); }
+        catch (IOException unavailable) { throw ModelConnection.keyUnavailable(); }
+    }
+
+    private String complete(URI endpoint, JSONObject request, String secret, int connectTimeout, int readTimeout) throws Exception {
         boolean streaming = request.optBoolean("stream", true);
         byte[] payload = request.put("stream", streaming).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
-        String secret = WindowsBridge.readKey(keyFile(endpoint));
-        if (secret.indexOf('\r') >= 0 || secret.indexOf('\n') >= 0) throw new IOException("本机模型密钥格式无效。");
+        if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
         var url = endpoint.toURL();
-        var connection = (HttpURLConnection) (isLoopback(endpoint) ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
-        connection.setConnectTimeout(8_000);
-        connection.setReadTimeout(90_000);
+        var connection = (HttpURLConnection) (ModelConnection.loopback(endpoint) ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
+        connection.setConnectTimeout(connectTimeout);
+        connection.setReadTimeout(readTimeout);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
@@ -168,16 +191,20 @@ final class DesktopModel {
                 output.write(payload);
             }
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new IOException("模型接口返回 HTTP " + status + "。");
+            if (status < 200 || status >= 300) throw ModelConnection.http(status);
             try (var input = connection.getInputStream()) {
                 String format = connection.getContentType();
                 if (format != null && format.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
-                    return streamContent(input);
+                    try { return streamContent(input); }
+                    catch (IOException failure) { throw failure; }
+                    catch (Exception invalid) { throw ModelConnection.format(); }
                 }
                 byte[] reply = input.readNBytes(128_001);
-                if (reply.length > 128_000) throw new IOException("模型回复过长。");
-                return ModelRules.completionText(new String(reply, StandardCharsets.UTF_8));
+                if (reply.length > 128_000) throw ModelConnection.tooLong();
+                return ModelConnection.content(new String(reply, StandardCharsets.UTF_8));
             }
+        } catch (IOException failure) {
+            throw ModelConnection.network(endpoint, failure);
         } finally {
             connection.disconnect();
         }
@@ -200,7 +227,7 @@ final class DesktopModel {
             if (!event.isEmpty()) applyEvent(event, text);
         }
         String content = text.toString();
-        if (content.isBlank()) throw new IOException("模型没有返回汇入内容。");
+        if (content.isBlank()) throw ModelConnection.format();
         return content;
     }
 
@@ -208,12 +235,12 @@ final class DesktopModel {
         if (event.isEmpty()) return false;
         if ("[DONE]".contentEquals(event)) return true;
         JSONObject update = new JSONObject(event.toString());
-        if (update.has("error")) throw new IOException("模型服务返回了流式错误。");
+        if (update.has("error")) throw ModelConnection.format();
         var options = update.optJSONArray("choices");
         if (options == null || options.isEmpty()) return false;
         JSONObject change = options.getJSONObject(0).optJSONObject("delta");
         if (change != null && change.opt("content") instanceof String token) {
-            if (text.length() + token.length() > 128_000) throw new IOException("模型回复过长。");
+            if (text.length() + token.length() > 128_000) throw ModelConnection.tooLong();
             text.append(token);
         }
         return false;
@@ -228,13 +255,13 @@ final class DesktopModel {
 
         @Override public int read() throws IOException {
             int value = in.read();
-            if (value >= 0 && --remaining < 0) throw new IOException("模型回复过长。");
+            if (value >= 0 && --remaining < 0) throw ModelConnection.tooLong();
             return value;
         }
 
         @Override public int read(byte[] buffer, int offset, int length) throws IOException {
             int count = in.read(buffer, offset, Math.min(remaining + 1, length));
-            if (count > 0 && (remaining -= count) < 0) throw new IOException("模型回复过长。");
+            if (count > 0 && (remaining -= count) < 0) throw ModelConnection.tooLong();
             return count;
         }
     }
@@ -248,18 +275,13 @@ final class DesktopModel {
         }
         if (parsed.getHost() == null || parsed.getRawUserInfo() != null || parsed.getRawQuery() != null ||
                 parsed.getRawFragment() != null || !("https".equalsIgnoreCase(parsed.getScheme()) ||
-                "http".equalsIgnoreCase(parsed.getScheme()) && isLoopback(parsed))) {
+                "http".equalsIgnoreCase(parsed.getScheme()) && ModelConnection.loopback(parsed))) {
             throw new IllegalArgumentException("本机可用 HTTP，其它地址须使用 HTTPS。地址不要包含凭据或查询参数。");
         }
         String path = parsed.getRawPath();
         String withoutTrailing = parsed.toString().replaceFirst("/+$", "");
         if (withoutTrailing.endsWith("/chat/completions")) return URI.create(withoutTrailing);
         return URI.create(withoutTrailing + (path.isEmpty() || path.equals("/") ? "/v1" : "") + "/chat/completions");
-    }
-
-    private static boolean isLoopback(URI address) {
-        String host = address.getHost();
-        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "[::1]".equals(host);
     }
 
     Path keyFile(URI endpoint) {
