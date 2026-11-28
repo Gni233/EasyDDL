@@ -16,11 +16,14 @@ public final class PublicWebSuggestions {
     private static final Pattern LOCAL_SUFFIX = Pattern.compile("(?i)\\.(?:localhost|local|internal|lan|home|corp|invalid|test|example|onion)$");
 
     public enum Section { ANY, BLOG, NEWS, RELEASES }
-    public record WebsiteName(String publisher, Section section) {
+    public record WebsiteName(String publisher, Section section, String discoveryAddress) {
+        public WebsiteName(String publisher, Section section) { this(publisher, section, ""); }
+
         public WebsiteName {
             if (publisher == null || !LABEL.matcher(publisher).matches() || WEB_REQUEST.matcher(publisher).matches() || section == null) {
                 throw new IllegalArgumentException("需要明确的网页发布方和栏目。");
             }
+            if (!discoveryAddress.isEmpty()) discoveryAddress = publicHost(discoveryAddress).normalize().toString();
         }
 
         String label() {

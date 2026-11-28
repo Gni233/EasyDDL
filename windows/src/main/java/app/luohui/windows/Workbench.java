@@ -129,7 +129,9 @@ public final class Workbench {
     };
     private final JTextField search = new SearchField();
     private final JButton moreActions = moreButton(event -> showActions());
-    private final JPanel dateStrip = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    private final JPanel dateStrip = new JPanel(null) {
+        @Override public boolean isOptimizedDrawingEnabled() { return false; }
+    };
     private final JButton allDates = button("全部日期", false, event -> clearDate());
     private JScrollPane dateScroll;
     private JPanel dateTail;
@@ -359,7 +361,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.29", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.30", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -430,15 +432,15 @@ public final class Workbench {
             @Override public void changedUpdate(DocumentEvent event) { render(selected); }
         });
 
-        JPanel axis = timelineCard(SURFACE, EDGE);
+        JPanel axis = panel(PAPER);
         axis.setBorder(BorderFactory.createEmptyBorder(8, 9, 5, 9));
         JPanel axisTools = column(SURFACE);
         axisTools.setOpaque(false);
         add(axisTools, allDates, 0);
         axis.add(axisTools, BorderLayout.WEST);
-        dateStrip.setBackground(SURFACE);
+        dateStrip.setBackground(PAPER);
         dateScroll = new JScrollPane(dateStrip, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        dateScroll.setBackground(SURFACE);
+        dateScroll.setBackground(PAPER);
         dateScroll.setBorder(BorderFactory.createEmptyBorder(0, 7, 0, 0));
         dateScroll.setPreferredSize(new Dimension(0, 117));
         dateScroll.getAccessibleContext().setAccessibleName("横向日期时间轴");
@@ -448,7 +450,7 @@ public final class Workbench {
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
-        dateScroll.getViewport().setBackground(SURFACE);
+        dateScroll.getViewport().setBackground(PAPER);
         dateScroll.getViewport().addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimelineTail(); }
         });
@@ -577,7 +579,8 @@ public final class Workbench {
         dateLayout = null;
         if (days.isEmpty()) {
             dateHeight = 70;
-            dateStrip.add(label("暂无事项日期", 12, MUTED, false));
+            dateStrip.setPreferredSize(new Dimension(130, 53));
+            addAxisView(label("暂无事项日期", 12, MUTED, false), 0, 0, 130, 40);
         } else {
             var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, DateCell.WIDTH);
             int axisY = 24 + layout.upperRows() * DateCell.ROW;
@@ -587,14 +590,22 @@ public final class Workbench {
             for (Timeline.Slot slot : layout.slots()) {
                 Timeline.Day day = slot.day();
                 int gap = slot.left() - end;
-                if (gap > 0) dateStrip.add(new DateGap(gap, axisY, height));
-                dateStrip.add(new DateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
-                        completed.getOrDefault(day.date(), List.of()), axisY, height));
+                if (gap > 0) addAxisView(new DateGap(axisY), end, 0, gap, height);
+                addAxisView(new DateCell(slot, today, completed.getOrDefault(day.date(), List.of()), axisY),
+                        slot.left(), 0, DateCell.WIDTH, height);
                 end = slot.left() + DateCell.WIDTH;
             }
             dateLayout = layout;
-            dateTail = new DateGap(0, axisY, height);
-            dateStrip.add(dateTail);
+            dateTail = new DateGap(axisY);
+            addAxisView(dateTail, end, 0, 0, height);
+            for (var slot : layout.slots()) {
+                var dayItems = branches.getOrDefault(slot.day().date(), List.of());
+                for (int i = 0; i < dayItems.size(); i++) {
+                    int x = slot.left() + DateCell.DOT_X + 7;
+                    addAxisView(axisItem(dayItems.get(i)), x, axisItemTop(slot.above(), axisY, i),
+                            2 * DateCell.WIDTH - DateCell.DOT_X - 12, DateCell.ROW - 4);
+                }
+            }
             resizeTimelineTail();
             SwingUtilities.invokeLater(() -> {
                 if (dateLayout != layout) return;
@@ -620,10 +631,21 @@ public final class Workbench {
     private void resizeTimelineTail() {
         if (dateTail == null) return;
         int width = dateLayout.tail(dateScroll.getViewport().getWidth());
-        if (dateTail.getPreferredSize().width != width || !dateTail.isPreferredSizeSet()) {
-            dateTail.setPreferredSize(new Dimension(width, dateTail.getPreferredSize().height));
+        var size = new Dimension(dateLayout.width() + width, dateTail.getHeight());
+        if (dateTail.getWidth() != width || !dateStrip.getPreferredSize().equals(size)) {
+            dateTail.setSize(width, size.height);
+            dateStrip.setPreferredSize(size);
             dateStrip.revalidate();
         }
+    }
+
+    private void addAxisView(Component view, int x, int y, int width, int height) {
+        view.setBounds(x, y, width, height);
+        dateStrip.add(view, 0);
+    }
+
+    private static int axisItemTop(boolean above, int axisY, int index) {
+        return above ? axisY - 22 - (index + 1) * DateCell.ROW : axisY + 22 + index * DateCell.ROW;
     }
 
     private void openAxisItem(Item item) {
@@ -1921,6 +1943,7 @@ public final class Workbench {
         }
         var scopes = AnnouncementHistory.webScopes(inbox.rule(), inbox.feeds());
         var publicSites = inbox.rule().verifiedWebsites();
+        var websiteNames = inbox.rule().websiteNames();
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
@@ -1929,13 +1952,13 @@ public final class Workbench {
             @Override protected Sync doInBackground() {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
                 var checks = new LinkedHashMap<String, FeedChecks.Result>();
-                var resolved = feedChecks.resolved(feeds);
+                var routes = feedChecks.routes(feeds);
                 var histories = feedChecks.histories(feeds);
                 var articles = feedChecks.articles(feeds);
                 for (String feed : feeds) {
                     try {
-                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scopes.get(feed),
-                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed));
+                        var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), scopes.get(feed),
+                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed), websiteNames.get(feed));
                         entries.addAll(loaded.entries());
                         checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles()));
                     } catch (InterruptedException cancelled) {
@@ -1958,8 +1981,10 @@ public final class Workbench {
                         var configured = inbox.feeds();
                         var live = AnnouncementHistory.webScopes(inbox.rule(), configured);
                         var checked = inbox.rule().verifiedWebsites();
+                        var liveNames = inbox.rule().websiteNames();
                         var changed = configured.stream().filter(site -> !live.get(site).equals(scopes.get(site))
-                                || publicSites.contains(site) != checked.contains(site)).toList();
+                                || publicSites.contains(site) != checked.contains(site)
+                                || !java.util.Objects.equals(websiteNames.get(site), liveNames.get(site))).toList();
                         var settled = new java.util.HashSet<>(configured);
                         settled.removeAll(changed);
                         var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList());
@@ -2126,80 +2151,104 @@ public final class Workbench {
     }
 
     private final class DateCell extends JPanel {
-        static final int WIDTH = 144;
-        static final int ROW = 22;
+        static final int WIDTH = 84;
+        static final int ROW = 42;
         static final int DOT_X = 13;
         private final int axisY;
         private final int stemEnd;
+        private final boolean past;
+        private final boolean current;
+        private final int dashPhase;
 
-        DateCell(Timeline.Slot slot, LocalDate today, List<Item> branches, List<Item> completed, int axisY, int height) {
+        DateCell(Timeline.Slot slot, LocalDate today, List<Item> completed, int axisY) {
             super(null);
             this.axisY = axisY;
             Timeline.Day day = slot.day();
+            past = day.date().isBefore(today);
+            current = day.date().equals(today);
+            dashPhase = slot.left() % 9;
             setOpaque(false);
-            setPreferredSize(new Dimension(WIDTH, height));
-            int end = axisY;
-            for (int i = 0; i < branches.size(); i++) {
-                int y = slot.above() ? axisY - 22 - (i + 1) * ROW : axisY + 22 + i * ROW;
-                branch(branches.get(i), y);
-                end = y + 10;
-            }
-            stemEnd = end;
+            stemEnd = day.count() == 0 ? axisY : axisItemTop(slot.above(), axisY, day.count() - 1) + 12;
             JButton node = new DateNode(day, today, completed);
             node.setBounds(0, axisY - 21, WIDTH, 42);
             add(node);
             if (!completed.isEmpty()) {
-                JButton trace = button("已处理 " + completed.size(), false, event -> showCompleted(day.date(), completed));
-                trace.setForeground(new Color(0x64625d));
-                trace.setBackground(new Color(0xeeebe3));
-                trace.setFont(font(10, false));
-                trace.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
-                trace.setToolTipText(completed.size() == 1 ? completed.getFirst().title() : "查看当天已处理事项");
-                trace.setBounds(DOT_X + 6, axisY + 3, 74, 17);
+                String text = completed.size() == 1 ? ItemActions.state(true, completed.getFirst().submitted(),
+                        completed.getFirst().general().status()) + " · " + completed.getFirst().title() : "已处理 " + completed.size();
+                JButton trace = new JButton(text);
+                trace.putClientProperty("html.disable", true);
+                trace.setForeground(HISTORY_TEXT);
+                trace.setFont(font(11, false));
+                trace.setContentAreaFilled(false);
+                trace.setBorder(BorderFactory.createEmptyBorder());
+                trace.setHorizontalAlignment(JButton.LEFT);
+                trace.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+                trace.setToolTipText(text);
+                trace.addActionListener(event -> showCompleted(day.date(), completed));
+                trace.setBounds(DOT_X + 7, axisY + 4, WIDTH - DOT_X - 14, 17);
                 add(trace, 0);
             }
         }
 
-        private void branch(Item item, int topY) {
-            JButton preview = button(item.title(), false, event -> openAxisItem(item));
-            preview.setBackground(SURFACE);
-            preview.setForeground(INK);
-            preview.setFont(font(12, false));
-            preview.setHorizontalAlignment(JButton.LEFT);
-            var stamp = point(item);
-            preview.setToolTipText(item.title() + " · " + stamp.basis(item.kind()) + " " + stamp.time());
-            preview.setBorder(BorderFactory.createEmptyBorder(1, 6, 1, 6));
-            preview.setBounds(DOT_X, topY, WIDTH - DOT_X - 5, 20);
-            add(preview);
-        }
-
         @Override protected void paintComponent(Graphics g) {
-            g.setColor(EDGE);
-            g.drawLine(0, axisY, getWidth(), axisY);
+            int historyEnd = past ? getWidth() : current ? DOT_X : 0;
+            if (historyEnd > 0) {
+                g.setColor(HISTORY_LINE);
+                for (int x = -dashPhase; x < historyEnd; x += 9) {
+                    if (x + 4 >= 0) g.drawLine(Math.max(0, x), axisY, Math.min(x + 4, historyEnd - 1), axisY);
+                }
+            }
+            g.setColor(AXIS_LINE);
+            if (historyEnd < getWidth()) g.drawLine(historyEnd, axisY, getWidth(), axisY);
             g.drawLine(DOT_X, axisY, DOT_X, stemEnd);
         }
     }
 
+    private JButton axisItem(Item item) {
+        var stamp = point(item);
+        String timing = (item.attention() ? "待确认 · " : "") + stamp.axisTime(item.kind());
+        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        JButton preview = new JButton() {
+            @Override protected void paintComponent(Graphics canvas) {
+                if (getModel().isRollover() || hasFocus()) {
+                    canvas.setColor(RAIL);
+                    canvas.fillRect(0, 0, getWidth(), getHeight());
+                }
+                super.paintComponent(canvas);
+            }
+        };
+        preview.setContentAreaFilled(false);
+        preview.setFocusPainted(false);
+        preview.setOpaque(false);
+        preview.setRolloverEnabled(true);
+        preview.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
+                BorderFactory.createEmptyBorder(1, 0, 4, 0)));
+        preview.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        preview.setLayout(new java.awt.GridLayout(2, 1));
+        preview.add(label(item.title(), 13, INK, true));
+        preview.add(label(timing, 11, important ? MAROON : MUTED, false));
+        preview.getAccessibleContext().setAccessibleName("打开事项 " + item.title() + "，" + timing);
+        preview.setToolTipText(item.title() + " · " + timing);
+        preview.addActionListener(event -> openAxisItem(item));
+        return preview;
+    }
+
     private static final class DateGap extends JPanel {
         private final int axisY;
-        private final boolean showTicks;
-        DateGap(int length, int axisY, int height) {
+        DateGap(int axisY) {
             this.axisY = axisY;
-            showTicks = length > 0;
             setOpaque(false);
-            setPreferredSize(new Dimension(length, height));
         }
 
         @Override protected void paintComponent(Graphics g) {
-            g.setColor(EDGE);
+            g.setColor(AXIS_LINE);
             g.drawLine(0, axisY, getWidth(), axisY);
-            if (!showTicks) return;
             var clip = g.getClipBounds();
             int start = clip == null ? 0 : clip.x;
             int end = clip == null ? getWidth() : Math.min(getWidth(), clip.x + clip.width);
-            int step = 7 * DateCell.WIDTH;
+            int step = DateCell.WIDTH;
             for (int x = start / step * step + DateCell.DOT_X; x < end; x += step) {
-                if (x >= start) g.drawLine(x, axisY - 3, x, axisY + 3);
+                if (x + 2 >= start) g.fillOval(x - 2, axisY - 2, 4, 4);
             }
         }
     }
@@ -2232,12 +2281,10 @@ public final class Workbench {
             boolean active = day.date().equals(dayFilter);
             if (active || getModel().isRollover() || hasFocus()) {
                 g.setColor(active ? SELECTED : RAIL);
-                g.fillRoundRect(x + 5, 4, getWidth() - x - 9, 35, 12, 12);
+                g.fillRoundRect(x + 5, 3, getWidth() - x - 9, 17, 6, 6);
             }
-            g.setColor(EDGE);
-            g.drawLine(0, 21, getWidth(), 21);
             boolean today = label.equals("今天");
-            g.setColor(active || today ? PEACH : MUTED);
+            g.setColor(active || today ? PEACH : day.count() == 0 ? HISTORY_LINE : MUTED);
             int radius = active || today ? 4 : 3;
             g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
             g.setFont(font(13, true));

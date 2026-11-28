@@ -68,8 +68,8 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
-    private static final int AXIS_DAY = 109;
-    private static final int AXIS_ROW = 31;
+    private static final int AXIS_DAY = 68;
+    private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -87,7 +87,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private ScrollView scroll;
     private LinearLayout timeline;
-    private LinearLayout dateStrip;
+    private FrameLayout dateStrip;
     private HorizontalScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
@@ -310,7 +310,6 @@ public final class MainActivity extends Activity {
         });
         ui.add(body, search, 0);
         LinearLayout axis = ui.row();
-        axis.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 13));
         axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
         allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
         axis.addView(allDates);
@@ -323,7 +322,7 @@ public final class MainActivity extends Activity {
         dateScroll.setHorizontalScrollBarEnabled(false);
         dateScroll.setContentDescription("横向日期时间轴");
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> axisScroll = x);
-        dateStrip = ui.row();
+        dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip);
         axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(110), 1));
         ui.add(body, axis, 11);
@@ -420,8 +419,9 @@ public final class MainActivity extends Activity {
         }
         int width = ui.dp(AXIS_DAY);
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
-        int axisY = 24 + layout.upperRows() * AXIS_ROW;
-        int height = ui.dp(axisY + 24 + layout.lowerRows() * AXIS_ROW);
+        int rowHeight = Math.round(AXIS_ROW * Math.max(1f, getResources().getConfiguration().fontScale));
+        int axisY = 24 + layout.upperRows() * rowHeight;
+        int height = ui.dp(axisY + 24 + layout.lowerRows() * rowHeight);
         var size = dateScroll.getLayoutParams();
         size.height = height;
         dateScroll.setLayoutParams(size);
@@ -429,14 +429,20 @@ public final class MainActivity extends Activity {
         for (Timeline.Slot slot : layout.slots()) {
             Timeline.Day day = slot.day();
             int gap = slot.left() - end;
-            if (gap > 0) dateStrip.addView(new AxisGap(this, width, axisY), new LinearLayout.LayoutParams(gap, height));
-            dateStrip.addView(dateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
-                    completed.getOrDefault(day.date(), List.of()), axisY), new LinearLayout.LayoutParams(width, height));
+            if (gap > 0) addAxisView(new AxisGap(this, width, axisY), end, 0, gap, height);
+            addAxisView(dateCell(slot, today, completed.getOrDefault(day.date(), List.of()), axisY, rowHeight),
+                    slot.left(), 0, width, height);
             end = slot.left() + width;
         }
         dateLayout = layout;
-        dateTail = new AxisGap(this, 0, axisY);
-        dateStrip.addView(dateTail, new LinearLayout.LayoutParams(0, height));
+        dateTail = new AxisGap(this, width, axisY);
+        addAxisView(dateTail, end, 0, layout.tail(dateScroll.getWidth()), height);
+        for (var slot : layout.slots()) {
+            var items = branches.getOrDefault(slot.day().date(), List.of());
+            for (int i = 0; i < items.size(); i++) {
+                addAxisItem(slot.left(), items.get(i), axisItemTop(slot.above(), axisY, rowHeight, i), width, rowHeight);
+            }
+        }
         HorizontalScrollView view = dateScroll;
         view.post(() -> {
             if (dateScroll == view && dateLayout == layout) {
@@ -445,44 +451,63 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private View dateCell(Timeline.Slot slot, LocalDate today, List<InboxStore.Entry> branches,
-                          List<InboxStore.Entry> completed, int axisY) {
+    private void addAxisView(View view, int x, int y, int width, int height) {
+        var bounds = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
+        bounds.setMargins(x, y, 0, 0);
+        dateStrip.addView(view, bounds);
+    }
+
+    private View dateCell(Timeline.Slot slot, LocalDate today, List<InboxStore.Entry> completed, int axisY, int rowHeight) {
         Timeline.Day day = slot.day();
-        int end = branches.isEmpty() ? axisY : axisItemTop(slot.above(), axisY, branches.size() - 1) + 14;
+        int dash = ui.dp(5);
+        int dashPeriod = dash + ui.dp(4);
+        int end = day.count() == 0 ? axisY : axisItemTop(slot.above(), axisY, rowHeight, day.count() - 1) + 14;
         FrameLayout cell = new FrameLayout(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
                 super.onDraw(canvas);
-                paint.setColor(Paper.BORDER);
-                paint.setStrokeWidth(ui.dp(1));
-                canvas.drawLine(0, ui.dp(axisY), getWidth(), ui.dp(axisY), paint);
-                canvas.drawLine(ui.dp(AXIS_DOT), ui.dp(axisY), ui.dp(AXIS_DOT), ui.dp(end), paint);
+                int stroke = ui.dp(1);
+                paint.setStrokeWidth(stroke);
+                float y = ui.dp(axisY) + (stroke % 2) * 0.5f;
+                int dot = ui.dp(AXIS_DOT);
+                int historyEnd = day.date().isBefore(today) ? getWidth() : day.date().equals(today) ? dot : 0;
+                if (historyEnd > 0) {
+                    paint.setColor(Paper.HISTORY_LINE);
+                    for (int x = -(slot.left() % dashPeriod); x < historyEnd; x += dashPeriod) {
+                        if (x + dash > 0) canvas.drawLine(Math.max(0, x), y, Math.min(x + dash, historyEnd), y, paint);
+                    }
+                }
+                paint.setColor(Paper.AXIS_LINE);
+                if (historyEnd < getWidth()) canvas.drawLine(historyEnd, y, getWidth(), y, paint);
+                canvas.drawLine(dot, y, dot, ui.dp(end), paint);
             }
         };
         cell.setWillNotDraw(false);
-        for (int i = 0; i < branches.size(); i++) {
-            addAxisItem(cell, branches.get(i), axisItemTop(slot.above(), axisY, i));
-        }
         var date = new FrameLayout.LayoutParams(-1, ui.dp(44));
         date.topMargin = ui.dp(axisY - 22);
         cell.addView(dateNode(day, today, completed), date);
         if (!completed.isEmpty()) {
-            TextView trace = ui.text("已处理 " + completed.size(), 10, 0xff64625d, false);
-            trace.setGravity(Gravity.CENTER);
-            trace.setBackground(ui.shape(0xffeeebe3, 0xffeeebe3, 6));
+            String text = completed.size() == 1 ? ItemActions.state(true, completed.get(0).submitted(),
+                    completed.get(0).general().status()) + " · " + completed.get(0).title() : "已处理 " + completed.size();
+            TextView trace = ui.text(text, 10, Paper.HISTORY_TEXT, false);
+            trace.setGravity(Gravity.CENTER_VERTICAL);
+            trace.setSingleLine(true);
+            trace.setEllipsize(TextUtils.TruncateAt.END);
+            trace.setTooltipText(text);
             trace.setFocusable(true);
             trace.setContentDescription(Timeline.label(day.date(), today) + "，已处理 " + completed.size() + " 项");
             trace.setOnClickListener(view -> showCompleted(day.date(), today, completed));
-            var size = new FrameLayout.LayoutParams(ui.dp(62), ui.dp(19));
+            var size = new FrameLayout.LayoutParams(-1, ui.dp(19));
             size.leftMargin = ui.dp(AXIS_DOT + 5);
+            size.rightMargin = ui.dp(4);
             size.topMargin = ui.dp(axisY + 3);
             cell.addView(trace, size);
         }
         return cell;
     }
 
-    private static int axisItemTop(boolean above, int axisY, int index) {
-        return above ? axisY - 23 - (index + 1) * AXIS_ROW : axisY + 23 + index * AXIS_ROW;
+    private static int axisItemTop(boolean above, int axisY, int rowHeight, int index) {
+        return above ? axisY - 23 - (index + 1) * rowHeight : axisY + 23 + index * rowHeight;
     }
 
     private void showCompleted(LocalDate date, LocalDate today, List<InboxStore.Entry> items) {
@@ -499,24 +524,35 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("关闭", null).show();
     }
 
-    private void addAxisItem(FrameLayout cell, InboxStore.Entry item, int y) {
-        var text = ui.text(item.title(), 12, Paper.INK, false);
-        text.setGravity(Gravity.CENTER_VERTICAL);
-        text.setSingleLine(true);
+    private void addAxisItem(int left, InboxStore.Entry item, int y, int dayWidth, int rowHeight) {
+        var block = ui.column();
+        var text = ui.text(item.title(), 13, Paper.INK, true);
+        text.setMaxLines(2);
+        text.setIncludeFontPadding(false);
+        text.setLineSpacing(0, 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
-        text.setPadding(ui.dp(7), 0, ui.dp(7), 0);
-        text.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b), ui.shape(Paper.SURFACE, Paper.BORDER, 8), null));
-        text.setContentDescription("打开事项 " + item.title());
-        text.setTooltipText(item.title());
-        text.setFocusable(true);
-        text.setOnClickListener(view -> {
-            dayFilter = Timeline.point(item.due(), item.updated(), ZoneId.systemDefault()).day();
+        var point = Timeline.point(item.due(), item.updated(), ZoneId.systemDefault());
+        String timing = (item.attention() ? "待确认 · " : "") + point.axisTime(item.kind());
+        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        var caption = ui.text(timing, 10, important ? Paper.MAROON : Paper.MUTED, false);
+        caption.setSingleLine(true);
+        caption.setIncludeFontPadding(false);
+        caption.setEllipsize(TextUtils.TruncateAt.END);
+        ui.add(block, text, 0);
+        ui.add(block, caption, 2);
+        ui.line(block, 3);
+        block.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b), null,
+                new android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)));
+        block.setContentDescription("打开事项 " + item.title() + "，" + timing);
+        block.setTooltipText(item.title());
+        block.setFocusable(true);
+        block.setOnClickListener(view -> {
+            dayFilter = point.day();
             openedId = item.id();
             render(false);
         });
-        var layout = new FrameLayout.LayoutParams(-1, ui.dp(28));
-        layout.setMargins(ui.dp(AXIS_DOT), ui.dp(y), ui.dp(4), 0);
-        cell.addView(text, layout);
+        addAxisView(block, left + ui.dp(AXIS_DOT + 6), ui.dp(y),
+                2 * dayWidth - ui.dp(AXIS_DOT + 10), ui.dp(rowHeight - 2));
     }
 
     private final class AxisGap extends View {
@@ -528,14 +564,14 @@ public final class MainActivity extends Activity {
         AxisGap(android.content.Context context, int width, int axisY) { super(context); this.width = width; this.axisY = axisY; }
 
         @Override protected void onDraw(Canvas canvas) {
-            paint.setColor(Paper.BORDER);
-            paint.setStrokeWidth(ui.dp(1));
-            int y = ui.dp(axisY);
+            paint.setColor(Paper.AXIS_LINE);
+            int stroke = ui.dp(1);
+            paint.setStrokeWidth(stroke);
+            float y = ui.dp(axisY) + (stroke % 2) * 0.5f;
             canvas.drawLine(0, y, getWidth(), y, paint);
             if (width == 0 || !canvas.getClipBounds(clip)) return;
-            int week = 7 * width;
-            for (int x = clip.left / week * week + ui.dp(AXIS_DOT); x < clip.right; x += week) {
-                if (x >= clip.left) canvas.drawLine(x, y - ui.dp(3), x, y + ui.dp(3), paint);
+            for (int x = clip.left / width * width + ui.dp(AXIS_DOT); x < clip.right; x += width) {
+                if (x + ui.dp(2) >= clip.left) canvas.drawCircle(x, y, ui.dp(2), paint);
             }
         }
     }
@@ -549,13 +585,10 @@ public final class MainActivity extends Activity {
                 float x = ui.dp(AXIS_DOT);
                 if (selected || isPressed() || isFocused()) {
                     paint.setColor(selected ? Paper.SELECTED : Paper.SIDEBAR);
-                    canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), getHeight() - ui.dp(2), ui.dp(9), ui.dp(9), paint);
+                    canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), ui.dp(20), ui.dp(5), ui.dp(5), paint);
                 }
-                paint.setColor(Paper.BORDER);
-                paint.setStrokeWidth(ui.dp(1));
-                canvas.drawLine(0, ui.dp(22), getWidth(), ui.dp(22), paint);
                 boolean current = day.date().equals(today);
-                paint.setColor(current || selected ? Paper.PEACH : Paper.MUTED);
+                paint.setColor(current || selected ? Paper.PEACH : day.count() == 0 ? Paper.HISTORY_LINE : Paper.MUTED);
                 canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 4 : 3), paint);
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
@@ -803,7 +836,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.29", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.30", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {

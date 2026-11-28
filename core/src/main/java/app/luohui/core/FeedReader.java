@@ -151,6 +151,10 @@ public final class FeedReader {
     record Parsed(URI address, List<Entry> entries, String title) {}
 
     static Parsed parseFeed(byte[] data, URI uri, long now, boolean honorSelfLink) throws Exception {
+        return parseFeed(data, uri, now, honorSelfLink, null);
+    }
+
+    static Parsed parseFeed(byte[] data, URI uri, long now, boolean honorSelfLink, URI previousAddress) throws Exception {
         if (data.length > MAX_BYTES) throw new FeedException("网页源文件超过 2 MB。");
         Element root;
         try {
@@ -178,6 +182,7 @@ public final class FeedReader {
         }
         Element channel = child(root, "channel");
         URI sourceAddress = honorSelfLink ? selfAddress(channel == null ? root : channel, uri) : uri;
+        URI identity = previousAddress == null ? sourceAddress : previousAddress;
         String feedTitle = plain(text(channel == null ? root : channel, "title"));
         String origin = feedTitle.isEmpty() ? uri.getHost() : feedTitle;
         NodeList entries = root.getElementsByTagNameNS("*", "feed".equals(name) ? "entry" : "item");
@@ -205,10 +210,10 @@ public final class FeedReader {
             String publisher = GeneralItems.origin(sourceAddress.toString());
             if (!publisher.equals(GeneralItems.origin(link)) || GeneralItems.linkKey(link) == null) publisher = "";
             String reference = first(explicitId, GeneralItems.linkKey(link) == null ? "" : GeneralItems.linkKey(link));
-            if (!reference.isEmpty()) reference = FeedChecks.key(sourceAddress + "\n" + reference);
+            if (!reference.isEmpty()) reference = FeedChecks.key(identity + "\n" + reference);
             String body = title + "\n" + summary + (link.isEmpty() ? "" : "\n" + link);
             String revision = dated && stamp == revised && revised != published ? "\nrevision:" + stamp : "";
-            output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + sourceAddress + "\n" + stable + "\n" + body + revision,
+            output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + identity + "\n" + stable + "\n" + body + revision,
                     new GeneralItems.Feed(reference, publisher, dated), dated && !publisher.isEmpty() && !title.isEmpty() ? link : null));
         }
         return new Parsed(sourceAddress, Collections.unmodifiableList(output), feedTitle);

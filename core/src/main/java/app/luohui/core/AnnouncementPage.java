@@ -43,6 +43,10 @@ final class AnnouncementPage {
     private AnnouncementPage() {}
 
     static Listing read(Document document, URI page, URI first, String expectedShape, long now) {
+        return read(document, page, first, expectedShape, now, null);
+    }
+
+    static Listing read(Document document, URI page, URI first, String expectedShape, long now, URI identity) {
         String origin = shorten(document.title().trim(), 180);
         if (origin.isEmpty()) origin = page.getHost();
         Element body = document.body();
@@ -105,8 +109,9 @@ final class AnnouncementPage {
         var rows = new ArrayList<>(best.values());
         rows.sort(Comparator.comparingLong(Row::published).reversed());
         var entries = new ArrayList<FeedReader.Entry>();
-        String listingAddress = GeneralItems.linkKey(first.toString());
-        String list = listingAddress == null ? GeneralItems.origin(first.toString()) : listingAddress;
+        String listing = (identity == null ? first : identity).toString();
+        String listingAddress = GeneralItems.linkKey(listing);
+        String list = listingAddress == null ? GeneralItems.origin(listing) : listingAddress;
         for (Row row : rows.subList(0, Math.min(MAX_ROWS, rows.size()))) {
             Link link = row.link();
             String bodyText = link.title() + "\n" + link.address() + (row.summary().isEmpty() ? "" : "\n" + row.summary());

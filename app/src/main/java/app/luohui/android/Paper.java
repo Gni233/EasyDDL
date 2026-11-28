@@ -20,6 +20,9 @@ final class Paper {
     static final int PANEL = 0xffede5d1;
     static final int SELECTED = 0xffe5dbc3;
     static final int BORDER = 0xffded2b8;
+    static final int AXIS_LINE = 0xffac9b83;
+    static final int HISTORY_LINE = 0xff8d877d;
+    static final int HISTORY_TEXT = 0xff68635b;
     static final int INK = 0xff251e11;
     static final int MUTED = 0xff746951;
     static final int PEACH = 0xff96442b;

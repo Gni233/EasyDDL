@@ -87,7 +87,11 @@ public final class PendingWebsites {
                 checked.add(address);
                 var names = new LinkedHashMap<>(rule.websiteNames());
                 var candidate = result.pending.candidate;
-                names.putIfAbsent(address, new PublicWebSuggestions.WebsiteName(candidate.publisher(), candidate.section()));
+                var previous = names.get(address);
+                if (previous == null || previous.discoveryAddress().isEmpty() && previous.publisher().equals(candidate.publisher())
+                        && previous.section() == candidate.section()) {
+                    names.put(address, new PublicWebSuggestions.WebsiteName(candidate.publisher(), candidate.section(), candidate.address()));
+                }
                 next.remove(index);
                 return new Completion(rule.withWebScopes(scopes).withWebsiteVerification(checked, names), sources,
                         Collections.unmodifiableList(next), true);

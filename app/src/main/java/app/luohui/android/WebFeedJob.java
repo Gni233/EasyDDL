@@ -183,9 +183,10 @@ public final class WebFeedJob extends JobService {
         var rule = preferences.rule();
         var scopes = AnnouncementHistory.webScopes(rule, sources);
         var verified = rule.verifiedWebsites();
+        var websiteNames = rule.websiteNames();
         var connections = connections(network);
         var publicConnections = PublicWebSuggestions.guarded(connections);
-        var resolved = checks(this).resolved(sources);
+        var routes = checks(this).routes(sources);
         var histories = checks(this).histories(sources);
         var articles = checks(this).articles(sources);
         var results = new LinkedHashMap<String, FeedChecks.Result>();
@@ -194,13 +195,14 @@ public final class WebFeedJob extends JobService {
                 if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
                 var scope = scopes.get(source);
                 try {
-                    var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
+                    var loaded = FeedDiscovery.load(source, routes.get(source), histories.get(source), scope,
                             articles.getOrDefault(source, java.util.Collections.emptyMap()),
-                            System.currentTimeMillis(), verified.contains(source) ? publicConnections : connections);
+                            System.currentTimeMillis(), websiteNames.get(source), verified.contains(source) ? publicConnections : connections);
                     synchronized (FEED_WRITES) {
                         var current = preferences.rule();
                         if (!scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
-                                || verified.contains(source) != current.verifiedWebsites().contains(source)) continue;
+                                || verified.contains(source) != current.verifiedWebsites().contains(source)
+                                || !java.util.Objects.equals(websiteNames.get(source), current.websiteNames().get(source))) continue;
                         if (!preferences.webFeeds().contains(source)) continue;
                         for (var entry : loaded.entries()) {
                             if (Thread.currentThread().isInterrupted()) return;
@@ -222,7 +224,8 @@ public final class WebFeedJob extends JobService {
             var applied = preferences.rule();
             var effective = AnnouncementHistory.webScopes(applied, latest);
             results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
-                    || verified.contains(source) != applied.verifiedWebsites().contains(source));
+                    || verified.contains(source) != applied.verifiedWebsites().contains(source)
+                    || !java.util.Objects.equals(websiteNames.get(source), applied.websiteNames().get(source)));
             if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
             checks(this).record(latest, results, System.currentTimeMillis());
         }

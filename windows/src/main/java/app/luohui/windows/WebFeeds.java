@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.FeedDiscovery;
+import app.luohui.core.FeedChecks;
 import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.PublicWebSuggestions;
 
@@ -33,8 +34,13 @@ final class WebFeeds {
 
     static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope,
                        Map<String, Long> articles, long now, boolean verifiedWebsite) throws Exception {
+        return load(input, resolved == null ? null : new FeedChecks.Route(resolved, ""), history, scope, articles, now, verifiedWebsite, null);
+    }
+
+    static Loaded load(String input, FeedChecks.Route route, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope,
+                       Map<String, Long> articles, long now, boolean verifiedWebsite, PublicWebSuggestions.WebsiteName name) throws Exception {
         FeedDiscovery.Connections connections = verifiedWebsite ? PublicWebSuggestions.guarded(WebFeeds::open) : WebFeeds::open;
-        var loaded = FeedDiscovery.load(input, resolved, history, scope, articles, now, connections);
+        var loaded = FeedDiscovery.load(input, route, history, scope, articles, now, name, connections);
         var entries = loaded.entries().stream()
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed(), input))

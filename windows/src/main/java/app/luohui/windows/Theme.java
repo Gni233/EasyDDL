@@ -40,6 +40,9 @@ final class Theme {
     static final Color PANEL = new Color(0xede5d1);
     static final Color SELECTED = new Color(0xe5dbc3);
     static final Color EDGE = new Color(0xded2b8);
+    static final Color AXIS_LINE = new Color(0xac9b83);
+    static final Color HISTORY_LINE = new Color(0x8d877d);
+    static final Color HISTORY_TEXT = new Color(0x68635b);
     static final Color INK = new Color(0x251e11);
     static final Color MUTED = new Color(0x746951);
     static final Color PEACH = new Color(0x96442b);

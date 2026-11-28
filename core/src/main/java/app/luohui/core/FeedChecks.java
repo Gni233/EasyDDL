@@ -26,7 +26,8 @@ public final class FeedChecks {
             this(address, problem, announcements, history, Collections.emptyMap());
         }
     }
-    private record Check(long lastSuccess, String problem, String address, int announcements, AnnouncementHistory.Progress history,
+    public record Route(String address, String identity) {}
+    private record Check(long lastSuccess, String problem, String address, String identity, int announcements, AnnouncementHistory.Progress history,
                          Map<String, Long> articles) {}
 
     private final Path file;
@@ -39,9 +40,11 @@ public final class FeedChecks {
             Result result = results.get(source);
             if (result == null) continue;
             Check previous = checks.get(source);
-            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), result.announcements(), result.history(), result.articles())
+            String identity = previous != null && !previous.identity.isEmpty() ? previous.identity : result.address();
+            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), identity, result.announcements(), result.history(), result.articles())
                     : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(),
-                    previous == null ? "" : previous.address, previous == null ? -1 : previous.announcements,
+                    previous == null ? "" : previous.address, previous == null ? "" : previous.identity,
+                    previous == null ? -1 : previous.announcements,
                     previous == null ? null : previous.history, previous == null ? Collections.emptyMap() : previous.articles));
         }
         var properties = new Properties();
@@ -50,6 +53,7 @@ public final class FeedChecks {
             properties.setProperty("success." + key, Long.toString(check.lastSuccess));
             properties.setProperty("problem." + key, check.problem);
             properties.setProperty("address." + key, check.address);
+            if (!check.identity.isEmpty()) properties.setProperty("identity." + key, check.identity);
             properties.setProperty("announcements." + key, Integer.toString(check.announcements));
             if (check.history != null) properties.setProperty("history." + key, check.history.encode());
             if (!check.articles.isEmpty()) {
@@ -69,10 +73,16 @@ public final class FeedChecks {
 
     public Map<String, String> resolved(List<String> sources) {
         var addresses = new LinkedHashMap<String, String>();
-        read(sources).forEach((source, check) -> {
-            if (!check.address.isEmpty()) addresses.put(source, check.address);
-        });
+        routes(sources).forEach((source, route) -> addresses.put(source, route.address));
         return addresses;
+    }
+
+    public Map<String, Route> routes(List<String> sources) {
+        var routes = new LinkedHashMap<String, Route>();
+        read(sources).forEach((source, check) -> {
+            if (!check.address.isEmpty()) routes.put(source, new Route(check.address, check.identity));
+        });
+        return routes;
     }
 
     public Map<String, AnnouncementHistory.Progress> histories(List<String> sources) {
@@ -130,6 +140,9 @@ public final class FeedChecks {
             try {
                 String address = properties.getProperty("address." + key, "");
                 if (!address.isEmpty()) FeedReader.address(address);
+                String identity = properties.getProperty("identity." + key, address);
+                var origin = FeedReader.address(source);
+                if (FeedDiscovery.sameSite(origin, origin, identity) == null) identity = address;
                 int announcements = Integer.parseInt(properties.getProperty("announcements." + key, "-1"));
                 var history = AnnouncementHistory.Progress.decode(properties.getProperty("history." + key));
                 var articles = new LinkedHashMap<String, Long>();
@@ -140,7 +153,7 @@ public final class FeedChecks {
                     catch (NumberFormatException invalid) { continue; }
                     if (articles.size() >= FeedDiscovery.MAX_ARTICLE_CHECKS) break;
                 }
-                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, announcements,
+                checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, identity, announcements,
                         history, articles));
             }
             catch (IllegalArgumentException invalid) { }

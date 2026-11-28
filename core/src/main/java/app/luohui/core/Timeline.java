@@ -21,6 +21,10 @@ public final class Timeline {
         public String basis() { return deadline ? "截止" : "收录"; }
         public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
 
+        public String axisTime(Intake.Kind kind) {
+            return time + (deadline && kind == Intake.Kind.OTHER ? "" : " " + basis());
+        }
+
         public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
             if (!deadline) return label(today) + "收录";
             return (showDay ? label(today) + " " : "") + time + (kind == Intake.Kind.OTHER ? "" : " 截止");
@@ -36,7 +40,8 @@ public final class Timeline {
         }
 
         public int tail(int viewport) {
-            return Math.max(0, recentStart + viewport - width);
+            int itemRoom = slots.get(slots.size() - 1).day().count() > 0 ? cellWidth : 0;
+            return Math.max(itemRoom, recentStart + viewport - width);
         }
     }
 

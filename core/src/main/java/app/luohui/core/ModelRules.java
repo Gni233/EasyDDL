@@ -473,7 +473,9 @@ public final class ModelRules {
             var sites = new JSONObject();
             for (var entry : rule.websiteNames().entrySet()) {
                 var name = entry.getValue();
-                sites.put(entry.getKey(), new JSONObject().put("publisher", name.publisher()).put("section", name.section().name()));
+                var fields = new JSONObject().put("publisher", name.publisher()).put("section", name.section().name());
+                if (!name.discoveryAddress().isEmpty()) fields.put("entry", name.discoveryAddress());
+                sites.put(entry.getKey(), fields);
             }
             return sites.toString();
         } catch (org.json.JSONException invalid) { throw new IllegalArgumentException("无法保存网页发布方。", invalid); }
@@ -488,8 +490,11 @@ public final class ModelRules {
                 String address = keys.next();
                 try {
                     var name = sites.getJSONObject(address);
-                    names.put(FeedReader.address(address).toString(), new PublicWebSuggestions.WebsiteName(name.getString("publisher"),
-                            PublicWebSuggestions.Section.valueOf(name.getString("section"))));
+                    var publisher = name.getString("publisher");
+                    var section = PublicWebSuggestions.Section.valueOf(name.getString("section"));
+                    var url = FeedReader.address(address).toString();
+                    try { names.put(url, new PublicWebSuggestions.WebsiteName(publisher, section, name.optString("entry", ""))); }
+                    catch (IllegalArgumentException invalidEntry) { names.put(url, new PublicWebSuggestions.WebsiteName(publisher, section)); }
                 } catch (org.json.JSONException | IllegalArgumentException invalidEntry) { }
             }
         } catch (org.json.JSONException invalidOptionalNames) { }

@@ -47,8 +47,8 @@ public final class FeedDiscovery {
     }
 
     private record Page(URI address, FeedReader.Reply reply) {
-        Loaded feed(long now) throws Exception {
-            var parsed = FeedReader.parseFeed(reply.body(), address, now, true);
+        Loaded feed(long now, URI identity, boolean named) throws Exception {
+            var parsed = FeedReader.parseFeed(reply.body(), address, now, !named, identity);
             return new Loaded(parsed.address().toString(), parsed.entries(), false, null);
         }
 
@@ -71,9 +71,13 @@ public final class FeedDiscovery {
     private FeedDiscovery() {}
 
     static String verifyPublic(PublicWebSuggestions.Candidate candidate, Connections connections, long until) throws Exception {
-        URI source = FeedReader.address(candidate.address());
-        long now = System.currentTimeMillis();
-        Pattern requested = switch (candidate.section()) {
+        return verifyPublic(FeedReader.address(candidate.address()), candidate.publisher(), candidate.section(),
+                connections, until, System.currentTimeMillis()).address().toString();
+    }
+
+    private static Page verifyPublic(URI source, String publisher, PublicWebSuggestions.Section section,
+                                    Connections connections, long until, long now) throws Exception {
+        Pattern requested = switch (section) {
             case BLOG -> BLOG;
             case NEWS -> NEWS;
             case RELEASES -> RELEASES;
@@ -82,11 +86,11 @@ public final class FeedDiscovery {
         Page first = fetch(source, source, connections, until);
         var direct = asFeed(first, now);
         if (direct != null) {
-            if (!PublicWebSuggestions.namesPublisher(direct.title(), candidate.publisher()) || !datedFromSite(direct, source)) {
+            if (!PublicWebSuggestions.namesPublisher(direct.title(), publisher) || !datedFromSite(direct, source)) {
                 throw new FeedReader.FeedException("更新源标题或带日期的原文与发布方无法核对。");
             }
             if (requested == null || requested.matcher(first.address().getPath()).find() || requested.matcher(direct.title()).find()) {
-                return first.address().toString();
+                return first;
             }
             URI root = source.resolve("/");
             if (root.equals(first.address())) throw new FeedReader.FeedException("未找到要求中的公开栏目。");
@@ -94,26 +98,26 @@ public final class FeedDiscovery {
             if (!first.looksHtml()) throw new FeedReader.FeedException("未找到要求中的公开栏目。");
         }
         Document document = first.document();
-        if (!publisherMatches(document, candidate.publisher()) || !hasSameSiteCanonical(document, first.address())) {
+        if (!publisherMatches(document, publisher) || !hasSameSiteCanonical(document, first.address())) {
             throw new FeedReader.FeedException("网页信息与发布方名称不匹配。");
         }
         var sections = updateSections(source, first.address(), document, requested);
         FeedReader.FeedException temporary = null;
         try {
             if (matchesSection(first.address(), document, requested)
-                    && hasUpdates(source, first, document, now, connections, until)) return first.address().toString();
+                    && hasUpdates(source, first, document, now, connections, until)) return first;
         } catch (FeedReader.FeedException failure) {
             if (FeedReader.retryable(failure)) temporary = failure;
         }
-        for (URI section : sections) {
+        for (URI target : sections) {
             try {
-                Page next = fetch(source, section, connections, until);
+                Page next = fetch(source, target, connections, until);
                 var feed = asFeed(next, now);
-                if (feed != null && datedFromSite(feed, source)) return next.address().toString();
+                if (feed != null && datedFromSite(feed, source)) return next;
                 if (feed == null) {
                     Document updates = next.document();
                     if (hasSameSiteCanonical(updates, next.address()) && hasUpdates(source, next, updates, now, connections, until)) {
-                        return next.address().toString();
+                        return next;
                     }
                 }
             } catch (FeedReader.FeedException failure) {
@@ -217,21 +221,59 @@ public final class FeedDiscovery {
 
     public static Loaded load(String input, String resolved, AnnouncementHistory.Progress savedHistory, AnnouncementHistory.Scope scope,
                               Map<String, Long> articleChecks, long now, Connections connections) throws Exception {
+        return load(input, resolved == null ? null : new FeedChecks.Route(resolved, ""), savedHistory, scope, articleChecks, now, null, connections);
+    }
+
+    public static Loaded load(String input, FeedChecks.Route route, AnnouncementHistory.Progress savedHistory, AnnouncementHistory.Scope scope,
+                              Map<String, Long> articleChecks, long now, PublicWebSuggestions.WebsiteName website, Connections connections) throws Exception {
         URI source = FeedReader.address(input);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
-        URI saved = resolved == null ? null : sameSite(source, source, resolved);
+        URI saved = route == null ? null : sameSite(source, source, route.address());
+        URI identity = website == null || route == null ? null : sameSite(source, source, route.identity());
+        try {
+            return loadCurrent(source, saved, identity, savedHistory, scope, articleChecks, now, website != null, connections, deadline);
+        } catch (FeedReader.FeedException failure) {
+            if (website == null || !gone(failure.status)) throw failure;
+            URI root = source.resolve("/");
+            URI seed = sameSite(source, source, website.discoveryAddress());
+            if (seed == null || seed.equals(source) || seed.equals(saved)) seed = root;
+            if (seed.equals(source)) throw failure;
+            Page replacement;
+            try { replacement = verifyPublic(seed, website.publisher(), website.section(), connections, deadline, now); }
+            catch (FeedReader.FeedException unavailable) {
+                if (seed.equals(root) || !gone(unavailable.status)) throw unavailable;
+                replacement = verifyPublic(root, website.publisher(), website.section(), connections, deadline, now);
+            }
+            return loadPage(source, replacement, identity, savedHistory, scope, articleChecks, now, true, connections, deadline);
+        }
+    }
+
+    private static boolean gone(int status) { return status == 404 || status == 410; }
+
+    private static Loaded loadCurrent(URI source, URI saved, URI identity, AnnouncementHistory.Progress savedHistory,
+                                      AnnouncementHistory.Scope scope, Map<String, Long> articleChecks, long now,
+                                      boolean named, Connections connections, long deadline) throws Exception {
         if (saved != null && !source.equals(saved)) {
             Page previous = fetch(source, saved, connections, deadline);
             int status = previous.reply().status();
-            if (status != 404 && status != 410 && !previous.reply().html()) {
-                try { return feedDetails(source, previous.feed(now), scope, articleChecks, now, deadline, connections); }
+            if (named && previous.reply().html()) {
+                try { return loadPage(source, previous, identity, savedHistory, scope, articleChecks, now, true, connections, deadline); }
+                catch (FeedReader.FeedException invalid) { if (invalid.status != 0 && !gone(invalid.status)) throw invalid; }
+            }
+            if (!gone(status) && !previous.reply().html()) {
+                try { return feedDetails(source, previous.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
                 catch (FeedReader.FeedException invalid) { if (status != 200) throw invalid; }
             }
         }
-        Page page = fetch(source, source, connections, deadline);
+        return loadPage(source, fetch(source, source, connections, deadline), identity, savedHistory, scope, articleChecks, now, named, connections, deadline);
+    }
+
+    private static Loaded loadPage(URI source, Page page, URI identity, AnnouncementHistory.Progress savedHistory,
+                                   AnnouncementHistory.Scope scope, Map<String, Long> articleChecks, long now,
+                                   boolean named, Connections connections, long deadline) throws Exception {
         page.reply().body();
         if (!page.reply().html()) {
-            try { return feedDetails(source, page.feed(now), scope, articleChecks, now, deadline, connections); }
+            try { return feedDetails(source, page.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 if (!page.looksHtml()) throw invalid;
             }
@@ -241,20 +283,20 @@ public final class FeedDiscovery {
         FeedReader.FeedException brokenFeed = null;
         if (target != null) {
             Page feed = fetch(source, target, connections, deadline);
-            try { return feedDetails(source, feed.feed(now), scope, articleChecks, now, deadline, connections); }
+            try { return feedDetails(source, feed.feed(now, identity, named), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 int status = feed.reply().status();
-                if (status != 200 && status != 404 && status != 410) throw invalid;
+                if (status != 200 && !gone(status)) throw invalid;
                 brokenFeed = invalid;
             }
         }
         var next = scope == null ? null : AnnouncementHistory.next(document, page.address(), page.address());
-        var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now);
+        var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now, identity);
         if (!listing.entries().isEmpty()) {
-            if (scope == null) return new Loaded(source.toString(), listing.entries(), true, null);
+            if (scope == null) return new Loaded(page.address().toString(), listing.entries(), true, null);
             var firstDetails = articleChecks == null ? null : enrich(source, listing.entries(), scope, articleChecks, now, deadline,
                     connections, ARTICLES_PER_REFRESH);
-            var loaded = backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline);
+            var loaded = backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline, identity);
             if (firstDetails == null) return loaded;
             var additional = enrich(source, loaded.entries(), scope, firstDetails.checks(), now, deadline, connections,
                     ARTICLES_PER_REFRESH - firstDetails.attempts());
@@ -321,7 +363,7 @@ public final class FeedDiscovery {
 
     private static Loaded backfill(URI source, URI first, AnnouncementPage.Listing listing, AnnouncementHistory.Next next,
                                    AnnouncementHistory.Progress previous, AnnouncementHistory.Scope scope, long now,
-                                   Connections connections, long deadline) throws Exception {
+                                   Connections connections, long deadline, URI identity) throws Exception {
         var entries = new LinkedHashMap<String, FeedReader.Entry>();
         for (var entry : listing.entries()) entries.putIfAbsent(entry.key(), entry);
         String firstKey = AnnouncementHistory.pageKey(first);
@@ -335,7 +377,7 @@ public final class FeedDiscovery {
         AnnouncementHistory.Stop stop = completed(next);
         String issue = "";
         if (previous != null && previous.scope().equals(scope.key()) && previous.head().equals(head)) {
-            if (previous.stop() != AnnouncementHistory.Stop.MORE) return new Loaded(source.toString(), listing.entries(), true, previous);
+            if (previous.stop() != AnnouncementHistory.Stop.MORE) return new Loaded(first.toString(), listing.entries(), true, previous);
             URI saved = sameSite(first, first, previous.next());
             if (saved != null && AnnouncementHistory.sameList(first, saved)) {
                 seen.addAll(previous.seen());
@@ -367,7 +409,7 @@ public final class FeedDiscovery {
                 if (!loaded.looksHtml()) throw new FeedReader.FeedException("后续页未返回公告网页。");
                 Document html = loaded.document();
                 next = AnnouncementHistory.next(html, first, loaded.address());
-                var rows = AnnouncementPage.read(html, loaded.address(), first, listing.shape(), now).entries();
+                var rows = AnnouncementPage.read(html, loaded.address(), first, listing.shape(), now, identity).entries();
                 if (rows.isEmpty()) throw new FeedReader.FeedException("后续页的公告结构待核对。");
                 String key = AnnouncementHistory.pageKey(loaded.address());
                 String content = AnnouncementHistory.contentKey(rows);
@@ -400,7 +442,7 @@ public final class FeedDiscovery {
         if (cursor != null) stop = AnnouncementHistory.Stop.MORE;
         var progress = new AnnouncementHistory.Progress(scope.key(), head, new ArrayList<>(seen),
                 cursor == null ? "" : cursor.toString(), pages, stop, issue);
-        return new Loaded(source.toString(), Collections.unmodifiableList(new ArrayList<>(entries.values())), true, progress);
+        return new Loaded(first.toString(), Collections.unmodifiableList(new ArrayList<>(entries.values())), true, progress);
     }
 
     private static AnnouncementHistory.Stop completed(AnnouncementHistory.Next next) {
