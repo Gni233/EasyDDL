@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 public final class ModelRules {
     private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
     private static final String INSTRUCTIONS = """
-            Convert the user's instruction into a subscription draft for a personal information inbox.
+            Convert the user's instruction into intake rules (汇入规则) for a personal information inbox. 汇入 means collecting matching information from the requested sources.
             Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and the optional fields webScopes and webSuggestions.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
@@ -86,7 +86,7 @@ public final class ModelRules {
             web.put(Integer.toString(i + 1), description);
         }
         String known = targets.isEmpty() ? "" : "\nWeb targets in this request: " + web;
-        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + known + "\nCurrent subscription: " + base));
+        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + known + "\nCurrent intake rules: " + base));
         messages.put(new JSONObject().put("role", "user").put("content", FeedReader.withoutLinks(PublicSources.maskAddresses(instruction, addresses))));
         return jsonRequest(model, messages, 1400);
     }

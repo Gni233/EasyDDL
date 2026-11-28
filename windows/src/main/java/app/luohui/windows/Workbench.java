@@ -353,7 +353,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.8", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.9", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -875,9 +875,9 @@ public final class Workbench {
         }
         JTextArea instruction = area("", 4);
         JPanel form = column(PAPER);
-        add(form, label("说一句你想跟进的信息", 13, MAROON, true), 6);
+        add(form, label("你想汇入哪些信息？", 13, MAROON, true), 6);
         add(form, scroll(instruction), 5);
-        add(form, label("例如：QQ 收作业，跟进国科大官方公告。", 12, MUTED, false), 4);
+        add(form, label("例如：汇入 QQ 的作业和微信的报名通知", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
         add(form, label("模型只接收这段要求和当前汇入规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
@@ -921,12 +921,12 @@ public final class Workbench {
                         status.setText("汇入规则已变更，请重新生成。");
                         return;
                     }
-                    status.setText("模型已生成草案，请确认后启用。");
+                    status.setText("模型已生成汇入规则，请确认范围。");
                     confirmRule(proposal, text);
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException invalid) {
-                    status.setText("模型草案生成失败，可以尝试本地生成。");
+                    status.setText("汇入规则生成失败，可以尝试本地生成。");
                     Throwable cause = invalid.getCause();
                     if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
                     else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {

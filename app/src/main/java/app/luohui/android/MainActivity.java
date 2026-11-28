@@ -773,7 +773,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.8", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.9", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -878,14 +878,14 @@ public final class MainActivity extends Activity {
 
     private void instructionDialog() {
         LinearLayout content = dialogContent();
-        EditText input = field("例如：微信收报名，跟进北大教务部公告", "", 3);
+        EditText input = field("例如：汇入 QQ 的作业和微信的报名通知", "", 3);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1_000)});
         ui.add(content, input, 0);
         boolean modelConfigured = !model.configuration().url().isEmpty();
         String hint = !modelConfigured ? "本地生成适合常用来源、类型和提醒设置。" :
                 "使用模型时，只发送这段要求和当前汇入规则。";
         ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("你想跟进哪些信息？").setView(content)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("你想汇入哪些信息？").setView(content)
                 .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "用模型生成" : "本地生成", null);
         if (modelConfigured) builder.setNeutralButton("本地生成", null);
         AlertDialog dialog = builder.show();
