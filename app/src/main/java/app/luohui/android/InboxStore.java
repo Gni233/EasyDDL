@@ -8,6 +8,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -789,17 +790,38 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     DeadlineEdit.Target deadlineTarget(long id) {
-        var originals = evidence(id);
-        if (originals.isEmpty()) return null;
+        var ref = itemRef(id);
+        return ref == null ? null : deadlineTarget(ref);
+    }
+
+    AgendaSelection.Ref itemRef(long id) {
+        try (var evidence = getReadableDatabase().rawQuery(
+                "SELECT fingerprint FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1",
+                new String[]{Long.toString(id)})) {
+            return evidence.moveToFirst() ? new AgendaSelection.Ref(id, evidence.getString(0)) : null;
+        }
+    }
+
+    Entry rememberedEntry(AgendaSelection.Ref ref) { return rememberedEntry(getReadableDatabase(), ref); }
+
+    DeadlineEdit.Target deadlineTarget(AgendaSelection.Ref ref) {
         var rules = new Preferences(context).itemRules();
         var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
-        return deadlineTarget(getReadableDatabase(), new AgendaSelection.Ref(id, originals.get(0).key()), rules, roster);
+        return deadlineTarget(getReadableDatabase(), ref, rules, roster);
+    }
+
+    DeadlineFollowUp.Targets deadlineTargets(DeadlineFollowUp request, Preferences preferences, long now) {
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var database = getReadableDatabase();
+        return request.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
+                ref -> deadlineTarget(database, ref, rules, roster));
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {
         var entry = rememberedEntry(database, ref);
         if (entry == null || entry.done() || entry.submitted() || !DeadlineEdit.eligible(entry.kind(), entry.general())) return null;
-        return new DeadlineEdit.Target(ref, entry.title(), sourceDeadline(entry, rules, roster), entry.localDeadline());
+        return new DeadlineEdit.Target(ref, entry.title(), entry.kind(), sourceDeadline(entry, rules, roster), entry.localDeadline());
     }
 
     boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {

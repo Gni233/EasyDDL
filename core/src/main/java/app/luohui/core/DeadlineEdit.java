@@ -13,8 +13,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public record DeadlineEdit(LocalDate day, Long time) {
+    static final String CHANGE = "(?:改到|改成|改为|设为|设置为|定在|调整到|调整为|推迟到|延期到|延后到|提前到|挪到)";
     private static final Pattern SET = Pattern.compile("^(?:请\\s*)?(?:(?:把)?(?:这条(?:事项)?的?)?(?:截止(?:时间|日期)?)?\\s*"
-            + "(?:改到|改成|改为|设为|设置为|调整到|调整为|推迟到|延期到)\\s*)?(" + HomeworkDates.DATE_EXPRESSION
+            + CHANGE + "\\s*)?(" + HomeworkDates.DATE_EXPRESSION
             + ")(?:[ \\t]*(?:t[ \\t]*)?(" + Intake.CLOCK_TEXT + "))?\\s*[。！!]?$");
     private static final Pattern RESET = Pattern.compile("^(?:请\\s*)?(?:恢复|使用)(?:来源|原来的?|原始|原)(?:截止)?(?:时间|日期)\\s*[。！!]?$");
     private static final Pattern PERIOD = Pattern.compile("^(?:凌晨|早上|上午|中午|下午|晚上|晚)");
@@ -45,14 +46,18 @@ public record DeadlineEdit(LocalDate day, Long time) {
         }
     }
 
-    public record Target(AgendaSelection.Ref ref, String title, HomeworkDates.Date source, Saved previous) {
+    public record Target(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date source, Saved previous) {
         public HomeworkDates.Date current() {
             var correction = corrected(previous);
             return correction == null ? source : correction;
         }
 
         public String preview(DeadlineEdit edit, ZoneId zone) {
-            return title + "\n\n当前 · " + display(current(), zone)
+            return preview(title, edit, zone);
+        }
+
+        public String preview(String displayTitle, DeadlineEdit edit, ZoneId zone) {
+            return displayTitle + "\n\n当前 · " + display(current(), zone)
                     + "\n" + (edit.day == null ? "恢复来源 · " : "本机校正 · ") + display(edit.day == null ? source : edit.date(), zone)
                     + (edit.day != null && source != null && !Objects.equals(current(), source) ? "\n来源 · " + display(source, zone) : "");
         }

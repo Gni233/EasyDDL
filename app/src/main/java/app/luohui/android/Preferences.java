@@ -92,6 +92,17 @@ final class Preferences {
 
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
     AgendaSelection agendaSelection() { return AgendaSelection.stored(store.getString("agendaSelection", "")); }
+    AgendaSelection.Opened recentlyOpened() { return AgendaSelection.Opened.stored(store.getString("recentlyOpened", "")); }
+
+    void rememberOpened(AgendaSelection.Ref ref, long now) {
+        if (ref == null) return;
+        synchronized (WEB_SETTINGS) {
+            var previous = recentlyOpened();
+            if (previous == null || !ref.equals(previous.ref()) || now < previous.at() || now - previous.at() >= 60_000L) {
+                store.edit().putString("recentlyOpened", new AgendaSelection.Opened(ref, now).encode()).apply();
+            }
+        }
+    }
 
     void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws Exception {
         synchronized (WEB_SETTINGS) {
@@ -103,7 +114,7 @@ final class Preferences {
 
     void clearInstructionMemory() {
         synchronized (WEB_SETTINGS) {
-            if (!store.edit().remove("instructionMemory").remove("recentAgenda").remove("agendaSelection").commit()) {
+            if (!store.edit().remove("instructionMemory").remove("recentAgenda").remove("agendaSelection").remove("recentlyOpened").commit()) {
                 throw new IllegalStateException("无法清除记忆，请重试。");
             }
         }

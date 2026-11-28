@@ -19,6 +19,24 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
 
     public record Ref(long id, String evidenceKey) {}
 
+    public record Opened(Ref ref, long at) {
+        private static final long RECENT = java.time.Duration.ofHours(24).toMillis();
+
+        public boolean recent(long now) { return at > 0 && at <= now && now - at < RECENT; }
+
+        public String encode() { return ref.id + "\t" + ref.evidenceKey + "\t" + at; }
+
+        public static Opened stored(String value) {
+            var parts = value.split("\t", -1);
+            if (parts.length != 3 || !EVIDENCE_KEY.matcher(parts[1]).matches()) return null;
+            try {
+                long id = Long.parseLong(parts[0]);
+                long at = Long.parseLong(parts[2]);
+                return id > 0 && at > 0 ? new Opened(new Ref(id, parts[1]), at) : null;
+            } catch (NumberFormatException invalid) { return null; }
+        }
+    }
+
     public AgendaSelection { refs = List.copyOf(refs); }
 
     static boolean refers(String text) {

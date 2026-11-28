@@ -23,6 +23,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
@@ -47,6 +48,8 @@ import java.awt.Toolkit;
 import java.awt.TrayIcon;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.WindowAdapter;
@@ -378,7 +381,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.44", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.45", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -492,7 +495,15 @@ public final class Workbench {
             if (!event.getValueIsAdjusting() && !rendering) {
                 Item item = list.getSelectedValue();
                 selected = item == null ? -1 : item.id();
+                if (item != null) rememberOpened(item.id());
                 detail();
+            }
+        });
+        list.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) {
+                int index = list.locationToIndex(event.getPoint());
+                if (SwingUtilities.isLeftMouseButton(event) && index >= 0
+                        && list.getCellBounds(index, index).contains(event.getPoint())) rememberOpened(rows.get(index).id());
             }
         });
         JScrollPane detailScroll = scroll(details);
@@ -718,12 +729,22 @@ public final class Workbench {
 
     private void openAxisItem(Item item) {
         dayFilter = point(item).day();
-        render(item.id());
+        openDetails(item.id());
+    }
+
+    private void rememberOpened(long id) {
+        try { inbox.rememberOpened(id, System.currentTimeMillis()); }
+        catch (IOException unavailable) { status.setText("无法记住最近打开的事项。"); }
+    }
+
+    private void openDetails(long id) {
+        rememberOpened(id);
+        render(id);
     }
 
     private void showCompleted(LocalDate date, List<Item> items) {
         if (items.size() == 1) {
-            render(items.getFirst().id());
+            openDetails(items.getFirst().id());
             return;
         }
         JList<String> titles = new JList<>(items.stream().map(this::title).toArray(String[]::new));
@@ -732,7 +753,7 @@ public final class Workbench {
         titles.setVisibleRowCount(Math.min(items.size(), 9));
         if (ask(Timeline.label(date, LocalDate.now(zone)) + " · 已处理", scroll(titles), "查看事项")) {
             int index = titles.getSelectedIndex();
-            if (index >= 0) render(items.get(index).id());
+            if (index >= 0) openDetails(items.get(index).id());
         }
     }
 
@@ -1079,7 +1100,8 @@ public final class Workbench {
             options.add(itemHint);
             options.add(button("记忆", false, event -> instructionMemory()));
             add(form, options, 0);
-            add(form, label("例如：这周还有哪些作业？", 12, MUTED, false), 4);
+            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : DeadlineFollowUp.HINT,
+                    12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
@@ -1096,17 +1118,22 @@ public final class Workbench {
                 continue;
             }
             long now = System.currentTimeMillis();
-            if (config.configured() && choice == 0) {
-                if (target == null) {
+            try {
+                var followUp = target == null ? DeadlineFollowUp.read(text) : null;
+                var targets = target != null ? DeadlineFollowUp.Targets.bound(target) : followUp == null ? null
+                        : followUp.resolve(inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
+                boolean remote = config.configured() && choice == 0;
+                if (targets != null) {
+                    var phrase = followUp == null ? text : followUp.phrase();
+                    if (remote) startModelDraft(config, () -> model.deadline(config, phrase, now, zone),
+                            edit -> presentDeadline(targets, edit));
+                    else presentDeadline(targets, DeadlineEdit.local(phrase, now, zone));
+                } else {
                     var current = inbox.ruleSnapshot();
                     var previous = inbox.recentAgenda();
-                    startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan);
-                } else startModelDraft(config, () -> model.deadline(config, text, now, zone), edit -> confirmDeadline(target, edit));
-                return;
-            }
-            try {
-                if (target == null) presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot(), inbox.recentAgenda()));
-                else confirmDeadline(target, DeadlineEdit.local(text, now, zone));
+                    if (remote) startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan);
+                    else presentPlan(InstructionPlan.local(text, current, previous));
+                }
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -1114,11 +1141,41 @@ public final class Workbench {
         }
     }
 
+    private void presentDeadline(DeadlineFollowUp.Targets targets, DeadlineEdit edit) {
+        if (!targets.choose()) {
+            confirmDeadline(targets.choices().getFirst().target(), edit);
+            return;
+        }
+        var options = targets.choices().stream().map(choice -> {
+            var target = choice.target();
+            return choice.position() + ". " + deadlineTitle(target) + " · " + DeadlineEdit.display(target.current(), zone);
+        }).toArray(String[]::new);
+        var list = new JList<>(options);
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        list.setCellRenderer(renderer);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setVisibleRowCount(Math.min(9, options.length));
+        if (!ask(DeadlineFollowUp.CHOOSE, scroll(list), "继续")) return;
+        if (list.getSelectedIndex() < 0) { error("请选择一条事项再继续。"); return; }
+        confirmDeadline(targets.choices().get(list.getSelectedIndex()).target(), edit);
+    }
+
+    private String deadlineTitle(DeadlineEdit.Target target) {
+        var item = inbox.item(target.ref().id());
+        return item == null ? target.title() : title(item);
+    }
+
     private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
-        if (!ask("确认校正截止时间", wrapped(target.preview(edit, zone), PAPER), "应用")) return;
+        if (!ask("确认校正截止时间", wrapped(target.preview(deadlineTitle(target), edit, zone), PAPER), "应用")) return;
         try {
             if (!inbox.applyDeadline(target, edit)) { error(AgendaSelection.STALE); return; }
-            render(target.ref().id());
+            long id = target.ref().id();
+            dates.remove(id);
+            if (dayFilter != null && !point(inbox.item(id)).day().equals(dayFilter)) dayFilter = null;
+            channel = null;
+            search.setText("");
+            openDetails(id);
             status.setText(edit.date() == null ? "已恢复来源时间" : "已校正截止时间");
         } catch (IOException problem) {
             error("无法在本机保存截止时间。");
@@ -1128,14 +1185,17 @@ public final class Workbench {
     private void instructionMemory() {
         var memory = inbox.ruleSnapshot().memory();
         var previous = inbox.recentAgenda();
+        var opened = inbox.openedItem(System.currentTimeMillis());
         String summary = memory.summary();
         if (previous != null) summary = "最近查询 · " + previous.summary() + (memory.isEmpty() ? "" : "\n\n" + summary);
+        if (opened != null) summary = "最近打开 · " + title(opened) + (previous == null && memory.isEmpty() ? "" : "\n\n" + summary);
         JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
         text.setEditable(false);
-        String[] choices = memory.isEmpty() && previous == null ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
+        String[] choices = memory.isEmpty() && previous == null && inbox.recentlyOpened() == null
+                ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
         int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
-        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求和最近查询？", "清除记忆")) {
+        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求、最近查询和最近打开的事项记录？", "清除记忆")) {
             apply(inbox::clearInstructionMemory);
         }
     }
@@ -1231,7 +1291,7 @@ public final class Workbench {
             dayFilter = null;
             channel = null;
             search.setText("");
-            render(id);
+            openDetails(id);
         }
     }
 
