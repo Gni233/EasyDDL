@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.ItemActions;
+import app.luohui.core.Intake;
 
 import android.app.AlarmManager;
 import android.app.Notification;
@@ -30,7 +31,9 @@ public final class Reminders extends BroadcastReceiver {
                 try (InboxStore store = new InboxStore(context)) {
                     for (InboxStore.Entry entry : store.pendingReminders(now)) {
                         if (entry.due() - hours * InboxStore.HOUR > now) break;
-                        if (post(context, entry, "即将截止", false)) store.markReminded(entry.id(), entry.due());
+                        if (post(context, entry, entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止", false)) {
+                            store.markReminded(entry.id(), entry.due());
+                        }
                     }
                 }
             }

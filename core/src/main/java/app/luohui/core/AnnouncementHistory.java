@@ -29,7 +29,8 @@ public final class AnnouncementHistory {
             var web = rule.forSource(Intake.Source.IMPORT);
             var kinds = web.kinds();
             String exclusions = web.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", web.excludedKeywords());
-            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions),
+            String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
+            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
                     kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT));
         }

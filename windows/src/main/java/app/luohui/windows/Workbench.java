@@ -355,7 +355,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.18", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.19", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -644,7 +644,7 @@ public final class Workbench {
         add(meta, label(item.title(), 15, INK, true), 4);
         row.add(meta);
         String date = dayFilter == null ? marker.label(LocalDate.now(zone)) + " · " : "";
-        row.add(label(date + marker.basis() + " " + marker.time(), 11, item.due() == null ? MUTED : MAROON, true), BorderLayout.EAST);
+        row.add(label(date + marker.basis(item.kind()) + " " + marker.time(), 11, item.due() == null ? MUTED : MAROON, true), BorderLayout.EAST);
         container.add(row);
         return container;
     }
@@ -670,14 +670,15 @@ public final class Workbench {
                     && !source.origin().isBlank()).findFirst().orElse(null);
             if (item.kind() == Kind.HOMEWORK && course != null) add(pane, label(course.origin(), 13, MUTED, false), 8);
             if (!cancelled && item.due() != null) {
-                add(pane, label((item.kind() == Kind.EVENT ? "报名截止  " : "截止  ") + date(item.due()), 15, INK, true), 5);
+                String when = item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
+                add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
                 int hours = inbox.rule().reminderHours();
                 if (hours > 0 && !item.done() && !item.attention()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ")
                             + date(item.due() - hours * DesktopInbox.HOUR), 12, MUTED, false), 7);
                 }
             } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
-                add(pane, label("截止时间待确认", 13, MUTED, false), 7);
+                add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
             if (item.attention()) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
@@ -831,7 +832,7 @@ public final class Workbench {
         JTextField origin = new JTextField(32);
         JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT, Channel.CHAOXING});
         if (channel == Channel.WECHAT || channel == Channel.QQ || channel == Channel.CHAOXING) sites.setSelectedItem(channel);
-        JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "待归类"});
+        JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "其他主题"});
         JPanel fields = column(PAPER);
         add(fields, label("消息或 HTTPS 链接", 13, MAROON, true), 5);
         add(fields, scroll(text), 9);
@@ -1906,7 +1907,7 @@ public final class Workbench {
     private void reminders() {
         apply(() -> {
             var due = inbox.dueReminders(System.currentTimeMillis());
-            for (Item item : due) notice("即将截止", item.title() + " · " + date(item.due()));
+            for (Item item : due) notice(item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止", item.title() + " · " + date(item.due()));
         });
     }
 
@@ -1957,6 +1958,7 @@ public final class Workbench {
         String basics = from + " · " + types + " · " + offset;
         if (detailed) basics += "\n" + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒");
         if (!rule.keywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "关键词 " + String.join("、", rule.keywords());
+        if (!rule.topicKeywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "主题词 " + String.join("、", rule.topicKeywords());
         if (!rule.excludedKeywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "排除 " + String.join("、", rule.excludedKeywords());
         return basics;
     }
@@ -2057,7 +2059,7 @@ public final class Workbench {
             preview.setFont(font(11, true));
             preview.setHorizontalAlignment(JButton.LEFT);
             var stamp = point(item);
-            preview.setToolTipText(item.title() + " · " + stamp.basis() + " " + stamp.time());
+            preview.setToolTipText(item.title() + " · " + stamp.basis(item.kind()) + " " + stamp.time());
             preview.setBorder(BorderFactory.createEmptyBorder(1, 6, 1, 6));
             preview.setBounds(DOT_X, topY, WIDTH - DOT_X - 5, 20);
             add(preview);

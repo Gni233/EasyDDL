@@ -19,7 +19,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         draft = draft.withVerifiedWebsites(previous.verifiedWebsites());
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
-            draft = WebIntake.withDefaultFilters(draft, previous.forSource(Source.IMPORT).keywords(), WebIntake.websiteExclusions(previous));
+            var defaults = previous.forSource(Source.IMPORT);
+            draft = WebIntake.withDefaultFilters(draft, defaults.keywords(), WebIntake.websiteExclusions(previous), defaults.topicKeywords());
             plan = new IntakeConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
         }
         var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
@@ -31,7 +32,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes())
-                || !previous.excludedKeywords().equals(applied.excludedKeywords());
+                || !previous.excludedKeywords().equals(applied.excludedKeywords()) || !previous.topicKeywords().equals(applied.topicKeywords());
         boolean campusNamed = false;
         for (String clause : PublicSources.clauses(text)) {
             if ((clause.contains("国科大") || clause.contains("ucas")) && PublicSources.namedClause(clause).isEmpty()) {
@@ -87,7 +88,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         Rule common = previous.forSource(Source.IMPORT);
         if (feedAddresses.isEmpty() && !suggestsSites || common.kinds().isEmpty()) return applied;
         var scopes = new LinkedHashMap<>(applied.webScopes());
-        var fallback = new Intake.Scope(common.kinds(), common.keywords());
+        var fallback = new Intake.Scope(common.kinds(), common.keywords(), List.of(), common.topicKeywords());
         for (String address : existing) {
             if (!feedAddresses.contains(address)) scopes.putIfAbsent(address, previous.webScopes().getOrDefault(address, fallback));
         }

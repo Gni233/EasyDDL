@@ -92,16 +92,18 @@ final class DesktopModel {
         if (!config.configured()) throw new IllegalArgumentException("请先配置模型。");
         String text = instruction.strip();
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的汇入要求。");
-        return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current, text);
+        var request = ModelRules.request(config.model(), text, current).put("stream", false);
+        return ModelRules.content(complete(config, request), current, text);
     }
 
     SearchTerms chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
         var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
         if (!rule.excludedKeywords().isEmpty()) scope.put("排除词", rule.excludedKeywords());
+        if (!rule.topicKeywords().isEmpty()) scope.put("其他主题", rule.topicKeywords());
         if (!course.isBlank()) scope.put("用户指定的当前学期作业课程", course);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
                 "为" + service + "聊天记录生成能搜到实际公告的中文用词。每个词最多十字，每类一到三个。"
-                        + "homework 只包含作业、实验报告、补交等作业通知用词。general 用于报名、资料及其他事项。"
+                        + "homework 只包含作业、实验报告、补交等作业通知用词。general 用于报名、资料及其他主题公告。"
                         + "同一个词可能适用于两类，例如截止。按要求涉及的类型生成，未涉及的一组返回空数组。"
                         + "关键词用于搜索正文。排除词仅用于应用筛选，不要用它们作为搜索词。课程和群名称由应用单独匹配。"
                         + "只返回形如 {\"homework\":[\"实验报告\"],\"general\":[\"名额\"]} 的 JSON。"))
@@ -124,7 +126,8 @@ final class DesktopModel {
 
     private String complete(Configuration config, JSONObject request) throws Exception {
         URI endpoint = endpoint(config.endpoint());
-        byte[] payload = request.put("stream", true).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
+        boolean streaming = request.optBoolean("stream", true);
+        byte[] payload = request.put("stream", streaming).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
         String secret = WindowsBridge.readKey(keyFile(endpoint));
         if (secret.indexOf('\r') >= 0 || secret.indexOf('\n') >= 0) throw new IOException("本机模型密钥格式无效。");
         var url = endpoint.toURL();
@@ -134,7 +137,7 @@ final class DesktopModel {
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        connection.setRequestProperty("Accept", "text/event-stream, application/json");
+        connection.setRequestProperty("Accept", streaming ? "text/event-stream, application/json" : "application/json");
         if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(payload.length);

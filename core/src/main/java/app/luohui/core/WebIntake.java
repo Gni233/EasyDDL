@@ -22,15 +22,16 @@ final class WebIntake {
         if (!proposed.sources().contains(Source.IMPORT)) return proposed.withWebScopes(web);
         var targets = PublicSources.requested(instruction);
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
-        var priorDefaultWords = current.forSource(Source.IMPORT).keywords();
+        var priorDefault = current.forSource(Source.IMPORT);
         boolean allWebsites = ALL_WEBSITES.matcher(text).find();
         if (targets.isEmpty() && allWebsites) {
             var commonWords = Intake.explicitKeywords(text);
             if (!Intake.literalKinds(text).isEmpty() || commonWords != null) {
-                var all = withDefaultFilters(proposed, commonWords == null ? priorDefaultWords : commonWords, websiteExclusions(proposed));
+                var all = withDefaultFilters(proposed, commonWords == null ? priorDefault.keywords() : commonWords,
+                        websiteExclusions(proposed), proposed.forSource(Source.IMPORT).topicKeywords());
                 var defaults = all.forSource(Source.IMPORT);
-                web.entrySet().removeIf(entry -> entry.getValue().excludedKeywords().isEmpty());
-                web.replaceAll((address, scope) -> new Scope(defaults.kinds(), defaults.keywords(), scope.excludedKeywords()));
+                web.entrySet().removeIf(entry -> entry.getValue().excludedKeywords().isEmpty() && entry.getValue().topicKeywords().isEmpty());
+                web.replaceAll((address, scope) -> new Scope(defaults.kinds(), defaults.keywords(), scope.excludedKeywords(), scope.topicKeywords()));
                 return all.withWebScopes(web);
             }
         }
@@ -48,12 +49,14 @@ final class WebIntake {
                 if (words == null && previous != null) words = previous.keywords();
                 if (words == null) words = targets.size() == 1 && target.label().isEmpty() && !PublicSources.mentionsChatOrCourse(text)
                         ? defaults.keywords() : Collections.emptyList();
-                selected = new Scope(kinds, words, previous == null ? Collections.emptyList() : previous.excludedKeywords());
+                selected = new Scope(kinds, words, previous == null ? List.of() : previous.excludedKeywords(),
+                        previous == null ? defaults.topicKeywords() : previous.topicKeywords());
             }
             web.put(target.address(), selected);
         }
         var bound = proposed.withWebScopes(web);
-        return targets.isEmpty() ? bound : withDefaultFilters(bound, priorDefaultWords, websiteExclusions(allWebsites ? proposed : current));
+        return targets.isEmpty() ? bound : withDefaultFilters(bound, priorDefault.keywords(), websiteExclusions(allWebsites ? proposed : current),
+                (allWebsites ? proposed.forSource(Source.IMPORT) : priorDefault).topicKeywords());
     }
 
     static List<String> websiteExclusions(Rule rule) {
@@ -61,13 +64,13 @@ final class WebIntake {
         return scope == null ? Collections.emptyList() : scope.excludedKeywords();
     }
 
-    static Rule withDefaultFilters(Rule rule, List<String> words, List<String> excluded) {
+    static Rule withDefaultFilters(Rule rule, List<String> words, List<String> excluded, List<String> topics) {
         var defaults = rule.forSource(Source.IMPORT);
-        if (defaults.keywords().equals(words) && websiteExclusions(rule).equals(excluded)) return rule;
+        if (defaults.keywords().equals(words) && websiteExclusions(rule).equals(excluded) && defaults.topicKeywords().equals(topics)) return rule;
         var scopes = new EnumMap<Source, Scope>(Source.class);
         scopes.putAll(rule.scopes());
-        scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words, excluded));
+        scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words, excluded, topics));
         return new Rule(rule.sources(), rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(),
-                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords());
+                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(), rule.topicKeywords());
     }
 }

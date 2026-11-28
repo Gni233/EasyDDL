@@ -244,6 +244,9 @@ final class DesktopInbox {
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
         var candidate = candidate(input, parsingSource, origin, body);
+        if (automatic && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
+            candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
+        }
         if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
                 && !routingRule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
@@ -427,6 +430,7 @@ final class DesktopInbox {
     private static boolean sameItem(Item old, String identity, String incoming) {
         if (identity != null && identity.equals(old.identity)) return true;
         if (incoming == null || !incoming.equals(old.link)) return false;
+        if (old.kind == Kind.OTHER) return GeneralItems.linkKey(incoming) != null;
         String address = URI.create(incoming).getPath();
         return old.kind != Kind.HOMEWORK || address != null && address.length() > 1;
     }
@@ -545,7 +549,8 @@ final class DesktopInbox {
                     ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
                     new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
                     Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
-                    Intake.keywords(values.getProperty("rule.excludedKeywords", "")));
+                    Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
+                    Intake.keywords(values.getProperty("rule.topicKeywords", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -594,6 +599,7 @@ final class DesktopInbox {
         put(values, "rule.change", newRule.notifyChanges());
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
         put(values, "rule.excludedKeywords", String.join("\n", newRule.excludedKeywords()));
+        put(values, "rule.topicKeywords", String.join("\n", newRule.topicKeywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));

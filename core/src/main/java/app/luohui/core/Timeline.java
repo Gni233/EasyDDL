@@ -19,6 +19,7 @@ public final class Timeline {
     public record Point(LocalDate day, boolean deadline, String time) {
         public String label(LocalDate today) { return Timeline.label(day, today); }
         public String basis() { return deadline ? "截止" : "收录"; }
+        public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
     }
 
     public record Day(LocalDate date, int count) {}

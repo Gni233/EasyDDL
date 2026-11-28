@@ -39,6 +39,7 @@ final class ChatHistory {
     private static final int FIRST_DEPTH = 3;
     private static final int MAX_DEPTH = 12;
     private static final int MAX_TERMS = 8;
+    private static final int MAX_TOPIC_TERMS = 8;
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
 
     record Query(String term, boolean homework) {}
@@ -110,6 +111,7 @@ final class ChatHistory {
         return "4\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
                 + (rule.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", rule.excludedKeywords()))
+                + (rule.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", rule.topicKeywords()))
                 + (course.isBlank() ? "" : "\nQQ课程=" + course)
                 + (rule.currentQqCourses() ? "\nQQ本学期=" + (roster == null ? "" : CourseProgress.hash(roster.scope())) : "");
     }
@@ -120,7 +122,7 @@ final class ChatHistory {
             values.load(input);
             int count = Integer.parseInt(values.getProperty("count"));
             String scope = values.getProperty("scope");
-            if (scope == null || count < 1 || count > MAX_TERMS) return new Saved(null, 0);
+            if (scope == null || count < 1 || count > MAX_TERMS + MAX_TOPIC_TERMS) return new Saved(null, 0);
             var terms = new ArrayList<Query>(count);
             for (int i = 0; i < count; i++) {
                 String term = values.getProperty("term." + i, "");
@@ -255,6 +257,8 @@ final class ChatHistory {
         if (homework) queries.add(new Query("作业", true));
         if (rule.kinds().contains(Kind.EVENT)) queries.add(new Query("报名", false));
         if (rule.kinds().contains(Kind.REFERENCE)) queries.add(new Query("资料", false));
+        var topics = rule.topicKeywords().stream().filter(ChatHistory::validTerm).limit(MAX_TOPIC_TERMS).toList();
+        topics.forEach(word -> queries.add(new Query(word, false)));
         if (queries.isEmpty()) queries.add(new Query("群公告", false));
 
         var required = new LinkedHashSet<>(queries);
@@ -276,7 +280,7 @@ final class ChatHistory {
         queries.addAll(required);
         queries.addAll(proposed);
         rule.keywords().stream().filter(ChatHistory::validTerm).limit(MAX_TERMS).forEach(word -> queries.add(new Query(word, !general)));
-        var terms = queries.stream().limit(MAX_TERMS).toList();
+        var terms = queries.stream().limit(MAX_TERMS + topics.size()).toList();
         return new Plan(scopeOf(rule, course), terms, usedModel, configured && !usedModel ? now + MODEL_RETRY : 0);
     }
 
@@ -456,6 +460,7 @@ final class ChatHistory {
             var candidate = Intake.parse(channel.source, origin, body, received, zone, null);
             boolean learnedNotice = learned.recognizes(body) && !HomeworkPatterns.question(body);
             if ((candidate == null || candidate.kind() == Kind.OTHER) && learnedNotice) candidate = Intake.parse(channel.source, origin, body, received, zone, Kind.HOMEWORK);
+            candidate = Intake.applyTopic(rule, channel.source, origin, body, received, zone, candidate);
             if (candidate == null || !rule.accepts(channel.source, candidate.kind(), origin, body)) return null;
             if (candidate.kind() == Kind.HOMEWORK && (sentAt.toLocalDate().isBefore(homeworkSince)
                     || (!HomeworkPatterns.announcement(body) && !learnedNotice) || !groupMatchesCourse(channel, origin, course))) return null;

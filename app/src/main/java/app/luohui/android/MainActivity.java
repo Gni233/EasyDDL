@@ -587,7 +587,7 @@ public final class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(labels, title, 3);
         ui.weight(container, labels);
-        String time = (dayFilter == null ? point.label(today) + "\n" : "") + point.basis() + " " + point.time();
+        String time = (dayFilter == null ? point.label(today) + "\n" : "") + point.basis(item.kind()) + " " + point.time();
         TextView date = ui.text(time, 12, point.deadline() ? Paper.MAROON : Paper.MUTED, true);
         date.setGravity(Gravity.END);
         date.setPadding(ui.dp(9), 0, 0, 0);
@@ -608,7 +608,7 @@ public final class MainActivity extends Activity {
                 13, entry.done() ? Paper.MUTED : Paper.category(entry.kind()), true), 0);
         ui.add(body, ui.text(entry.title(), 24, Paper.MAROON, true), 4);
         if (!cancelled && entry.due() != null) {
-            String deadline = entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
+            String deadline = entry.kind() == Intake.Kind.OTHER ? "事项时间  " : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
             int hours = preferences.rule().reminderHours();
             if (hours > 0 && !entry.attention() && !entry.done()) {
@@ -619,7 +619,7 @@ public final class MainActivity extends Activity {
                 ui.add(body, ui.text(label + time, 12, Paper.MUTED, false), 4);
             }
         } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
-            ui.add(body, ui.text("截止时间待确认", 13, Paper.MUTED, false), 11);
+            ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
         if (entry.attention()) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.18", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.19", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1228,7 +1228,7 @@ public final class MainActivity extends Activity {
         EditText raw = field("粘贴消息、公告或 HTTPS 链接", shared.length() > 12_000 ? shared.substring(0, 12_000) : shared, 4);
         EditText origin = field("来源标题（选填）", subject == null ? "" : subject, 1);
         Spinner categoryPicker = new Spinner(this);
-        String[] names = {"自动识别", "作业", "报名", "资料", "待归类"};
+        String[] names = {"自动识别", "作业", "报名", "资料", "其他主题"};
         var adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names);
         categoryPicker.setAdapter(adapter);
         categoryPicker.setContentDescription("事项类型");
@@ -1327,11 +1327,12 @@ public final class MainActivity extends Activity {
         var sources = new ArrayList<String>();
         var kinds = new ArrayList<String>();
         for (Intake.Source source : rule.sources()) sources.add(sourceName(source));
-        for (Intake.Kind kind : rule.kinds()) if (kind != Intake.Kind.OTHER) kinds.add(kind.label);
+        for (Intake.Kind kind : rule.kinds()) if (kind != Intake.Kind.OTHER || !rule.topicKeywords().isEmpty()) kinds.add(kind.label);
         return (sources.isEmpty() ? "仅手动导入" : String.join("、", sources)) + " · " +
                 (kinds.isEmpty() ? "无自动收录类型" : String.join("、", kinds)) + " · " + timing
                 + (rule.notifyChanges() ? " · 改期提醒" : "")
                 + (rule.keywords().isEmpty() ? "" : "\n关键词  " + String.join("、", rule.keywords()))
+                + (rule.topicKeywords().isEmpty() ? "" : "\n主题词  " + String.join("、", rule.topicKeywords()))
                 + (rule.excludedKeywords().isEmpty() ? "" : "\n排除  " + String.join("、", rule.excludedKeywords()));
     }
 

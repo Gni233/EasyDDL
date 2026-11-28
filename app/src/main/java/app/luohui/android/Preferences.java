@@ -32,7 +32,8 @@ final class Preferences {
                     ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
                     ModelRules.decodeWebScopes(store.getString("webScopes", "")),
                     new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))),
-                    store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")));
+                    store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")),
+                    Intake.keywords(store.getString("topicKeywords", "")));
         }
     }
 
@@ -42,6 +43,7 @@ final class Preferences {
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
                 .putString("keywords", String.join("\n", rule.keywords()))
                 .putString("excludedKeywords", String.join("\n", rule.excludedKeywords()))
+                .putString("topicKeywords", String.join("\n", rule.topicKeywords()))
                 .putString("sourceScopes", ModelRules.encodeScopes(rule))
                 .putString("chatGroups", ModelRules.encodeGroups(rule))
                 .putBoolean("currentQqCourses", rule.currentQqCourses())

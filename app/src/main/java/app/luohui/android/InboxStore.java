@@ -160,6 +160,9 @@ final class InboxStore extends SQLiteOpenHelper {
         if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
+        if (chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
+            candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
+        }
         if (notificationGroup != null && source == Intake.Source.QQ && rule.currentQqCourses()
                 && candidate != null && candidate.kind() == Intake.Kind.HOMEWORK
                 && (conversation == null || !QqCourseGroups.verified(context, conversation))) return Result.IGNORED;
@@ -203,7 +206,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
                 previous = findHomework(database, sender, text, candidate, group, learned, timestamp);
             }
-            if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK) {
+            if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK
+                    && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
                 previous = findByLink(database, candidate.kind(), demo, candidate.link());
             }
             ContentValues values = new ContentValues();

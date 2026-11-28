@@ -19,7 +19,7 @@ public final class ModelRules {
     private static final Pattern REPLACE_EXCLUSIONS = Pattern.compile("(?:取消|清除|清空|去掉|删除|移除|解除|不再)[^，。；;]{0,18}(?:排除|屏蔽|过滤词)|(?:只|仅)\\s*(?:排除|屏蔽)|(?:排除词|过滤词)[^，。；;]{0,12}(?:改为|改成|清空|取消)");
     private static final String INSTRUCTIONS = """
             Convert the user's instruction into intake rules (汇入规则) for a personal information inbox. 汇入 means collecting matching information from the requested sources.
-            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional excludedKeywords, webScopes and webSuggestions fields.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional topicKeywords, excludedKeywords, webScopes and webSuggestions fields.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
@@ -30,12 +30,14 @@ public final class ModelRules {
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
             Use keywords for topics inside content. The filters accept any one keyword. Empty means any topic.
+            For user-defined notices outside homework, signup and documents, include OTHER and set topicKeywords to one to eight short phrases likely to appear literally in the notice body. Use specific phrases such as 设备维护 or 续费, not generic 通知 or a group name. Put them in that source's scope (or named site's web scope), or at the top level for a common topic across sources.
+            topicKeywords applies only to OTHER. For "QQ 全部作业和设备维护通知", use QQ kinds ["HOMEWORK","OTHER"], keywords [] and topicKeywords ["设备维护"]. Do not put these phrases in keywords, since that would filter the homework too. Keep established topicKeywords when editing unrelated settings; omit the field if unchanged.
             excludedKeywords holds up to eight literal phrases that must cause the app to skip otherwise matching content. Copy the wording from the user's instruction. Do not add synonyms or put excluded terms in positive keywords.
             At the top level excludedKeywords applies to all sources. A source scope or named site's scope can add its own excludedKeywords. For "只收微信报名，排除推广", use scopes.WECHAT with kinds ["EVENT"], keywords [], and excludedKeywords ["推广"].
             Omit a scope's or the top-level excludedKeywords when that exclusion list is unchanged. Include an empty array only when the user explicitly removes exclusions at that level.
             The app replaces URLs with numbered 网页源 labels. These are source markers, not topic keywords.
             webScopes is an object keyed only by the IDs listed under Web targets in this request. Each value has its own
-            nonempty kinds array and keywords array, with optional excludedKeywords. Keep the filters distinct. For campus registration and GitHub releases
+            nonempty kinds array and keywords array, with optional topicKeywords and excludedKeywords. Keep the filters distinct. For campus registration and GitHub releases
             use EVENT for the campus target and REFERENCE for the GitHub target. Do not put URLs in webScopes.
             Put keywords for a specific website in that target's webScopes entry. Keep default keywords for other sources.
             Keep a target's current scope when the user just follows it again and asks for no new filter.
@@ -77,6 +79,7 @@ public final class ModelRules {
         base.put("notifyChanges", current.notifyChanges());
         base.put("keywords", new JSONArray(current.keywords()));
         base.put("excludedKeywords", new JSONArray(current.excludedKeywords()));
+        base.put("topicKeywords", new JSONArray(current.topicKeywords()));
         base.put("scopes", scopeObject(current.scopes()));
         base.put("chatGroups", groupObject(current));
         base.put("currentQqCourses", current.currentQqCourses());
@@ -162,8 +165,9 @@ public final class ModelRules {
             }
         }
         var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, words,
-                Intake.retainExclusions(scopes, current.scopes(), sources, kinds, words))
-                .withExclusions(exclusions(values, current.excludedKeywords(), instruction, null, null))
+                Intake.retainFilters(scopes, current.scopes(), sources, kinds, words))
+                .withFilterWords(exclusions(values, current.excludedKeywords(), instruction, null, null),
+                        topicWords(values, kinds, current.topicKeywords()))
                 .withChatSelection(current, changes, instruction);
         var web = new LinkedHashMap<Integer, Intake.Scope>();
         if (values.has("webScopes")) {
@@ -270,18 +274,29 @@ public final class ModelRules {
     static JSONObject scopeObject(Intake.Scope scope) throws Exception {
         var value = new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
         if (!scope.excludedKeywords().isEmpty()) value.put("excludedKeywords", new JSONArray(scope.excludedKeywords()));
+        if (!scope.topicKeywords().isEmpty()) value.put("topicKeywords", new JSONArray(scope.topicKeywords()));
         return value;
     }
 
     static Intake.Scope readScope(JSONObject scope) throws Exception {
-        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")),
-                scope.has("excludedKeywords") ? keywords(scope.getJSONArray("excludedKeywords")) : Collections.emptyList());
+        var kinds = enumSet(scope.getJSONArray("kinds"), Intake.Kind.class);
+        return new Intake.Scope(kinds, keywords(scope.getJSONArray("keywords")),
+                scope.has("excludedKeywords") ? keywords(scope.getJSONArray("excludedKeywords")) : List.of(), topicWords(scope, kinds, List.of()));
     }
 
     private static Intake.Scope draftScope(JSONObject scope, Intake.Scope previous, String instruction,
                                            Intake.Source source, PublicSources.Target target) throws Exception {
-        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")),
-                exclusions(scope, previous == null ? Collections.emptyList() : previous.excludedKeywords(), instruction, source, target));
+        var kinds = enumSet(scope.getJSONArray("kinds"), Intake.Kind.class);
+        return new Intake.Scope(kinds, keywords(scope.getJSONArray("keywords")),
+                exclusions(scope, previous == null ? List.of() : previous.excludedKeywords(), instruction, source, target),
+                topicWords(scope, kinds, previous == null ? List.of() : previous.topicKeywords()));
+    }
+
+    private static List<String> topicWords(JSONObject value, EnumSet<Intake.Kind> kinds, List<String> previous) throws Exception {
+        if (!value.has("topicKeywords")) return kinds.contains(Intake.Kind.OTHER) ? previous : List.of();
+        var topics = keywords(value.getJSONArray("topicKeywords"));
+        if (!topics.isEmpty() && !kinds.contains(Intake.Kind.OTHER)) throw new IllegalArgumentException("主题词需要选择「其他主题」。");
+        return topics;
     }
 
     private static List<String> exclusions(JSONObject value, List<String> previous, String instruction,
