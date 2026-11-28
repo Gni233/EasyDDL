@@ -372,7 +372,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.33", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.34", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1119,11 +1119,13 @@ public final class Workbench {
 
     private String previewIntake(ModelRules.Draft draft, IntakeConnections.Setup initial) {
         var connections = initial.connections();
+        String website = connections.feedPreview().isEmpty() ? "" :
+                "网页汇入 · " + (connections.web() ? "确认后读取\n" : "确认后保存范围\n") + connections.feedPreview();
+        if (draft == null) return website;
         boolean stopping = draft.stop() != null;
         String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
-                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
-                + (connections.feedPreview().isEmpty() ? "" :
-                "\n\n网页汇入 · " + (connections.web() ? "确认后读取\n" : "确认后保存范围\n") + connections.feedPreview());
+                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true);
+        if (!website.isEmpty()) preview += "\n\n" + website;
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
                     draft.suggestions().stream().map(PublicWebSuggestions.Candidate::preview).toList());
@@ -1140,7 +1142,7 @@ public final class Workbench {
         var sections = new ArrayList<String>();
         if (setup != null) sections.add(previewIntake(plan.intake(), setup));
         if (plan.changesItems()) sections.add(previewItemRules(plan.before().items(), plan.items()));
-        boolean stopping = setup != null && plan.intake().stop() != null;
+        boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         String preview = String.join("\n\n事项规则\n", sections);
         var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));

@@ -13,7 +13,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns) {
     private static final Pattern WEB_ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern CREDENTIAL = Pattern.compile("(?i)(?:\\bbearer\\s+[\\w.\\-]+|\\b(?:wbk_|sk[-_])[\\w\\-]{12,})");
 
-    public record Turn(String requirement, String applied) {}
+    public record Turn(String requirement, String applied, List<String> websiteIds) {}
 
     public InstructionMemory {
         turns = Collections.unmodifiableList(new ArrayList<>(turns.subList(Math.max(0, turns.size() - LIMIT), turns.size())));
@@ -23,19 +23,35 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns) {
     public boolean isEmpty() { return turns.isEmpty(); }
 
     public InstructionMemory remember(String requirement, String applied) {
+        return remember(requirement, applied, List.of());
+    }
+
+    public InstructionMemory remember(String requirement, String applied, List<String> websiteIds) {
         String text = cleaned(requirement, 550);
         if (text.isEmpty()) return this;
         var next = new ArrayList<>(turns);
-        var turn = new Turn(text, cleaned(applied, 650));
+        var ids = websiteIds.stream().filter(id -> id.matches("[a-f0-9]{64}")).distinct().limit(12)
+                .collect(java.util.stream.Collectors.toList());
+        var turn = new Turn(text, cleaned(applied, 650), Collections.unmodifiableList(ids));
         if (!next.isEmpty() && next.get(next.size() - 1).equals(turn)) return this;
         next.add(turn);
         return new InstructionMemory(next);
     }
 
     public JSONArray json() throws Exception {
+        return encode(true);
+    }
+
+    JSONArray modelHistory() throws Exception {
+        return encode(false);
+    }
+
+    private JSONArray encode(boolean local) throws Exception {
         var array = new JSONArray();
         for (var entry : turns) {
-            array.put(new JSONObject().put("requirement", entry.requirement()).put("applied", entry.applied()));
+            var row = new JSONObject().put("requirement", entry.requirement()).put("applied", entry.applied());
+            if (local && !entry.websiteIds().isEmpty()) row.put("websiteIds", new JSONArray(entry.websiteIds()));
+            array.put(row);
         }
         return array;
     }
@@ -47,7 +63,10 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns) {
             var result = empty();
             for (int i = Math.max(0, array.length() - LIMIT); i < array.length(); i++) {
                 JSONObject turn = array.getJSONObject(i);
-                result = result.remember(turn.getString("requirement"), turn.getString("applied"));
+                var ids = new ArrayList<String>();
+                var saved = turn.optJSONArray("websiteIds");
+                if (saved != null) for (int j = 0; j < Math.min(saved.length(), 12); j++) ids.add(saved.optString(j));
+                result = result.remember(turn.getString("requirement"), turn.getString("applied"), ids);
             }
             return result;
         } catch (Exception invalid) { return empty(); }

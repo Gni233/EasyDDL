@@ -895,7 +895,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.33", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.34", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1166,16 +1166,19 @@ public final class MainActivity extends Activity {
     }
 
     private String previewIntake(ModelRules.Draft draft, IntakeConnections.Setup initial) {
+        var plan = initial.connections();
+        String website = plan.feedPreview().isEmpty() ? "" :
+                "网页汇入 · " + (plan.web() ? "确认后读取\n" : "确认后保存范围\n") + plan.feedPreview();
+        if (draft == null) return website;
         var previews = new ArrayList<String>();
         for (var candidate : draft.suggestions()) {
             previews.add(candidate.preview());
         }
-        var plan = initial.connections();
         boolean stopping = draft.stop() != null;
-        return stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
+        String summary = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
-                + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
-                + (plan.feedPreview().isEmpty() ? "" : "\n\n网页汇入 · " + (plan.web() ? "确认后读取\n" : "确认后保存范围\n") + plan.feedPreview())
+                + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "");
+        return summary + (website.isEmpty() ? "" : "\n\n" + website)
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
     }
 
@@ -1188,7 +1191,7 @@ public final class MainActivity extends Activity {
         var sections = new ArrayList<String>();
         if (setup != null) sections.add(previewIntake(plan.intake(), setup));
         if (plan.changesItems()) sections.add(previewItemRules(plan.before().items(), plan.items()));
-        boolean stopping = setup != null && plan.intake().stop() != null;
+        boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n事项规则\n", sections))
                 .setNegativeButton("取消", null).setPositiveButton("应用", (dialog, which) -> executor.execute(() -> {

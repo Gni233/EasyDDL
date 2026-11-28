@@ -9,7 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement) {
+public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
+                              RememberedWebsite.Change website) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -37,6 +38,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["汇入QQ作业","只给这类作业提前一小时提醒"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["把默认提醒改为提前两小时"] => {"routes":["INTAKE"]}.
             Example ["所有事项都别发截止提醒"] => {"routes":["ITEMS"]}.
+            Example ["刚才那个网页只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
             """;
     private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
@@ -54,22 +56,38 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
-        this(before, intake, intakeText, items, "");
+        this(before, intake, intakeText, items, "", null);
     }
 
     public interface Complete { String run(JSONObject request) throws Exception; }
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
+    public boolean stoppingOnly() { return website == null && intake != null && intake.stop() != null; }
 
     public IntakeConnections.Setup prepare() {
-        return intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
+        var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
+        if (website == null) return base;
+        var rule = base == null ? before.intake : base.rule();
+        var configured = new LinkedHashMap<>(rule.webScopes());
+        configured.put(website.website().address(), website.scope());
+        rule = rule.withWebScopes(configured);
+        boolean active = rule.sources().contains(Intake.Source.IMPORT);
+        String preview = website.website().label() + " · " + website.scope().summary()
+                + (active ? "" : " · 汇入已暂停") + "\n" + website.website().address();
+        var existing = base == null ? null : base.connections();
+        var connections = existing == null
+                ? new IntakeConnections(false, IntakeConnections.Course.NONE, active, false, List.of(), preview)
+                : new IntakeConnections(existing.notifications(), existing.course(), existing.web() || active, existing.needsFeedAddress(),
+                        existing.feedAddresses(), existing.feedPreview().isEmpty() ? preview : existing.feedPreview() + "\n\n" + preview);
+        return new IntakeConnections.Setup(rule, base == null ? before.feeds : base.feeds(), base == null ? before.pending : base.pending(), connections);
     }
 
     public InstructionMemory remember(IntakeConnections.Setup setup) {
         var notes = new ArrayList<String>();
         if (setup != null) {
-            if (intake.stop() != null) notes.add(intake.stop().summary());
-            else {
+            if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());
+            if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
+            else if (intake != null) {
                 var rule = setup.rule();
                 var sources = new ArrayList<String>();
                 for (var source : rule.sources()) {
@@ -87,7 +105,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var added = items.rules().stream().filter(rule -> !before.items.rules().contains(rule)).collect(java.util.stream.Collectors.toList());
             notes.add(added.isEmpty() ? "事项规则 · " + items.summary() : new ItemRules(added).summary());
         }
-        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes));
+        var ids = setup == null ? List.<String>of() : RememberedWebsite.confirmed(before, intake, intakeText, setup, website);
+        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids);
     }
 
     public static String withItemsPrefix(String input) {
@@ -95,17 +114,18 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
-        return new InstructionPlan(before, draft, instruction, null, instruction);
+        return new InstructionPlan(before, draft, instruction, null, instruction, null);
     }
 
     public static InstructionPlan local(String instruction, Snapshot before) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
-        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original); }
+        if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
+        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null); }
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
-            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original);
+            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null);
         }
     }
 
@@ -115,7 +135,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         boolean itemHint = prefix.find();
         var parts = split(validate(itemHint ? original.substring(prefix.end()) : original));
         var clauses = new JSONArray(parts.clauses);
-        var history = before.memory.json();
+        var history = before.memory.modelHistory();
         String input = before.memory.isEmpty() && !itemHint ? clauses.toString() : new JSONObject().put("clauses", clauses)
                 .put("confirmedHistory", history).put("sectionHint", itemHint ? "ITEMS" : "").toString();
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
@@ -138,6 +158,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
         }
         if (intakeParts.isEmpty() && itemParts.isEmpty()) throw new IllegalArgumentException("请说明要汇入的信息，或想怎样处理事项。");
+        String websiteText = RememberedWebsite.extract(intakeParts);
+        if (itemParts.stream().anyMatch(RememberedWebsite::referred) || websiteText.isEmpty() && RememberedWebsite.referred(original)) {
+            throw new IllegalArgumentException("请说明记忆中这个网页的汇入范围要怎样修改。");
+        }
+        RememberedWebsite.Change website = null;
+        if (!websiteText.isEmpty()) {
+            var target = RememberedWebsite.resolve(before);
+            var current = target.currentScope(before.intake);
+            String targetReply = complete.run(ModelRules.websiteEditRequest(name, websiteText, current));
+            website = new RememberedWebsite.Change(target, ModelRules.websiteEdit(targetReply, current, websiteText));
+        }
         String intakeText = parts.restore(String.join("，", intakeParts));
         ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
                 before.items, String.join("，", intakeParts), String.join("，", context), history)));
@@ -152,7 +183,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
                 complete.run(request), before.intake, intakeText);
-        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original);
+        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website);
     }
 
     private static String validate(String raw) {
