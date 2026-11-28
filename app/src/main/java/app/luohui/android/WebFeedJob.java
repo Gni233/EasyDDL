@@ -114,7 +114,7 @@ public final class WebFeedJob extends JobService {
     private void refresh(Network network) throws Exception {
         var preferences = new Preferences(this);
         var sources = preferences.webFeeds();
-        var scope = AnnouncementHistory.Scope.of(preferences.rule());
+        var scopes = AnnouncementHistory.webScopes(preferences.rule(), sources);
         var resolved = checks(this).resolved(sources);
         var histories = checks(this).histories(sources);
         var articles = checks(this).articles(sources);
@@ -122,17 +122,18 @@ public final class WebFeedJob extends JobService {
         try (var inbox = new InboxStore(this)) {
             for (String source : sources) {
                 if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
+                var scope = scopes.get(source);
                 try {
                     var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
                             articles.getOrDefault(source, java.util.Collections.emptyMap()),
                             System.currentTimeMillis(), address -> (HttpURLConnection) (network == null
                                     ? address.toURL().openConnection() : network.openConnection(address.toURL())));
-                    if (!scope.equals(AnnouncementHistory.Scope.of(preferences.rule()))) return;
+                    if (!scope.equals(AnnouncementHistory.Scope.of(preferences.rule().forWeb(source)))) continue;
                     if (!preferences.webFeeds().contains(source)) continue;
                     for (var entry : loaded.entries()) {
                         if (Thread.currentThread().isInterrupted()) return;
                         if (!preferences.webFeeds().contains(source)) break;
-                        inbox.captureFeed(entry);
+                        inbox.captureFeed(source, entry);
                     }
                     results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
                 } catch (InterruptedException cancelled) {
@@ -143,8 +144,11 @@ public final class WebFeedJob extends JobService {
                 }
             }
         }
-        if (Thread.currentThread().isInterrupted() || results.isEmpty() || !scope.equals(AnnouncementHistory.Scope.of(preferences.rule()))) return;
-        checks(this).record(preferences.webFeeds(), results, System.currentTimeMillis());
+        var latest = preferences.webFeeds();
+        var effective = AnnouncementHistory.webScopes(preferences.rule(), latest);
+        results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source)));
+        if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
+        checks(this).record(latest, results, System.currentTimeMillis());
         InboxStore.changed();
     }
 }

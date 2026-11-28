@@ -92,11 +92,6 @@ public final class FeedReader {
         return new ArrayList<>(addresses);
     }
 
-    public static String modelInstruction(String instruction) {
-        for (String address : mentionedAddresses(instruction)) instruction = instruction.replace(address, "网页源");
-        return instruction;
-    }
-
     static String withoutLinks(String instruction) { return HTTPS_LITERAL.matcher(instruction).replaceAll(" "); }
 
     public static List<Entry> load(String input, long now, Proxy proxy) throws Exception {

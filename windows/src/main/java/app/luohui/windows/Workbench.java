@@ -344,7 +344,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.5", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.6", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -929,15 +929,18 @@ public final class Workbench {
     }
 
     private void confirmRule(Rule proposal, String instruction) {
-        var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
+        var previous = inbox.rule();
+        var existing = inbox.feeds();
+        var connections = SubscriptionConnections.afterConfirmation(previous, proposal, instruction);
+        var applied = connections.preserveOtherWebScopes(previous, proposal, existing);
         List<String> feeds;
-        try { feeds = FeedReader.addAddresses(inbox.feeds(), connections.feedAddresses()); }
+        try { feeds = FeedReader.addAddresses(existing, connections.feedAddresses()); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        String preview = describe(proposal, true) + (connections.feedAddresses().isEmpty() ? "" :
+        String preview = describe(applied, true) + (connections.feedAddresses().isEmpty() ? "" :
                 "\n\n网页汇入 · 确认后读取\n" + connections.feedPreview());
         var summary = area(preview, Math.min(12, 4 + connections.feedAddresses().size() * 3));
         summary.setEditable(false);
-        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> {
+        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(applied, feeds, () -> {
             var qq = chatSettings.get(Channel.QQ);
             if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
             connectSubscription(connections);
@@ -1651,7 +1654,7 @@ public final class Workbench {
         JPanel panel = column(PAPER);
         add(panel, label("每行填写一个 HTTPS 网页或更新源地址", 13, MAROON, true), 5);
         add(panel, scroll(addresses), 6);
-        var checks = feedChecks.describe(inbox.feeds(), this::date);
+        var checks = feedChecks.describe(inbox.feeds(), inbox.rule(), this::date);
         if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), PAPER), 5);
         int choice;
         while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
@@ -1679,7 +1682,7 @@ public final class Workbench {
         String activity = feeds.isEmpty() ? "尚未添加网页源"
                 : !inbox.rule().sources().contains(Source.IMPORT) ? "网页未纳入当前汇入规则"
                 : syncing ? "正在检查网页源" : "运行期间约每 15 分钟检查";
-        var details = feedChecks.describe(feeds, this::date);
+        var details = feedChecks.describe(feeds, inbox.rule(), this::date);
         webState.setText(activity + (details.isEmpty() ? "" : "\n" + String.join("\n", details)));
     }
 
@@ -1691,7 +1694,7 @@ public final class Workbench {
             if (requested) status.setText(feeds.isEmpty() ? "还没有添加网页源。" : "当前规则未包含网页来源。");
             return;
         }
-        var scope = AnnouncementHistory.Scope.of(inbox.rule());
+        var scopes = AnnouncementHistory.webScopes(inbox.rule(), feeds);
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
@@ -1705,7 +1708,7 @@ public final class Workbench {
                 var articles = feedChecks.articles(feeds);
                 for (String feed : feeds) {
                     try {
-                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scope,
+                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scopes.get(feed),
                                 articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis());
                         entries.addAll(loaded.entries());
                         checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles()));
@@ -1725,7 +1728,7 @@ public final class Workbench {
                 try {
                     Sync result = get();
                     apply(() -> {
-                        if (!feeds.equals(inbox.feeds()) || !scope.equals(AnnouncementHistory.Scope.of(inbox.rule()))) {
+                        if (!feeds.equals(inbox.feeds()) || !scopes.equals(AnnouncementHistory.webScopes(inbox.rule(), feeds))) {
                             refreshFeeds(true);
                             return;
                         }
@@ -1815,7 +1818,7 @@ public final class Workbench {
 
     private static String describe(Rule rule, boolean detailed) {
         String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty()) {
             String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
             return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;
         }

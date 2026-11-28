@@ -6,9 +6,11 @@ import org.jsoup.nodes.Element;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class AnnouncementHistory {
@@ -73,6 +75,12 @@ public final class AnnouncementHistory {
     record Next(URI url, boolean uncertain) {}
 
     private AnnouncementHistory() {}
+
+    public static Map<String, Scope> webScopes(Intake.Rule rule, List<String> addresses) {
+        var scopes = new LinkedHashMap<String, Scope>();
+        for (String address : addresses) scopes.put(address, Scope.of(rule.forWeb(address)));
+        return scopes;
+    }
 
     static Next next(Document document, URI first, URI page) {
         var declared = new LinkedHashSet<URI>();

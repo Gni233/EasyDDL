@@ -58,12 +58,16 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork, GeneralItems.Feed feed) {
+                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {
             this(channel, origin, body, time, chosen, sample, key, null, null);
         }
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key, CourseWork courseWork) {
             this(channel, origin, body, time, chosen, sample, key, courseWork, null);
+        }
+        Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
+              CourseWork courseWork, GeneralItems.Feed feed) {
+            this(channel, origin, body, time, chosen, sample, key, courseWork, feed, null);
         }
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
@@ -212,9 +216,10 @@ final class DesktopInbox {
         if (body.isEmpty()) return Result.skipped();
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
+        Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
         var candidate = candidate(input, parsingSource, origin, body);
         if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
-                && !rule.accepts(parsingSource, candidate.kind(), origin, body)) {
+                && !routingRule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
         if (automatic && input.channel == Channel.WEB && candidate.kind() == Intake.Kind.HOMEWORK
@@ -267,7 +272,7 @@ final class DesktopInbox {
 
         if (general) {
             String scopedBody = linkedIndex < 0 ? body : working.get(linkedIndex).title + '\n' + body;
-            if (automatic && !rule.accepts(parsingSource, candidate.kind(), origin, scopedBody)) return Result.skipped();
+            if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, scopedBody)) return Result.skipped();
             return mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed);
         }
 
@@ -468,7 +473,8 @@ final class DesktopInbox {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
-                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")));
+                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
+                    ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -502,6 +508,7 @@ final class DesktopInbox {
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, long newNextId) throws IOException {
+        newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");
         put(values, "next", newNextId);
@@ -512,6 +519,7 @@ final class DesktopInbox {
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
+        put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "feeds", newFeeds.size());
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());

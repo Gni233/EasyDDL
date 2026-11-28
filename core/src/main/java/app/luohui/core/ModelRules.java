@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,7 +17,7 @@ public final class ModelRules {
     private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
     private static final String INSTRUCTIONS = """
             Convert the user's instruction into a subscription draft for a personal information inbox.
-            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, and chatGroups.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional webScopes.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
@@ -27,7 +28,13 @@ public final class ModelRules {
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
             Use keywords for topics inside content. The filters accept any one keyword. Empty means any topic.
-            The app replaces URLs it will connect to with 网页源. This is a source marker, not a topic keyword.
+            The app replaces URLs with numbered 网页源 labels. These are source markers, not topic keywords.
+            webScopes is an object keyed only by the IDs listed under Web targets in this request. Each value has its own
+            nonempty kinds array and keywords array. Keep the filters distinct. For campus registration and GitHub releases
+            use EVENT for the campus target and REFERENCE for the GitHub target. Never add a website or infer an address.
+            Put keywords for a specific website in that target's webScopes entry. Keep default keywords for other sources.
+            Keep a target's current scope when the user just follows it again and asks for no new filter.
+            Omit webScopes or use an empty object when no web targets are listed.
             scopes is an object keyed by selected source. Each entry has its own nonempty kinds array and keywords array.
             An entry replaces the common kinds and keywords for its source. The top-level kinds must include every scoped kind.
             For "QQ assignments and WeChat event registrations", set scopes.QQ kinds to HOMEWORK and scopes.WECHAT kinds to EVENT.
@@ -55,13 +62,20 @@ public final class ModelRules {
         base.put("scopes", scopeObject(current.scopes()));
         base.put("chatGroups", groupObject(current));
         JSONArray messages = new JSONArray();
-        var namedFeeds = new ArrayList<String>();
-        for (var target : PublicSources.requested(instruction)) {
-            if (!target.label().isEmpty()) namedFeeds.add(target.label());
+        var addresses = FeedReader.mentionedAddresses(instruction);
+        var targets = PublicSources.requested(instruction);
+        var web = new JSONObject();
+        for (int i = 0; i < targets.size(); i++) {
+            var target = targets.get(i);
+            String label = target.label().isEmpty() ? PublicSources.addressLabel(addresses.indexOf(target.address())) : target.label();
+            var description = new JSONObject().put("name", label);
+            var scope = current.webScopes().get(target.address());
+            if (scope != null) description.put("currentScope", scopeObject(scope));
+            web.put(Integer.toString(i + 1), description);
         }
-        String known = namedFeeds.isEmpty() ? "" : "\nPublic sources explicitly named in this request: " + new JSONArray(namedFeeds);
+        String known = targets.isEmpty() ? "" : "\nWeb targets in this request: " + web;
         messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + known + "\nCurrent subscription: " + base));
-        messages.put(new JSONObject().put("role", "user").put("content", FeedReader.modelInstruction(instruction)));
+        messages.put(new JSONObject().put("role", "user").put("content", FeedReader.withoutLinks(PublicSources.maskAddresses(instruction, addresses))));
         return jsonRequest(model, messages, 1400);
     }
 
@@ -113,8 +127,24 @@ public final class ModelRules {
                 }
             }
         }
-        return new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes,
+        var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes,
                 current.updatedGroups(sources, changes));
+        var web = new LinkedHashMap<Integer, Intake.Scope>();
+        if (values.has("webScopes")) {
+            var selected = values.getJSONObject("webScopes");
+            int targets = sources.contains(Intake.Source.IMPORT) ? PublicSources.requested(instruction).size() : 0;
+            for (var keys = selected.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                int index;
+                try { index = Integer.parseInt(key); }
+                catch (NumberFormatException invalid) { throw new IllegalArgumentException("模型返回了未知网页来源。"); }
+                if (index < 1 || index > targets || !key.equals(Integer.toString(index))) {
+                    throw new IllegalArgumentException("模型返回了未知网页来源。");
+                }
+                web.put(index, readScope(selected.getJSONObject(key)));
+            }
+        }
+        return WebIntake.bind(current, proposed, instruction, web);
     }
 
     private static JSONObject draftObject(String content) throws Exception {
@@ -182,23 +212,47 @@ public final class ModelRules {
 
     private static JSONObject scopeObject(Map<Intake.Source, Intake.Scope> scopes) throws Exception {
         JSONObject object = new JSONObject();
-        for (var entry : scopes.entrySet()) {
-            var scope = entry.getValue();
-            object.put(entry.getKey().name(), new JSONObject().put("kinds", enumArray(scope.kinds()))
-                    .put("keywords", new JSONArray(scope.keywords())));
-        }
+        for (var entry : scopes.entrySet()) object.put(entry.getKey().name(), scopeObject(entry.getValue()));
         return object;
+    }
+
+    private static JSONObject scopeObject(Intake.Scope scope) throws Exception {
+        return new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
+    }
+
+    private static Intake.Scope readScope(JSONObject scope) throws Exception {
+        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")));
     }
 
     private static Map<Intake.Source, Intake.Scope> scopeMap(JSONObject values) throws Exception {
         var scopes = new EnumMap<Intake.Source, Intake.Scope>(Intake.Source.class);
         for (var keys = values.keys(); keys.hasNext(); ) {
             String key = keys.next();
-            var scope = values.getJSONObject(key);
-            scopes.put(Intake.Source.valueOf(key), new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class),
-                    keywords(scope.getJSONArray("keywords"))));
+            scopes.put(Intake.Source.valueOf(key), readScope(values.getJSONObject(key)));
         }
         return scopes;
+    }
+
+    public static String encodeWebScopes(Intake.Rule rule) {
+        if (rule.webScopes().isEmpty()) return "";
+        var object = new JSONObject();
+        try {
+            for (var entry : rule.webScopes().entrySet()) object.put(entry.getKey(), scopeObject(entry.getValue()));
+            return object.toString();
+        } catch (Exception invalid) { throw new IllegalArgumentException("无法保存网页范围。", invalid); }
+    }
+
+    public static Map<String, Intake.Scope> decodeWebScopes(String stored) {
+        if (stored.isEmpty()) return Collections.emptyMap();
+        try {
+            var values = new JSONObject(stored);
+            var scopes = new LinkedHashMap<String, Intake.Scope>();
+            for (var keys = values.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                scopes.put(FeedReader.address(key).toString(), readScope(values.getJSONObject(key)));
+            }
+            return scopes;
+        } catch (Exception invalid) { throw new IllegalArgumentException("无法读取网页范围。", invalid); }
     }
 
     private static List<String> keywords(JSONArray tokens) throws Exception {

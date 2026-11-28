@@ -6,6 +6,7 @@ import app.luohui.core.Intake.Source;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
@@ -44,17 +45,31 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
             else course = Course.CHOOSE;
         }
 
-        boolean web = sources.contains(Source.IMPORT) && (webNamed || scopeChanged || allSourcesNamed);
+        boolean web = sources.contains(Source.IMPORT)
+                && (webNamed || scopeChanged || allSourcesNamed || !previous.webScopes().equals(applied.webScopes()));
         boolean needsAddress = web && (webNamed || allSourcesNamed || !previous.sources().contains(Source.IMPORT));
         var addresses = new ArrayList<String>();
         var previews = new ArrayList<String>();
         if (web) {
             for (var target : requestedFeeds) {
                 addresses.add(target.address());
-                previews.add(target.preview());
+                String name = target.label().isEmpty() ? target.address() : target.label();
+                String address = target.label().isEmpty() ? "" : "\n" + target.address();
+                previews.add(name + " · " + applied.webSummary(target.address()) + address);
             }
         }
         return new SubscriptionConnections(notifications, course, web, needsAddress && addresses.isEmpty(),
                 Collections.unmodifiableList(addresses), String.join("\n\n", previews));
+    }
+
+    public Rule preserveOtherWebScopes(Rule previous, Rule applied, List<String> existing) {
+        Rule common = previous.forSource(Source.IMPORT);
+        if (feedAddresses.isEmpty() || common.kinds().isEmpty()) return applied;
+        var scopes = new LinkedHashMap<>(applied.webScopes());
+        var fallback = new Intake.Scope(common.kinds(), common.keywords());
+        for (String address : existing) {
+            if (!feedAddresses.contains(address)) scopes.putIfAbsent(address, fallback);
+        }
+        return applied.withWebScopes(scopes);
     }
 }

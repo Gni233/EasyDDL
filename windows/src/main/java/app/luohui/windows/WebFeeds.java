@@ -33,7 +33,7 @@ final class WebFeeds {
         });
         var entries = loaded.entries().stream()
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
-                        null, false, entry.key(), null, entry.feed()))
+                        null, false, entry.key(), null, entry.feed(), input))
                 .toList();
         return new Loaded(loaded.address(), entries, loaded.announcements(), loaded.history(), loaded.articleChecks());
     }

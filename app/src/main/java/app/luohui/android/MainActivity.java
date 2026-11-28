@@ -730,7 +730,7 @@ public final class MainActivity extends Activity {
         String webState = feeds.isEmpty() ? "尚未添加网页源" : !webIncluded ? "网页未纳入当前汇入规则"
                 : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
         ui.add(web, ui.text(webState, 13, Paper.MUTED, false), 4);
-        for (String details : WebFeedJob.checks(this).describe(feeds, Reminders::date)) {
+        for (String details : WebFeedJob.checks(this).describe(feeds, rule, Reminders::date)) {
             ui.add(web, ui.text(details, 13, Paper.INK, false), 5);
         }
         var webActions = ui.row();
@@ -767,7 +767,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.5", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.6", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -931,14 +931,17 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmRule(Intake.Rule proposal, String instruction) {
-        var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
+        var previous = preferences.rule();
+        var existing = preferences.webFeeds();
+        var plan = SubscriptionConnections.afterConfirmation(previous, proposal, instruction);
+        var applied = plan.preserveOtherWebScopes(previous, proposal, existing);
         List<String> feeds;
-        try { feeds = FeedReader.addAddresses(preferences.webFeeds(), plan.feedAddresses()); }
+        try { feeds = FeedReader.addAddresses(existing, plan.feedAddresses()); }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
-        String summary = ruleSummary(proposal) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
+        String summary = ruleSummary(applied) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
-                    applyRule(proposal, plan.notifications(), feeds);
+                    applyRule(applied, plan.notifications(), feeds);
                     connectSubscription(plan);
                 }).show();
     }
@@ -997,7 +1000,7 @@ public final class MainActivity extends Activity {
         var content = dialogContent();
         var input = field("每行一个 HTTPS 网页或更新源地址", String.join("\n", urls), 4);
         ui.add(content, input, 0);
-        var lines = WebFeedJob.checks(this).describe(urls, Reminders::date);
+        var lines = WebFeedJob.checks(this).describe(urls, preferences.rule(), Reminders::date);
         if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, Paper.MUTED, false), 8);
         var dialog = new AlertDialog.Builder(this).setTitle("网页汇入").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setNeutralButton("立即更新", (popup, which) -> requestFeedUpdate())
@@ -1208,7 +1211,7 @@ public final class MainActivity extends Activity {
 
     private String ruleSummary(Intake.Rule rule) {
         String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty()) {
             return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
         }
         var sources = new ArrayList<String>();

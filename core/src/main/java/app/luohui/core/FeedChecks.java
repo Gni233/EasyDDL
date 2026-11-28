@@ -90,10 +90,16 @@ public final class FeedChecks {
     }
 
     public List<String> describe(List<String> sources, LongFunction<String> date) {
+        return describe(sources, null, date);
+    }
+
+    public List<String> describe(List<String> sources, Intake.Rule rule, LongFunction<String> date) {
         var checks = read(sources);
         var lines = new ArrayList<String>();
         for (String source : sources) {
             String label = label(source);
+            String scope = rule == null ? "" : rule.webSummary(source);
+            if (!scope.isEmpty()) label += " · " + scope;
             Check check = checks.get(source);
             if (check == null) lines.add(label + " · 待更新");
             else lines.add(label + (!check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")

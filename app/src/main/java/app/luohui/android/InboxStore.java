@@ -102,11 +102,11 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo) {
-        return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null);
+        return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null);
     }
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp) {
-        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null);
+        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -115,15 +115,16 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
-        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null, null, null);
+        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null, null, null, null);
     }
 
-    Result captureFeed(FeedReader.Entry entry) {
-        return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false, entry.key(), null, entry.feed());
+    Result captureFeed(String address, FeedReader.Entry entry) {
+        return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false,
+                entry.key(), null, entry.feed(), address);
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
-                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed) {
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -132,6 +133,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 : Intake.parse(source, sender, text, timestamp, zone, chosen);
         Preferences preferences = new Preferences(context);
         var rule = preferences.rule();
+        if (webAddress != null) rule = rule.forWeb(webAddress);
         if (notificationGroup != null && !rule.groups(source).isEmpty() && rule.groups(source).stream()
                 .noneMatch(group -> ChatGroups.key(group).equals(ChatGroups.key(notificationGroup)))) {
             return Result.IGNORED;
