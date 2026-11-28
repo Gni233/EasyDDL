@@ -8,7 +8,6 @@ import java.util.regex.Pattern;
 public record RememberedWebsite(String address, String label, String identity) {
     private static final Pattern REFERENCE = Pattern.compile("(?:刚才|方才|上次|之前|前面)(?:\\s*(?:说的|提到的|确认的|接入的|汇入的|设置的))?"
             + "\\s*(?:那个|这个|那条|这一条|该)?\\s*(?:网页源?|网站|栏目|博客)");
-    private static final Pattern FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
 
     public record Change(RememberedWebsite website, Intake.Scope scope) {}
 
@@ -19,21 +18,6 @@ public record RememberedWebsite(String address, String label, String identity) {
         if (scope != null) return scope;
         var defaults = rule.forSource(Intake.Source.IMPORT);
         return new Intake.Scope(defaults.kinds().isEmpty() ? rule.kinds() : defaults.kinds(), defaults.keywords(), List.of(), defaults.topicKeywords());
-    }
-
-    static String extract(List<String> clauses) {
-        int found = -1;
-        for (int i = 0; i < clauses.size(); i++) if (referred(clauses.get(i))) {
-            if (found >= 0) throw new IllegalArgumentException("请一次指明一个记忆中的网页，或分别写明发布方和栏目。");
-            found = i;
-        }
-        if (found < 0) return "";
-        var phrase = new StringBuilder(clauses.remove(found));
-        while (found < clauses.size() && FILTER.matcher(clauses.get(found)).find()
-                && PublicSources.requested(clauses.get(found)).isEmpty()) {
-            phrase.append('，').append(clauses.remove(found));
-        }
-        return phrase.toString();
     }
 
     static RememberedWebsite resolve(InstructionPlan.Snapshot before) {

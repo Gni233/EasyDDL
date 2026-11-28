@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
-                              RememberedWebsite.Change website) {
+                              RememberedWebsite.Change website, RememberedGroup.Change group) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -39,6 +39,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["把默认提醒改为提前两小时"] => {"routes":["INTAKE"]}.
             Example ["所有事项都别发截止提醒"] => {"routes":["ITEMS"]}.
             Example ["刚才那个网页只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
+            Example ["刚才那个群只收报名","并把网页报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
+            Example ["刚才那个群只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
             """;
     private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
@@ -46,6 +48,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
     private static final Pattern JOIN = Pattern.compile("(?:并|并且|同时|另外|然后|再)(?:把|将|让)");
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                            InstructionMemory memory) {
@@ -56,29 +59,30 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
-        this(before, intake, intakeText, items, "", null);
+        this(before, intake, intakeText, items, "", null, null);
     }
 
     public interface Complete { String run(JSONObject request) throws Exception; }
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
-    public boolean stoppingOnly() { return website == null && intake != null && intake.stop() != null; }
+    public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null; }
 
     public IntakeConnections.Setup prepare() {
         var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
-        if (website == null) return base;
+        if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();
+        if (group != null) rule = group.group().apply(rule, group.scope());
+        var existing = base == null ? new IntakeConnections(false, IntakeConnections.Course.NONE, false, false, List.of(), "") : base.connections();
+        if (website == null) return new IntakeConnections.Setup(rule, base == null ? before.feeds : base.feeds(),
+                base == null ? before.pending : base.pending(), existing);
         var configured = new LinkedHashMap<>(rule.webScopes());
         configured.put(website.website().address(), website.scope());
         rule = rule.withWebScopes(configured);
         boolean active = rule.sources().contains(Intake.Source.IMPORT);
         String preview = website.website().label() + " · " + website.scope().summary()
                 + (active ? "" : " · 汇入已暂停") + "\n" + website.website().address();
-        var existing = base == null ? null : base.connections();
-        var connections = existing == null
-                ? new IntakeConnections(false, IntakeConnections.Course.NONE, active, false, List.of(), preview)
-                : new IntakeConnections(existing.notifications(), existing.course(), existing.web() || active, existing.needsFeedAddress(),
-                        existing.feedAddresses(), existing.feedPreview().isEmpty() ? preview : existing.feedPreview() + "\n\n" + preview);
+        var connections = new IntakeConnections(existing.notifications(), existing.course(), existing.web() || active, existing.needsFeedAddress(),
+                existing.feedAddresses(), existing.feedPreview().isEmpty() ? preview : existing.feedPreview() + "\n\n" + preview);
         return new IntakeConnections.Setup(rule, base == null ? before.feeds : base.feeds(), base == null ? before.pending : base.pending(), connections);
     }
 
@@ -86,6 +90,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var notes = new ArrayList<String>();
         if (setup != null) {
             if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());
+            if (group != null) notes.add(group.preview());
             if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
             else if (intake != null) {
                 var rule = setup.rule();
@@ -106,7 +111,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             notes.add(added.isEmpty() ? "事项规则 · " + items.summary() : new ItemRules(added).summary());
         }
         var ids = setup == null ? List.<String>of() : RememberedWebsite.confirmed(before, intake, intakeText, setup, website);
-        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids);
+        var chatIds = setup == null ? List.<String>of() : RememberedGroup.confirmed(intake, intakeText, setup.rule(), group);
+        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids, chatIds);
     }
 
     public static String withItemsPrefix(String input) {
@@ -114,18 +120,19 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
-        return new InstructionPlan(before, draft, instruction, null, instruction, null);
+        return new InstructionPlan(before, draft, instruction, null, instruction, null, null);
     }
 
     public static InstructionPlan local(String instruction, Snapshot before) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
-        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null); }
+        if (RememberedGroup.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的群聊范围。");
+        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null); }
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
-            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null);
+            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null);
         }
     }
 
@@ -158,16 +165,25 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
         }
         if (intakeParts.isEmpty() && itemParts.isEmpty()) throw new IllegalArgumentException("请说明要汇入的信息，或想怎样处理事项。");
-        String websiteText = RememberedWebsite.extract(intakeParts);
+        String websiteText = extractSource(intakeParts, RememberedWebsite::referred, "网页");
+        String groupText = extractSource(intakeParts, RememberedGroup::referred, "群聊");
         if (itemParts.stream().anyMatch(RememberedWebsite::referred) || websiteText.isEmpty() && RememberedWebsite.referred(original)) {
             throw new IllegalArgumentException("请说明记忆中这个网页的汇入范围要怎样修改。");
+        }
+        if (itemParts.stream().anyMatch(RememberedGroup::referred) || groupText.isEmpty() && RememberedGroup.referred(original)) {
+            throw new IllegalArgumentException("请说明记忆中这个群的汇入范围要怎样修改。");
         }
         RememberedWebsite.Change website = null;
         if (!websiteText.isEmpty()) {
             var target = RememberedWebsite.resolve(before);
             var current = target.currentScope(before.intake);
-            String targetReply = complete.run(ModelRules.websiteEditRequest(name, websiteText, current));
-            website = new RememberedWebsite.Change(target, ModelRules.websiteEdit(targetReply, current, websiteText));
+            var scope = compileScope(name, websiteText, current, Intake.Source.IMPORT, complete);
+            website = new RememberedWebsite.Change(target, scope);
+        }
+        RememberedGroup.Change group = null;
+        if (!groupText.isEmpty()) {
+            var target = RememberedGroup.resolve(before, groupText);
+            group = new RememberedGroup.Change(target, compileScope(name, groupText, target.scope(), target.source(), complete));
         }
         String intakeText = parts.restore(String.join("，", intakeParts));
         ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
@@ -183,7 +199,29 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
                 complete.run(request), before.intake, intakeText);
-        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website);
+        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group);
+    }
+
+    private static Intake.Scope compileScope(String model, String instruction, Intake.Scope current, Intake.Source source,
+                                             Complete complete) throws Exception {
+        String reply = complete.run(ModelRules.sourceScopeRequest(model, instruction, current));
+        return ModelRules.sourceScopeEdit(reply, current, instruction, source);
+    }
+
+    private static String extractSource(List<String> clauses, java.util.function.Predicate<String> referred, String label) {
+        int found = -1;
+        for (int i = 0; i < clauses.size(); i++) if (referred.test(clauses.get(i))) {
+            if (found >= 0) throw new IllegalArgumentException("请一次指明一个记忆中的" + label + "，或分别写明名称。");
+            found = i;
+        }
+        if (found < 0) return "";
+        var phrase = new StringBuilder(clauses.remove(found));
+        while (found < clauses.size() && SOURCE_FILTER.matcher(clauses.get(found)).find()
+                && !RememberedGroup.referred(clauses.get(found)) && !RememberedWebsite.referred(clauses.get(found))
+                && PublicSources.requested(clauses.get(found)).isEmpty()) {
+            phrase.append('，').append(clauses.remove(found));
+        }
+        return phrase.toString();
     }
 
     private static String validate(String raw) {

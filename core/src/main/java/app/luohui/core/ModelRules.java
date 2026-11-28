@@ -376,14 +376,15 @@ public final class ModelRules {
         return value;
     }
 
-    static JSONObject websiteEditRequest(String model, String instruction, Intake.Scope current) throws Exception {
+    static JSONObject sourceScopeRequest(String model, String instruction, Intake.Scope current) throws Exception {
         String guidance = """
-                Update the filters of one already chosen website. The app has selected the source. Output only one JSON object
+                Update the filters of one website or chat group already chosen by the app. Output only one JSON object
                 with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER), keywords (up to eight literal inclusion words),
                 optional excludedKeywords and topicKeywords. Keep existing filters unless the current instruction changes them.
                 If the user asks for 只收报名, set kinds to ["EVENT"]. If the user asks to remove keyword restrictions, set keywords to [].
-                Topic keywords only apply to OTHER. Do not output site locations, identities, source changes, or reminders.
-                If the request is not a filter change for this site (for example 关闭整个网页汇入), return {"unsupported":true}.
+                Topic keywords only apply to OTHER. Do not output addresses, group names, identities, source changes, or reminders.
+                If the request is not a filter change for the already chosen source (for example 关闭整个网页汇入),
+                return {"unsupported":true}.
                 """;
         var data = new JSONObject().put("instruction", instruction).put("current", scopeObject(current));
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guidance))
@@ -391,14 +392,15 @@ public final class ModelRules {
         return jsonRequest(model, messages, 700).put("stream", false).put("temperature", 0);
     }
 
-    static Intake.Scope websiteEdit(String reply, Intake.Scope current, String instruction) throws Exception {
+    static Intake.Scope sourceScopeEdit(String reply, Intake.Scope current, String instruction, Intake.Source source) throws Exception {
         var value = object(reply);
-        if (value.has("unsupported")) throw new IllegalArgumentException("请说明要修改的网页类别、关键词或排除词。");
+        if (value.has("unsupported")) throw new IllegalArgumentException("请说明要修改的类别、关键词或排除词。");
         for (var keys = value.keys(); keys.hasNext(); ) if (!java.util.Set.of("kinds", "keywords", "excludedKeywords", "topicKeywords").contains(keys.next())) {
-            throw new IllegalArgumentException("模型返回了网页范围之外的设置。");
+            throw new IllegalArgumentException("模型返回了该来源范围之外的设置。");
         }
-        String scoped = "网页 " + String.join("，网页 ", PublicSources.clauses(instruction));
-        return draftScope(value, current, scoped, Intake.Source.IMPORT, null);
+        String prefix = source == Intake.Source.IMPORT ? "网页 " : source.label + "群 ";
+        String scoped = prefix + String.join("，" + prefix, PublicSources.clauses(instruction));
+        return draftScope(value, current, scoped, source, null);
     }
 
     static Intake.Scope readScope(JSONObject scope) throws Exception {

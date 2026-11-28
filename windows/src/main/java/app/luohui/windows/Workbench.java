@@ -372,7 +372,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.34", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.35", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1140,11 +1140,15 @@ public final class Workbench {
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { status.setText("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
-        if (setup != null) sections.add(previewIntake(plan.intake(), setup));
-        if (plan.changesItems()) sections.add(previewItemRules(plan.before().items(), plan.items()));
+        if (setup != null) {
+            String preview = previewIntake(plan.intake(), setup);
+            if (!preview.isEmpty()) sections.add(preview);
+        }
+        if (plan.group() != null) sections.add("群聊汇入\n" + plan.group().preview());
+        if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
-        String preview = String.join("\n\n事项规则\n", sections);
+        String preview = String.join("\n\n", sections);
         var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));
         summary.setEditable(false);
         if (!ask(heading, scroll(summary), "应用")) return;

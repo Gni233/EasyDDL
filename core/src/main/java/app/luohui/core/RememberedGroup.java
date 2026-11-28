@@ -1,0 +1,133 @@
+package app.luohui.core;
+
+import app.luohui.core.Intake.Rule;
+import app.luohui.core.Intake.Scope;
+import app.luohui.core.Intake.Source;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.regex.Pattern;
+
+public record RememberedGroup(Source source, String group, Scope scope, ChatGroups.Addition addition) {
+    private static final Pattern REFERENCE = Pattern.compile("(?:刚才|方才|上次|之前|前面)(?:\\s*(?:说的|提到的|确认的|接入的|汇入的|追加的|设置的|的))?"
+            + "\\s*(?:那个|这个|那条|这一条|该)?\\s*(qq|微信)?\\s*(?:群聊|群)(?:的汇入范围)?", Pattern.CASE_INSENSITIVE);
+
+    public record Change(RememberedGroup group, Scope scope) {
+        public String preview() {
+            return group.source.label + "群「" + group.group + "」 · " + scope.summary();
+        }
+    }
+
+    static boolean referred(String text) { return REFERENCE.matcher(text).find(); }
+
+    static RememberedGroup resolve(InstructionPlan.Snapshot before, String instruction) {
+        var available = configured(before.intake());
+        var turns = before.memory().turns();
+        for (int i = turns.size() - 1; i >= 0; i--) {
+            var turn = turns.get(i);
+            List<RememberedGroup> matches;
+            if (turn.chatIds().isEmpty()) {
+                if (!turn.applied().contains("汇入范围")) continue;
+                matches = available.stream().filter(target -> ChatGroups.mentioned(target.source, target.group, turn.requirement()))
+                        .collect(java.util.stream.Collectors.toList());
+                if (matches.isEmpty()) continue;
+            } else {
+                if (turn.chatIds().size() > 1) throw ambiguous();
+                matches = available.stream().filter(target -> turn.chatIds().contains(target.identity()))
+                        .collect(java.util.stream.Collectors.toList());
+                if (matches.isEmpty()) throw identify();
+            }
+            if (matches.size() != 1) throw ambiguous();
+            var target = matches.get(0);
+            var requested = REFERENCE.matcher(instruction);
+            if (requested.find() && requested.group(1) != null
+                    && (requested.group(1).equalsIgnoreCase("qq") ? Source.QQ : Source.WECHAT) != target.source) throw identify();
+            target.onlyRoute(before.intake());
+            return target;
+        }
+        throw identify();
+    }
+
+    private static List<RememberedGroup> configured(Rule rule) {
+        var targets = new ArrayList<RememberedGroup>();
+        for (Source source : List.of(Source.QQ, Source.WECHAT)) {
+            var route = rule.forSource(source);
+            if (!route.kinds().isEmpty()) {
+                var local = rule.scopes().get(source);
+                var scope = new Scope(route.kinds(), route.keywords(), local == null ? List.of() : local.excludedKeywords(), route.topicKeywords());
+                for (String group : route.groups(source)) targets.add(new RememberedGroup(source, group, scope, null));
+            }
+        }
+        for (var addition : rule.chatAdditions()) {
+            for (String name : addition.groups()) targets.add(new RememberedGroup(addition.source(), name, addition.scope(), addition));
+        }
+        return targets;
+    }
+
+    private void onlyRoute(Rule rule) {
+        int matching = 0;
+        if (rule.sources().contains(source) && ChatGroups.allowsGroup(rule.forSource(source), source, group)) matching++;
+        for (var extra : rule.chatAdditions()) {
+            if (extra.source() == source && extra.groups().stream().anyMatch(name -> ChatGroups.key(name).equals(ChatGroups.key(group)))) matching++;
+        }
+        if (matching != 1) throw new IllegalArgumentException("这个群匹配到多条汇入范围。请先在设置中核对范围，再修改这一群。");
+    }
+
+    Rule apply(Rule current, Scope updated) {
+        onlyRoute(current);
+        if (!configured(current).contains(this)) throw identify();
+        var additions = new ArrayList<>(current.chatAdditions());
+        if (addition != null) {
+            int index = additions.indexOf(addition);
+            var members = new ArrayList<>(addition.groups());
+            members.remove(group);
+            if (members.isEmpty()) additions.set(index, new ChatGroups.Addition(source, List.of(group), updated));
+            else {
+                additions.set(index, new ChatGroups.Addition(source, members, scope));
+                additions.add(index + 1, new ChatGroups.Addition(source, List.of(group), updated));
+            }
+            return current.withChatAdditions(additions);
+        }
+        var scopes = new EnumMap<Source, Scope>(Source.class);
+        scopes.putAll(current.scopes());
+        var groups = current.updatedGroups(current.sources(), java.util.Collections.emptyMap());
+        var members = new ArrayList<>(groups.get(source));
+        if (members.size() == 1) scopes.put(source, updated);
+        else {
+            members.remove(group);
+            groups.put(source, members);
+            additions.add(new ChatGroups.Addition(source, List.of(group), updated));
+        }
+        var kinds = current.kinds();
+        if (current.groups(source).size() == 1 && !kinds.containsAll(updated.kinds())) {
+            for (var other : current.sources()) if (other != source && !scopes.containsKey(other)) {
+                scopes.put(other, new Scope(kinds, current.keywords(), List.of(), current.topicKeywords()));
+            }
+            kinds.addAll(updated.kinds());
+        }
+        return new Rule(current.sources(), kinds, current.reminderHours(), current.notifyChanges(), current.keywords(),
+                scopes, groups, current.webScopes(), current.verifiedWebsites(), current.currentQqCourses(), current.excludedKeywords(),
+                current.topicKeywords(), additions, current.websiteNames());
+    }
+
+    static List<String> confirmed(ModelRules.Draft draft, String instruction, Rule applied, Change change) {
+        var ids = new LinkedHashSet<String>();
+        for (var target : configured(applied)) {
+            if (change != null && target.source == change.group.source && target.group.equals(change.group.group)
+                    || draft != null && draft.stop() == null && ChatGroups.mentioned(target.source, target.group, instruction)) {
+                ids.add(target.identity());
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    private String identity() {
+        return CourseProgress.hash("chat-scope\n" + source + "\n" + ChatGroups.key(group) + "\n" + (addition != null)
+                + "\n" + scope.kinds() + "\n" + String.join("\n", scope.keywords()) + "\t" + String.join("\n", scope.excludedKeywords())
+                + "\t" + String.join("\n", scope.topicKeywords()));
+    }
+
+    private static IllegalArgumentException ambiguous() { return new IllegalArgumentException("上次确认了多个群聊范围。请写明 QQ 群或微信群的名称。"); }
+    private static IllegalArgumentException identify() { return new IllegalArgumentException("记忆里没有当前可核对的群聊范围。请写明 QQ 群或微信群的名称。"); }
+}

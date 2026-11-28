@@ -895,7 +895,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.34", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.35", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1189,11 +1189,15 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { toast("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
-        if (setup != null) sections.add(previewIntake(plan.intake(), setup));
-        if (plan.changesItems()) sections.add(previewItemRules(plan.before().items(), plan.items()));
+        if (setup != null) {
+            String preview = previewIntake(plan.intake(), setup);
+            if (!preview.isEmpty()) sections.add(preview);
+        }
+        if (plan.group() != null) sections.add("群聊汇入\n" + plan.group().preview());
+        if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
-        new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n事项规则\n", sections))
+        new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
                 .setNegativeButton("取消", null).setPositiveButton("应用", (dialog, which) -> executor.execute(() -> {
                     try {
                         boolean applied = preferences.applyPlan(plan, setup);
