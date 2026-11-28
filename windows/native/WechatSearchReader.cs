@@ -18,20 +18,18 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
     private static readonly Regex ResultCount = new Regex(@"(?:共|从)\s*\d+.{0,7}聊\s*天\s*记(?:\s*录)?");
     private readonly OcrEngine engine;
     private readonly DateTime today;
-    private readonly DateTime? since;
     private readonly ChatGroupScope scope;
     private readonly int depth;
 
-    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope, int depth) : base(automatic)
+    private WechatSearchReader(OcrEngine engine, bool automatic, DateTime today, ChatGroupScope scope, int depth) : base(automatic)
     {
         this.engine = engine;
         this.today = today;
-        this.since = since;
         this.scope = scope;
         this.depth = depth;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, ChatGroupScope scope, int depth)
+    internal static int Run(ChatHistoryDates.SearchTerm[] terms, bool automatic, DateTime today, ChatGroupScope scope, int depth)
     {
         if (SignInVisible(Find(MainTitle), "进入微信", "切换账号", "扫码登录", "请在手机上确认")) {
             Console.WriteLine("WECHAT_STATE\tLOGIN_REQUIRED");
@@ -40,11 +38,11 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         SetScreenCoordinates();
-        var reader = new WechatSearchReader(engine, automatic, today, since, scope, depth);
+        var reader = new WechatSearchReader(engine, automatic, today, scope, depth);
         return reader.Search(terms).GetAwaiter().GetResult();
     }
 
-    private Task<int> Search(string[] terms)
+    private Task<int> Search(ChatHistoryDates.SearchTerm[] terms)
     {
         IntPtr main = Find(MainTitle);
         IntPtr window = Find(SearchTitle);
@@ -54,7 +52,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
 
     private static IntPtr Find(string title) { return FindWindow(title, "Weixin", "WeChat"); }
 
-    private async Task<int> CopyFromWindows(string[] terms, IntPtr main, IntPtr window)
+    private async Task<int> CopyFromWindows(ChatHistoryDates.SearchTerm[] terms, IntPtr main, IntPtr window)
     {
         using (var clipboard = ClipboardBorrow.Capture())
         {
@@ -63,7 +61,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         }
     }
 
-    private async Task<int> ScanWindows(string[] terms, IntPtr main, IntPtr window, ClipboardBorrow clipboard)
+    private async Task<int> ScanWindows(ChatHistoryDates.SearchTerm[] terms, IntPtr main, IntPtr window, ClipboardBorrow clipboard)
     {
         var groups = new HashSet<string>(StringComparer.Ordinal);
         var ambiguous = new HashSet<ChatGroupScope.Request>();
@@ -73,8 +71,9 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         bool partial = false;
         if (!CanContinue()) { Console.WriteLine("WECHAT_STATE\tBUSY"); return 0; }
         if (!await Focus(window == IntPtr.Zero ? main : window)) { Console.WriteLine("WECHAT_STATE\tFOCUS"); return 0; }
-        foreach (string term in terms.Take(4))
+        foreach (var term in terms)
         {
+            DateTime? since = term.Since;
             IntPtr active = window == IntPtr.Zero ? main : window;
             if (!IsActive(active) || !CanContinue()) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
             Rectangle bounds = Bounds(active);
@@ -95,7 +94,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             }
             if (!IsActive(active)) { partial = true; break; }
             if (!Shortcut(active, 0x41)) { partial = true; break; }
-            if (!Type(active, term)) { partial = true; break; }
+            if (!Type(active, term.Text)) { partial = true; break; }
             await Task.Delay(1050);
 
             if (window == IntPtr.Zero)

@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +33,7 @@ final class DesktopModel {
             return !endpoint.isBlank() && !model.isBlank();
         }
     }
+    record SearchTerms(List<String> homework, List<String> general) {}
 
     private final Path directory;
 
@@ -93,15 +95,26 @@ final class DesktopModel {
         return ModelRules.content(complete(config, ModelRules.request(config.model(), text, current)), current, text);
     }
 
-    List<String> chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
+    SearchTerms chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
         var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
         if (!course.isBlank()) scope.put("用户指定的当前学期作业课程", course);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
-                "为" + service + "聊天记录搜索生成一到三个中文关键词，每个不超过十字。用群公告中常见的原词。"
-                        + "轻松汇负责按用户指定的课程筛选群，关键词用于搜索消息正文。"
-                        + "只返回形如 {\"keywords\":[\"作业\",\"截止\"]} 的 JSON。"))
+                "为" + service + "聊天记录生成能搜到实际公告的中文用词。每个词最多十字，每类一到三个。"
+                        + "homework 只包含作业、实验报告、补交等作业通知用词。general 用于报名、资料及其他事项。"
+                        + "同一个词可能适用于两类，例如截止。按要求涉及的类型生成，未涉及的一组返回空数组。"
+                        + "关键词用于搜索正文。课程和群名称由应用单独匹配。"
+                        + "只返回形如 {\"homework\":[\"实验报告\"],\"general\":[\"名额\"]} 的 JSON。"))
                 .put(new JSONObject().put("role", "user").put("content", scope.toString()));
-        return ModelRules.keywordResponse(complete(config, ModelRules.jsonRequest(config.model(), messages, 800)));
+        var reply = ModelRules.object(complete(config, ModelRules.jsonRequest(config.model(), messages, 800)));
+        return new SearchTerms(searchWords(reply.optJSONArray("homework")), searchWords(reply.optJSONArray("general")));
+    }
+
+    private static List<String> searchWords(JSONArray words) {
+        var result = new ArrayList<String>();
+        if (words != null) for (int i = 0; i < Math.min(3, words.length()); i++) {
+            if (words.opt(i) instanceof String text) result.add(text.strip());
+        }
+        return List.copyOf(result);
     }
 
     HomeworkPatterns.Rules learnHomework(Configuration config, HomeworkPatterns.Corpus corpus) throws Exception {

@@ -15,34 +15,32 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private static readonly Regex MemberCount = new Regex(@"^(?<title>.+?)\s*\(\s*[0-9]+\s*人\s*\)(?:\s|$)");
     private static readonly Condition TextControl = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
     private readonly DateTime today;
-    private readonly DateTime? since;
     private readonly string course;
     private readonly string courseQuery;
     private readonly ChatGroupScope scope;
     private readonly int depth;
 
-    private QqSearchReader(bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope, int depth) : base(automatic)
+    private QqSearchReader(bool automatic, DateTime today, string course, ChatGroupScope scope, int depth) : base(automatic)
     {
         this.today = today;
-        this.since = since;
         this.courseQuery = course;
         this.course = Compact(course);
         this.scope = scope;
         this.depth = depth;
     }
 
-    internal static int Run(string[] terms, bool automatic, DateTime today, DateTime? since, string course, ChatGroupScope scope, int depth)
+    internal static int Run(ChatHistoryDates.SearchTerm[] terms, bool automatic, DateTime today, string course, ChatGroupScope scope, int depth)
     {
         SetScreenCoordinates();
         var main = FindWindow(MainTitle, "QQ");
         if (main == IntPtr.Zero) return State("NOT_OPEN");
         if (SignInVisible(main, "自动登录", "扫码登录", "一键登录", "使用密码登录")) return State("LOGIN_REQUIRED");
-        var reader = new QqSearchReader(automatic, today, since, course, scope, depth);
+        var reader = new QqSearchReader(automatic, today, course, scope, depth);
         return reader.InSession("QQ", active => active == main || active == FindWindow(SearchTitle, "QQ"),
             () => reader.Search(main, terms)).GetAwaiter().GetResult();
     }
 
-    private async Task<int> Search(IntPtr main, string[] terms)
+    private async Task<int> Search(IntPtr main, ChatHistoryDates.SearchTerm[] terms)
     {
         if (!await Focus(main)) return State("FOCUS");
         var roster = scope.Restricted ? await ResolveScope(main) :
@@ -56,12 +54,12 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         int candidates = 0;
         bool partial = false;
         IntPtr window = FindWindow(SearchTitle, "QQ");
-        foreach (string term in terms)
+        foreach (var term in terms)
         {
             IntPtr active = window == IntPtr.Zero ? main : window;
             if (!CanContinue()) return State("INTERRUPTED");
             if (!await Focus(active)) return State("FOCUS");
-            if (!await SearchFor(active, term, window == IntPtr.Zero)) { partial = true; continue; }
+            if (!await SearchFor(active, term.Text, window == IntPtr.Zero)) { partial = true; continue; }
             if (window == IntPtr.Zero)
             {
                 window = await OpenHistory(main);
@@ -92,14 +90,14 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                     if (inspected.Count > roomLimit) { partial = true; break; }
                     if (!Click(window, Center(row.Position))) return State("INTERRUPTED");
                     await Task.Delay(290);
-                    var found = await ReadResults(window, row.Total);
+                    var found = await ReadResults(window, row.Total, term.Since);
                     if (!IsActive(window) || !CanContinue()) return State("INTERRUPTED");
                     if (found == null) { partial = true; continue; }
                     groups.Add(Compact(row.Title));
                     partial |= found.Partial;
                     foreach (var message in found.Messages)
                     {
-                        if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
+                        if (message.Body.Length < 4 || (term.Since.HasValue && message.Time.Date < term.Since.Value)) continue;
                         Console.WriteLine("QQ_MSG\t{0}\t{1}\t{2}", ChatHistoryDates.Encode(row.Title),
                             ChatHistoryDates.Encode(ChatHistoryDates.WireTime(message.Time)), ChatHistoryDates.Encode(message.Body));
                         candidates++;
@@ -287,7 +285,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         return IntPtr.Zero;
     }
 
-    private async Task<Results> ReadResults(IntPtr window, int expected)
+    private async Task<Results> ReadResults(IntPtr window, int expected, DateTime? since)
     {
         var result = new Results();
         var seen = new HashSet<string>(StringComparer.Ordinal);

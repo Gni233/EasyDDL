@@ -36,9 +36,12 @@ final class ChatHistory {
     private static final long FOLLOW_UP = TimeUnit.MINUTES.toMillis(2);
     private static final int FIRST_DEPTH = 3;
     private static final int MAX_DEPTH = 12;
+    private static final int MAX_TERMS = 8;
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
 
-    record Plan(String scope, List<String> terms, boolean usedModel, long retryModelAfter) {
+    record Query(String term, boolean homework) {}
+
+    record Plan(String scope, List<Query> terms, boolean usedModel, long retryModelAfter) {
         boolean matches(Rule rule, String course) { return scope.equals(scopeOf(rule, course)); }
     }
 
@@ -72,7 +75,7 @@ final class ChatHistory {
     private ChatHistory() {}
 
     static String scopeOf(Rule rule, String course) {
-        return "3\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
+        return "4\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
                 + (course.isBlank() ? "" : "\nQQ课程=" + course);
     }
@@ -83,12 +86,12 @@ final class ChatHistory {
             values.load(input);
             int count = Integer.parseInt(values.getProperty("count"));
             String scope = values.getProperty("scope");
-            if (scope == null || count < 1 || count > 4) return new Saved(null, 0);
-            var terms = new ArrayList<String>(count);
+            if (scope == null || count < 1 || count > MAX_TERMS) return new Saved(null, 0);
+            var terms = new ArrayList<Query>(count);
             for (int i = 0; i < count; i++) {
                 String term = values.getProperty("term." + i, "");
                 if (!validTerm(term)) return new Saved(null, 0);
-                terms.add(term);
+                terms.add(new Query(term, Boolean.parseBoolean(values.getProperty("homework." + i))));
             }
             var plan = new Plan(scope, List.copyOf(terms), Boolean.parseBoolean(values.getProperty("model")),
                     Long.parseLong(values.getProperty("retryModelAfter", "0")));
@@ -130,7 +133,11 @@ final class ChatHistory {
         var plan = saved.plan();
         values.setProperty("scope", plan.scope());
         values.setProperty("count", Integer.toString(plan.terms().size()));
-        for (int i = 0; i < plan.terms().size(); i++) values.setProperty("term." + i, plan.terms().get(i));
+        for (int i = 0; i < plan.terms().size(); i++) {
+            var term = plan.terms().get(i);
+            values.setProperty("term." + i, term.term());
+            values.setProperty("homework." + i, Boolean.toString(term.homework()));
+        }
         values.setProperty("model", Boolean.toString(plan.usedModel()));
         values.setProperty("retryModelAfter", Long.toString(plan.retryModelAfter()));
         values.setProperty("checkedAt", Long.toString(saved.checkedAt()));
@@ -181,34 +188,56 @@ final class ChatHistory {
 
     static Plan plan(DesktopModel model, Channel channel, Rule rule, String course, Plan cached, long now) throws InterruptedException {
         if (cached != null && cached.matches(rule, course) && cached.usedModel()) return cached;
-        var suggestions = new LinkedHashSet<String>();
-        boolean usedModel = false;
+        var suggestions = new DesktopModel.SearchTerms(List.of(), List.of());
         boolean configured = false;
         try {
             var configuration = model.configuration();
             configured = configuration.configured();
             if (cached != null && cached.matches(rule, course) && (now < cached.retryModelAfter() || !configured)) return cached;
-            if (configured) {
-                model.chatSearchTerms(configuration, channel.label, rule, course).stream().filter(word -> word.length() <= 10 && validTerm(word))
-                        .limit(3).forEach(suggestions::add);
-                usedModel = !suggestions.isEmpty();
-            }
+            if (configured) suggestions = model.chatSearchTerms(configuration, channel.label, rule, course);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {
-            // A model outage need not prevent a local search using the saved subscription.
+            // Use the confirmed intake rule when the model is temporarily unavailable.
         }
-        var terms = new LinkedHashSet<String>();
-        if (rule.kinds().contains(Kind.HOMEWORK)) terms.add("作业");
-        if (rule.kinds().contains(Kind.EVENT)) terms.add("报名");
-        if (rule.kinds().contains(Kind.REFERENCE)) terms.add("资料");
-        if (rule.kinds().contains(Kind.EVENT)) terms.add("取消");
-        if (rule.kinds().contains(Kind.HOMEWORK)) terms.add("补交");
-        if (rule.kinds().contains(Kind.EVENT)) terms.add("改期");
-        terms.addAll(suggestions);
-        rule.keywords().stream().filter(ChatHistory::validTerm).limit(4).forEach(terms::add);
-        if (terms.isEmpty()) terms.add("群公告");
-        return new Plan(scopeOf(rule, course), terms.stream().limit(4).toList(), usedModel, configured && !usedModel ? now + MODEL_RETRY : 0);
+        return buildPlan(rule, course, suggestions, configured, now);
+    }
+
+    static Plan buildPlan(Rule rule, String course, DesktopModel.SearchTerms suggestions, boolean configured, long now) {
+        boolean homework = rule.kinds().contains(Kind.HOMEWORK);
+        boolean general = !homework || rule.kinds().size() > 1;
+        var queries = new LinkedHashSet<Query>();
+        if (homework) queries.add(new Query("作业", true));
+        if (rule.kinds().contains(Kind.EVENT)) queries.add(new Query("报名", false));
+        if (rule.kinds().contains(Kind.REFERENCE)) queries.add(new Query("资料", false));
+        if (queries.isEmpty()) queries.add(new Query("群公告", false));
+
+        var required = new LinkedHashSet<>(queries);
+        if (homework) required.add(new Query("补交", true));
+        if (rule.kinds().contains(Kind.EVENT)) {
+            required.add(new Query("取消", false));
+            required.add(new Query("改期", false));
+        }
+        var proposed = new LinkedHashSet<Query>();
+        if (homework) addSuggestions(proposed, suggestions.homework(), true);
+        if (general) addSuggestions(proposed, suggestions.general(), false);
+        boolean usedModel = !proposed.isEmpty();
+        proposed.removeAll(required);
+        for (boolean academic : List.of(true, false)) {
+            proposed.stream().filter(query -> query.homework() == academic).findFirst().ifPresent(queries::add);
+        }
+        rule.keywords().stream().filter(ChatHistory::validTerm).findFirst()
+                .ifPresent(word -> queries.add(new Query(word, !general)));
+        queries.addAll(required);
+        queries.addAll(proposed);
+        rule.keywords().stream().filter(ChatHistory::validTerm).limit(MAX_TERMS).forEach(word -> queries.add(new Query(word, !general)));
+        var terms = queries.stream().limit(MAX_TERMS).toList();
+        return new Plan(scopeOf(rule, course), terms, usedModel, configured && !usedModel ? now + MODEL_RETRY : 0);
+    }
+
+    private static void addSuggestions(Set<Query> target, List<String> suggestions, boolean homework) {
+        suggestions.stream().filter(word -> word.length() <= 10 && validTerm(word))
+                .limit(3).forEach(word -> target.add(new Query(word, homework)));
     }
 
     static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, ZoneId zone, Saved saved,
@@ -216,14 +245,14 @@ final class ChatHistory {
         Plan plan = plan(model, channel, rule, course, saved.plan(), System.currentTimeMillis());
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
-        boolean homeworkOnly = rule.kinds().size() == 1 && rule.kinds().contains(Kind.HOMEWORK);
+        boolean homework = rule.kinds().contains(Kind.HOMEWORK);
         boolean samePlan = saved.plan() != null && saved.plan().scope().equals(plan.scope()) && saved.plan().terms().equals(plan.terms());
         LocalDate covered = samePlan ? saved.coveredThrough() : null;
         LocalDate begin = homeworkSince;
-        if (homeworkOnly && automatic && covered != null && !covered.isAfter(today) && covered.minusDays(2).isAfter(begin)) {
+        if (homework && automatic && covered != null && !covered.isAfter(today) && covered.minusDays(2).isAfter(begin)) {
             begin = covered.minusDays(2);
         }
-        String searchSince = homeworkOnly ? begin.toString() : "all";
+        String searchSince = homework ? begin.toString() : "all";
         Pass pass = samePlan ? saved.pass() : null;
         if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
             pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(plan.terms().size(), FIRST_DEPTH));
@@ -242,11 +271,11 @@ final class ChatHistory {
             selection.add(existing.getOrDefault(request.getKey(), ""));
         }
         String scope = Base64.getEncoder().encodeToString(String.join("\n", selection).getBytes(StandardCharsets.UTF_8));
-        var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchSince,
-                requests.isEmpty() && homeworkOnly ? course : "", scope,
+        var jobs = automatic ? List.of(plan.terms().get(pass.next())) : plan.terms();
+        var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchDates(jobs, searchSince),
+                requests.isEmpty() && jobs.stream().allMatch(Query::homework) ? course : "", scope,
                 Integer.toString(automatic ? pass.depths().get(pass.next()) : MAX_DEPTH)));
-        if (automatic) command.add(plan.terms().get(pass.next()));
-        else command.addAll(plan.terms());
+        jobs.forEach(job -> command.add(job.term()));
         Process capture = WindowsBridge.start(command.toArray(String[]::new));
         var messages = new ArrayList<Input>();
         var received = new ArrayList<String[]>();
@@ -302,12 +331,12 @@ final class ChatHistory {
         boolean complete = state.equals("DONE") && !partial;
         if (automatic) {
             if (state.equals("DONE")) pass = pass.record(complete, true);
+            if (homework && homeworkCovered(plan, pass)) covered = pass.through();
             if (pass.finished() == plan.terms().size()) {
-                if (homeworkOnly) covered = pass.through();
                 pass = null;
             }
         } else if (complete) {
-            if (homeworkOnly) covered = today;
+            if (homework) covered = today;
             pass = null;
         }
         var missing = new HashSet<String>();
@@ -327,6 +356,17 @@ final class ChatHistory {
         var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
                 pass, nextCheck, state, checkedGroups, lastPartial);
         return new Scan(List.copyOf(messages), groups, partial, state, progress);
+    }
+
+    static String searchDates(List<Query> terms, String homeworkStart) {
+        return terms.stream().map(term -> term.homework() ? homeworkStart : "all").collect(java.util.stream.Collectors.joining(","));
+    }
+
+    private static boolean homeworkCovered(Plan plan, Pass pass) {
+        for (int i = 0; i < plan.terms().size(); i++) {
+            if (plan.terms().get(i).homework() && pass.depths().get(i) != -1) return false;
+        }
+        return true;
     }
 
     static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince,

@@ -44,16 +44,15 @@ internal static class LuohuiBridge
             bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);
             if (!extended) depth = 3;
             int termStart = extended ? 7 : 6;
-            if (args.Length > termStart && args.Length <= termStart + 4 && (qq || args[0] == "wechat-history") &&
+            if (args.Length > termStart && args.Length <= termStart + 8 && (qq || args[0] == "wechat-history") &&
                 depth >= 3 && depth <= 12 &&
                 (args[1] == "auto" || args[1] == "manual") && args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
             {
                 var today = DateTime.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture);
-                DateTime? since = args[3] == "all" ? (DateTime?)null : DateTime.ParseExact(args[3], "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 var scope = new ChatGroupScope(args[5]);
-                var terms = args.Skip(termStart).ToArray();
-                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, since, args[4], scope, depth) :
-                    WechatSearchReader.Run(terms, args[1] == "auto", today, since, scope, depth);
+                var terms = ChatHistoryDates.SearchTerms(args.Skip(termStart).ToArray(), args[3]);
+                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, args[4], scope, depth) :
+                    WechatSearchReader.Run(terms, args[1] == "auto", today, scope, depth);
             }
             return 2;
         }

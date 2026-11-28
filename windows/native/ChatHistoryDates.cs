@@ -5,6 +5,27 @@ using System.Text.RegularExpressions;
 
 internal static class ChatHistoryDates
 {
+    internal sealed class SearchTerm
+    {
+        internal readonly string Text;
+        internal readonly DateTime? Since;
+        internal SearchTerm(string text, DateTime? since) { Text = text; Since = since; }
+    }
+
+    internal static SearchTerm[] SearchTerms(string[] terms, string range)
+    {
+        string[] dates = range.Split(',');
+        if (dates.Length != 1 && dates.Length != terms.Length) throw new ArgumentException("Invalid search ranges");
+        var result = new SearchTerm[terms.Length];
+        for (int index = 0; index < terms.Length; index++)
+        {
+            string date = dates[dates.Length == 1 ? 0 : index];
+            DateTime? since = date == "all" ? (DateTime?)null : DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            result[index] = new SearchTerm(terms[index], since);
+        }
+        return result;
+    }
+
     private const string Clock = @"(?<hour>[0-9]{1,2})\s*[:：]\s*(?<minute>[0-9]{2})";
     private static readonly Regex Timestamp = new Regex(
         @"(?:(?<![0-9/.月])(?:(?<year>[0-9]{4})\s*[-/.年]\s*)?(?<month>[0-9]{1,2})\s*[-/.月]\s*(?<day>[0-9]{1,2})(?:\s*[日号]\s*|\s+|(?=$))(?:" + Clock + @")?" +
