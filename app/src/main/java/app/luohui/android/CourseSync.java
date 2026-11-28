@@ -37,6 +37,7 @@ final class CourseSync {
     private static final long RETRY = 5 * 60_000L;
     private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
             "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
+    static boolean openStatus(String status) { return OPEN.contains(status); }
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
     static final CoursePreviews.Attempts PREVIEW_ATTEMPTS = new CoursePreviews.Attempts();
     private final SharedPreferences values;
@@ -260,7 +261,7 @@ final class CourseSync {
                 String status = row.optString("status").trim();
                 String address = row.optString("url");
                 String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
-                if (title.isEmpty() || !OPEN.contains(status)) { partial = true; continue; }
+                if (title.isEmpty() || !openStatus(status)) { partial = true; continue; }
                 if (key != null) {
                     pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);

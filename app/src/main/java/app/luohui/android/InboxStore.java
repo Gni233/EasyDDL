@@ -6,6 +6,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
@@ -272,7 +273,7 @@ final class InboxStore extends SQLiteOpenHelper {
             if (known != null) previous = find(database, "id", Long.toString(known));
             else if (liveHomework && (assignment == null || keyed == null
                     || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
-                previous = findHomework(database, sender, text, candidate, group, learned, timestamp);
+                previous = findHomework(database, sender, text, candidate, platform, learned, timestamp);
             }
             if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK
                     && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
@@ -300,6 +301,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
                 values.put("updated", Math.max(timestamp, previous.updated()));
                 if (platform) values.put("title", candidate.title());
+                if (assignment != null && (keyed == null || keyed.id() == previous.id())) values.put("item_key", group);
                 boolean newSubmission = assignment != null && CourseLinks.assignmentKey(previous.link()) == null;
                 if (candidate.link() != null && (previous.link() == null || platform || newSubmission
                         || canUpdateDue && CourseLinks.assignmentKey(previous.link()) == null)) values.put("link", candidate.link());
@@ -496,54 +498,47 @@ final class InboxStore extends SQLiteOpenHelper {
         }
     }
 
-    private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, String group,
+    private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, boolean platform,
                                HomeworkPatterns.Rules learned, long now) {
-        String link = CourseLinks.assignmentKey(incoming.link());
-        if (link == null && Intake.assignmentLinks(body).size() > 1) return null;
-        Set<String> shaped = learned.keys(body);
-        String title = taskTitle(incoming.title());
-        String course = taskTitle(context);
-        var sections = homeworkSections(context, body);
-        if (link == null && group == null && (course.length() < 3 || shaped.isEmpty() && title.length() < 3)) return null;
+        var wanted = HomeworkMatch.describe(incoming.title(), incoming.link(), now,
+                List.of(new HomeworkMatch.Original(context, body, incoming.link(), platform, false)), learned);
+        if (wanted.links().size() > 1 || wanted.links().isEmpty() && wanted.courses().isEmpty()) return null;
+
         long matched = -1;
         int strongest = 0;
-        var identical = new HashSet<Long>();
-        try (Cursor cursor = db.rawQuery("""
-                SELECT entries.id, entries.title, entries.link, evidence.context, evidence.body, entries.item_key, entries.updated
-                FROM entries JOIN evidence ON evidence.entry_id = entries.id
-                WHERE entries.kind = 'HOMEWORK' AND entries.demo = 0 AND entries.updated > ?
-                ORDER BY entries.updated DESC LIMIT 500
-                """, new String[]{Long.toString(now - 135L * 24 * HOUR)})) {
-            while (cursor.moveToNext()) {
-                String oldLink = CourseLinks.assignmentKey(cursor.getString(2));
-                String oldCourse = taskTitle(cursor.getString(3));
-                int score = 0;
-                if (link != null && oldLink != null) {
-                    int match = CourseLinks.assignmentMatch(link, oldLink);
-                    if (match > 0) score = 4 + match;
-                } else if (Math.abs(cursor.getLong(6) - now) <= 135L * 24 * HOUR
-                        && !HomeworkPatterns.differentSections(sections, homeworkSections(cursor.getString(3), cursor.getString(4)))) {
-                    if (group != null && group.equals(cursor.getString(5))) score = 4;
-                    else if (course.length() >= 3 && oldCourse.length() >= 3 && (course.contains(oldCourse) || oldCourse.contains(course))) {
-                        if (title.equals(taskTitle(cursor.getString(1))) && title.length() >= 3) score = 3;
-                        else if (shaped.stream().anyMatch(learned.keys(cursor.getString(4))::contains)) score = 2;
-                    }
-                }
-                if (score == 0) continue;
-                if (score > strongest) { strongest = score; matched = cursor.getLong(0); identical.clear(); }
-                if (score == strongest) identical.add(cursor.getLong(0));
+        int examined = 0;
+        try (var rows = db.rawQuery("""
+                SELECT item.id, item.title, item.link, item.updated, original.context, original.body, original.link, original.source
+                FROM (
+                    SELECT id, title, link, updated FROM entries
+                    WHERE kind = 'HOMEWORK' AND demo = 0 AND updated >= ?
+                    ORDER BY updated DESC LIMIT 501
+                ) AS item JOIN evidence AS original ON original.entry_id = item.id
+                ORDER BY item.id, original.id
+                """, new String[]{Long.toString(now - HomeworkMatch.TERM_WINDOW)})) {
+            boolean more = rows.moveToFirst();
+            while (more) {
+                if (++examined > 500) return null;
+                long id = rows.getLong(0);
+                String title = rows.getString(1);
+                String link = rows.getString(2);
+                long updated = rows.getLong(3);
+                var originals = new ArrayList<HomeworkMatch.Original>();
+                do {
+                    var original = rows.getString(5);
+                    var lines = original.split("\\r?\\n", 3);
+                    boolean course = "CHAOXING".equals(rows.getString(7)) && lines.length > 1 && CourseSync.openStatus(lines[1].strip());
+                    originals.add(new HomeworkMatch.Original(rows.getString(4), original, rows.getString(6), course, false));
+                    more = rows.moveToNext();
+                } while (more && rows.getLong(0) == id);
+                int score = HomeworkMatch.score(wanted, HomeworkMatch.describe(title, link, updated, originals, learned));
+                if (score > strongest) {
+                    matched = id;
+                    strongest = score;
+                } else if (score > 0 && score == strongest) matched = -1;
             }
         }
-        return matched >= 0 && identical.size() == 1 ? find(db, "id", Long.toString(matched)) : null;
-    }
-
-    private static Set<String> homeworkSections(String context, String body) {
-        String firstLine = body.split("[\\r\\n]", 2)[0];
-        return HomeworkPatterns.sections(context + '\n' + firstLine);
-    }
-
-    private static String taskTitle(String text) {
-        return Intake.normalize(text).replaceAll("(?:已经|现已|已)?(?:发布|布置)$", "").replaceAll("[^\\p{L}\\p{N}]", "");
+        return matched < 0 ? null : find(db, "id", Long.toString(matched));
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
