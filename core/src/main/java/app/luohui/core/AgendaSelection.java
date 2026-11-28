@@ -24,6 +24,8 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
 
         public boolean recent(long now) { return at > 0 && at <= now && now - at < RECENT; }
 
+        public boolean repeated(Ref next, long now) { return ref.equals(next) && now >= at && now - at < 60_000L; }
+
         public String encode() { return ref.id + "\t" + ref.evidenceKey + "\t" + at; }
 
         public static Opened stored(String value) {

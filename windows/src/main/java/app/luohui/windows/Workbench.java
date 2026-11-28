@@ -1118,7 +1118,25 @@ public final class Workbench {
             });
             itemHint.setToolTipText("汇入 · 事项规则");
             options.add(itemHint);
-            options.add(button("记忆", false, event -> instructionMemory()));
+            var previous = inbox.recentlyDiscussed();
+            var discussed = discussedItem(previous);
+            var resume = discussed == null ? null : button(AgendaItemQuery.resumeLabel(title(discussed)), false, event -> {
+                if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
+                    ((java.awt.Component) event.getSource()).setVisible(false);
+                    error(AgendaItemQuery.UNAVAILABLE);
+                    return;
+                }
+                String draft = instruction.getText();
+                SwingUtilities.getWindowAncestor(form).dispose();
+                SwingUtilities.invokeLater(() -> composeDraft(null, previous.ref(), draft));
+            });
+            options.add(button("记忆", false, event -> instructionMemory(() -> {
+                if (resume != null) resume.setVisible(false);
+            })));
+            if (resume != null) {
+                resume.setToolTipText(title(discussed));
+                options.add(resume);
+            }
             add(form, options, 0);
             add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : AgendaItemQuery.HINT,
                     12, MUTED, false), 4);
@@ -1188,8 +1206,11 @@ public final class Workbench {
     }
 
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
-        var facts = inbox.answer(question, ref, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        var facts = inbox.answer(question, ref, now);
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+        try { inbox.rememberDiscussed(ref, now); }
+        catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
         var answers = question.answer(facts, zone);
         var message = agendaItemTitle(facts) + "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
                 .collect(java.util.stream.Collectors.joining("\n\n"));
@@ -1289,21 +1310,27 @@ public final class Workbench {
         }
     }
 
-    private void instructionMemory() {
+    private DesktopInbox.Item discussedItem(AgendaSelection.Opened reference) {
+        return reference == null || !reference.recent(System.currentTimeMillis()) ? null : inbox.rememberedItem(reference.ref());
+    }
+
+    private void instructionMemory(Runnable cleared) {
         var memory = inbox.ruleSnapshot().memory();
         var previous = inbox.recentAgenda();
         var opened = inbox.openedItem(System.currentTimeMillis());
-        String summary = memory.summary();
-        if (previous != null) summary = "最近查询 · " + previous.summary() + (memory.isEmpty() ? "" : "\n\n" + summary);
-        if (opened != null) summary = "最近打开 · " + title(opened) + (previous == null && memory.isEmpty() ? "" : "\n\n" + summary);
+        var discussed = discussedItem(inbox.recentlyDiscussed());
+        String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
         JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
         text.setEditable(false);
-        String[] choices = memory.isEmpty() && previous == null && inbox.recentlyOpened() == null
+        String[] choices = memory.isEmpty() && previous == null && inbox.recentlyOpened() == null && inbox.recentlyDiscussed() == null
                 ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
         int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
-        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求、最近查询和最近打开的事项记录？", "清除记忆")) {
-            apply(inbox::clearInstructionMemory);
+        if (choice == 1 && ask("清除记忆", app.luohui.core.InstructionMemory.CLEAR_PROMPT, "清除记忆")) {
+            apply(() -> {
+                inbox.clearInstructionMemory();
+                cleared.run();
+            });
         }
     }
 

@@ -92,14 +92,22 @@ final class Preferences {
 
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
     AgendaSelection agendaSelection() { return AgendaSelection.stored(store.getString("agendaSelection", "")); }
-    AgendaSelection.Opened recentlyOpened() { return AgendaSelection.Opened.stored(store.getString("recentlyOpened", "")); }
+    AgendaSelection.Opened recentlyOpened() { return rememberedItem("recentlyOpened"); }
+    AgendaSelection.Opened recentlyDiscussed() { return rememberedItem("recentlyDiscussed"); }
 
-    void rememberOpened(AgendaSelection.Ref ref, long now) {
+    private AgendaSelection.Opened rememberedItem(String key) {
+        return AgendaSelection.Opened.stored(store.getString(key, ""));
+    }
+
+    void rememberOpened(AgendaSelection.Ref ref, long now) { rememberItem("recentlyOpened", ref, now); }
+    void rememberDiscussed(AgendaSelection.Ref ref, long now) { rememberItem("recentlyDiscussed", ref, now); }
+
+    private void rememberItem(String key, AgendaSelection.Ref ref, long now) {
         if (ref == null) return;
         synchronized (WEB_SETTINGS) {
-            var previous = recentlyOpened();
-            if (previous == null || !ref.equals(previous.ref()) || now < previous.at() || now - previous.at() >= 60_000L) {
-                store.edit().putString("recentlyOpened", new AgendaSelection.Opened(ref, now).encode()).apply();
+            var previous = rememberedItem(key);
+            if (previous == null || !previous.repeated(ref, now)) {
+                store.edit().putString(key, new AgendaSelection.Opened(ref, now).encode()).apply();
             }
         }
     }
@@ -114,7 +122,8 @@ final class Preferences {
 
     void clearInstructionMemory() {
         synchronized (WEB_SETTINGS) {
-            if (!store.edit().remove("instructionMemory").remove("recentAgenda").remove("agendaSelection").remove("recentlyOpened").commit()) {
+            if (!store.edit().remove("instructionMemory").remove("recentAgenda").remove("agendaSelection")
+                    .remove("recentlyOpened").remove("recentlyDiscussed").commit()) {
                 throw new IllegalStateException("无法清除记忆，请重试。");
             }
         }

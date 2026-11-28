@@ -124,6 +124,7 @@ final class DesktopInbox {
     private AgendaQuery recentAgenda;
     private AgendaSelection agendaSelection;
     private AgendaSelection.Opened recentlyOpened;
+    private AgendaSelection.Opened recentlyDiscussed;
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -219,6 +220,7 @@ final class DesktopInbox {
     AgendaQuery recentAgenda() { return recentAgenda; }
     AgendaSelection agendaSelection() { return agendaSelection; }
     AgendaSelection.Opened recentlyOpened() { return recentlyOpened; }
+    AgendaSelection.Opened recentlyDiscussed() { return recentlyDiscussed; }
 
     Item openedItem(long now) {
         return recentlyOpened == null || !recentlyOpened.recent(now) ? null : rememberedItem(recentlyOpened.ref());
@@ -226,21 +228,26 @@ final class DesktopInbox {
 
     void rememberOpened(long id, long now) throws IOException {
         var ref = itemRef(id);
-        if (ref == null || recentlyOpened != null && ref.equals(recentlyOpened.ref()) && now >= recentlyOpened.at()
-                && now - recentlyOpened.at() < 60_000L) return;
+        if (ref == null || recentlyOpened != null && recentlyOpened.repeated(ref, now)) return;
         commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
-                new AgendaSelection.Opened(ref, now));
+                new AgendaSelection.Opened(ref, now), recentlyDiscussed);
+    }
+
+    void rememberDiscussed(AgendaSelection.Ref ref, long now) throws IOException {
+        if (recentlyDiscussed != null && recentlyDiscussed.repeated(ref, now)) return;
+        commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
+                recentlyOpened, new AgendaSelection.Opened(ref, now));
     }
 
     void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws IOException {
         if (!query.equals(recentAgenda) || !selection.equals(agendaSelection)) {
-            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, query, selection, recentlyOpened);
+            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, query, selection, recentlyOpened, recentlyDiscussed);
         }
     }
 
     void clearInstructionMemory() throws IOException {
-        if (!instructionMemory.isEmpty() || recentAgenda != null || recentlyOpened != null) {
-            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, InstructionMemory.empty(), null, null, null);
+        if (!instructionMemory.isEmpty() || recentAgenda != null || recentlyOpened != null || recentlyDiscussed != null) {
+            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, InstructionMemory.empty(), null, null, null, null);
         }
     }
 
@@ -248,8 +255,8 @@ final class DesktopInbox {
         if (!ruleSnapshot().equals(plan.before())) return false;
         var processing = plan.items() == null ? itemRules : plan.items();
         var memory = plan.remember(preview);
-        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened);
-        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened);
+        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, recentlyDiscussed);
+        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, recentlyDiscussed);
         return true;
     }
 
@@ -891,6 +898,7 @@ final class DesktopInbox {
             recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));
             if (recentAgenda != null) agendaSelection = AgendaSelection.stored(values.getProperty("agenda.results", ""));
             recentlyOpened = AgendaSelection.Opened.stored(values.getProperty("agenda.opened", ""));
+            recentlyDiscussed = AgendaSelection.Opened.stored(values.getProperty("agenda.discussed", ""));
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
@@ -940,12 +948,12 @@ final class DesktopInbox {
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting, long newNextId) throws IOException {
-        commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection, recentlyOpened);
+        commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection, recentlyOpened, recentlyDiscussed);
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
-                        AgendaSelection selection, AgendaSelection.Opened opened) throws IOException {
+                        AgendaSelection selection, AgendaSelection.Opened opened, AgendaSelection.Opened discussed) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");
@@ -969,6 +977,7 @@ final class DesktopInbox {
             if (agenda != null) put(values, "agenda.query", agenda.json().toString());
             if (selection != null) put(values, "agenda.results", selection.json().toString());
             if (opened != null) put(values, "agenda.opened", opened.encode());
+            if (discussed != null) put(values, "agenda.discussed", discussed.encode());
         }
         catch (Exception invalid) { throw new IOException("无法保存事项规则。", invalid); }
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
@@ -1000,6 +1009,7 @@ final class DesktopInbox {
         recentAgenda = agenda;
         agendaSelection = selection;
         recentlyOpened = opened;
+        recentlyDiscussed = discussed;
         nextId = newNextId;
     }
 

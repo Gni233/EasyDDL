@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.51", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.52", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1122,18 +1122,26 @@ public final class MainActivity extends Activity {
 
     private void composeInstruction(DeadlineEdit.Target target) { composeInstruction(target, null); }
 
-    private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope) {
+    private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope) { composeInstruction(target, scope, ""); }
+
+    private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial) {
         var item = scope == null ? null : store.rememberedEntry(scope);
         if (scope != null && item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         LinearLayout content = dialogContent();
         if (target != null) ui.add(content, ui.text(target.title(), 15, Paper.INK, true), 0);
         else if (item != null) ui.add(content, ui.text(title(item), 15, Paper.INK, true), 0);
         String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：这周还有哪些作业？" : DeadlineEdit.HINT;
-        EditText input = field(example, "", 3);
+        EditText input = field(example, initial, 3);
+        input.setSelection(input.length());
         int limit = target == null ? 1000 : 200;
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         ui.add(content, input, 0);
         boolean modelConfigured = !model.configuration().url().isEmpty();
+        String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title).setView(content)
+                .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
+        if (modelConfigured) builder.setNeutralButton("本地处理", null);
+        AlertDialog dialog = builder.create();
         if (target == null && scope == null) {
             var options = ui.row();
             var itemHint = ui.button("事项规则", false, () -> {
@@ -1145,18 +1153,37 @@ public final class MainActivity extends Activity {
             });
             itemHint.setContentDescription("汇入 · 事项规则");
             options.addView(itemHint);
-            ui.marginButton(options, ui.button("记忆", false, this::instructionMemory));
+            var previous = preferences.recentlyDiscussed();
+            var discussed = discussedItem(previous);
+            var resume = discussed == null ? null : ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, view -> {
+                if (!previous.equals(preferences.recentlyDiscussed()) || discussedItem(previous) == null) {
+                    view.setVisibility(View.GONE);
+                    toast(AgendaItemQuery.UNAVAILABLE);
+                    return;
+                }
+                String draft = input.getText().toString();
+                dialog.dismiss();
+                composeInstruction(null, previous.ref(), draft);
+            });
+            ui.marginButton(options, ui.button("记忆", false, () -> instructionMemory(() -> {
+                if (resume != null) resume.setVisibility(View.GONE);
+            })));
+            if (resume != null) {
+                resume.setSingleLine(true);
+                resume.setEllipsize(TextUtils.TruncateAt.END);
+                resume.setContentDescription(AgendaItemQuery.RESUME + " · " + title(discussed));
+                resume.setTooltipText(title(discussed));
+                var params = new LinearLayout.LayoutParams(0, -2, 1);
+                params.leftMargin = ui.dp(8);
+                options.addView(resume, params);
+            }
             ui.add(content, options, 5);
             String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
                     "模型会参考近期记忆和已应用的规则。";
             if (openedItem() != null) hint = AgendaItemQuery.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }
-        String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title).setView(content)
-                .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
-        if (modelConfigured) builder.setNeutralButton("本地处理", null);
-        AlertDialog dialog = builder.show();
+        dialog.show();
         int localButton = modelConfigured ? AlertDialog.BUTTON_NEUTRAL : AlertDialog.BUTTON_POSITIVE;
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
@@ -1269,6 +1296,7 @@ public final class MainActivity extends Activity {
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
         var facts = store.answer(question, ref, preferences);
         if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+        preferences.rememberDiscussed(ref, System.currentTimeMillis());
         var content = dialogContent();
         ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
@@ -1496,20 +1524,28 @@ public final class MainActivity extends Activity {
         return opened == null || !opened.recent(System.currentTimeMillis()) ? null : store.rememberedEntry(opened.ref());
     }
 
-    private void instructionMemory() {
+    private InboxStore.Entry discussedItem(AgendaSelection.Opened reference) {
+        return reference == null || !reference.recent(System.currentTimeMillis()) ? null : store.rememberedEntry(reference.ref());
+    }
+
+    private void instructionMemory(Runnable cleared) {
         var memory = preferences.ruleSnapshot().memory();
         var previous = preferences.recentAgenda();
         var opened = openedItem();
-        String summary = memory.summary();
-        if (previous != null) summary = "最近查询 · " + previous.summary() + (memory.isEmpty() ? "" : "\n\n" + summary);
-        if (opened != null) summary = "最近打开 · " + title(opened) + (previous == null && memory.isEmpty() ? "" : "\n\n" + summary);
+        var discussed = discussedItem(preferences.recentlyDiscussed());
+        String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
         var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setMessage(summary).setNegativeButton("完成", null);
-        if (!memory.isEmpty() || previous != null || preferences.recentlyOpened() != null) dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
-                .setTitle("清除记忆").setMessage("删除在本机记住的要求、最近查询和最近打开的事项记录？").setNegativeButton("取消", null)
+        if (!memory.isEmpty() || previous != null || preferences.recentlyOpened() != null || preferences.recentlyDiscussed() != null)
+            dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
+                .setTitle("清除记忆").setMessage(app.luohui.core.InstructionMemory.CLEAR_PROMPT).setNegativeButton("取消", null)
                 .setPositiveButton("清除记忆", (confirm, which) -> executor.execute(() -> {
                     try {
                         preferences.clearInstructionMemory();
-                        main.post(() -> { if (!isDestroyed()) toast("记忆已清除。"); });
+                        main.post(() -> {
+                            if (isDestroyed()) return;
+                            cleared.run();
+                            toast("记忆已清除。");
+                        });
                     } catch (IllegalStateException unavailable) {
                         main.post(() -> { if (!isDestroyed()) toast(unavailable.getMessage()); });
                     }

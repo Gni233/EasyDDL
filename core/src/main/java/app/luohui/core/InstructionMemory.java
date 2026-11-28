@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 public record InstructionMemory(List<InstructionMemory.Turn> turns) {
+    public static final String CLEAR_PROMPT = "删除保存在本机的要求记忆、最近查询、打开和问答记录？已应用的规则会保留。";
     private static final int LIMIT = 8;
     private static final Pattern WEB_ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern CREDENTIAL = Pattern.compile("(?i)(?:\\bbearer\\s+[\\w.\\-]+|\\b(?:wbk_|sk[-_])[\\w\\-]{12,})");
@@ -88,6 +89,15 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns) {
             lines.add(turn.requirement() + "\n" + turn.applied());
         }
         return String.join("\n\n", lines);
+    }
+
+    public String summary(AgendaQuery query, String opened, String discussed) {
+        var entries = new ArrayList<String>();
+        if (!discussed.isBlank()) entries.add("上次问答 · " + discussed);
+        if (!opened.isBlank()) entries.add("最近打开 · " + opened);
+        if (query != null) entries.add("最近查询 · " + query.summary());
+        if (entries.isEmpty() || !isEmpty()) entries.add(summary());
+        return String.join("\n\n", entries);
     }
 
     private static String cleaned(String value, int max) {

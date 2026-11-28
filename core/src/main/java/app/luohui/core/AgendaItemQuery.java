@@ -24,6 +24,13 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public static final String CONTINUE_TITLE = "汇入 · 继续问";
     public static final String CONTINUE_HINT = "例如：那来源呢？或提前一天提醒我";
     public static final String CONTINUE_HELP = "可以继续问事项详情，或提出提醒、处理状态和截止时间的改动。";
+    public static final String RESUME = "继续上次";
+
+    public static String resumeLabel(String title) {
+        String text = title.strip();
+        if (text.codePointCount(0, text.length()) > 22) text = text.substring(0, text.offsetByCodePoints(0, 21)) + "…";
+        return RESUME + " · " + text;
+    }
 
     public enum Field {
         TIME("(?:最晚)?(?:什么(?:时候|时间)|何时|哪天|几[点号])(?:\\s*(?:截止|到期|开始|开场|前交|前提交|交))"
