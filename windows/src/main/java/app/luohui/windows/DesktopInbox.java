@@ -307,8 +307,8 @@ final class DesktopInbox {
         if (general) {
             if (linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
-            String scopedBody = linkedIndex < 0 ? body : working.get(linkedIndex).title + '\n' + body;
-            if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, scopedBody)) return Result.skipped();
+            String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
+            if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
             int signupIndex = signupMatch(working, linkedIndex, input, candidate);
             if (linkedIndex < 0) { linkedIndex = signupIndex; signupIndex = -1; }
             Item duplicate = signupIndex < 0 ? null : working.get(signupIndex);
@@ -544,7 +544,8 @@ final class DesktopInbox {
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
                     ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
                     new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
-                    Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")));
+                    Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
+                    Intake.keywords(values.getProperty("rule.excludedKeywords", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -592,6 +593,7 @@ final class DesktopInbox {
         put(values, "rule.hours", newRule.reminderHours());
         put(values, "rule.change", newRule.notifyChanges());
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
+        put(values, "rule.excludedKeywords", String.join("\n", newRule.excludedKeywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));

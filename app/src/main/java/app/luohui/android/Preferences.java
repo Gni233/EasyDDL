@@ -32,7 +32,7 @@ final class Preferences {
                     ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
                     ModelRules.decodeWebScopes(store.getString("webScopes", "")),
                     new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))),
-                    store.getBoolean("currentQqCourses", false));
+                    store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")));
         }
     }
 
@@ -41,6 +41,7 @@ final class Preferences {
         var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
                 .putString("keywords", String.join("\n", rule.keywords()))
+                .putString("excludedKeywords", String.join("\n", rule.excludedKeywords()))
                 .putString("sourceScopes", ModelRules.encodeScopes(rule))
                 .putString("chatGroups", ModelRules.encodeGroups(rule))
                 .putBoolean("currentQqCourses", rule.currentQqCourses())
@@ -65,10 +66,11 @@ final class Preferences {
         }
     }
 
-    RuleEdit editCommon(EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds, int hours, boolean changes, List<String> words) {
+    RuleEdit editCommon(EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds, int hours, boolean changes,
+                        List<String> words, List<String> excluded) {
         synchronized (WEB_SETTINGS) {
             var previous = rule();
-            var edited = previous.editCommon(sources, kinds, hours, changes, words);
+            var edited = previous.editCommon(sources, kinds, hours, changes, words, excluded);
             saveRule(edited, false, webFeeds(), pendingWebsites());
             return new RuleEdit(previous, edited);
         }

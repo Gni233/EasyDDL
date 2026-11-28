@@ -97,12 +97,13 @@ final class DesktopModel {
 
     SearchTerms chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
         var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
+        if (!rule.excludedKeywords().isEmpty()) scope.put("排除词", rule.excludedKeywords());
         if (!course.isBlank()) scope.put("用户指定的当前学期作业课程", course);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
                 "为" + service + "聊天记录生成能搜到实际公告的中文用词。每个词最多十字，每类一到三个。"
                         + "homework 只包含作业、实验报告、补交等作业通知用词。general 用于报名、资料及其他事项。"
                         + "同一个词可能适用于两类，例如截止。按要求涉及的类型生成，未涉及的一组返回空数组。"
-                        + "关键词用于搜索正文。课程和群名称由应用单独匹配。"
+                        + "关键词用于搜索正文。排除词仅用于应用筛选，不要用它们作为搜索词。课程和群名称由应用单独匹配。"
                         + "只返回形如 {\"homework\":[\"实验报告\"],\"general\":[\"名额\"]} 的 JSON。"))
                 .put(new JSONObject().put("role", "user").put("content", scope.toString()));
         var reply = ModelRules.object(complete(config, ModelRules.jsonRequest(config.model(), messages, 800)));

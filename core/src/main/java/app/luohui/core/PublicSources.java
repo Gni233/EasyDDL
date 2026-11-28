@@ -15,7 +15,7 @@ final class PublicSources {
             + "|网页|网站|github|" + PUBLISHERS + "))");
     private static final Pattern PRIVATE = Pattern.compile("私有|群聊|内部|登录后|手动导入");
     private static final Pattern EXCLUDED = Pattern.compile(
-            "(?:不|别|不要|不用|无需)(?:收|跟进|汇入|关注)|(?:取消|关闭|停止)(?:跟进|汇入|关注)|排除");
+            "(?:不|别|不要|不用|无需)(?:收(?!费)|跟进|汇入|关注)|(?:取消|关闭|停止)(?:跟进|汇入|关注)|排除");
     private static final Pattern NATIVE_SOURCE = Pattern.compile(NATIVE);
     private static final Pattern QUALIFIER = Pattern.compile("^\\s*(?:(?:只|仅)(?:收|汇入|跟进)|关键词|包含|不限关键词|清除关键词)");
     private static final Pattern NOTICE = Pattern.compile("公告|公示|通知|报名");
@@ -50,12 +50,13 @@ final class PublicSources {
     static boolean mentionsChatOrCourse(String text) { return NATIVE_SOURCE.matcher(text).find(); }
 
     static boolean canSuggest(String clause) {
-        return !PRIVATE.matcher(clause).find() && !EXCLUDED.matcher(clause).find() && namedClause(clause).isEmpty();
+        var source = sourcePart(clause);
+        return !source.isBlank() && !PRIVATE.matcher(source).find() && namedClause(source).isEmpty();
     }
 
     static List<Target> namedClause(String clause) {
-        String text = Intake.normalize(FeedReader.withoutLinks(clause));
-        if (mentionsChatOrCourse(text) || PRIVATE.matcher(text).find() || EXCLUDED.matcher(text).find()) return Collections.emptyList();
+        String text = sourcePart(Intake.normalize(FeedReader.withoutLinks(clause)));
+        if (mentionsChatOrCourse(text) || PRIVATE.matcher(text).find()) return Collections.emptyList();
         var targets = new ArrayList<Target>();
         if (NOTICE.matcher(text).find()) {
             for (var publisher : NOTICE_PUBLISHERS) {
@@ -84,7 +85,7 @@ final class PublicSources {
             String marker = addressLabel(index);
             for (int i = 0; i < clauses.length; i++) {
                 String clause = clauses[i];
-                if (!clause.contains(marker) || EXCLUDED.matcher(clause).find()) continue;
+                if (!sourcePart(clause).contains(marker)) continue;
                 targets.putIfAbsent(address, new Target("", address, false, qualified(clauses, i).replace(marker, " ")));
             }
         }
@@ -95,6 +96,14 @@ final class PublicSources {
             }
         }
         return new ArrayList<>(targets.values());
+    }
+
+    static String sourcePart(String clause) {
+        var exclusion = EXCLUDED.matcher(clause);
+        if (!exclusion.find()) return clause;
+        String after = clause.substring(exclusion.end()).strip();
+        if (after.matches("[啊吧了呀。！!\\s]*")) return "";
+        return clause.substring(0, exclusion.start());
     }
 
     private static String qualified(String[] clauses, int index) {

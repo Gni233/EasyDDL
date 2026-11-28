@@ -49,28 +49,34 @@ public final class Intake {
 
     }
 
-    public record Scope(EnumSet<Kind> kinds, List<String> keywords) {
+    public record Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords) {
         public Scope {
             kinds = kinds.clone();
             keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+            excludedKeywords = List.copyOf(excludedKeywords);
             if (kinds.isEmpty()) throw new IllegalArgumentException("来源至少需要一种事项类别。");
         }
+
+        public Scope(EnumSet<Kind> kinds, List<String> keywords) { this(kinds, keywords, Collections.emptyList()); }
 
         @Override public EnumSet<Kind> kinds() { return kinds.clone(); }
 
         public String summary() {
             return kinds.stream().map(kind -> kind.label).collect(Collectors.joining("、"))
-                    + (keywords.isEmpty() ? "" : " · 关键词 " + String.join("、", keywords));
+                    + (keywords.isEmpty() ? "" : " · 关键词 " + String.join("、", keywords))
+                    + (excludedKeywords.isEmpty() ? "" : " · 排除 " + String.join("、", excludedKeywords));
         }
     }
 
     public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
                        List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
-                       Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses) {
+                       Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses,
+                       List<String> excludedKeywords) {
         public Rule {
             sources = sources.clone();
             kinds = kinds.clone();
             keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+            excludedKeywords = List.copyOf(excludedKeywords);
             Map<Source, Scope> copy = new EnumMap<>(Source.class);
             copy.putAll(scopes);
             scopes = Collections.unmodifiableMap(copy);
@@ -93,6 +99,13 @@ public final class Intake {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                    List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
+                    Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, verifiedWebsites,
+                    currentQqCourses, Collections.emptyList());
         }
 
         public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
@@ -132,26 +145,33 @@ public final class Intake {
             return new Rule(EnumSet.of(source), scope == null ? kinds : scope.kinds, reminderHours, notifyChanges,
                     scope == null ? keywords : scope.keywords, Collections.emptyMap(),
                     chatGroups.containsKey(source) ? Collections.singletonMap(source, groups(source)) : Collections.emptyMap(),
-                    Collections.emptyMap(), Collections.emptySet(), currentQqCourses && source == Source.QQ);
+                    Collections.emptyMap(), Collections.emptySet(), currentQqCourses && source == Source.QQ, exclusions(scope));
         }
 
         public Rule forWeb(String address) {
             Scope scope = webScopes.get(address);
             if (scope == null || !sources.contains(Source.IMPORT)) return forSource(Source.IMPORT);
-            return new Rule(EnumSet.of(Source.IMPORT), scope.kinds, reminderHours, notifyChanges, scope.keywords);
+            var excluded = new LinkedHashSet<>(exclusions(scopes.get(Source.IMPORT)));
+            excluded.addAll(scope.excludedKeywords);
+            return new Rule(EnumSet.of(Source.IMPORT), scope.kinds, reminderHours, notifyChanges, scope.keywords).withExclusions(List.copyOf(excluded));
         }
 
         String webSummary(String address) {
             var effective = forWeb(address);
-            return effective.kinds.isEmpty() ? "" : new Scope(effective.kinds, effective.keywords).summary();
+            return effective.kinds.isEmpty() ? "" : new Scope(effective.kinds, effective.keywords, effective.excludedKeywords).summary();
         }
 
         Rule withWebScopes(Map<String, Scope> web) {
-            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites, currentQqCourses);
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites, currentQqCourses, excludedKeywords);
         }
 
         Rule withVerifiedWebsites(Set<String> websites) {
-            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites, currentQqCourses);
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites, currentQqCourses, excludedKeywords);
+        }
+
+        Rule withExclusions(List<String> words) {
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes,
+                    verifiedWebsites, currentQqCourses, words);
         }
 
         public Rule keepWebScopes(List<String> addresses) {
@@ -164,9 +184,14 @@ public final class Intake {
         }
 
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
+            return editCommon(selected, types, hours, changes, words, excludedKeywords);
+        }
+
+        public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words, List<String> excluded) {
             boolean sameScope = sources.equals(selected) && kinds.equals(types) && keywords.equals(words);
-            return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap(),
-                    updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites, currentQqCourses);
+            var kept = sameScope ? scopes : retainExclusions(Collections.emptyMap(), scopes, selected, types, words);
+            return new Rule(selected, types, hours, changes, words, kept,
+                    updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites, currentQqCourses, excluded);
         }
 
         Rule withChatSelection(Rule previous, Map<Source, List<String>> changes, String instruction) {
@@ -174,7 +199,7 @@ public final class Intake {
             if (automatic) changes.put(Source.QQ, Collections.emptyList());
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes,
                     previous.updatedGroups(sources, changes), webScopes, verifiedWebsites,
-                    automatic || previous.currentQqCourses && !changes.containsKey(Source.QQ));
+                    automatic || previous.currentQqCourses && !changes.containsKey(Source.QQ), excludedKeywords);
         }
 
         Map<Source, List<String>> updatedGroups(EnumSet<Source> selected, Map<Source, List<String>> changes) {
@@ -190,8 +215,7 @@ public final class Intake {
             return sources.stream().map(source -> {
                 Rule effective = forSource(source);
                 String name = source == Source.IMPORT ? (webScopes.isEmpty() ? "网页 / 导入" : "网页 / 导入默认范围") : source.label;
-                return name + " · " + effective.kinds.stream().map(kind -> kind.label).collect(Collectors.joining("、"))
-                        + (effective.keywords.isEmpty() ? "" : " · " + String.join("、", effective.keywords))
+                return name + " · " + new Scope(effective.kinds, effective.keywords, effective.excludedKeywords).summary()
                         + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」")
                         + (effective.currentQqCourses ? " · 作业按本学期课程群自动匹配" : "");
             }).collect(Collectors.toList());
@@ -202,14 +226,42 @@ public final class Intake {
         }
 
         public boolean accepts(Source source, Kind kind, String context, String body) {
+            return accepts(source, kind, context, body, "");
+        }
+
+        public boolean accepts(Source source, Kind kind, String context, String body, String relatedTitle) {
             if (!sources.contains(source)) return false;
             Scope scope = scopes.get(source);
             if (!(scope == null ? kinds : scope.kinds).contains(kind)) return false;
             List<String> words = scope == null ? keywords : scope.keywords;
-            if (words.isEmpty()) return true;
-            String searchable = normalize(context + "\n" + body);
-            return words.stream().anyMatch(value -> searchable.contains(normalize(value)));
+            if (words.isEmpty() && excludedKeywords.isEmpty() && (scope == null || scope.excludedKeywords.isEmpty())) return true;
+            String incoming = normalize(context + "\n" + body);
+            if (matchesAny(excludedKeywords, incoming) || scope != null && matchesAny(scope.excludedKeywords, incoming)) return false;
+            return words.isEmpty() || matchesAny(words, incoming + "\n" + normalize(relatedTitle));
         }
+
+        private List<String> exclusions(Scope scope) {
+            if (scope == null || scope.excludedKeywords.isEmpty()) return excludedKeywords;
+            var words = new LinkedHashSet<>(excludedKeywords);
+            words.addAll(scope.excludedKeywords);
+            return List.copyOf(words);
+        }
+    }
+
+    private static boolean matchesAny(List<String> words, String text) {
+        return words.stream().anyMatch(word -> text.contains(normalize(word)));
+    }
+
+    static Map<Source, Scope> retainExclusions(Map<Source, Scope> draft, Map<Source, Scope> previous,
+                                               Set<Source> sources, EnumSet<Kind> kinds, List<String> keywords) {
+        var result = new EnumMap<Source, Scope>(Source.class);
+        result.putAll(draft);
+        for (var entry : previous.entrySet()) {
+            if (sources.contains(entry.getKey()) && !entry.getValue().excludedKeywords.isEmpty()) {
+                result.putIfAbsent(entry.getKey(), new Scope(kinds, keywords, entry.getValue().excludedKeywords));
+            }
+        }
+        return result;
     }
 
     public record Candidate(Kind kind, String title, String key, String link, Long due, boolean isChange) {}
@@ -231,7 +283,7 @@ public final class Intake {
     private static final Pattern TIME = Pattern.compile("(凌晨|上午|中午|下午|晚上|晚)?\\s*(\\d{1,2})[:点时](?:(\\d{1,2})\\s*分?|[整])?");
     private static final Pattern REMINDER = Pattern.compile("(?:提前|截止(?:时间)?前|到期前)\\s*([0-9一二两三四五六七八九十]{1,4})\\s*(个?小时|天|日)");
     private static final Pattern KEYWORDS = Pattern.compile("(?:关键词|包含)\\s*[：:]?\\s*[「“\"]?([^，,。；;」”\"]+)");
-    private static final Pattern EXCLUSION = Pattern.compile("不收|不要收|排除|屏蔽");
+    private static final Pattern EXCLUSION = Pattern.compile("不收|别收|不要收|排除|屏蔽");
     static final Pattern QQ_SOURCE = Pattern.compile("(?<![a-z0-9_./-])qq(?![a-z0-9_./-])");
 
     private Intake() {}
@@ -239,7 +291,7 @@ public final class Intake {
     public static Rule interpret(String instruction, Rule current) {
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入汇入要求。");
-        if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请使用模型生成带排除条件的汇入。");
+        if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请用模型生成排除条件，或在编辑规则中设置通用排除词。");
         EnumSet<Source> sources = mentionedSources(phrase);
         boolean allSources = phrase.contains("全部来源") || phrase.contains("所有来源");
         EnumSet<Kind> kinds = mentionedKinds(phrase);
@@ -275,11 +327,18 @@ public final class Intake {
             scopes = new EnumMap<>(Source.class);
             for (Source source : selected) if (current.scopes.containsKey(source)) scopes.put(source, current.scopes.get(source));
         }
-        var proposed = new Rule(selected,
-                allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds : kinds,
+        var types = allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds : kinds;
+        var scopedDraft = new EnumMap<Source, Scope>(Source.class);
+        scopedDraft.putAll(scopes);
+        scopedDraft.replaceAll((source, scope) -> {
+            var before = current.scopes.get(source);
+            return before == null ? scope : new Scope(scope.kinds, scope.keywords, before.excludedKeywords);
+        });
+        scopes = retainExclusions(scopedDraft, current.scopes, selected, types, words);
+        var proposed = new Rule(selected, types,
                 disableReminder ? 0 : hours,
                 change ? !phrase.matches(".*(?:不|关闭)(?:发送)?(?:改期|延期).*") : current.notifyChanges,
-                words, scopes).withChatSelection(current, ChatGroups.localChanges(instruction), instruction);
+                words, scopes).withExclusions(current.excludedKeywords).withChatSelection(current, ChatGroups.localChanges(instruction), instruction);
         return WebIntake.bind(current, proposed, instruction, Collections.emptyMap());
     }
 

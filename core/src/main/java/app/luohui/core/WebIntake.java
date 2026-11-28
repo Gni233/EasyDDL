@@ -23,10 +23,15 @@ final class WebIntake {
         var targets = PublicSources.requested(instruction);
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         var priorDefaultWords = current.forSource(Source.IMPORT).keywords();
-        if (targets.isEmpty() && ALL_WEBSITES.matcher(text).find()) {
+        boolean allWebsites = ALL_WEBSITES.matcher(text).find();
+        if (targets.isEmpty() && allWebsites) {
             var commonWords = Intake.explicitKeywords(text);
             if (!Intake.literalKinds(text).isEmpty() || commonWords != null) {
-                return withDefaultWords(proposed.withWebScopes(Collections.emptyMap()), commonWords == null ? priorDefaultWords : commonWords);
+                var all = withDefaultFilters(proposed, commonWords == null ? priorDefaultWords : commonWords, websiteExclusions(proposed));
+                var defaults = all.forSource(Source.IMPORT);
+                web.entrySet().removeIf(entry -> entry.getValue().excludedKeywords().isEmpty());
+                web.replaceAll((address, scope) -> new Scope(defaults.kinds(), defaults.keywords(), scope.excludedKeywords()));
+                return all.withWebScopes(web);
             }
         }
         Rule defaults = proposed.forSource(Source.IMPORT);
@@ -43,21 +48,26 @@ final class WebIntake {
                 if (words == null && previous != null) words = previous.keywords();
                 if (words == null) words = targets.size() == 1 && target.label().isEmpty() && !PublicSources.mentionsChatOrCourse(text)
                         ? defaults.keywords() : Collections.emptyList();
-                selected = new Scope(kinds, words);
+                selected = new Scope(kinds, words, previous == null ? Collections.emptyList() : previous.excludedKeywords());
             }
             web.put(target.address(), selected);
         }
         var bound = proposed.withWebScopes(web);
-        return targets.isEmpty() ? bound : withDefaultWords(bound, priorDefaultWords);
+        return targets.isEmpty() ? bound : withDefaultFilters(bound, priorDefaultWords, websiteExclusions(allWebsites ? proposed : current));
     }
 
-    static Rule withDefaultWords(Rule rule, List<String> words) {
+    static List<String> websiteExclusions(Rule rule) {
+        var scope = rule.scopes().get(Source.IMPORT);
+        return scope == null ? Collections.emptyList() : scope.excludedKeywords();
+    }
+
+    static Rule withDefaultFilters(Rule rule, List<String> words, List<String> excluded) {
         var defaults = rule.forSource(Source.IMPORT);
-        if (defaults.keywords().equals(words)) return rule;
+        if (defaults.keywords().equals(words) && websiteExclusions(rule).equals(excluded)) return rule;
         var scopes = new EnumMap<Source, Scope>(Source.class);
         scopes.putAll(rule.scopes());
-        scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words));
+        scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words, excluded));
         return new Rule(rule.sources(), rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(),
-                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses());
+                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords());
     }
 }

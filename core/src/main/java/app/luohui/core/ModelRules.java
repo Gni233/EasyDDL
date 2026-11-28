@@ -16,9 +16,10 @@ import java.util.regex.Pattern;
 
 public final class ModelRules {
     private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
+    private static final Pattern REPLACE_EXCLUSIONS = Pattern.compile("(?:取消|清除|清空|去掉|删除|移除|解除|不再)[^，。；;]{0,18}(?:排除|屏蔽|过滤词)|(?:只|仅)\\s*(?:排除|屏蔽)|(?:排除词|过滤词)[^，。；;]{0,12}(?:改为|改成|清空|取消)");
     private static final String INSTRUCTIONS = """
             Convert the user's instruction into intake rules (汇入规则) for a personal information inbox. 汇入 means collecting matching information from the requested sources.
-            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and the optional fields webScopes and webSuggestions.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional excludedKeywords, webScopes and webSuggestions fields.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
@@ -29,9 +30,12 @@ public final class ModelRules {
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
             Use keywords for topics inside content. The filters accept any one keyword. Empty means any topic.
+            excludedKeywords holds up to eight literal phrases that must cause the app to skip otherwise matching content. Copy the wording from the user's instruction. Do not add synonyms or put excluded terms in positive keywords.
+            At the top level excludedKeywords applies to all sources. A source scope or named site's scope can add its own excludedKeywords. For "只收微信报名，排除推广", use scopes.WECHAT with kinds ["EVENT"], keywords [], and excludedKeywords ["推广"].
+            Omit a scope's or the top-level excludedKeywords when that exclusion list is unchanged. Include an empty array only when the user explicitly removes exclusions at that level.
             The app replaces URLs with numbered 网页源 labels. These are source markers, not topic keywords.
             webScopes is an object keyed only by the IDs listed under Web targets in this request. Each value has its own
-            nonempty kinds array and keywords array. Keep the filters distinct. For campus registration and GitHub releases
+            nonempty kinds array and keywords array, with optional excludedKeywords. Keep the filters distinct. For campus registration and GitHub releases
             use EVENT for the campus target and REFERENCE for the GitHub target. Do not put URLs in webScopes.
             Put keywords for a specific website in that target's webScopes entry. Keep default keywords for other sources.
             Keep a target's current scope when the user just follows it again and asks for no new filter.
@@ -72,6 +76,7 @@ public final class ModelRules {
         base.put("reminderHours", current.reminderHours());
         base.put("notifyChanges", current.notifyChanges());
         base.put("keywords", new JSONArray(current.keywords()));
+        base.put("excludedKeywords", new JSONArray(current.excludedKeywords()));
         base.put("scopes", scopeObject(current.scopes()));
         base.put("chatGroups", groupObject(current));
         base.put("currentQqCourses", current.currentQqCourses());
@@ -126,7 +131,20 @@ public final class ModelRules {
         }
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
-        var scopes = values.has("scopes") ? scopeMap(values.getJSONObject("scopes")) : current.scopes();
+        var words = keywords(values.getJSONArray("keywords"));
+        var scopes = new EnumMap<Intake.Source, Intake.Scope>(Intake.Source.class);
+        if (values.has("scopes")) {
+            var selected = values.getJSONObject("scopes");
+            for (var keys = selected.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                var source = Intake.Source.valueOf(key);
+                scopes.put(source, draftScope(selected.getJSONObject(key), current.scopes().get(source), instruction, source, null));
+            }
+        } else {
+            current.scopes().forEach((source, scope) -> {
+                if (sources.contains(source) && kinds.containsAll(scope.kinds())) scopes.put(source, scope);
+            });
+        }
         var changes = ChatGroups.localChanges(instruction);
         if (values.has("chatGroups")) {
             for (var entry : groups(values.getJSONObject("chatGroups")).entrySet()) {
@@ -143,21 +161,24 @@ public final class ModelRules {
                 }
             }
         }
-        var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes)
+        var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, words,
+                Intake.retainExclusions(scopes, current.scopes(), sources, kinds, words))
+                .withExclusions(exclusions(values, current.excludedKeywords(), instruction, null, null))
                 .withChatSelection(current, changes, instruction);
         var web = new LinkedHashMap<Integer, Intake.Scope>();
         if (values.has("webScopes")) {
             var selected = values.getJSONObject("webScopes");
-            int targets = sources.contains(Intake.Source.IMPORT) ? PublicSources.requested(instruction).size() : 0;
+            var targets = sources.contains(Intake.Source.IMPORT) ? PublicSources.requested(instruction) : Collections.<PublicSources.Target>emptyList();
             for (var keys = selected.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 int index;
                 try { index = Integer.parseInt(key); }
                 catch (NumberFormatException invalid) { throw new IllegalArgumentException("模型返回了未知网页来源。"); }
-                if (index < 1 || index > targets || !key.equals(Integer.toString(index))) {
+                if (index < 1 || index > targets.size() || !key.equals(Integer.toString(index))) {
                     throw new IllegalArgumentException("模型返回了未知网页来源。");
                 }
-                web.put(index, readScope(selected.getJSONObject(key)));
+                var target = targets.get(index - 1);
+                web.put(index, draftScope(selected.getJSONObject(key), current.webScopes().get(target.address()), instruction, Intake.Source.IMPORT, target));
             }
         }
         var suggestions = new ArrayList<PublicWebSuggestions.Candidate>();
@@ -169,7 +190,7 @@ public final class ModelRules {
             var distinct = new LinkedHashSet<String>();
             for (int i = 0; i < suggested.length(); i++) {
                 var entry = suggested.getJSONObject(i);
-                var candidate = PublicWebSuggestions.candidate(entry.getString("publisher"), entry.getString("address"), readScope(entry), instruction);
+                var candidate = PublicWebSuggestions.candidate(entry.getString("publisher"), entry.getString("address"), draftScope(entry, null, instruction, null, null), instruction);
                 if (!distinct.add(candidate.address())) throw new IllegalArgumentException("模型返回了重复的候选地址。");
                 suggestions.add(candidate);
             }
@@ -247,11 +268,58 @@ public final class ModelRules {
     }
 
     static JSONObject scopeObject(Intake.Scope scope) throws Exception {
-        return new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
+        var value = new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
+        if (!scope.excludedKeywords().isEmpty()) value.put("excludedKeywords", new JSONArray(scope.excludedKeywords()));
+        return value;
     }
 
     static Intake.Scope readScope(JSONObject scope) throws Exception {
-        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")));
+        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")),
+                scope.has("excludedKeywords") ? keywords(scope.getJSONArray("excludedKeywords")) : Collections.emptyList());
+    }
+
+    private static Intake.Scope draftScope(JSONObject scope, Intake.Scope previous, String instruction,
+                                           Intake.Source source, PublicSources.Target target) throws Exception {
+        return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")),
+                exclusions(scope, previous == null ? Collections.emptyList() : previous.excludedKeywords(), instruction, source, target));
+    }
+
+    private static List<String> exclusions(JSONObject value, List<String> previous, String instruction,
+                                           Intake.Source source, PublicSources.Target target) throws Exception {
+        if (!value.has("excludedKeywords")) return previous;
+        var words = keywords(value.getJSONArray("excludedKeywords"));
+        String text = Intake.normalize(instruction);
+        for (String word : words) {
+            if (previous.stream().noneMatch(known -> Intake.normalize(known).equals(Intake.normalize(word)))
+                    && !text.contains(Intake.normalize(word))) throw new IllegalArgumentException("排除词需要来自汇入要求或之前的规则。");
+        }
+        if (previous.isEmpty() || canReplaceExclusions(text, source, target)) return words;
+        var kept = new LinkedHashMap<String, String>();
+        for (String word : previous) kept.put(Intake.normalize(word), word);
+        for (String word : words) kept.putIfAbsent(Intake.normalize(word), word);
+        if (kept.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
+        return List.copyOf(kept.values());
+    }
+
+    private static boolean canReplaceExclusions(String instruction, Intake.Source source, PublicSources.Target target) {
+        for (String clause : PublicSources.clauses(instruction)) {
+            if (!REPLACE_EXCLUSIONS.matcher(clause).find()) continue;
+            var websites = PublicSources.requested(clause);
+            boolean web = !websites.isEmpty() || clause.contains("网页") || clause.contains("网站");
+            if (target != null && (clause.contains(Intake.normalize(target.address()))
+                    || websites.stream().anyMatch(site -> site.address().equals(target.address())))) return true;
+            if (target != null) continue;
+            if (source == null && !web && !PublicSources.mentionsChatOrCourse(clause)) return true;
+            if (source == null) continue;
+            boolean named = switch (source) {
+                case QQ -> Intake.QQ_SOURCE.matcher(clause).find();
+                case WECHAT -> clause.contains("微信");
+                case CHAOXING -> clause.contains("学习通") || clause.contains("超星") || clause.contains("国科大在线");
+                case IMPORT -> web && websites.isEmpty();
+            };
+            if (named) return true;
+        }
+        return false;
     }
 
     private static Map<Intake.Source, Intake.Scope> scopeMap(JSONObject values) throws Exception {

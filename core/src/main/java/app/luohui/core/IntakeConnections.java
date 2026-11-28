@@ -19,7 +19,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         draft = draft.withVerifiedWebsites(previous.verifiedWebsites());
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
-            draft = WebIntake.withDefaultWords(draft, previous.forSource(Source.IMPORT).keywords());
+            draft = WebIntake.withDefaultFilters(draft, previous.forSource(Source.IMPORT).keywords(), WebIntake.websiteExclusions(previous));
             plan = new IntakeConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
         }
         var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
@@ -30,7 +30,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
     public static IntakeConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
-                || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes());
+                || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes())
+                || !previous.excludedKeywords().equals(applied.excludedKeywords());
         boolean campusNamed = false;
         for (String clause : PublicSources.clauses(text)) {
             if ((clause.contains("国科大") || clause.contains("ucas")) && PublicSources.namedClause(clause).isEmpty()) {
@@ -53,7 +54,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         Course course = Course.NONE;
         Rule newCourse = applied.forSource(Source.CHAOXING);
         Rule oldCourse = previous.forSource(Source.CHAOXING);
-        boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords());
+        boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords())
+                || !newCourse.excludedKeywords().equals(oldCourse.excludedKeywords());
         if (newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
             if (campusNamed) course = Course.UCAS;
             else if (chaoxingNamed) course = Course.CHAOXING;

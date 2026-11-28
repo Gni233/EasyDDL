@@ -355,7 +355,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.17", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.18", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1661,6 +1661,7 @@ public final class Workbench {
             types.add(option);
         }
         JTextField keywords = new JTextField(String.join("、", current.keywords()), 32);
+        JTextField excluded = new JTextField(String.join("、", current.excludedKeywords()), 32);
         JTextField hours = new JTextField(Integer.toString(current.reminderHours()), 6);
         JCheckBox change = new JCheckBox("确认改期后提醒", current.notifyChanges());
         add(panel, label("来源", 13, MAROON, true), 4);
@@ -1669,6 +1670,8 @@ public final class Workbench {
         add(panel, types, 10);
         add(panel, label("关键词（用顿号分隔，留空不限）", 13, MAROON, true), 4);
         add(panel, keywords, 10);
+        add(panel, label("通用排除词（任一匹配即跳过）", 13, MAROON, true), 4);
+        add(panel, excluded, 10);
         add(panel, label("提前多少小时提醒（0 表示关闭）", 13, MAROON, true), 4);
         add(panel, hours, 7);
         add(panel, change, 0);
@@ -1681,7 +1684,8 @@ public final class Workbench {
                 if (sourceValues.isEmpty() || kindValues.isEmpty()) throw new IllegalArgumentException("请至少保留一个来源和类型。");
                 int value = Integer.parseInt(hours.getText().trim());
                 if (value < 0 || value > 168) throw new NumberFormatException();
-                saveRule(inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(), Intake.keywords(keywords.getText())),
+                saveRule(inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(),
+                                Intake.keywords(keywords.getText()), Intake.keywords(excluded.getText())),
                         inbox.feeds(), inbox.pendingWebsites(), null);
                 return;
             } catch (NumberFormatException invalid) {
@@ -1953,6 +1957,7 @@ public final class Workbench {
         String basics = from + " · " + types + " · " + offset;
         if (detailed) basics += "\n" + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒");
         if (!rule.keywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "关键词 " + String.join("、", rule.keywords());
+        if (!rule.excludedKeywords().isEmpty()) basics += (detailed ? "\n" : " · ") + "排除 " + String.join("、", rule.excludedKeywords());
         return basics;
     }
 

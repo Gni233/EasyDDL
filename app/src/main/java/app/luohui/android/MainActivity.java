@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.17", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.18", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1135,7 +1135,7 @@ public final class MainActivity extends Activity {
     private void editRule() {
         Intake.Rule current = preferences.rule();
         LinearLayout content = dialogContent();
-        if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，将使用统一规则。", 12, Paper.MUTED, false), 0);
+        if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，会统一收录范围。各来源的排除词继续生效。", 12, Paper.MUTED, false), 0);
         ui.add(content, ui.text("自动采集来源", 13, Paper.MAROON, true), 0);
         List<CheckBox> sourceChecks = new ArrayList<>();
         for (Intake.Source source : Intake.Source.values()) {
@@ -1157,6 +1157,9 @@ public final class MainActivity extends Activity {
         ui.add(content, ui.text("关键词 · 任一匹配；留空表示不限", 13, Paper.MAROON, true), 8);
         EditText keywords = field("例如：高数、项目协作", String.join("、", current.keywords()), 1);
         ui.add(content, keywords, 0);
+        ui.add(content, ui.text("通用排除词 · 任一匹配即跳过", 13, Paper.MAROON, true), 8);
+        EditText excluded = field("例如：推广、拼团", String.join("、", current.excludedKeywords()), 1);
+        ui.add(content, excluded, 0);
         CheckBox changed = check("确认改期后提醒", current.notifyChanges());
         ui.add(content, changed, 3);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑汇入规则").setView(scrollDialog(content))
@@ -1180,8 +1183,9 @@ public final class MainActivity extends Activity {
             }
             try {
                 var filter = Intake.keywords(keywords.getText().toString());
+                var exclusions = Intake.keywords(excluded.getText().toString());
+                var edit = preferences.editCommon(sources, kinds, offset, changed.isChecked(), filter, exclusions);
                 dialog.dismiss();
-                var edit = preferences.editCommon(sources, kinds, offset, changed.isChecked(), filter);
                 ruleChanged(edit.before(), edit.after());
             } catch (IllegalArgumentException invalid) {
                 keywords.setError(invalid.getMessage());
@@ -1327,7 +1331,8 @@ public final class MainActivity extends Activity {
         return (sources.isEmpty() ? "仅手动导入" : String.join("、", sources)) + " · " +
                 (kinds.isEmpty() ? "无自动收录类型" : String.join("、", kinds)) + " · " + timing
                 + (rule.notifyChanges() ? " · 改期提醒" : "")
-                + (rule.keywords().isEmpty() ? "" : "\n关键词  " + String.join("、", rule.keywords()));
+                + (rule.keywords().isEmpty() ? "" : "\n关键词  " + String.join("、", rule.keywords()))
+                + (rule.excludedKeywords().isEmpty() ? "" : "\n排除  " + String.join("、", rule.excludedKeywords()));
     }
 
     private void toast(String message) {

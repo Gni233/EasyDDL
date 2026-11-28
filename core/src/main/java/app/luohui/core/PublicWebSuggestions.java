@@ -38,9 +38,10 @@ public final class PublicWebSuggestions {
         var pasted = FeedReader.mentionedAddresses(instruction);
         String text = Intake.normalize(FeedReader.withoutLinks(PublicSources.maskAddresses(instruction, pasted)));
         for (String clause : PublicSources.clauses(text)) {
-            if (WEB_REQUEST.matcher(clause).find() && namesPublisher(clause, name) && !clause.contains("「网页源 ")
-                    && !PublicSources.mentionsChatOrCourse(clause) && PublicSources.canSuggest(clause)) {
-                return new Candidate(name, address, scope, FeedDiscovery.requestedSection(clause));
+            String source = PublicSources.sourcePart(clause);
+            if (WEB_REQUEST.matcher(source).find() && namesPublisher(source, name) && !source.contains("「网页源 ")
+                    && !PublicSources.mentionsChatOrCourse(source) && PublicSources.canSuggest(source)) {
+                return new Candidate(name, address, scope, FeedDiscovery.requestedSection(source));
             }
         }
         throw new IllegalArgumentException("模型建议超出了这次要求的公开网页范围。");

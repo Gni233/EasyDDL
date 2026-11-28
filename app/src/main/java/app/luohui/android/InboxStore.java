@@ -280,8 +280,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     knownFeed = original.moveToFirst();
                 }
             }
-            String scopedText = previous == null ? text : previous.title() + '\n' + text;
-            if (!demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, scopedText)) {
+            String relatedTitle = previous == null ? "" : previous.title();
+            if (!demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, text, relatedTitle)) {
                 return Result.IGNORED;
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));

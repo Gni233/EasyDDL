@@ -109,6 +109,7 @@ final class ChatHistory {
     private static String scopeOf(Rule rule, String course, CourseRoster roster) {
         return "4\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
+                + (rule.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", rule.excludedKeywords()))
                 + (course.isBlank() ? "" : "\nQQ课程=" + course)
                 + (rule.currentQqCourses() ? "\nQQ本学期=" + (roster == null ? "" : CourseProgress.hash(roster.scope())) : "");
     }
