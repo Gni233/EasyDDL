@@ -144,7 +144,8 @@ final class HomeworkMerge {
                 Math.max(anchor.updated(), other.updated()), anchor.done() || singleAssignment && other.done(), anchor.attention() || conflict,
                 anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
                 anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt,
-                anchor.submitted() || singleAssignment && other.submitted(), anchor.general()));
+                anchor.submitted() || singleAssignment && other.submitted(), anchor.general(),
+                anchor.reminderOverride() != null || !singleAssignment ? anchor.reminderOverride() : other.reminderOverride()));
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 

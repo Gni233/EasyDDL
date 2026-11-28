@@ -8,6 +8,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.ItemRules;
+import app.luohui.core.AgendaReminder;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
 
@@ -34,14 +35,14 @@ final class InboxStore extends SQLiteOpenHelper {
     static final long HOUR = 60L * 60L * 1_000L;
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
     private static final String ENTRY_COLUMNS =
-            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state";
+            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override";
     private static final String PENDING_REMINDERS =
             "done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
-                 GeneralItems.State general) {}
-    record Evidence(Intake.Source source, String context, String body, long timestamp, String link, boolean web) {}
+                 GeneralItems.State general, Integer reminderOverride) {}
+    record Evidence(Intake.Source source, String context, String body, long timestamp, String link, boolean web, String key) {}
     record WorkDetail(String overview, String prompts, String attachments) {}
     record Result(long id, boolean added, boolean changed) {
         static final Result IGNORED = new Result(-1, false, false);
@@ -50,7 +51,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 5);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 6);
         this.context = context.getApplicationContext();
     }
 
@@ -65,7 +66,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     due INTEGER, updated INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
                     attention INTEGER NOT NULL DEFAULT 0, demo INTEGER NOT NULL DEFAULT 0, link TEXT,
                     remind_sent_due INTEGER, changed INTEGER NOT NULL DEFAULT 0, completed_at INTEGER,
-                    submitted INTEGER NOT NULL DEFAULT 0, action_key TEXT, general_state TEXT
+                    submitted INTEGER NOT NULL DEFAULT 0, action_key TEXT, general_state TEXT, reminder_override INTEGER
                 )
                 """);
         database.execSQL("""
@@ -82,7 +83,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 5) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 6) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -96,6 +97,7 @@ final class InboxStore extends SQLiteOpenHelper {
             database.execSQL("CREATE INDEX evidence_by_action ON evidence(action_key, entry_id)");
         }
         if (oldVersion < 5) createWorkDetails(database);
+        if (oldVersion < 6) database.execSQL("ALTER TABLE entries ADD COLUMN reminder_override INTEGER");
     }
 
     private static void createWorkDetails(SQLiteDatabase database) {
@@ -377,6 +379,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (duplicate != null && Objects.equals(duplicate.reminderSentFor(), item.due())) {
                     values.put("remind_sent_due", duplicate.reminderSentFor());
                 }
+                if (previous.reminderOverride() == null && duplicate != null && duplicate.reminderOverride() != null) {
+                    values.put("reminder_override", duplicate.reminderOverride());
+                }
                 if (outcome.alert()) {
                     values.put("updated", Math.max(timestamp, previous.updated()));
                     values.putNull("remind_sent_due");
@@ -510,9 +515,11 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) {
         if (!settings.rules().hasReminderRules()) {
-            try (Cursor cursor = getReadableDatabase().query("entries", new String[]{"due"}, PENDING_REMINDERS,
-                    new String[]{Long.toString(now)}, null, null, "due ASC", "1")) {
-                return cursor.moveToFirst() ? ReminderSchedule.at(cursor.getLong(0), settings.defaultMinutes()) : null;
+            String fallback = Integer.toString(settings.defaultMinutes());
+            try (Cursor cursor = getReadableDatabase().rawQuery("SELECT MIN(due - COALESCE(reminder_override, CAST(? AS INTEGER)) * 60000)"
+                    + " FROM entries WHERE " + PENDING_REMINDERS + " AND COALESCE(reminder_override, CAST(? AS INTEGER)) > 0",
+                    new String[]{fallback, Long.toString(now), fallback})) {
+                return cursor.moveToFirst() && !cursor.isNull(0) ? cursor.getLong(0) : null;
             }
         }
         Long first = null;
@@ -525,6 +532,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Long reminderAt(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster) {
         if (entry.due() == null) return null;
+        if (entry.reminderOverride() != null) return ReminderSchedule.at(entry.due(), entry.reminderOverride());
         int minutes = settings.defaultMinutes();
         if (settings.rules().hasReminderRules()) {
             var date = Instant.ofEpochMilli(entry.due()).atZone(ZoneId.systemDefault()).toLocalDate();
@@ -600,19 +608,19 @@ final class InboxStore extends SQLiteOpenHelper {
                 row.isNull(3) ? null : row.getLong(3), row.getLong(4), row.getInt(5) == 1,
                 row.getInt(6) == 1, row.getInt(7) == 1, row.getString(8),
                 row.isNull(9) ? null : row.getLong(9), row.getInt(10) == 1, row.isNull(11) ? null : row.getLong(11),
-                row.getInt(12) == 1, GeneralItems.State.decode(row.getString(13)));
+                row.getInt(12) == 1, GeneralItems.State.decode(row.getString(13)), row.isNull(14) ? null : row.getInt(14));
     }
 
     List<Evidence> evidence(long id) {
         ArrayList<Evidence> records = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT source, context, body, timestamp, link FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC",
+                "SELECT source, context, body, timestamp, link, fingerprint FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC",
                 new String[]{Long.toString(id)})) {
             while (cursor.moveToNext()) {
                 String source = cursor.getString(0);
                 boolean web = source.equals("WEB");
                 records.add(new Evidence(web ? Intake.Source.IMPORT : Intake.Source.valueOf(source), cursor.getString(1),
-                        cursor.getString(2), cursor.getLong(3), cursor.getString(4), web));
+                        cursor.getString(2), cursor.getLong(3), cursor.getString(4), web, cursor.getString(5)));
             }
         }
         return records;
@@ -646,11 +654,53 @@ final class InboxStore extends SQLiteOpenHelper {
         return HomeworkDates.resolve(proof, detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
     }
 
-    boolean markReminded(long id, long due) {
+    AgendaReminder.Target reminderTarget(AgendaReminder.Ref ref, long now) {
+        return reminderTarget(getReadableDatabase(), ref, now);
+    }
+
+    private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaReminder.Ref ref, long now) {
+        String id = Long.toString(ref.id());
+        var entry = find(database, "id", id);
+        if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.due() == null || entry.due() <= now
+                || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
+        try (var proof = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ? AND entry_id = ?",
+                new String[]{ref.evidenceKey(), id})) {
+            if (!proof.moveToFirst()) return null;
+        }
+        return new AgendaReminder.Target(ref, entry.due(), entry.reminderOverride(), entry.title(), entry.kind());
+    }
+
+    boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) {
+        if (targets.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            for (var target : targets) if (!edit.applies(target) || !target.equals(reminderTarget(database, target.ref(), now))) return false;
+            var values = new ContentValues();
+            if (edit.minutes() == null) values.putNull("reminder_override");
+            else values.put("reminder_override", edit.minutes());
+            for (var target : targets) database.update("entries", values, "id = ?", new String[]{Long.toString(target.ref().id())});
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        changed();
+        Reminders.schedule(context);
+        return true;
+    }
+
+    boolean markReminded(Entry entry) {
         ContentValues values = new ContentValues();
-        values.put("remind_sent_due", due);
-        return getWritableDatabase().update("entries", values, "id = ? AND due = ? AND " + PENDING_REMINDERS,
-                new String[]{Long.toString(id), Long.toString(due), Long.toString(System.currentTimeMillis())}) == 1;
+        values.put("remind_sent_due", entry.due());
+        String query = "id = ? AND due = ? AND " + PENDING_REMINDERS;
+        var params = new ArrayList<>(List.of(Long.toString(entry.id()), Long.toString(entry.due()), Long.toString(System.currentTimeMillis())));
+        if (entry.reminderOverride() == null) query += " AND reminder_override IS NULL";
+        else {
+            query += " AND reminder_override = ?";
+            params.add(entry.reminderOverride().toString());
+        }
+        return getWritableDatabase().update("entries", values, query, params.toArray(new String[0])) == 1;
     }
 
     void setDone(long id, boolean done) {

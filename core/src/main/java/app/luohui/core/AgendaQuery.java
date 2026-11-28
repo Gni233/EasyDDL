@@ -113,7 +113,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 : phrase.contains("已完成") || phrase.contains("已处理") ? Status.DONE : Status.OPEN;
         String remainder = phrase.replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
                 + "|还有多少|有多少|还有几|有几|还剩哪些|还剩多少|过期|逾期|下周|这周|本周|今天|明天|已提交|已完成|已处理|还未完成|未完成|待做|待办|要交"
-                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|的|和|[\\s？?！!。,.，]", "");
+                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|事项|待处理|的|和|[\\s？?！!。,.，]", "");
         if (!remainder.isEmpty()) throw new IllegalArgumentException("这条查询包含更具体的条件，请用模型查询。");
         return new AgendaQuery(kinds, sources, List.of(), status, period,
                 status == Status.DONE || status == Status.SUBMITTED ? DateBy.COMPLETED : DateBy.DEADLINE, null, null);

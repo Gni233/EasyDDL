@@ -5,6 +5,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaReminder;
 import app.luohui.core.ModelRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
@@ -700,6 +701,8 @@ public final class MainActivity extends Activity {
             if (reminderAt != null && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
                 String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
                 ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
+            } else if (!entry.done() && Integer.valueOf(0).equals(entry.reminderOverride())) {
+                ui.add(body, ui.text("此事项的截止提醒已关闭", 12, Paper.MUTED, false), 4);
             }
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
@@ -897,7 +900,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.38", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.39", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1143,8 +1146,9 @@ public final class MainActivity extends Activity {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.query() == null) confirmPlan(plan);
-        else showAgenda(plan);
+        if (plan.reminder() != null) showAgendaReminder(plan.reminder());
+        else if (plan.query() != null) showAgenda(plan);
+        else confirmPlan(plan);
     }
 
     private void showAgenda(InstructionPlan plan) {
@@ -1156,11 +1160,13 @@ public final class MainActivity extends Activity {
         var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
         var roster = QqCourseGroups.roster(this);
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
+        var refs = new LinkedHashMap<Long, AgendaReminder.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
             var originals = store.evidence(item.id());
+            if (!originals.isEmpty()) refs.put(item.id(), new AgendaReminder.Ref(item.id(), originals.get(0).key()));
             var origins = new ArrayList<AgendaQuery.Origin>();
             for (var record : originals) {
                 var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
@@ -1171,7 +1177,9 @@ public final class MainActivity extends Activity {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo()));
         }
         var results = query.find(facts, now, zone);
-        try { preferences.rememberAgenda(query.anchor(today)); }
+        var selection = new AgendaReminder.Selection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toList()));
+        try { preferences.rememberAgenda(query.anchor(today), selection); }
         catch (Exception unavailable) { toast("无法保存最近查询。"); }
         var pane = dialogContent();
         ui.add(pane, ui.text(query.summary() + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
@@ -1198,6 +1206,29 @@ public final class MainActivity extends Activity {
             settingsOpen = false;
             render(false);
         });
+    }
+
+    private void showAgendaReminder(AgendaReminder edit) {
+        var selection = preferences.agendaSelection();
+        if (selection == null) { toast(AgendaReminder.MISSING_SELECTION); return; }
+        long now = System.currentTimeMillis();
+        var targets = selection.refs().stream().map(ref -> store.reminderTarget(ref, now)).filter(edit::applies)
+                .collect(java.util.stream.Collectors.toList());
+        if (targets.isEmpty()) { toast("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
+        var body = dialogContent();
+        ui.add(body, ui.text(edit.description() + " · " + targets.size() + " 项", 14, Paper.INK, true), 0);
+        for (var target : targets) {
+            var entry = store.find(target.ref().id());
+            ui.add(body, ui.text((entry == null ? target.title() : title(entry)) + " · 截止 " + Reminders.date(target.due()),
+                    14, Paper.INK, false), 7);
+        }
+        new AlertDialog.Builder(this).setTitle("设置事项提醒").setView(scrollDialog(body)).setNegativeButton("取消", null)
+                .setPositiveButton("应用提醒", (dialog, action) -> {
+                    try {
+                        if (!store.applyReminder(targets, edit)) { toast(AgendaReminder.STALE); return; }
+                        toast("已更新 " + targets.size() + " 项提醒");
+                    } catch (RuntimeException unavailable) { toast("无法保存这些提醒，请重试。"); }
+                }).show();
     }
 
     private void instructionMemory() {

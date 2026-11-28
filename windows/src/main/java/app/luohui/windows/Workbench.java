@@ -12,6 +12,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaReminder;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -373,7 +374,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.38", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.39", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -768,6 +769,8 @@ public final class Workbench {
                 Long reminderAt = inbox.reminderAt(item, itemRoster);
                 if (reminderAt != null && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
+                } else if (!item.done() && Integer.valueOf(0).equals(item.reminderOverride())) {
+                    add(pane, label("此事项的截止提醒已关闭", 12, MUTED, false), 7);
                 }
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
@@ -1112,8 +1115,9 @@ public final class Workbench {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.query() == null) confirmPlan(plan);
-        else showAgenda(plan);
+        if (plan.reminder() != null) showAgendaReminder(plan.reminder());
+        else if (plan.query() != null) showAgenda(plan);
+        else confirmPlan(plan);
     }
 
     private void showAgenda(InstructionPlan plan) {
@@ -1124,10 +1128,12 @@ public final class Workbench {
         var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
         var roster = CourseRoster.read(inbox.directory(), now);
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
+        var refs = new LinkedHashMap<Long, AgendaReminder.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         for (Item item : inbox.items()) {
             var point = point(item);
             indexed.put(item.id(), point);
+            if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaReminder.Ref(item.id(), item.evidence().getFirst().key()));
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
@@ -1135,7 +1141,8 @@ public final class Workbench {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
         }
         var results = query.find(facts, now, zone);
-        try { inbox.rememberAgenda(query.anchor(today)); }
+        var selection = new AgendaReminder.Selection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
+        try { inbox.rememberAgenda(query.anchor(today), selection); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
         add(body, label(query.summary() + " · " + results.size() + " 项", 13, INK, false), 8);
@@ -1168,6 +1175,28 @@ public final class Workbench {
             search.setText("");
             render(id);
         }
+    }
+
+    private void showAgendaReminder(AgendaReminder edit) {
+        var selection = inbox.agendaSelection();
+        if (selection == null) { error(AgendaReminder.MISSING_SELECTION); return; }
+        long now = System.currentTimeMillis();
+        var targets = selection.refs().stream().map(ref -> inbox.reminderTarget(ref, now)).filter(edit::applies).toList();
+        if (targets.isEmpty()) { error("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
+        var body = column(PAPER);
+        add(body, label(edit.description() + " · " + targets.size() + " 项", 14, INK, true), 8);
+        String listing = targets.stream().map(target -> title(inbox.item(target.ref().id())) + " · 截止 " + date(target.due()))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        JTextArea lines = area(listing, Math.min(10, targets.size()));
+        lines.setEditable(false);
+        lines.setCaretPosition(0);
+        add(body, scroll(lines), 0);
+        if (!ask("设置事项提醒", body, "应用提醒")) return;
+        apply(() -> {
+            if (!inbox.applyReminder(targets, edit)) { error(AgendaReminder.STALE); return; }
+            render(selected);
+            status.setText("已更新 " + targets.size() + " 项提醒");
+        });
     }
 
     private void stopChatRule() {

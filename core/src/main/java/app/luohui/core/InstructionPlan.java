@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
-                              RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query) {
+                              RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaReminder reminder) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -64,7 +64,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
-        this(before, intake, intakeText, items, "", null, null, null);
+        this(before, intake, intakeText, items, "", null, null, null, null);
     }
 
     public interface Complete { String run(JSONObject request) throws Exception; }
@@ -126,7 +126,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
-        return new InstructionPlan(before, draft, instruction, null, instruction, null, null, null);
+        return new InstructionPlan(before, draft, instruction, null, instruction, null, null, null, null);
     }
 
     public static InstructionPlan local(String instruction, Snapshot before) {
@@ -136,18 +136,24 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        if (AgendaReminder.refers(text)) {
+            if (previous == null) throw new IllegalArgumentException(AgendaReminder.MISSING_SELECTION);
+            var reminder = AgendaReminder.local(text);
+            if (reminder == null) throw new IllegalArgumentException("请说「给这些事项提前两小时提醒」，或用模型理解更具体的要求。");
+            return new InstructionPlan(before, null, "", null, original, null, null, null, reminder);
+        }
         var followUp = AgendaQuery.followUp(text, previous);
-        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp);
+        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         if (AgendaQuery.reads(text)) {
-            return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text));
+            return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text), null);
         }
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
         if (RememberedGroup.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的群聊范围。");
-        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null); }
+        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null, null); }
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
-            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null, null);
+            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null, null, null);
         }
     }
 
@@ -161,8 +167,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        if (AgendaReminder.refers(text)) {
+            if (previous == null) throw new IllegalArgumentException(AgendaReminder.MISSING_SELECTION);
+            return new InstructionPlan(before, null, "", null, original, null, null, null, AgendaReminder.model(name, text, complete));
+        }
         var followUp = AgendaQuery.followUp(text, previous);
-        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp);
+        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         var parts = split(text);
         var clauses = new JSONArray(parts.clauses);
         var history = before.memory.modelHistory();
@@ -238,7 +248,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
             query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), history, previous)));
         }
-        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query);
+        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
     }
 
     private static Intake.Scope compileScope(String model, String instruction, Intake.Scope current, Intake.Source source,

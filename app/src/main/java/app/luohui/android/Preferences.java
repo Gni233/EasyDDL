@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaReminder;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
@@ -22,9 +23,7 @@ final class Preferences {
     private static final Object WEB_SETTINGS = new Object();
     private final SharedPreferences store;
     record RuleEdit(Intake.Rule before, Intake.Rule after) {}
-    record ReminderSettings(int defaultMinutes, ItemRules rules) {
-        boolean enabled() { return defaultMinutes > 0 || rules.hasReminderRules(); }
-    }
+    record ReminderSettings(int defaultMinutes, ItemRules rules) {}
 
     Preferences(Context context) {
         // Use the existing file so upgrades keep the user's intake settings.
@@ -91,16 +90,19 @@ final class Preferences {
     }
 
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
+    AgendaReminder.Selection agendaSelection() { return AgendaReminder.Selection.stored(store.getString("agendaSelection", "")); }
 
-    void rememberAgenda(AgendaQuery query) throws Exception {
+    void rememberAgenda(AgendaQuery query, AgendaReminder.Selection selection) throws Exception {
         synchronized (WEB_SETTINGS) {
-            if (!query.equals(recentAgenda())) store.edit().putString("recentAgenda", query.json().toString()).apply();
+            if (!query.equals(recentAgenda()) || !selection.equals(agendaSelection())) {
+                store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.json().toString()).apply();
+            }
         }
     }
 
     void clearInstructionMemory() {
         synchronized (WEB_SETTINGS) {
-            if (!store.edit().remove("instructionMemory").remove("recentAgenda").commit()) {
+            if (!store.edit().remove("instructionMemory").remove("recentAgenda").remove("agendaSelection").commit()) {
                 throw new IllegalStateException("无法清除记忆，请重试。");
             }
         }

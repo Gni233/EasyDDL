@@ -72,18 +72,13 @@ public final class Reminders extends BroadcastReceiver {
     private static void notifyDue(Context context) {
         var preferences = new Preferences(context);
         var settings = preferences.reminderSettings();
-        if (!settings.enabled() || !enabled(context)) return;
-        boolean scoped = settings.rules().hasReminderRules();
+        if (!enabled(context)) return;
         var roster = settings.rules().rules().isEmpty() ? null : QqCourseGroups.roster(context);
         long now = System.currentTimeMillis();
         try (InboxStore store = new InboxStore(context)) {
             for (InboxStore.Entry entry : store.pendingReminders(now)) {
                 Long at = store.reminderAt(entry, settings, roster);
-                if (at == null) continue;
-                if (at > now) {
-                    if (scoped) continue;
-                    break;
-                }
+                if (at == null || at > now) continue;
                 if (!settings.equals(preferences.reminderSettings())) break;
                 String title = entry.title();
                 if (!settings.rules().rules().isEmpty()) {
@@ -93,7 +88,7 @@ public final class Reminders extends BroadcastReceiver {
                 if (!post(context, entry, title, entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止", false)) continue;
                 boolean recorded = false;
                 try {
-                    recorded = store.markReminded(entry.id(), entry.due());
+                    recorded = store.markReminded(entry);
                 } finally {
                     if (!recorded) context.getSystemService(NotificationManager.class).cancel("due:" + entry.id(), 1);
                 }
@@ -106,7 +101,7 @@ public final class Reminders extends BroadcastReceiver {
             var settings = new Preferences(context).reminderSettings();
             Long at = null;
             long now = System.currentTimeMillis();
-            if (settings.enabled() && enabled(context)) {
+            if (enabled(context)) {
                 var roster = settings.rules().hasReminderRules() ? QqCourseGroups.roster(context) : null;
                 try (InboxStore store = new InboxStore(context)) { at = store.nextReminderAt(now, settings, roster); }
             }

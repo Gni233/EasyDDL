@@ -805,7 +805,7 @@ public final class Intake {
                 : today.with(TemporalAdjusters.nextOrSame(weekday));
     }
 
-    private static int number(String input) {
+    static int number(String input) {
         if (input.chars().allMatch(Character::isDigit)) return Integer.parseInt(input);
         int ten = input.indexOf('十');
         String symbols = "零一二三四五六七八九";
