@@ -895,7 +895,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.35", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.36", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1193,7 +1193,11 @@ public final class MainActivity extends Activity {
             String preview = previewIntake(plan.intake(), setup);
             if (!preview.isEmpty()) sections.add(preview);
         }
-        if (plan.group() != null) sections.add("群聊汇入\n" + plan.group().preview());
+        if (plan.group() != null) {
+            String hint = plan.group().exclusive(setup.rule()) ?
+                    "\n该群使用专属范围。该平台通过带群标识的通知汇入。" : "";
+            sections.add("群聊汇入\n" + plan.group().preview() + hint);
+        }
         if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";

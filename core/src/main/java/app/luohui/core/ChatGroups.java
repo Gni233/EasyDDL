@@ -22,10 +22,13 @@ public final class ChatGroups {
     private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");
     private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
 
-    public record Addition(Source source, List<String> groups, Intake.Scope scope) {
+    public record Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive) {
+        public Addition(Source source, List<String> groups, Intake.Scope scope) { this(source, groups, scope, false); }
+
         public Addition {
             groups = names(groups);
             if (!supports(source) || groups.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
+            if (exclusive && groups.size() != 1) throw new IllegalArgumentException("专属群聊范围需要一个明确的群名。");
         }
     }
 
@@ -84,7 +87,7 @@ public final class ChatGroups {
     }
 
     public static List<StopTarget> stopTargets(Intake.Rule rule) {
-        return rule.chatAdditions().stream().flatMap(addition -> addition.groups().stream()
+        return rule.chatAdditions().stream().filter(addition -> !addition.exclusive()).flatMap(addition -> addition.groups().stream()
                 .map(group -> new StopTarget(addition, group))).collect(Collectors.toList());
     }
 

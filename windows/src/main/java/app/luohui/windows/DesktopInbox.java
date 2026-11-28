@@ -303,9 +303,11 @@ final class DesktopInbox {
         if (body.isEmpty()) return Result.skipped();
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
+        if (automatic && input.chatRoute == null && input.key.startsWith("windows-notification:")
+                && rule.hasExclusiveChatScope(parsingSource)) return Result.skipped();
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
         if (input.chatRoute != null) {
-            if (!rule.chatRoutes(parsingSource).contains(input.chatRoute)) return Result.skipped();
+            if (!rule.acceptsChatRoute(parsingSource, origin, input.chatRoute)) return Result.skipped();
             routingRule = input.chatRoute;
         }
         var candidate = candidate(input, parsingSource, origin, body);

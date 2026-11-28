@@ -17,6 +17,8 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         public String preview() {
             return group.source.label + "群「" + group.group + "」 · " + scope.summary();
         }
+
+        public boolean exclusive(Rule after) { return after.chatOverride(group.source, group.group) != null; }
     }
 
     static boolean referred(String text) { return REFERENCE.matcher(text).find(); }
@@ -43,7 +45,6 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
             var requested = REFERENCE.matcher(instruction);
             if (requested.find() && requested.group(1) != null
                     && (requested.group(1).equalsIgnoreCase("qq") ? Source.QQ : Source.WECHAT) != target.source) throw identify();
-            target.onlyRoute(before.intake());
             return target;
         }
         throw identify();
@@ -56,28 +57,40 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
             if (!route.kinds().isEmpty()) {
                 var local = rule.scopes().get(source);
                 var scope = new Scope(route.kinds(), route.keywords(), local == null ? List.of() : local.excludedKeywords(), route.topicKeywords());
-                for (String group : route.groups(source)) targets.add(new RememberedGroup(source, group, scope, null));
+                for (String group : route.groups(source)) if (rule.chatOverride(source, group) == null) {
+                    targets.add(new RememberedGroup(source, group, scope, null));
+                }
             }
         }
         for (var addition : rule.chatAdditions()) {
-            for (String name : addition.groups()) targets.add(new RememberedGroup(addition.source(), name, addition.scope(), addition));
+            for (String name : addition.groups()) {
+                var exclusive = rule.chatOverride(addition.source(), name);
+                if (exclusive == null || rule.chatAdditions().indexOf(addition) >= rule.chatAdditions().indexOf(exclusive)) {
+                    targets.add(new RememberedGroup(addition.source(), name, addition.scope(), addition));
+                }
+            }
         }
         return targets;
     }
 
-    private void onlyRoute(Rule rule) {
+    private boolean overlapping(Rule rule) {
         int matching = 0;
         if (rule.sources().contains(source) && ChatGroups.allowsGroup(rule.forSource(source), source, group)) matching++;
         for (var extra : rule.chatAdditions()) {
             if (extra.source() == source && extra.groups().stream().anyMatch(name -> ChatGroups.key(name).equals(ChatGroups.key(group)))) matching++;
         }
-        if (matching != 1) throw new IllegalArgumentException("这个群匹配到多条汇入范围。请先在设置中核对范围，再修改这一群。");
+        return matching > 1;
     }
 
     Rule apply(Rule current, Scope updated) {
-        onlyRoute(current);
         if (!configured(current).contains(this)) throw identify();
         var additions = new ArrayList<>(current.chatAdditions());
+        var existing = current.chatOverride(source, group);
+        if (existing != null || overlapping(current)) {
+            if (existing != null) additions.remove(existing);
+            additions.add(new ChatGroups.Addition(source, List.of(group), updated, true));
+            return current.withChatAdditions(additions);
+        }
         if (addition != null) {
             int index = additions.indexOf(addition);
             var members = new ArrayList<>(addition.groups());
@@ -111,15 +124,19 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
                 current.topicKeywords(), additions, current.websiteNames());
     }
 
-    static List<String> confirmed(ModelRules.Draft draft, String instruction, Rule applied, Change change) {
-        var ids = new LinkedHashSet<String>();
+    static List<String> confirmed(ModelRules.Draft draft, String instruction, Rule previous, Rule applied, Change change) {
+        var changed = new LinkedHashSet<String>();
+        var mentioned = new LinkedHashSet<String>();
+        var prior = configured(previous);
         for (var target : configured(applied)) {
-            if (change != null && target.source == change.group.source && target.group.equals(change.group.group)
-                    || draft != null && draft.stop() == null && ChatGroups.mentioned(target.source, target.group, instruction)) {
-                ids.add(target.identity());
+            if (change != null && target.source == change.group.source && target.group.equals(change.group.group)) {
+                changed.add(target.identity());
+            } else if (draft != null && draft.stop() == null && ChatGroups.mentioned(target.source, target.group, instruction)) {
+                mentioned.add(target.identity());
+                if (!prior.contains(target)) changed.add(target.identity());
             }
         }
-        return new ArrayList<>(ids);
+        return new ArrayList<>(changed.isEmpty() ? mentioned : changed);
     }
 
     private String identity() {

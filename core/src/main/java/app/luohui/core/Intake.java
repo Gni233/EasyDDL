@@ -87,6 +87,11 @@ public final class Intake {
             topicKeywords = kinds.contains(Kind.OTHER) ? List.copyOf(topicKeywords) : List.of();
             chatAdditions = List.copyOf(new LinkedHashSet<>(chatAdditions));
             if (chatAdditions.size() > 16) throw new IllegalArgumentException("最多保存 16 条追加群聊范围。");
+            var exclusiveGroups = new LinkedHashSet<String>();
+            for (var addition : chatAdditions) if (addition.exclusive()
+                    && !exclusiveGroups.add(addition.source().name() + '\n' + ChatGroups.key(addition.groups().get(0)))) {
+                throw new IllegalArgumentException("一个群只能保存一条专属范围。");
+            }
             Map<Source, Scope> copy = new EnumMap<>(Source.class);
             copy.putAll(scopes);
             scopes = Collections.unmodifiableMap(copy);
@@ -186,15 +191,61 @@ public final class Intake {
         public List<Rule> chatRoutes(Source source) {
             var routes = new ArrayList<Rule>();
             if (sources.contains(source)) routes.add(forSource(source));
-            for (var addition : chatAdditions) {
+            for (int index = 0; index < chatAdditions.size(); index++) {
+                var addition = chatAdditions.get(index);
                 if (addition.source() != source) continue;
-                Scope scope = addition.scope();
-                var route = new Rule(EnumSet.of(source), scope.kinds, reminderHours, notifyChanges, scope.keywords,
-                        Map.of(), Map.of(source, addition.groups()), Map.of(), Set.of(), false,
-                        exclusions(scope), scope.topicKeywords);
+                int position = index;
+                if (!addition.exclusive() && addition.groups().stream().allMatch(group -> {
+                    var override = chatOverride(source, group);
+                    return override != null && chatAdditions.indexOf(override) > position;
+                })) continue;
+                var route = chatRoute(addition);
                 if (!routes.contains(route)) routes.add(route);
             }
             return List.copyOf(routes);
+        }
+
+        public boolean hasExclusiveChatScope(Source source) {
+            return chatAdditions.stream().anyMatch(addition -> addition.source() == source && addition.exclusive());
+        }
+
+        ChatGroups.Addition chatOverride(Source source, String group) {
+            if (group == null || group.isBlank()) return null;
+            String key = ChatGroups.key(group);
+            for (var addition : chatAdditions) if (addition.source() == source && addition.exclusive()
+                    && ChatGroups.key(addition.groups().get(0)).equals(key)) return addition;
+            return null;
+        }
+
+        public List<Rule> chatRoutes(Source source, String group) {
+            var exclusive = chatOverride(source, group);
+            if (exclusive != null) {
+                var routes = new LinkedHashSet<Rule>();
+                int first = chatAdditions.indexOf(exclusive);
+                String key = ChatGroups.key(group);
+                for (int index = first; index < chatAdditions.size(); index++) {
+                    var addition = chatAdditions.get(index);
+                    if (addition.source() == source && addition.groups().stream().anyMatch(name -> ChatGroups.key(name).equals(key))) {
+                        routes.add(chatRoute(addition));
+                    }
+                }
+                return List.copyOf(routes);
+            }
+            if ((group == null || group.isBlank()) && hasExclusiveChatScope(source)) return List.of();
+            return chatRoutes(source).stream().filter(route -> ChatGroups.allowsGroup(route, source, group))
+                    .collect(java.util.stream.Collectors.toList());
+        }
+
+        public boolean acceptsChatRoute(Source source, String confirmedGroup, Rule route) {
+            return (chatOverride(source, confirmedGroup) == null ? chatRoutes(source) : chatRoutes(source, confirmedGroup)).contains(route);
+        }
+
+        private Rule chatRoute(ChatGroups.Addition addition) {
+            Source source = addition.source();
+            Scope scope = addition.scope();
+            return new Rule(EnumSet.of(source), scope.kinds, reminderHours, notifyChanges, scope.keywords,
+                    Map.of(), Map.of(source, addition.groups()), Map.of(), Set.of(), false,
+                    exclusions(scope), scope.topicKeywords);
         }
 
         Rule appendChat(List<ChatGroups.Addition> added) {
@@ -202,9 +253,11 @@ public final class Intake {
             for (var addition : added) {
                 var route = forSource(addition.source());
                 Scope scope = addition.scope();
-                if (route.groups(addition.source()).equals(addition.groups()) && route.kinds.equals(scope.kinds)
+                boolean overridden = addition.groups().stream().anyMatch(group -> chatOverride(addition.source(), group) != null);
+                if (!overridden && route.groups(addition.source()).equals(addition.groups()) && route.kinds.equals(scope.kinds)
                         && route.keywords.equals(scope.keywords) && route.topicKeywords.equals(scope.topicKeywords)
                         && route.excludedKeywords.equals(exclusions(scope))) continue;
+                if (overridden) updated.remove(addition);
                 updated.add(addition);
             }
             return withChatAdditions(updated);
@@ -305,7 +358,8 @@ public final class Intake {
                         + (effective.currentQqCourses ? " · 作业按本学期课程群自动匹配" : "");
             }).collect(Collectors.toList());
             for (var addition : chatAdditions) {
-                lines.add("追加 · " + addition.source().label + " · 群聊「" + String.join("」「", addition.groups()) + "」 · " + addition.scope().summary());
+                lines.add((addition.exclusive() ? "专属 · " : "追加 · ") + addition.source().label
+                        + " · 群聊「" + String.join("」「", addition.groups()) + "」 · " + addition.scope().summary());
             }
             return lines;
         }

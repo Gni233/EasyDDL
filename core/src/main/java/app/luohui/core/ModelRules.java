@@ -295,7 +295,9 @@ public final class ModelRules {
         try {
             var array = new JSONArray();
             for (var addition : rule.chatAdditions()) {
-                array.put(scopeObject(addition.scope()).put("source", addition.source().name()).put("groups", new JSONArray(addition.groups())));
+                var value = scopeObject(addition.scope()).put("source", addition.source().name()).put("groups", new JSONArray(addition.groups()));
+                if (addition.exclusive()) value.put("exclusive", true);
+                array.put(value);
             }
             return array.toString();
         } catch (Exception invalid) { throw new IllegalArgumentException("无法保存追加群聊范围。", invalid); }
@@ -320,7 +322,7 @@ public final class ModelRules {
                 throw new IllegalArgumentException("请用追加要求中写明的群名。");
             }
             var scope = instruction == null ? readScope(value) : draftScope(value, null, instruction, source, null);
-            result.add(new ChatGroups.Addition(source, groups, scope));
+            result.add(new ChatGroups.Addition(source, groups, scope, instruction == null && value.optBoolean("exclusive")));
         }
         return List.copyOf(result);
     }

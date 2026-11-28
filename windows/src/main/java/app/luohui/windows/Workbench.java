@@ -372,7 +372,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.35", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.36", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1144,7 +1144,11 @@ public final class Workbench {
             String preview = previewIntake(plan.intake(), setup);
             if (!preview.isEmpty()) sections.add(preview);
         }
-        if (plan.group() != null) sections.add("群聊汇入\n" + plan.group().preview());
+        if (plan.group() != null) {
+            String hint = plan.group().exclusive(setup.rule()) ?
+                    "\n该群使用专属范围。该平台缺少群名的通知改由群聊补收核对。" : "";
+            sections.add("群聊汇入\n" + plan.group().preview() + hint);
+        }
         if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
@@ -1302,7 +1306,8 @@ public final class Workbench {
     private void receiveNotification(DesktopInbox.Input message) {
         if (!frame.isDisplayable()) return;
         // A Windows toast has a display label but no group identity. Scoped captures use the chat reader.
-        if (!inbox.rule().groups(message.channel().source).isEmpty()) return;
+        if (!inbox.rule().groups(message.channel().source).isEmpty()
+                || inbox.rule().hasExclusiveChatScope(message.channel().source)) return;
         if (ChatGroups.supports(message.channel().source)) {
             var candidate = Intake.parse(message.channel().source, message.origin(), message.body(), message.time(), zone, null);
             boolean learned = !HomeworkPatterns.question(message.body()) && inbox.homeworkPatterns().recognizes(message.body());

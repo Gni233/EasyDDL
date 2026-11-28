@@ -282,8 +282,7 @@ final class InboxStore extends SQLiteOpenHelper {
                                                 long timestamp, ZoneId zone, QqCourseGroups.Observation conversation,
                                                 Intake.Candidate recognized) {
         NotificationRoute related = null;
-        for (var route : full.chatRoutes(source)) {
-            if (!ChatGroups.allowsGroup(route, source, group)) continue;
+        for (var route : full.chatRoutes(source, group)) {
             var candidate = Intake.applyTopic(route, source, sender, body, timestamp, zone, recognized);
             if (candidate == null || !route.kinds().contains(candidate.kind())) continue;
             if (route.currentQqCourses() && candidate.kind() == Intake.Kind.HOMEWORK

@@ -111,7 +111,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             notes.add(added.isEmpty() ? "事项规则 · " + items.summary() : new ItemRules(added).summary());
         }
         var ids = setup == null ? List.<String>of() : RememberedWebsite.confirmed(before, intake, intakeText, setup, website);
-        var chatIds = setup == null ? List.<String>of() : RememberedGroup.confirmed(intake, intakeText, setup.rule(), group);
+        var chatIds = setup == null ? List.<String>of() : RememberedGroup.confirmed(intake, intakeText, before.intake, setup.rule(), group);
         return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids, chatIds);
     }
 
