@@ -944,7 +944,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.69", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.70", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1288,7 +1288,9 @@ public final class MainActivity extends Activity {
         if (target == null && scope == null) {
             if (InstructionMemory.readsNotes(text)) return () -> () -> instructionMemory(() -> {});
             var note = InstructionMemory.noteEdit(text);
-            if (note != null) return () -> () -> editInstructionMemory(note);
+            if (note != null && (!remote || !note.forget() || preferences.ruleSnapshot().memory().notes().contains(note.note()))) {
+                return () -> () -> editInstructionMemory(note);
+            }
         }
         var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
         if (probe != null) return () -> () -> startIntakeProbe(probe);
@@ -1637,10 +1639,29 @@ public final class MainActivity extends Activity {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
+        if (plan.memoryProposal() != null) presentMemory(plan);
+        else if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
         else if (plan.action() instanceof AgendaStatus edit) showAgendaStatus(edit);
         else if (plan.query() != null) showAgenda(plan);
         else confirmPlan(plan);
+    }
+
+    private void presentMemory(InstructionPlan plan) {
+        var proposal = plan.memoryProposal();
+        if (proposal.readsNotes()) {
+            instructionMemory(() -> {});
+            return;
+        }
+        var content = dialogContent();
+        ui.add(content, ui.text(proposal.preview(), 14, Paper.INK, false), 0);
+        new AlertDialog.Builder(this).setTitle(InstructionMemory.PREVIEW).setView(scrollDialog(content))
+                .setNegativeButton("取消", null).setPositiveButton("保存", (window, button) -> executor.execute(() -> {
+                    String result;
+                    try { result = preferences.applyPlan(plan, null) ? InstructionMemory.CHANGED : InstructionMemory.STALE; }
+                    catch (Exception error) { result = instructionError(error); }
+                    String message = result;
+                    main.post(() -> { if (!isDestroyed()) toast(message); });
+                })).show();
     }
 
     private void showAgenda(InstructionPlan plan) {

@@ -1178,7 +1178,7 @@ public final class Workbench {
                         return;
                     }
                     var note = InstructionMemory.noteEdit(text);
-                    if (note != null) {
+                    if (note != null && (!remote || !note.forget() || inbox.ruleSnapshot().memory().notes().contains(note.note()))) {
                         apply(() -> status.setText(inbox.editInstructionMemory(note)));
                         return;
                     }
@@ -1634,10 +1634,25 @@ public final class Workbench {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
+        if (plan.memoryProposal() != null) presentMemory(plan);
+        else if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
         else if (plan.action() instanceof AgendaStatus edit) showAgendaStatus(edit);
         else if (plan.query() != null) showAgenda(plan);
         else confirmPlan(plan);
+    }
+
+    private void presentMemory(InstructionPlan plan) {
+        var proposal = plan.memoryProposal();
+        if (proposal.readsNotes()) {
+            instructionMemory(() -> {});
+            return;
+        }
+        var preview = wrapped(proposal.preview(), PAPER);
+        preview.setColumns(38);
+        if (ask(InstructionMemory.PREVIEW, preview, "保存")) apply(() -> {
+            if (inbox.applyPlan(plan, null)) status.setText(InstructionMemory.CHANGED);
+            else error(InstructionMemory.STALE);
+        });
     }
 
     private void showAgenda(InstructionPlan plan) {

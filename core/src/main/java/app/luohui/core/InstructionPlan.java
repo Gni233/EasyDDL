@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
                               RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
-                              ScopeAdjustment adjustment) {
+                              ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -24,6 +24,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             BOTH only if a clause explicitly requests both intake and item rules.
             QUERY for asking which existing items match, opening a list of items, or counting them. It is read-only.
             Include time, source, and status qualifiers for a query in QUERY.
+            MEMORY for an explicit request to save, see, correct or forget a long-term memory about a fact, alias or preference.
+            When a clause provides the fact to be remembered in another clause, tag that fact CONTEXT.
+            A direct request to change an app rule is still INTAKE or ITEMS, even if it applies in the future.
             CONTEXT only for supporting words unrelated to any additional requested action. Preserve the reach of
             pronouns such as 它们: clauses that order a prior target still belong to ITEMS.
             UNSUPPORTED for unsupported actions such as submitting homework or sending messages automatically.
@@ -46,6 +49,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["刚才那个群只收报名","并把网页报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["刚才那个群只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
             Example ["这周还有哪些作业"] => {"routes":["QUERY"]}.
+            Example ["以后我说程设就是指 C 语言程序设计课","帮我记下来"] => {"routes":["CONTEXT","MEMORY"]}.
+            Example ["把记忆里的程设这个简称改成程编"] => {"routes":["MEMORY"]}.
             Example ["看看明天的报名","同时把微信报名排在最前面"] => {"routes":["QUERY","ITEMS"]}.
             """;
     private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
@@ -70,11 +75,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
                            RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action) {
-        this(before, intake, intakeText, items, requirement, website, group, query, action, null);
+        this(before, intake, intakeText, items, requirement, website, group, query, action, null, null);
     }
 
     static InstructionPlan adjustScope(Snapshot before, ScopeAdjustment adjustment, String instruction) {
-        return new InstructionPlan(before, null, "", null, instruction, null, null, null, null, adjustment);
+        return new InstructionPlan(before, null, "", null, instruction, null, null, null, null, adjustment, null);
     }
 
     public interface Complete { String run(JSONObject request) throws Exception; }
@@ -104,6 +109,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionMemory remember(IntakeConnections.Setup setup) {
+        if (memoryProposal != null && !memoryProposal.readsNotes()) return memoryProposal.updated();
         if (adjustment != null) {
             return before.memory.remember(requirement, "汇入范围 · " + adjustment.target().label() + " · " + adjustment.after().summary(),
                     adjustment.websiteMemory(), adjustment.groupMemory(setup.rule()));
@@ -243,6 +249,20 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var memory = before.memory;
         var aliases = SourceAlias.edits(parts.clauses, memory);
         var routes = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);
+        if (routes != null) {
+            boolean readsOrEditsMemory = false;
+            boolean otherAction = !aliases.isEmpty();
+            for (int i = 0; i < routes.length(); i++) {
+                var kind = routes.getString(i);
+                if (kind.equals("MEMORY")) readsOrEditsMemory = true;
+                else if (!kind.equals("CONTEXT") || AgendaQuery.reads(parts.clauses.get(i))) otherAction = true;
+            }
+            if (readsOrEditsMemory) {
+                if (otherAction) throw new IllegalArgumentException("请把记忆和其他要求分开说。");
+                var proposal = memory.propose(name, text, complete);
+                return new InstructionPlan(before, null, "", null, original, null, null, null, null, null, proposal);
+            }
+        }
         var intakeParts = new ArrayList<String>();
         var scopeContext = new ArrayList<String>();
         var itemParts = new ArrayList<String>();
