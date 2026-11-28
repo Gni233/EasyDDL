@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.DeadlineEdit;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -130,8 +131,11 @@ final class HomeworkMerge {
         var originals = evidence.values().stream().sorted(Comparator.comparingLong(Evidence::time)).toList();
         boolean otherReliable = singleAssignment && other.evidence().stream().anyMatch(entry -> !entry.approximate());
         Long due = anchor.due() == null && otherReliable ? other.due() : anchor.due();
-        Long reminder = Objects.equals(anchor.remindedFor(), due) ? anchor.remindedFor()
-                : Objects.equals(other.remindedFor(), due) ? other.remindedFor() : null;
+        var local = DeadlineEdit.Saved.newer(anchor.localDeadline(), singleAssignment ? other.localDeadline() : null);
+        var correction = DeadlineEdit.corrected(local);
+        Long effective = correction == null ? due : correction.exactTime();
+        Long reminder = effective != null && effective.equals(other.remindedFor()) && singleAssignment
+                ? other.remindedFor() : anchor.remindedFor();
         String link = anchor.link();
         if (singleAssignment && (link == null || !ChaoxingConnect.assignmentLink(link) && ChaoxingConnect.assignmentLink(other.link()))) link = other.link();
         boolean official = official(anchor);
@@ -145,7 +149,7 @@ final class HomeworkMerge {
                 anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
                 anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt,
                 anchor.submitted() || singleAssignment && other.submitted(), anchor.general(),
-                anchor.reminderOverride() != null || !singleAssignment ? anchor.reminderOverride() : other.reminderOverride()));
+                anchor.reminderOverride() != null || !singleAssignment ? anchor.reminderOverride() : other.reminderOverride(), local));
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 

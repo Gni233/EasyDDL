@@ -20,8 +20,8 @@ public final class HomeworkDates {
     private static final Pattern COUNTDOWN = Pattern.compile("^\\s*剩余\\s*(?:时间\\s*[:：]?\\s*)?"
             + "(?:(\\d{1,3})\\s*(?:天|日)\\s*)?(?:(\\d{1,4})\\s*(?:个\\s*)?小时\\s*)?"
             + "(?:(\\d{1,4})\\s*分钟\\s*)?(?:(\\d{1,2})\\s*秒\\s*)?\\(抓取时\\)\\s*$");
-    private static final String NOTICE_VALUE = "((?:" + CALENDAR + "|(?:[上下本这])?(?:周|星期)[一二三四五六日天]|今天|今晚|明天|明晚|后天)"
-            + OPTIONAL_CLOCK + ")";
+    static final String DATE_EXPRESSION = CALENDAR + "|(?:[上下本这])?(?:周|星期)[一二三四五六日天]|今天|今晚|明天|明晚|后天";
+    private static final String NOTICE_VALUE = "((?:" + DATE_EXPRESSION + ")" + OPTIONAL_CLOCK + ")";
     private static final String NOTICE_DATE = "\\s*(?:是|为|在|至|到)?\\s*:?\\s*" + NOTICE_VALUE;
     private static final Pattern NOTICE = Pattern.compile("(?:截止|截至|到期|最晚)(?:时间|日期)?" + NOTICE_DATE);
     private static final Pattern BEFORE_SUBMISSION = Pattern.compile(NOTICE_VALUE + "[ \\t]*(?:之前|以前|前)[ \\t]*(?:请|须|要)?[ \\t]*"
@@ -182,7 +182,7 @@ public final class HomeworkDates {
 
     private static int unit(String value) { return value == null ? 0 : Integer.parseInt(value); }
 
-    private static Date fromTime(long time, boolean approximate, ZoneId zone) {
+    public static Date fromTime(long time, boolean approximate, ZoneId zone) {
         return new Date(Instant.ofEpochMilli(time).atZone(zone).toLocalDate(), time, approximate);
     }
 }

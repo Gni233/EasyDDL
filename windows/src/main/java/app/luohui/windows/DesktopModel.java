@@ -1,5 +1,8 @@
 package app.luohui.windows;
 
+import app.luohui.core.DeadlineEdit;
+import java.time.ZoneId;
+
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 
@@ -121,6 +124,10 @@ final class DesktopModel {
 
     InstructionPlan instructionPlan(Configuration config, String text, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
         return InstructionPlan.model(config.model(), text, before, previous, request -> complete(config, request));
+    }
+
+    DeadlineEdit deadline(Configuration config, String text, long now, ZoneId zone) throws Exception {
+        return DeadlineEdit.model(config.model(), text, now, zone, request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

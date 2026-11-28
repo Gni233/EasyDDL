@@ -22,6 +22,7 @@ import app.luohui.core.PendingWebsites;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
@@ -377,7 +378,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.43", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.44", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -571,9 +572,21 @@ public final class Workbench {
     }
 
     private HomeworkDates.Date recoverDate(Item item, ItemRules rules, CourseRoster roster) {
+        if (item.correctedDeadline() != null) return item.correctedDeadline();
+        return sourceDate(item, rules, roster);
+    }
+
+    private HomeworkDates.Date sourceDate(Item item, ItemRules rules, CourseRoster roster) {
         if (item.kind() != Kind.HOMEWORK || item.due() != null || item.sample()) return null;
         return inbox.homeworkDate(item, rules.rules().isEmpty() ? List.of() : rules.deadlineMarkers(inbox.itemFacts(item, roster, null)));
     }
+
+    private Long exactDate(Item item) {
+        var correction = item.correctedDeadline();
+        return correction == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : correction.exactTime();
+    }
+
+    private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
 
     private Timeline.Point point(Item item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
@@ -612,7 +625,8 @@ public final class Workbench {
         }
         var completed = new LinkedHashMap<LocalDate, List<Item>>();
         for (Item item : processed) {
-            LocalDate date = Timeline.processedDay(item.completedAt(), item.due(), item.updated(), today, zone);
+            LocalDate date = Timeline.processedDay(item.completedAt(), item.correctedDeadline() == null ? item.due() : axisOrder(item),
+                    item.updated(), today, zone);
             completed.computeIfAbsent(date, ignored -> new ArrayList<>()).add(item);
         }
         List<Timeline.Day> days = Timeline.days(items.stream().map(this::point).toList(), completed.keySet(), today);
@@ -738,11 +752,11 @@ public final class Workbench {
         JPanel meta = column(color);
         meta.setOpaque(false);
         String change = item.amended() ? "已改期" : item.general().status().label;
-        String state = item.attention() ? "待确认" : change;
+        String state = dateUnconfirmed(item) ? "待确认" : change;
         add(meta, label(title(item), 15, INK, true), 3);
         String date = marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
-        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         add(meta, label(caption, 11, important ? MAROON : MUTED, important), 0);
         row.add(meta);
         container.add(row);
@@ -770,6 +784,13 @@ public final class Workbench {
             }
             if (!cancelled && item.general().allDay() != null) {
                 add(pane, label(item.general().allDay() + "  全天", 15, INK, true), 5);
+            } else if (!cancelled && item.correctedDeadline() != null) {
+                var correction = item.correctedDeadline();
+                add(pane, label("截止  " + DeadlineEdit.display(correction, zone), 15, INK, true), 5);
+                var source = item.due() == null ? sourceDate(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
+                String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
+                add(pane, wrapped(basis, SURFACE), 6);
+                addDetailReminder(pane, item);
             } else if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
                 add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
@@ -784,7 +805,7 @@ public final class Workbench {
             } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
-            if (item.attention()) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
+            if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
             if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
                 add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
@@ -803,6 +824,15 @@ public final class Workbench {
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
                 var menu = new JPopupMenu();
+                if (!item.done() && !item.submitted() && DeadlineEdit.eligible(item.kind(), item.general())) {
+                    var correction = new JMenuItem("校正截止时间");
+                    correction.addActionListener(choice -> {
+                        var target = inbox.deadlineTarget(item.id());
+                        if (target != null) draft(target);
+                        else error(AgendaSelection.STALE);
+                    });
+                    menu.add(correction);
+                }
                 var remove = new JMenuItem("删除事项");
                 remove.addActionListener(choice -> delete(item));
                 menu.add(remove);
@@ -1018,7 +1048,9 @@ public final class Workbench {
         return draft.preview(current, samples, after);
     }
 
-    private void draft() {
+    private void draft() { draft(null); }
+
+    private void draft(DeadlineEdit.Target target) {
         if (modelBusy) {
             status.setText("正在理解要求…");
             return;
@@ -1032,42 +1064,64 @@ public final class Workbench {
         }
         JTextArea instruction = area("", 4);
         JPanel form = column(PAPER);
+        if (target != null) add(form, wrapped(target.title(), PAPER), 5);
         add(form, scroll(instruction), 5);
-        var options = row(PAPER, FlowLayout.LEFT);
-        var itemHint = button("事项规则", false, event -> {
-            String text = InstructionPlan.withItemsPrefix(instruction.getText());
-            if (text.length() > 1000) { error("这段要求已达到长度上限。"); return; }
-            instruction.setText(text);
-            instruction.setCaretPosition(instruction.getDocument().getLength());
-            instruction.requestFocusInWindow();
-        });
-        itemHint.setToolTipText("汇入 · 事项规则");
-        options.add(itemHint);
-        options.add(button("记忆", false, event -> instructionMemory()));
-        add(form, options, 0);
-        add(form, label("例如：这周还有哪些作业？", 12, MUTED, false), 4);
-        add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
-        if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
+        if (target == null) {
+            var options = row(PAPER, FlowLayout.LEFT);
+            var itemHint = button("事项规则", false, event -> {
+                String text = InstructionPlan.withItemsPrefix(instruction.getText());
+                if (text.length() > 1000) { error("这段要求已达到长度上限。"); return; }
+                instruction.setText(text);
+                instruction.setCaretPosition(instruction.getDocument().getLength());
+                instruction.requestFocusInWindow();
+            });
+            itemHint.setToolTipText("汇入 · 事项规则");
+            options.add(itemHint);
+            options.add(button("记忆", false, event -> instructionMemory()));
+            add(form, options, 0);
+            add(form, label("例如：这周还有哪些作业？", 12, MUTED, false), 4);
+            add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
+            if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
+        } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
         String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
+        String title = target == null ? "汇入" : "汇入 · 校正截止时间";
         while (true) {
-            int choice = JOptionPane.showOptionDialog(frame, form, "汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+            int choice = JOptionPane.showOptionDialog(frame, form, title, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
             if (choice < 0 || choice == buttons.length - 1) return;
             String text = instruction.getText();
-            if (text.isBlank() || text.length() > 1000) {
-                error("请输入 1 至 1000 字的规则要求。");
+            int limit = target == null ? 1000 : 200;
+            if (text.isBlank() || text.length() > limit) {
+                error("请输入 1 至 " + limit + " 字的要求。");
                 continue;
             }
+            long now = System.currentTimeMillis();
             if (config.configured() && choice == 0) {
-                startModelDraft(config, text);
+                if (target == null) {
+                    var current = inbox.ruleSnapshot();
+                    var previous = inbox.recentAgenda();
+                    startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan);
+                } else startModelDraft(config, () -> model.deadline(config, text, now, zone), edit -> confirmDeadline(target, edit));
                 return;
             }
             try {
-                presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot(), inbox.recentAgenda()));
+                if (target == null) presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot(), inbox.recentAgenda()));
+                else confirmDeadline(target, DeadlineEdit.local(text, now, zone));
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
             }
+        }
+    }
+
+    private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
+        if (!ask("确认校正截止时间", wrapped(target.preview(edit, zone), PAPER), "应用")) return;
+        try {
+            if (!inbox.applyDeadline(target, edit)) { error(AgendaSelection.STALE); return; }
+            render(target.ref().id());
+            status.setText(edit.date() == null ? "已恢复来源时间" : "已校正截止时间");
+        } catch (IOException problem) {
+            error("无法在本机保存截止时间。");
         }
     }
 
@@ -1086,14 +1140,13 @@ public final class Workbench {
         }
     }
 
-    private void startModelDraft(DesktopModel.Configuration configuration, String text) {
-        var current = inbox.ruleSnapshot();
-        var previous = inbox.recentAgenda();
+    private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
+                                     java.util.function.Consumer<T> show) {
         modelBusy = true;
         status.setText("正在等待 " + configuration.model() + " 理解要求…");
-        new SwingWorker<InstructionPlan, Void>() {
-            @Override protected InstructionPlan doInBackground() throws Exception {
-                return model.instructionPlan(configuration, text, current, previous);
+        new SwingWorker<T, Void>() {
+            @Override protected T doInBackground() throws Exception {
+                return read.call();
             }
 
             @Override protected void done() {
@@ -1101,7 +1154,7 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     status.setText("");
-                    presentPlan(get());
+                    show.accept(get());
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException invalid) {
@@ -1141,7 +1194,7 @@ public final class Workbench {
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
-                    title(item), origins, item.general().allDay() == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : null,
+                    title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
@@ -2276,7 +2329,7 @@ public final class Workbench {
     }
 
     private void addDetailReminder(JPanel pane, Item item) {
-        if (item.done() || item.attention()) return;
+        if (item.done() || dateUnconfirmed(item)) return;
         Long reminderAt = inbox.reminderAt(item, itemRoster);
         if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
             add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
@@ -2454,8 +2507,8 @@ public final class Workbench {
 
     private JButton axisItem(Item item) {
         var stamp = point(item);
-        String timing = (item.attention() ? "待确认 · " : "") + stamp.axisTime(item.kind());
-        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        String timing = (dateUnconfirmed(item) ? "待确认 · " : "") + stamp.axisTime(item.kind());
+        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         JButton preview = new JButton() {
             @Override protected void paintComponent(Graphics canvas) {
                 if (getModel().isRollover() || hasFocus()) {

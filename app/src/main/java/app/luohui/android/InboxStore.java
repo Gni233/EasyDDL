@@ -7,6 +7,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -38,14 +39,18 @@ final class InboxStore extends SQLiteOpenHelper {
     static final long HOUR = 60L * 60L * 1_000L;
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
     private static final String ENTRY_COLUMNS =
-            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override";
-    private static final String REMINDER_ELIGIBLE = "done = 0 AND demo = 0 AND attention = 0";
-    private static final String PENDING_REMINDERS = REMINDER_ELIGIBLE + " AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)"
+            "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override, local_deadline";
+    private static final String LOCAL_DEADLINE = "COALESCE(local_deadline, '') GLOB '[0-9]*'";
+    private static final String REMINDER_ELIGIBLE = "done = 0 AND demo = 0";
+    private static final String PENDING_REMINDERS = REMINDER_ELIGIBLE + " AND attention = 0 AND NOT (" + LOCAL_DEADLINE + ")"
+            + " AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)"
             + " AND (general_state IS NULL OR general_state NOT GLOB '*\tcalendar:*:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][:\t]*')";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
-                 GeneralItems.State general, Integer reminderOverride) {}
+                 GeneralItems.State general, Integer reminderOverride, DeadlineEdit.Saved localDeadline) {
+        HomeworkDates.Date correctedDeadline() { return DeadlineEdit.corrected(localDeadline); }
+    }
     record Evidence(Intake.Source source, String context, String body, long timestamp, String link, boolean web, String key) {}
     record WorkDetail(String overview, String prompts, String attachments) {}
     record TimedReminder(Entry entry, long deadline, long at) {}
@@ -56,7 +61,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 6);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 7);
         this.context = context.getApplicationContext();
     }
 
@@ -71,7 +76,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     due INTEGER, updated INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
                     attention INTEGER NOT NULL DEFAULT 0, demo INTEGER NOT NULL DEFAULT 0, link TEXT,
                     remind_sent_due INTEGER, changed INTEGER NOT NULL DEFAULT 0, completed_at INTEGER,
-                    submitted INTEGER NOT NULL DEFAULT 0, action_key TEXT, general_state TEXT, reminder_override INTEGER
+                    submitted INTEGER NOT NULL DEFAULT 0, action_key TEXT, general_state TEXT, reminder_override INTEGER, local_deadline TEXT
                 )
                 """);
         database.execSQL("""
@@ -88,7 +93,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 6) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 7) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -103,6 +108,7 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 5) createWorkDetails(database);
         if (oldVersion < 6) database.execSQL("ALTER TABLE entries ADD COLUMN reminder_override INTEGER");
+        if (oldVersion < 7) database.execSQL("ALTER TABLE entries ADD COLUMN local_deadline TEXT");
     }
 
     private static void createWorkDetails(SQLiteDatabase database) {
@@ -385,15 +391,19 @@ final class InboxStore extends SQLiteOpenHelper {
                         && item.state().status() == GeneralItems.Status.OPEN
                         || previous.general().reference().isEmpty() && signup != null
                         || calendar && !item.equals(before) && item.state().status() != GeneralItems.Status.CANCELLED) values.put("title", candidate.title());
-                if (duplicate != null && Objects.equals(duplicate.reminderSentFor(), item.due())) {
-                    values.put("remind_sent_due", duplicate.reminderSentFor());
-                }
+                var local = DeadlineEdit.Saved.newer(previous.localDeadline(), duplicate == null ? null : duplicate.localDeadline());
+                if (!Objects.equals(local, previous.localDeadline())) values.put("local_deadline", local.encode());
+                var correction = DeadlineEdit.corrected(local);
+                Long effective = correction == null ? item.due() : correction.exactTime();
                 if (previous.reminderOverride() == null && duplicate != null && duplicate.reminderOverride() != null) {
                     values.put("reminder_override", duplicate.reminderOverride());
                 }
                 if (outcome.alert()) {
                     values.put("updated", Math.max(timestamp, previous.updated()));
-                    values.putNull("remind_sent_due");
+                    if (correction == null) values.putNull("remind_sent_due");
+                }
+                if (duplicate != null && effective != null && effective.equals(duplicate.reminderSentFor())) {
+                    values.put("remind_sent_due", duplicate.reminderSentFor());
                 }
                 values.put("changed", 0);
                 id = previous.id();
@@ -552,12 +562,14 @@ final class InboxStore extends SQLiteOpenHelper {
         var candidates = new ArrayList<Entry>();
         if (includeStored) candidates.addAll(pendingReminders(now));
         String hasReminder = settings.defaultMinutes() == 0 && !settings.rules().hasReminderRules() ? " AND reminder_override > 0" : "";
-        candidates.addAll(query(REMINDER_ELIGIBLE + " AND kind = 'HOMEWORK' AND due IS NULL" + hasReminder, null, "id"));
+        candidates.addAll(query(REMINDER_ELIGIBLE + " AND ((attention = 0 AND kind = 'HOMEWORK' AND due IS NULL) OR "
+                + LOCAL_DEADLINE + ")" + hasReminder, null, "id"));
         return candidates;
     }
 
     private TimedReminder pendingReminder(Entry entry, long now, Preferences.ReminderSettings settings, CourseRoster roster) {
-        if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.general().status().sourceClosed()) return null;
+        if (entry == null || entry.done() || entry.demo() || entry.attention() && entry.correctedDeadline() == null
+                || entry.general().status().sourceClosed()) return null;
         Long deadline = exactDeadline(entry, settings.rules(), roster);
         if (deadline == null || deadline <= now || Objects.equals(deadline, entry.reminderSentFor())) return null;
         Long at = reminderAt(entry, settings, roster, deadline);
@@ -676,7 +688,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 row.isNull(3) ? null : row.getLong(3), row.getLong(4), row.getInt(5) == 1,
                 row.getInt(6) == 1, row.getInt(7) == 1, row.getString(8),
                 row.isNull(9) ? null : row.getLong(9), row.getInt(10) == 1, row.isNull(11) ? null : row.getLong(11),
-                row.getInt(12) == 1, GeneralItems.State.decode(row.getString(13)), row.isNull(14) ? null : row.getInt(14));
+                row.getInt(12) == 1, GeneralItems.State.decode(row.getString(13)), row.isNull(14) ? null : row.getInt(14),
+                DeadlineEdit.Saved.decode(row.getString(15)));
     }
 
     List<Evidence> evidence(long id) {
@@ -726,12 +739,18 @@ final class InboxStore extends SQLiteOpenHelper {
         return HomeworkDates.resolve(proof, detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
     }
 
-    private Long exactDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
-        if (entry.due() != null || entry.kind() != Intake.Kind.HOMEWORK) return entry.due();
-        if (entry.demo()) return null;
+    private HomeworkDates.Date sourceDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
+        if (entry.due() != null) return HomeworkDates.fromTime(entry.due(), false, ZoneId.systemDefault());
+        if (entry.kind() != Intake.Kind.HOMEWORK || entry.demo()) return null;
         var originals = evidence(entry.id());
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of() : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
-        return HomeworkDates.exactTime(null, homeworkDate(entry, markers, originals));
+        return homeworkDate(entry, markers, originals);
+    }
+
+    private Long exactDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
+        var correction = entry.correctedDeadline();
+        return correction == null ? HomeworkDates.exactTime(entry.due(), entry.due() == null ? sourceDeadline(entry, rules, roster) : null)
+                : correction.exactTime();
     }
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
@@ -741,7 +760,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaSelection.Ref ref, long now, ItemRules rules, CourseRoster roster) {
         var entry = rememberedEntry(database, ref);
-        if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.general().allDay() != null
+        if (entry == null || entry.done() || entry.demo() || entry.attention() && entry.correctedDeadline() == null || entry.general().allDay() != null
                 || entry.general().status().sourceClosed()) return null;
         Long deadline = exactDeadline(entry, rules, roster);
         return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref, deadline, entry.reminderOverride(), entry.title(), entry.kind());
@@ -754,7 +773,9 @@ final class InboxStore extends SQLiteOpenHelper {
     private AgendaStatus.Target statusTarget(SQLiteDatabase database, AgendaSelection.Ref ref) {
         var entry = rememberedEntry(database, ref);
         if (entry == null || entry.submitted() || entry.general().status().sourceClosed()) return null;
-        return new AgendaStatus.Target(ref, entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(), entry.due(), entry.demo());
+        var corrected = entry.correctedDeadline();
+        return new AgendaStatus.Target(ref, entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(),
+                corrected == null ? entry.due() : corrected.exactTime(), entry.demo());
     }
 
     private Entry rememberedEntry(SQLiteDatabase database, AgendaSelection.Ref ref) {
@@ -765,6 +786,45 @@ final class InboxStore extends SQLiteOpenHelper {
                 new String[]{ref.evidenceKey(), id})) {
             return proof.moveToFirst() ? entry : null;
         }
+    }
+
+    DeadlineEdit.Target deadlineTarget(long id) {
+        var originals = evidence(id);
+        if (originals.isEmpty()) return null;
+        var rules = new Preferences(context).itemRules();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        return deadlineTarget(getReadableDatabase(), new AgendaSelection.Ref(id, originals.get(0).key()), rules, roster);
+    }
+
+    private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {
+        var entry = rememberedEntry(database, ref);
+        if (entry == null || entry.done() || entry.submitted() || !DeadlineEdit.eligible(entry.kind(), entry.general())) return null;
+        return new DeadlineEdit.Target(ref, entry.title(), sourceDeadline(entry, rules, roster), entry.localDeadline());
+    }
+
+    boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
+        var rules = new Preferences(context).itemRules();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            if (!target.equals(deadlineTarget(database, target.ref(), rules, roster))) return false;
+            var local = edit.confirm(target.previous(), System.currentTimeMillis());
+            if (Objects.equals(local, target.previous())) return true;
+            var values = new ContentValues();
+            values.put("local_deadline", local.encode());
+            if (database.update("entries", values, "id = ?", new String[]{Long.toString(target.ref().id())}) != 1) return false;
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        var next = edit.date() == null ? target.source() : edit.date();
+        if (!Objects.equals(HomeworkDates.exactTime(null, target.current()), HomeworkDates.exactTime(null, next))) {
+            Reminders.dismiss(context, target.ref().id());
+        }
+        changed();
+        Reminders.schedule(context);
+        return true;
     }
 
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) {
@@ -821,7 +881,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     boolean markReminded(TimedReminder reminder, Preferences.ReminderSettings settings, CourseRoster roster) {
-        if (reminder.entry().due() != null) return markReminded(reminder.entry());
+        if (reminder.entry().due() != null && reminder.entry().correctedDeadline() == null) return markReminded(reminder.entry());
         var database = getWritableDatabase();
         database.beginTransaction();
         try {

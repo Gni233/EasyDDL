@@ -11,6 +11,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
@@ -99,7 +100,10 @@ final class DesktopInbox {
     }
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
                 boolean done, boolean attention, boolean sample, boolean amended, Long remindedFor, List<Evidence> evidence,
-                WorkDetail workDetail, Long completedAt, boolean submitted, GeneralItems.State general, Integer reminderOverride) {}
+                WorkDetail workDetail, Long completedAt, boolean submitted, GeneralItems.State general, Integer reminderOverride,
+                DeadlineEdit.Saved localDeadline) {
+        HomeworkDates.Date correctedDeadline() { return DeadlineEdit.corrected(localDeadline); }
+    }
     record Result(long id, boolean added, boolean changed, boolean evidenceChanged) {
         Result(long id, boolean added, boolean changed) { this(id, added, changed, false); }
         static Result skipped() {
@@ -164,11 +168,17 @@ final class DesktopInbox {
         return HomeworkDates.resolve(proof, item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
     }
 
-    private Long exactDeadline(Item item, CourseRoster roster) {
-        if (item.due != null || item.kind != Kind.HOMEWORK) return item.due;
+    private HomeworkDates.Date sourceDeadline(Item item, CourseRoster roster) {
+        if (item.due != null) return HomeworkDates.fromTime(item.due, false, zone);
+        if (item.kind != Kind.HOMEWORK) return null;
         var markers = itemRules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : itemRules.deadlineMarkers(itemFacts(item, roster, null));
-        return HomeworkDates.exactTime(null, homeworkDate(item, markers));
+        return homeworkDate(item, markers);
+    }
+
+    private Long exactDeadline(Item item, CourseRoster roster) {
+        var correction = item.correctedDeadline();
+        return correction == null ? HomeworkDates.exactTime(item.due, item.due == null ? sourceDeadline(item, roster) : null) : correction.exactTime();
     }
 
     ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
@@ -328,7 +338,7 @@ final class DesktopInbox {
                 var updated = snapshot.reconcile(previous);
                 if (!updated.equals(previous)) working.set(index, new Item(old.id, old.kind, old.title, old.identity, old.due,
                         old.link, old.updated, updated.done(), old.attention, old.sample, old.amended, old.remindedFor,
-                        old.evidence, old.workDetail, updated.completedAt(), old.submitted, updated.state(), old.reminderOverride));
+                        old.evidence, old.workDetail, updated.completedAt(), old.submitted, updated.state(), old.reminderOverride, old.localDeadline));
             }
         }
         if (changed || !working.equals(items)) {
@@ -459,7 +469,7 @@ final class DesktopInbox {
         if (linkedIndex < 0) {
             Item fresh = new Item(id, candidate.kind(), candidate.title(), identity, candidate.isChange() ? null : candidate.due(),
                     candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null, null,
-                    false, GeneralItems.State.EMPTY, null);
+                    false, GeneralItems.State.EMPTY, null, null);
             working.add(fresh);
             return new Result(id, true, false);
         }
@@ -483,7 +493,7 @@ final class DesktopInbox {
         boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
-                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride));
+                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
         return new Result(old.id, true, amend);
     }
 
@@ -496,7 +506,7 @@ final class DesktopInbox {
             sources.set(i, incoming);
             return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
                     item.attention, item.sample, item.amended, item.remindedFor, List.copyOf(sources),
-                    item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride);
+                    item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
         }
         return item;
     }
@@ -537,7 +547,7 @@ final class DesktopInbox {
         if (old == null) {
             working.add(new Item(id, candidate.kind(), candidate.title(), identity, resolved.due(), resolved.link(), input.time,
                     resolved.done(), resolved.attention(), input.sample, false, null, List.of(evidence), null,
-                    resolved.completedAt(), false, resolved.state(), null));
+                    resolved.completedAt(), false, resolved.state(), null, null));
             return new Result(id, true, false);
         }
         var sources = new ArrayList<>(old.evidence);
@@ -549,13 +559,16 @@ final class DesktopInbox {
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
                 && resolved.state().status() == GeneralItems.Status.OPEN
                 || old.general.reference().isEmpty() && GeneralItems.articleSignup(input.feed) != null;
-        Long reminded = old.remindedFor;
-        if (duplicate != null && Objects.equals(duplicate.remindedFor, resolved.due())) reminded = duplicate.remindedFor;
+        var local = DeadlineEdit.Saved.newer(old.localDeadline, duplicate == null ? null : duplicate.localDeadline);
+        var correction = DeadlineEdit.corrected(local);
+        Long effective = correction == null ? resolved.due() : correction.exactTime();
+        Long reminded = outcome.alert() && correction == null ? null : old.remindedFor;
+        if (duplicate != null && effective != null && effective.equals(duplicate.remindedFor)) reminded = duplicate.remindedFor;
         working.set(index, new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle || calendarUpdate ? candidate.title() : old.title,
                 titleFromArticle ? identity : old.identity, resolved.due(), resolved.link(), updated,
-                resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : reminded,
+                resolved.done(), resolved.attention(), old.sample, false, reminded,
                 List.copyOf(sources), null, resolved.completedAt(), false, resolved.state(),
-                old.reminderOverride != null || duplicate == null ? old.reminderOverride : duplicate.reminderOverride));
+                old.reminderOverride != null || duplicate == null ? old.reminderOverride : duplicate.reminderOverride, local));
         return new Result(old.id, !knownFeed, outcome.alert());
     }
 
@@ -599,7 +612,7 @@ final class DesktopInbox {
         Long reminded = !done && item.submitted ? null : item.remindedFor;
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
                 item.updated, done, item.attention, item.sample, item.amended, reminded, item.evidence,
-                item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted, item.general, item.reminderOverride);
+                item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
@@ -628,7 +641,7 @@ final class DesktopInbox {
         Long officialDue = ChaoxingConnect.assignmentLink(item.link) ? HomeworkDates.detailTime(detail.overview, item.updated, zone) : null;
         return new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
                 item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor,
-                item.evidence, detail, item.completedAt, item.submitted, item.general, item.reminderOverride);
+                item.evidence, detail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
     void delete(long id) throws IOException {
@@ -641,7 +654,7 @@ final class DesktopInbox {
 
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {
         var item = rememberedItem(ref);
-        if (item == null || item.done || item.sample || item.attention || item.general.allDay() != null
+        if (item == null || item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null
                 || item.general.status().sourceClosed()) return null;
         Long deadline = exactDeadline(item, roster);
         return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref, deadline, item.reminderOverride, item.title, item.kind);
@@ -650,13 +663,37 @@ final class DesktopInbox {
     AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
         var item = rememberedItem(ref);
         if (item == null || item.submitted || item.general.status().sourceClosed()) return null;
-        return new AgendaStatus.Target(ref, item.kind, item.title, item.done, item.completedAt, item.updated, item.due, item.sample);
+        var corrected = item.correctedDeadline();
+        return new AgendaStatus.Target(ref, item.kind, item.title, item.done, item.completedAt, item.updated,
+                corrected == null ? item.due : corrected.exactTime(), item.sample);
     }
 
     private Item rememberedItem(AgendaSelection.Ref ref) {
         var item = item(ref.id());
         return item != null && visible(item) && item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key))
                 ? item : null;
+    }
+
+    DeadlineEdit.Target deadlineTarget(long id) {
+        var item = item(id);
+        if (item == null || item.evidence.isEmpty() || !visible(item)) return null;
+        return deadlineTarget(new AgendaSelection.Ref(id, item.evidence.getFirst().key));
+    }
+
+    private DeadlineEdit.Target deadlineTarget(AgendaSelection.Ref ref) {
+        var item = rememberedItem(ref);
+        if (item == null || item.done || item.submitted || !DeadlineEdit.eligible(item.kind, item.general)) return null;
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), System.currentTimeMillis());
+        return new DeadlineEdit.Target(ref, item.title, sourceDeadline(item, roster), item.localDeadline);
+    }
+
+    boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) throws IOException {
+        if (!target.equals(deadlineTarget(target.ref()))) return false;
+        var local = edit.confirm(target.previous(), System.currentTimeMillis());
+        if (!Objects.equals(local, target.previous())) replace(target.ref().id(), item -> new Item(item.id, item.kind, item.title,
+                item.identity, item.due, item.link, item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor,
+                item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride, local));
+        return true;
     }
 
     boolean applyStatus(List<AgendaStatus.Target> targets, AgendaStatus edit) throws IOException {
@@ -683,7 +720,7 @@ final class DesktopInbox {
         if (ids.isEmpty()) return false;
         var updated = items.stream().map(item -> ids.contains(item.id) ? new Item(item.id, item.kind, item.title, item.identity,
                 item.due, item.link, item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor,
-                item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, edit.minutes()) : item).toList();
+                item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, edit.minutes(), item.localDeadline) : item).toList();
         if (!updated.equals(items)) commit(updated, rule, feeds, nextId);
         return true;
     }
@@ -693,7 +730,8 @@ final class DesktopInbox {
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var due = new java.util.LinkedHashMap<Long, Item>();
         for (var item : items) {
-            if (item.done || item.sample || item.attention || item.general.allDay() != null || !visible(item)
+            if (item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null || !visible(item)
+                    || item.general.status().sourceClosed()
                     || item.reminderOverride == null && !scoped && rule.reminderHours() == 0) continue;
             Long deadline = exactDeadline(item, roster);
             if (deadline == null || deadline <= now || Objects.equals(item.remindedFor, deadline)) continue;
@@ -723,7 +761,8 @@ final class DesktopInbox {
 
     private static Item withReminder(Item item, long deadline) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                item.attention, item.sample, item.amended, deadline, item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride);
+                item.attention, item.sample, item.amended, deadline, item.evidence, item.workDetail, item.completedAt, item.submitted, item.general,
+                item.reminderOverride, item.localDeadline);
     }
 
     private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {
@@ -800,7 +839,8 @@ final class DesktopInbox {
                         yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
                         nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p),
                         nullable(values, p + "completedAt"), yes(values, p + "submitted"), GeneralItems.State.decode(values.getProperty(p + "general")),
-                        values.containsKey(p + "reminderOverride") ? integer(values, p + "reminderOverride") : null));
+                        values.containsKey(p + "reminderOverride") ? integer(values, p + "reminderOverride") : null,
+                        DeadlineEdit.Saved.decode(values.getProperty(p + "localDeadline"))));
             }
             items = List.copyOf(saved);
             nextId = number(values, "next");
@@ -892,6 +932,7 @@ final class DesktopInbox {
         put(values, p + "amended", item.amended);
         put(values, p + "reminded", item.remindedFor);
         put(values, p + "reminderOverride", item.reminderOverride);
+        if (item.localDeadline != null) put(values, p + "localDeadline", item.localDeadline.encode());
         if (item.workDetail != null) {
             put(values, p + "work.overview", item.workDetail.overview);
             put(values, p + "work.prompts", item.workDetail.prompts);

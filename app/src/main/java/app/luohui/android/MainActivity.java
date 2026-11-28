@@ -19,6 +19,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.CourseRoster;
 
@@ -384,7 +385,8 @@ public final class MainActivity extends Activity {
         var completed = new LinkedHashMap<LocalDate, List<InboxStore.Entry>>();
         for (var item : filtered) {
             if (item.done()) {
-                LocalDate day = Timeline.processedDay(item.completedAt(), item.due(), item.updated(), today, zone);
+                LocalDate day = Timeline.processedDay(item.completedAt(), item.correctedDeadline() == null ? item.due() : axisOrder(item),
+                        item.updated(), today, zone);
                 completed.computeIfAbsent(day, ignored -> new ArrayList<>()).add(item);
                 continue;
             }
@@ -425,9 +427,21 @@ public final class MainActivity extends Activity {
     }
 
     private HomeworkDates.Date recoverDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
+        if (item.correctedDeadline() != null) return item.correctedDeadline();
+        return sourceDate(item, rules, roster);
+    }
+
+    private HomeworkDates.Date sourceDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
         if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
         return store.homeworkDate(item, rules.rules().isEmpty() ? Collections.emptyList() : rules.deadlineMarkers(store.itemFacts(item, roster, null)));
     }
+
+    private Long exactDate(InboxStore.Entry item) {
+        var correction = item.correctedDeadline();
+        return correction == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : correction.exactTime();
+    }
+
+    private static boolean dateUnconfirmed(InboxStore.Entry item) { return item.attention() && item.correctedDeadline() == null; }
 
     private Timeline.Point point(InboxStore.Entry item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
@@ -587,8 +601,8 @@ public final class MainActivity extends Activity {
         text.setLineSpacing(0, 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
         var point = point(item);
-        String timing = (item.attention() ? "待确认 · " : "") + point.axisTime(item.kind());
-        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        String timing = (dateUnconfirmed(item) ? "待确认 · " : "") + point.axisTime(item.kind());
+        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         var caption = ui.text(timing, 10, important ? Paper.MAROON : Paper.MUTED, false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
@@ -674,14 +688,14 @@ public final class MainActivity extends Activity {
         container.setMinimumHeight(ui.dp(68));
         container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
                 ui.shape(Paper.SURFACE, Paper.BORDER, 13), null));
-        String status = item.attention() ? "待确认" : change;
+        String status = dateUnconfirmed(item) ? "待确认" : change;
         TextView title = ui.text(title(item), 16, Paper.INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
         String time = point.scanTime(item.kind(), today, dayFilter == null);
         String caption = time + (status.isEmpty() ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
-        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
         container.setFocusable(true);
         container.setOnClickListener(view -> {
@@ -700,6 +714,14 @@ public final class MainActivity extends Activity {
                 13, Paper.MUTED, false), 4);
         if (!cancelled && entry.general().allDay() != null) {
             ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, Paper.INK, true), 11);
+        } else if (!cancelled && entry.correctedDeadline() != null) {
+            var correction = entry.correctedDeadline();
+            var zone = ZoneId.systemDefault();
+            ui.add(body, ui.text("截止  " + DeadlineEdit.display(correction, zone), 16, Paper.INK, true), 11);
+            var source = entry.due() == null ? sourceDate(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
+            String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
+            ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
+            addDetailReminder(body, entry);
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
@@ -715,7 +737,7 @@ public final class MainActivity extends Activity {
         } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
-        if (entry.attention()) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
+        if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
             String action = ItemActions.label(entry.kind(), entry.link());
@@ -746,16 +768,26 @@ public final class MainActivity extends Activity {
             }
             render(entry.done());
         }));
-        ui.marginButton(actions, moreButton("更多事项操作", menu -> menu.getMenu().add("删除事项").setOnMenuItemClickListener(item -> {
-            new AlertDialog.Builder(this).setTitle("删除这项信息？")
-                    .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
-                    .setPositiveButton("删除", (dialog, which) -> {
-                        store.delete(entry.id());
-                        openedId = -1;
-                        render(false);
-                    }).show();
-            return true;
-        })));
+        ui.marginButton(actions, moreButton("更多事项操作", menu -> {
+            if (!entry.done() && !entry.submitted() && DeadlineEdit.eligible(entry.kind(), entry.general())) {
+                menu.getMenu().add("校正截止时间").setOnMenuItemClickListener(choice -> {
+                    var target = store.deadlineTarget(entry.id());
+                    if (target == null) toast(AgendaSelection.STALE);
+                    else composeInstruction(target);
+                    return true;
+                });
+            }
+            menu.getMenu().add("删除事项").setOnMenuItemClickListener(item -> {
+                new AlertDialog.Builder(this).setTitle("删除这项信息？")
+                        .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
+                        .setPositiveButton("删除", (dialog, which) -> {
+                            store.delete(entry.id());
+                            openedId = -1;
+                            render(false);
+                        }).show();
+                return true;
+            });
+        }));
         ui.add(body, actions, 14);
         addOriginals(body, entry);
     }
@@ -903,7 +935,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.43", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.44", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1074,28 +1106,34 @@ public final class MainActivity extends Activity {
         return draft.preview(current, facts, after);
     }
 
-    private void instructionDialog() {
+    private void instructionDialog() { composeInstruction(null); }
+
+    private void composeInstruction(DeadlineEdit.Target target) {
         LinearLayout content = dialogContent();
-        EditText input = field("例如：这周还有哪些作业？", "", 3);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1_000)});
+        if (target != null) ui.add(content, ui.text(target.title(), 15, Paper.INK, true), 0);
+        EditText input = field(target == null ? "例如：这周还有哪些作业？" : DeadlineEdit.HINT, "", 3);
+        int limit = target == null ? 1000 : 200;
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         ui.add(content, input, 0);
-        var options = ui.row();
-        var itemHint = ui.button("事项规则", false, () -> {
-            String text = InstructionPlan.withItemsPrefix(input.getText().toString());
-            if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
-            input.setText(text);
-            input.setSelection(input.length());
-            input.requestFocus();
-        });
-        itemHint.setContentDescription("汇入 · 事项规则");
-        options.addView(itemHint);
-        ui.marginButton(options, ui.button("记忆", false, this::instructionMemory));
-        ui.add(content, options, 5);
         boolean modelConfigured = !model.configuration().url().isEmpty();
-        String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
-                "模型会参考近期记忆和已应用的规则。";
-        ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("汇入").setView(content)
+        if (target == null) {
+            var options = ui.row();
+            var itemHint = ui.button("事项规则", false, () -> {
+                String text = InstructionPlan.withItemsPrefix(input.getText().toString());
+                if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
+                input.setText(text);
+                input.setSelection(input.length());
+                input.requestFocus();
+            });
+            itemHint.setContentDescription("汇入 · 事项规则");
+            options.addView(itemHint);
+            ui.marginButton(options, ui.button("记忆", false, this::instructionMemory));
+            ui.add(content, options, 5);
+            String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
+                    "模型会参考近期记忆和已应用的规则。";
+            ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(target == null ? "汇入" : "汇入 · 校正截止时间").setView(content)
                 .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
         if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.show();
@@ -1103,9 +1141,16 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot(), preferences.recentAgenda());
+                Runnable present;
+                if (target == null) {
+                    var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot(), preferences.recentAgenda());
+                    present = () -> presentPlan(proposal);
+                } else {
+                    var edit = DeadlineEdit.local(phrase, System.currentTimeMillis(), ZoneId.systemDefault());
+                    present = () -> confirmDeadline(target, edit);
+                }
                 dialog.dismiss();
-                presentPlan(proposal);
+                present.run();
             } catch (IllegalArgumentException error) {
                 input.setError(error.getMessage());
             }
@@ -1113,12 +1158,14 @@ public final class MainActivity extends Activity {
         if (modelConfigured) {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 String instruction = input.getText().toString().trim();
-                if (instruction.isEmpty() || instruction.length() > 1_000) {
-                    input.setError("请输入 1 至 1000 字的规则要求。");
+                if (instruction.isEmpty() || instruction.length() > limit) {
+                    input.setError("请输入 1 至 " + limit + " 字的要求。");
                     return;
                 }
-                var current = preferences.ruleSnapshot();
-                var previous = preferences.recentAgenda();
+                var current = target == null ? preferences.ruleSnapshot() : null;
+                var previous = target == null ? preferences.recentAgenda() : null;
+                long now = System.currentTimeMillis();
+                var zone = ZoneId.systemDefault();
                 Button remote = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
                 Button local = dialog.getButton(localButton);
                 remote.setEnabled(false);
@@ -1126,11 +1173,18 @@ public final class MainActivity extends Activity {
                 remote.setText("正在理解");
                 executor.execute(() -> {
                     try {
-                        var proposal = model.instructionPlan(instruction, current, previous);
+                        Runnable present;
+                        if (target == null) {
+                            var proposal = model.instructionPlan(instruction, current, previous);
+                            present = () -> presentPlan(proposal);
+                        } else {
+                            var edit = model.deadline(instruction, now, zone);
+                            present = () -> confirmDeadline(target, edit);
+                        }
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
-                            presentPlan(proposal);
+                            present.run();
                         });
                     } catch (Exception error) {
                         runOnUiThread(() -> {
@@ -1146,6 +1200,20 @@ public final class MainActivity extends Activity {
                 });
             });
         }
+    }
+
+    private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
+        new AlertDialog.Builder(this).setTitle("确认校正截止时间")
+                .setMessage(target.preview(edit, ZoneId.systemDefault())).setNegativeButton("取消", null)
+                .setPositiveButton("应用", (dialog, button) -> {
+                    try {
+                        if (!store.applyDeadline(target, edit)) { toast(AgendaSelection.STALE); return; }
+                        render(false);
+                        toast(edit.date() == null ? "已恢复来源时间" : "已校正截止时间");
+                    } catch (android.database.sqlite.SQLiteException failed) {
+                        toast("无法在本机保存截止时间。");
+                    }
+                }).show();
     }
 
     private void presentPlan(InstructionPlan plan) {
@@ -1177,7 +1245,7 @@ public final class MainActivity extends Activity {
                 origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp()));
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
-                    title(item), origins, item.general().allDay() == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : null,
+                    title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
@@ -1231,7 +1299,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addDetailReminder(LinearLayout body, InboxStore.Entry entry) {
-        if (entry.done() || entry.attention()) return;
+        if (entry.done() || dateUnconfirmed(entry)) return;
         Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
         if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
             String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
