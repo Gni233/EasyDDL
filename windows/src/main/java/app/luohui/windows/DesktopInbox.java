@@ -24,6 +24,7 @@ import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SignupMatch;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
@@ -302,9 +303,17 @@ final class DesktopInbox {
     String editInstructionMemory(InstructionMemory.NoteEdit edit) throws IOException {
         var next = instructionMemory.edit(edit);
         boolean changed = next != instructionMemory;
-        if (changed) commit(items, rule, feeds, pendingWebsites, nextId, itemRules, next, recentAgenda, agendaSelection,
-                recentlyOpened, recentlyDiscussed);
+        writeInstructionMemory(next);
         return edit.result(changed);
+    }
+
+    void editSavedQuery(SavedAgendaQuery expected, SavedAgendaQuery updated) throws IOException {
+        writeInstructionMemory(instructionMemory.editSavedQuery(expected, updated));
+    }
+
+    private void writeInstructionMemory(InstructionMemory next) throws IOException {
+        if (next != instructionMemory) commit(items, rule, feeds, pendingWebsites, nextId, itemRules, next, recentAgenda, agendaSelection,
+                recentlyOpened, recentlyDiscussed);
     }
 
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws IOException {
@@ -1252,7 +1261,7 @@ final class DesktopInbox {
             put(values, "rule.itemRules", processing.json().toString());
             if (!memory.isEmpty()) put(values, "rule.memory", memory.encoded());
             if (agenda != null) put(values, "agenda.query", agenda.json().toString());
-            if (selection != null) put(values, "agenda.results", selection.json().toString());
+            if (selection != null) put(values, "agenda.results", selection.encoded());
             if (opened != null) put(values, "agenda.opened", opened.encode());
             if (discussed != null) put(values, "agenda.discussed", discussed.encode());
         }

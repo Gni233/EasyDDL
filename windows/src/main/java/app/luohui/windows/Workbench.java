@@ -17,6 +17,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
@@ -1173,6 +1174,17 @@ public final class Workbench {
             try {
                 boolean remote = config.configured() && choice == 0;
                 if (target == null && scope == null) {
+                    String savedName = SavedAgendaQuery.saveName(text);
+                    if (savedName != null) {
+                        var recent = inbox.agendaSelection();
+                        if (recent == null || recent.template() == null) throw new IllegalArgumentException(SavedAgendaQuery.MISSING);
+                        saveAgendaQuery(frame, recent.template(), savedName);
+                        return;
+                    }
+                    if (SavedAgendaQuery.opensList(text)) {
+                        showSavedQueries();
+                        return;
+                    }
                     if (InstructionMemory.readsNotes(text)) {
                         instructionMemory(() -> {});
                         return;
@@ -1572,12 +1584,14 @@ public final class Workbench {
         text.setEditable(false);
         var choices = new ArrayList<String>();
         choices.add("完成");
+        if (!memory.savedQueries().isEmpty()) choices.add(SavedAgendaQuery.LIST);
         if (!memory.notes().isEmpty()) choices.add("忘记一条");
         if (!memory.isEmpty() || previous != null || inbox.recentlyOpened() != null || inbox.recentlyDiscussed() != null) choices.add("清除记忆");
         int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
         if (choice < 0) return;
-        if (choices.get(choice).equals("忘记一条")) {
+        if (choices.get(choice).equals(SavedAgendaQuery.LIST)) showSavedQueries();
+        else if (choices.get(choice).equals("忘记一条")) {
             var notes = new JList<>(memory.notes().toArray(String[]::new));
             var renderer = new javax.swing.DefaultListCellRenderer();
             renderer.putClientProperty("html.disable", true);
@@ -1597,6 +1611,61 @@ public final class Workbench {
                 cleared.run();
             });
         }
+    }
+
+    private void saveAgendaQuery(java.awt.Component owner, AgendaQuery query, String initial) {
+        var body = column(PAPER);
+        var input = new JTextField(initial, 24);
+        add(body, wrapped(query.summary(), PAPER), 6);
+        add(body, label(SavedAgendaQuery.NAME_HINT, 12, MUTED, false), 4);
+        add(body, input, 0);
+        while (JOptionPane.showOptionDialog(owner, body, SavedAgendaQuery.SAVE, JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"保存", "取消"}, "保存") == 0) {
+            try {
+                var entry = new SavedAgendaQuery(input.getText(), query);
+                var previous = inbox.ruleSnapshot().memory().savedQuery(entry.name());
+                if (previous != null && !previous.equals(entry) && JOptionPane.showOptionDialog(owner,
+                        wrapped(entry.replacement(previous), PAPER), SavedAgendaQuery.REPLACE, JOptionPane.OK_CANCEL_OPTION,
+                        JOptionPane.PLAIN_MESSAGE, null, new String[]{"替换", "取消"}, "取消") != 0) return;
+                editAgendaQuery(previous, entry);
+                return;
+            } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
+        }
+    }
+
+    private void showSavedQueries() {
+        var choices = inbox.ruleSnapshot().memory().savedQueries();
+        if (choices.isEmpty()) { error(SavedAgendaQuery.MISSING); return; }
+        var list = new JList<>(choices.stream().map(entry -> entry.name() + " · " + entry.query().summary()).toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        list.setCellRenderer(renderer);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setSelectedIndex(0);
+        var body = scroll(list);
+        body.setPreferredSize(new Dimension(510, Math.min(255, Math.max(70, choices.size() * 28))));
+        int action = JOptionPane.showOptionDialog(frame, body, SavedAgendaQuery.LIST, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"打开查询", "移除", "关闭"}, "打开查询");
+        int index = list.getSelectedIndex();
+        if (index < 0 || action < 0 || action > 1) return;
+        var selected = choices.get(index);
+        if (action == 0) {
+            var snapshot = inbox.ruleSnapshot();
+            var latest = snapshot.memory().savedQuery(selected.name());
+            if (latest == null) error(SavedAgendaQuery.STALE);
+            else showAgenda(InstructionPlan.queryOnly(snapshot, latest.query(), latest.name()));
+        } else if (ask(SavedAgendaQuery.REMOVE, wrapped(selected.caption(), PAPER), "移除")) {
+            editAgendaQuery(selected, null);
+        }
+    }
+
+    private void editAgendaQuery(SavedAgendaQuery previous, SavedAgendaQuery updated) {
+        try {
+            apply(() -> {
+                inbox.editSavedQuery(previous, updated);
+                status.setText(updated == null ? SavedAgendaQuery.REMOVED : SavedAgendaQuery.SAVED);
+            });
+        } catch (IllegalArgumentException stale) { error(stale.getMessage()); }
     }
 
     private <T> void startModelDraft(java.util.concurrent.Callable<T> read,
@@ -1681,7 +1750,7 @@ public final class Workbench {
         }
         var results = query.find(facts, now, zone);
         for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
-        var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
+        var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList(), query);
         try { inbox.rememberAgenda(query.anchor(today), selection); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
@@ -1698,6 +1767,9 @@ public final class Workbench {
         matches.setVisibleRowCount(Math.min(12, results.size()));
         if (results.isEmpty()) add(body, label(query.emptyText(facts), 13, MUTED, false), 0);
         else add(body, scroll(matches), 0);
+        var save = button(SavedAgendaQuery.SAVE, false, event ->
+                saveAgendaQuery(SwingUtilities.getWindowAncestor((java.awt.Component) event.getSource()), query, ""));
+        add(body, save, 8);
         var buttons = new ArrayList<String>();
         if (!results.isEmpty()) buttons.add("查看详情");
         if (plan.hasRuleChanges()) buttons.add("预览规则");

@@ -1,6 +1,7 @@
 package app.luohui.core;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -8,7 +9,7 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-public record AgendaSelection(List<AgendaSelection.Ref> refs) {
+public record AgendaSelection(List<AgendaSelection.Ref> refs, AgendaQuery template) {
     static final String REFERENCE = "(?:刚才查到的|刚才查的|刚查到的|上次查到的|上次查询的|查询结果中的?|刚才那些|上述|这批|这些|这几[项条]|那些|那几[项条])";
     static final String ITEMS = "(?:的|所有|每一[项条]|每[项条]|已处理|已完成|待处理|待办|事项|作业|报名|资料|日程|结果|通知|提醒|任务|项目)*";
     private static final Pattern POINTER = Pattern.compile(REFERENCE);
@@ -49,6 +50,7 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
     }
 
     public AgendaSelection { refs = List.copyOf(refs); }
+    public AgendaSelection(List<Ref> refs) { this(refs, null); }
 
     public <T extends AgendaReference.Item> List<T> targets(Function<Ref, T> read) {
         var targets = new ArrayList<T>();
@@ -85,10 +87,16 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
         return output;
     }
 
+    public String encoded() throws Exception {
+        return template == null ? json().toString()
+                : new JSONObject().put("refs", json()).put("query", template.json()).toString();
+    }
+
     public static AgendaSelection stored(String value) {
         if (value.isBlank()) return null;
         try {
-            var json = new JSONArray(value);
+            var document = value.stripLeading().startsWith("{") ? new JSONObject(value) : null;
+            var json = document == null ? new JSONArray(value) : document.getJSONArray("refs");
             var refs = new ArrayList<Ref>();
             var ids = new HashSet<Long>();
             for (int i = 0; i < json.length(); i++) {
@@ -100,7 +108,8 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
                 if (ref.length() == 3 && activity == null) return null;
                 refs.add(new Ref(id, key, activity));
             }
-            return new AgendaSelection(refs);
+            var query = document == null ? null : document.optJSONObject("query");
+            return new AgendaSelection(refs, query == null ? null : AgendaQuery.stored(query.toString()));
         } catch (Exception invalid) { return null; }
     }
 }

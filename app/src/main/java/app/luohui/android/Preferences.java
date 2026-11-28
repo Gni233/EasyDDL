@@ -12,6 +12,7 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.SavedAgendaQuery;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -118,7 +119,7 @@ final class Preferences {
     void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws Exception {
         synchronized (WEB_SETTINGS) {
             if (!query.equals(recentAgenda()) || !selection.equals(agendaSelection())) {
-                store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.json().toString()).apply();
+                store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.encoded()).apply();
             }
         }
     }
@@ -137,10 +138,21 @@ final class Preferences {
             var current = instructionMemory();
             var next = current.edit(edit);
             boolean changed = next != current;
-            if (changed && !store.edit().putString("instructionMemory", next.encoded()).commit()) {
-                throw new IllegalStateException("无法保存长期记忆，请重试。");
-            }
+            writeInstructionMemory(current, next);
             return edit.result(changed);
+        }
+    }
+
+    void editSavedQuery(SavedAgendaQuery expected, SavedAgendaQuery updated) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var current = instructionMemory();
+            writeInstructionMemory(current, current.editSavedQuery(expected, updated));
+        }
+    }
+
+    private void writeInstructionMemory(InstructionMemory previous, InstructionMemory next) throws Exception {
+        if (next != previous && !store.edit().putString("instructionMemory", next.encoded()).commit()) {
+            throw new IllegalStateException("无法保存记忆，请重试。");
         }
     }
 

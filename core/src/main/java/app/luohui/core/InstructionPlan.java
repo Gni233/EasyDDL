@@ -151,6 +151,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return new InstructionPlan(before, draft, instruction, null, instruction, null, null, null, null);
     }
 
+    public static InstructionPlan queryOnly(Snapshot before, AgendaQuery query, String instruction) {
+        return new InstructionPlan(before, null, "", null, instruction, null, null, query, null);
+    }
+
     public static InstructionPlan local(String instruction, Snapshot before) {
         return local(instruction, before, null);
     }
@@ -158,6 +162,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        var saved = SavedAgendaQuery.requested(text, before.memory);
+        if (saved != null) return queryOnly(before, saved.query(), original);
         if (CalendarFeed.requested(text)) {
             IntakeConnections.calendarAddresses(text);
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
@@ -217,6 +223,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        var saved = SavedAgendaQuery.requested(text, before.memory);
+        if (saved != null) return queryOnly(before, saved.query(), original);
         if (CalendarFeed.requested(text)) {
             IntakeConnections.calendarAddresses(text);
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);

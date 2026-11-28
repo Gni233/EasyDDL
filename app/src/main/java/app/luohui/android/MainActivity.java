@@ -5,6 +5,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
@@ -944,7 +945,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.70", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.71", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1286,6 +1287,13 @@ public final class MainActivity extends Activity {
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
         if (target == null && scope == null) {
+            String savedName = SavedAgendaQuery.saveName(text);
+            if (savedName != null) {
+                var recent = preferences.agendaSelection();
+                if (recent == null || recent.template() == null) throw new IllegalArgumentException(SavedAgendaQuery.MISSING);
+                return () -> () -> saveAgendaQuery(recent.template(), savedName);
+            }
+            if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             if (InstructionMemory.readsNotes(text)) return () -> () -> instructionMemory(() -> {});
             var note = InstructionMemory.noteEdit(text);
             if (note != null && (!remote || !note.forget() || preferences.ruleSnapshot().memory().notes().contains(note.note()))) {
@@ -1697,7 +1705,7 @@ public final class MainActivity extends Activity {
         var results = query.find(facts, now, zone);
         for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toList()));
+                .collect(java.util.stream.Collectors.toList()), query);
         try { preferences.rememberAgenda(query.anchor(today), selection); }
         catch (Exception unavailable) { toast("无法保存最近查询。"); }
         var pane = dialogContent();
@@ -1705,8 +1713,10 @@ public final class MainActivity extends Activity {
         var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
+        var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(query, ""));
         if (results.isEmpty()) {
             ui.add(pane, ui.text(query.emptyText(facts), 14, Paper.INK, false), 9);
+            ui.add(pane, save, 8);
             builder.show();
             return;
         }
@@ -1718,6 +1728,7 @@ public final class MainActivity extends Activity {
         var list = new android.widget.ListView(this);
         list.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
+        ui.add(pane, save, 8);
         var dialog = builder.show();
         list.setOnItemClickListener((parent, row, position, id) -> {
             dialog.dismiss();
@@ -1816,15 +1827,14 @@ public final class MainActivity extends Activity {
         var body = dialogContent();
         var text = ui.text(summary, 14, Paper.INK, false);
         text.setTextIsSelectable(true);
-        body.addView(text);
-        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setView(scrollDialog(body)).setNegativeButton("完成", null);
-        if (!memory.notes().isEmpty()) dialog.setNeutralButton("忘记一条", (view, action) -> new AlertDialog.Builder(this)
+        var builder = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setView(scrollDialog(body)).setNegativeButton("完成", null);
+        if (!memory.notes().isEmpty()) builder.setNeutralButton("忘记一条", (view, action) -> new AlertDialog.Builder(this)
                 .setTitle("选择要忘记的长期记忆").setNegativeButton("取消", null)
                 .setItems(memory.notes().toArray(String[]::new), (picker, which) ->
                         editInstructionMemory(new InstructionMemory.NoteEdit(true, memory.notes().get(which))))
                 .show());
         if (!memory.isEmpty() || previous != null || preferences.recentlyOpened() != null || preferences.recentlyDiscussed() != null)
-            dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
+            builder.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
                 .setTitle("清除记忆").setMessage(InstructionMemory.CLEAR_PROMPT).setNegativeButton("取消", null)
                 .setPositiveButton("清除记忆", (confirm, which) -> executor.execute(() -> {
                     try {
@@ -1838,7 +1848,71 @@ public final class MainActivity extends Activity {
                         main.post(() -> { if (!isDestroyed()) toast(unavailable.getMessage()); });
                     }
                 })).show());
+        var dialog = builder.create();
+        if (!memory.savedQueries().isEmpty()) ui.add(body, ui.button(SavedAgendaQuery.LIST, false, () -> {
+            dialog.dismiss();
+            showSavedQueries();
+        }), 0);
+        ui.add(body, text, memory.savedQueries().isEmpty() ? 0 : 9);
         dialog.show();
+    }
+
+    private void saveAgendaQuery(AgendaQuery query, String initial) {
+        var body = dialogContent();
+        ui.add(body, ui.text(query.summary(), 13, Paper.MUTED, false), 0);
+        var name = field(SavedAgendaQuery.NAME_HINT, initial, 1);
+        name.setSelection(name.length());
+        ui.add(body, name, 7);
+        var editor = new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.SAVE).setView(body)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var entry = new SavedAgendaQuery(name.getText().toString(), query);
+                var previous = preferences.ruleSnapshot().memory().savedQuery(entry.name());
+                if (previous != null && !previous.equals(entry)) {
+                    new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.REPLACE).setMessage(entry.replacement(previous))
+                            .setNegativeButton("取消", null).setPositiveButton("替换", (dialog, which) -> editAgendaQuery(previous, entry, editor)).show();
+                } else editAgendaQuery(previous, entry, editor);
+            } catch (IllegalArgumentException invalid) { name.setError(invalid.getMessage()); }
+        });
+    }
+
+    private void showSavedQueries() {
+        var choices = preferences.ruleSnapshot().memory().savedQueries();
+        if (choices.isEmpty()) { toast(SavedAgendaQuery.MISSING); return; }
+        new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.LIST).setNegativeButton("关闭", null)
+                .setItems(choices.stream().map(SavedAgendaQuery::name).toArray(String[]::new), (dialog, index) -> {
+                    var selected = choices.get(index);
+                    new AlertDialog.Builder(this).setTitle(selected.name()).setMessage(selected.query().summary())
+                            .setNegativeButton("关闭", null).setNeutralButton("移除", (view, action) ->
+                                    new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.REMOVE).setMessage(selected.caption())
+                                            .setNegativeButton("取消", null)
+                                            .setPositiveButton("移除", (confirmation, which) -> editAgendaQuery(selected, null, null)).show())
+                            .setPositiveButton("打开查询", (view, action) -> {
+                                var snapshot = preferences.ruleSnapshot();
+                                var latest = snapshot.memory().savedQuery(selected.name());
+                                if (latest == null) toast(SavedAgendaQuery.STALE);
+                                else showAgenda(InstructionPlan.queryOnly(snapshot, latest.query(), latest.name()));
+                            }).show();
+                }).show();
+    }
+
+    private void editAgendaQuery(SavedAgendaQuery previous, SavedAgendaQuery updated, AlertDialog editor) {
+        if (editor != null) editor.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        executor.execute(() -> {
+            String failure = null;
+            try { preferences.editSavedQuery(previous, updated); }
+            catch (Exception error) { failure = instructionError(error); }
+            String message = failure;
+            main.post(() -> {
+                if (isDestroyed()) return;
+                if (editor != null && editor.isShowing()) {
+                    if (message == null) editor.dismiss();
+                    else editor.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                }
+                toast(message != null ? message : updated == null ? SavedAgendaQuery.REMOVED : SavedAgendaQuery.SAVED);
+            });
+        });
     }
 
     private void editInstructionMemory(InstructionMemory.NoteEdit edit) {
