@@ -5,7 +5,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
-import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.IntakeConnections;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -20,6 +20,7 @@ final class Preferences {
     record RuleEdit(Intake.Rule before, Intake.Rule after) {}
 
     Preferences(Context context) {
+        // Use the existing file so upgrades keep the user's intake settings.
         store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
     }
 
@@ -55,10 +56,10 @@ final class Preferences {
 
     List<PendingWebsites.Pending> pendingWebsites() { return PendingWebsites.decode(store.getString("pendingWebsites", "")); }
 
-    SubscriptionConnections.Setup confirm(Intake.Rule previous, List<String> existing, ModelRules.Draft draft, String instruction) {
+    IntakeConnections.Setup confirm(Intake.Rule previous, List<String> existing, ModelRules.Draft draft, String instruction) {
         synchronized (WEB_SETTINGS) {
             if (!previous.equals(rule()) || !existing.equals(webFeeds())) return null;
-            var setup = SubscriptionConnections.prepare(previous, draft.rule(), existing, pendingWebsites(), instruction, draft.suggestions());
+            var setup = IntakeConnections.prepare(previous, draft.rule(), existing, pendingWebsites(), instruction, draft.suggestions());
             saveRule(setup.rule(), setup.connections().notifications(), setup.feeds(), setup.pending());
             return setup;
         }

@@ -9,10 +9,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 
-public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
-                                      List<String> feedAddresses, String feedPreview) {
+public record IntakeConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
+                                List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
-    public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, SubscriptionConnections connections) {}
+    public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
 
     public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction, List<PublicWebSuggestions.Candidate> suggestions) {
@@ -20,14 +20,14 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
             draft = WebIntake.withDefaultWords(draft, previous.forSource(Source.IMPORT).keywords());
-            plan = new SubscriptionConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
+            plan = new IntakeConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
         }
         var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
         var waiting = PendingWebsites.approve(pending, suggestions, plan.feedAddresses(), feeds);
         return new Setup(plan.preserveOtherWebScopes(previous, draft, existing, !suggestions.isEmpty()), feeds, waiting, plan);
     }
 
-    public static SubscriptionConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
+    public static IntakeConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes());
@@ -73,7 +73,7 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
                 previews.add(name + " · " + applied.webSummary(target.address()) + address);
             }
         }
-        return new SubscriptionConnections(notifications, course, web, needsAddress && addresses.isEmpty(),
+        return new IntakeConnections(notifications, course, web, needsAddress && addresses.isEmpty(),
                 Collections.unmodifiableList(addresses), String.join("\n\n", previews));
     }
 

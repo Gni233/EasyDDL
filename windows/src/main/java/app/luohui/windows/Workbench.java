@@ -9,7 +9,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
-import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.IntakeConnections;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -340,10 +340,10 @@ public final class Workbench {
 
         var rules = settingsCard("汇入规则");
         add(rules, summary, 8);
-        var subscription = row(SURFACE, FlowLayout.LEFT);
-        subscription.add(button("设置汇入", true, event -> draft()));
-        subscription.add(button("编辑规则", false, event -> editRule()));
-        add(rules, subscription, 0);
+        var intakeActions = row(SURFACE, FlowLayout.LEFT);
+        intakeActions.add(button("设置汇入", true, event -> draft()));
+        intakeActions.add(button("编辑规则", false, event -> editRule()));
+        add(rules, intakeActions, 0);
         add(setup, rules, 9);
 
         var toolsCard = settingsCard("模型与数据");
@@ -355,7 +355,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.15", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.16", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -885,14 +885,13 @@ public final class Workbench {
         }
         JTextArea instruction = area("", 4);
         JPanel form = column(PAPER);
-        add(form, label("你想汇入哪些信息？", 13, MAROON, true), 6);
         add(form, scroll(instruction), 5);
         add(form, label("例如：汇入 QQ 的作业和微信的报名通知", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
         add(form, label("模型只接收这段要求和当前汇入规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
         while (true) {
-            int choice = JOptionPane.showOptionDialog(frame, form, "设置汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+            int choice = JOptionPane.showOptionDialog(frame, form, "你想汇入哪些信息？", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
             if (choice < 0 || choice == buttons.length - 1) return;
             String text = instruction.getText();
@@ -950,19 +949,20 @@ public final class Workbench {
     private void confirmRule(ModelRules.Draft draft, String instruction) {
         var previous = inbox.rule();
         var existing = inbox.feeds();
-        SubscriptionConnections.Setup initial;
+        IntakeConnections.Setup initial;
         try {
-            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions());
+            initial = IntakeConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions());
         }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String preview = describe(initial.rule(), true) + (plan.feedAddresses().isEmpty() ? "" :
+        String preview = "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
+                + (plan.feedAddresses().isEmpty() ? "" :
                 "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
                     draft.suggestions().stream().map(PublicWebSuggestions.Candidate::preview).toList());
         }
-        var summary = area(preview, Math.min(14, 4 + (plan.feedAddresses().size() + draft.suggestions().size()) * 3));
+        var summary = area(preview, Math.min(14, 6 + (plan.feedAddresses().size() + draft.suggestions().size()) * 3));
         summary.setEditable(false);
         if (!ask("确认汇入范围", scroll(summary), "开始汇入")) return;
         if (!previous.equals(inbox.rule()) || !existing.equals(inbox.feeds())) {
@@ -970,20 +970,20 @@ public final class Workbench {
             return;
         }
         try {
-            activate(SubscriptionConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions()),
+            activate(IntakeConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions()),
                     instruction);
         } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
     }
 
-    private void activate(SubscriptionConnections.Setup setup, String instruction) {
+    private void activate(IntakeConnections.Setup setup, String instruction) {
         saveRule(setup.rule(), setup.feeds(), setup.pending(), () -> {
             var qq = chatSettings.get(Channel.QQ);
             if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-            connectSubscription(setup.connections());
+            connectIntakeSources(setup.connections());
         });
     }
 
-    private void connectSubscription(SubscriptionConnections plan) {
+    private void connectIntakeSources(IntakeConnections plan) {
         if (connectionsWindow != null) connectionsWindow.dispose();
         JPanel form = column(PAPER);
         form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
@@ -999,7 +999,7 @@ public final class Workbench {
             case CHOOSE -> savedCourse == null ? null : savedCourse.provider();
             case NONE -> needsQqCatalog ? Provider.UCAS : null;
         };
-        if ((plan.course() != SubscriptionConnections.Course.NONE || needsQqCatalog) && (courseRun == null || courseRun.background)
+        if ((plan.course() != IntakeConnections.Course.NONE || needsQqCatalog) && (courseRun == null || courseRun.background)
                 && !courseSync.canResume(course)) {
             String title = course == null ? "选择课程平台" : "打开" + course.label;
             add(form, button(title, false, event -> {

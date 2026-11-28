@@ -1,7 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
-import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.IntakeConnections;
 import app.luohui.core.ModelRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
@@ -771,7 +771,7 @@ public final class MainActivity extends Activity {
         ui.add(body, web, 10);
 
         LinearLayout rules = ui.panel(Paper.SURFACE);
-        ui.add(rules, ui.text("汇入规则与提醒", 17, Paper.MAROON, true), 0);
+        ui.add(rules, ui.text("汇入规则", 17, Paper.MAROON, true), 0);
         ui.add(rules, ui.text(ruleSummary(rule), 13, Paper.MUTED, false), 4);
         var ruleActions = ui.row();
         ruleActions.addView(ui.button("设置汇入", true, this::instructionDialog));
@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.15", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.16", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -996,17 +996,18 @@ public final class MainActivity extends Activity {
     private void confirmRule(ModelRules.Draft draft, String instruction) {
         var previous = preferences.rule();
         var existing = preferences.webFeeds();
-        SubscriptionConnections.Setup initial;
+        IntakeConnections.Setup initial;
         var previews = new ArrayList<String>();
         for (var candidate : draft.suggestions()) {
             previews.add(candidate.preview());
         }
         try {
-            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, preferences.pendingWebsites(), instruction, draft.suggestions());
+            initial = IntakeConnections.prepare(previous, draft.rule(), existing, preferences.pendingWebsites(), instruction, draft.suggestions());
         }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String summary = ruleSummary(initial.rule()) + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
+        String summary = "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
+                + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
                 + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
@@ -1018,7 +1019,7 @@ public final class MainActivity extends Activity {
                             return;
                         }
                         ruleChanged(previous, applied.rule());
-                        connectSubscription(applied.connections());
+                        connectIntakeSources(applied.connections());
                     } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
                 }).show();
     }
@@ -1041,7 +1042,7 @@ public final class MainActivity extends Activity {
         toast("汇入规则已更新");
     }
 
-    private void connectSubscription(SubscriptionConnections plan) {
+    private void connectIntakeSources(IntakeConnections plan) {
         LinearLayout actions = dialogContent();
         if (plan.notifications() && !listenerGranted()) {
             ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
@@ -1058,7 +1059,7 @@ public final class MainActivity extends Activity {
         }
         if (requested != null && !courses.hasSession(requested)) {
             ui.add(actions, ui.button("打开" + requested.label, false, () -> LinkRouter.connect(this, requested)), 6);
-        } else if (plan.course() == SubscriptionConnections.Course.CHOOSE && !needsQqCatalog
+        } else if (plan.course() == IntakeConnections.Course.CHOOSE && !needsQqCatalog
                 && !courses.hasSession(Provider.CHAOXING) && !courses.hasSession(Provider.UCAS)) {
             ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
                     .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> LinkRouter.connect(this, Provider.values()[choice]))
