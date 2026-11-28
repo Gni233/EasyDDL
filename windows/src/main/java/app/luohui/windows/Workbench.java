@@ -16,6 +16,7 @@ import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.WorkBrief;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -162,6 +163,7 @@ public final class Workbench {
     private java.util.Map<LocalDate, List<Item>> previousCompleted = java.util.Map.of();
     private int dateHeight = 70;
     private final JPanel details = new DetailViewport();
+    private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
     private final Timer syncTimer = new Timer(15 * 60_000, event -> {
         refreshFeeds(false);
         checkPendingWebsite();
@@ -385,7 +387,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.48", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.49", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -790,6 +792,7 @@ public final class Workbench {
 
     private void detail() {
         if (expandedOriginals != selected) expandedOriginals = -1;
+        workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
         pane.setBorder(BorderFactory.createEmptyBorder(20, 20, 19, 20));
@@ -940,21 +943,25 @@ public final class Workbench {
 
     private void addWorkDetail(JPanel pane, DesktopInbox.WorkDetail work) {
         if (work == null) return;
-        if (!work.overview().isBlank()) add(pane, wrapped(work.overview(), PAPER), 10);
-        if (!work.prompts().isBlank()) {
-            add(pane, label("作业题目", 15, MAROON, true), 5);
-            add(pane, wrapped(work.prompts(), PAPER), 10);
-        }
-        if (!work.attachments().isBlank()) {
-            add(pane, label("作业附件", 15, MAROON, true), 5);
-            add(pane, wrapped(work.attachments(), PAPER), 10);
-        }
+        addWorkSection(pane, WorkBrief.Section.OVERVIEW, work.overview());
+        addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
+        addWorkSection(pane, WorkBrief.Section.ATTACHMENTS, work.attachments());
+    }
+
+    private void addWorkSection(JPanel pane, WorkBrief.Section section, String text) {
+        if (text.isBlank()) return;
+        var heading = label(section.label, 15, MAROON, true);
+        workSections.put(section, heading);
+        add(pane, heading, 5);
+        add(pane, wrapped(text, PAPER), 10);
     }
 
     private void openWork(long id, String link) {
         try {
             boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> SwingUtilities.invokeLater(() -> apply(() -> {
                 if (!frame.isDisplayable()) return;
+                var current = inbox.item(id);
+                if (current == null || CourseLinks.assignmentMatch(CourseLinks.assignmentKey(link), CourseLinks.assignmentKey(current.link())) == 0) return;
                 inbox.setWorkDetail(id, work);
                 render(selected);
                 reminders();
@@ -1182,20 +1189,43 @@ public final class Workbench {
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
         var facts = inbox.answer(question, ref, System.currentTimeMillis());
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-        var message = agendaItemTitle(facts) + "\n\n" + String.join("\n", question.answer(facts, zone));
-        String[] actions = {"继续问", "查看详情", "关闭"};
-        int selection = JOptionPane.showOptionDialog(frame, wrapped(message, PAPER), AgendaItemQuery.HEADING,
-                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[0]);
+        var answers = question.answer(facts, zone);
+        var message = agendaItemTitle(facts) + "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+        var sections = answers.stream().map(AgendaItemQuery.Answer::section).filter(java.util.Objects::nonNull).distinct().toList();
+        var actions = new ArrayList<>(List.of("继续问", "查看详情", "关闭"));
+        sections.forEach(section -> actions.add("查看" + section.label));
+        var text = wrapped(message, PAPER);
+        Object content = text;
+        if (!sections.isEmpty()) {
+            text.setColumns(42);
+            text.setRows(Math.min(16, message.split("\\R").length + 2));
+            content = scroll(text);
+        }
+        int selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
         if (selection == 0) {
             SwingUtilities.invokeLater(() -> composeDraft(null, ref, ""));
-        } else if (selection == 1) {
-            var item = inbox.rememberedItem(ref);
-            if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-            dayFilter = null;
-            channel = null;
-            search.setText("");
-            openDetails(item.id());
-        }
+        } else if (selection == 1) openAnswerDetails(ref, null);
+        else if (selection >= 3) openAnswerDetails(ref, sections.get(selection - 3));
+    }
+
+    private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
+        var item = inbox.rememberedItem(ref);
+        if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+        dayFilter = null;
+        channel = null;
+        search.setText("");
+        openDetails(item.id());
+        if (section == null) return;
+        SwingUtilities.invokeLater(() -> {
+            var heading = workSections.get(section);
+            var viewport = SwingUtilities.getAncestorOfClass(JScrollPane.class, details);
+            if (selected == item.id() && heading != null && viewport instanceof JScrollPane pane) {
+                int top = SwingUtilities.convertPoint(heading, 0, 0, details).y;
+                pane.getVerticalScrollBar().setValue(top);
+            }
+        });
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {

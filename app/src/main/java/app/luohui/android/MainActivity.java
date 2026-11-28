@@ -8,6 +8,7 @@ import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.WorkBrief;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -757,9 +758,9 @@ public final class MainActivity extends Activity {
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
             if (work != null) {
-                addWorkSection(body, "作业要求", work.overview());
-                addWorkSection(body, "作业题目", work.prompts());
-                addWorkSection(body, "作业附件", work.attachments());
+                addWorkSection(body, WorkBrief.Section.OVERVIEW, work.overview());
+                addWorkSection(body, WorkBrief.Section.PROMPTS, work.prompts());
+                addWorkSection(body, WorkBrief.Section.ATTACHMENTS, work.attachments());
             }
         }
         if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && !entry.changed() && entry.title().contains("多元函数")) {
@@ -801,9 +802,11 @@ public final class MainActivity extends Activity {
         addOriginals(body, entry);
     }
 
-    private void addWorkSection(LinearLayout body, String title, String text) {
-        if (text.isEmpty()) return;
-        ui.add(body, ui.text(title, 15, Paper.MAROON, true), 10);
+    private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
+        if (text.isBlank()) return;
+        var heading = ui.text(section.label, 15, Paper.MAROON, true);
+        heading.setTag(section);
+        ui.add(body, heading, 10);
         var content = ui.text(text, 14, Paper.INK, false);
         content.setTextIsSelectable(true);
         ui.add(body, content, 4);
@@ -944,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.48", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.49", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1268,18 +1271,38 @@ public final class MainActivity extends Activity {
         if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         var content = dialogContent();
         ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+        var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
+                .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, ref))
+                .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(ref, null)).create();
         for (var answer : question.answer(facts, ZoneId.systemDefault())) {
-            var line = ui.text(answer, 14, Paper.INK, false);
+            var line = ui.text(answer.text(), 14, Paper.INK, false);
             line.setTextIsSelectable(true);
             ui.add(content, line, 8);
+            if (answer.section() != null) {
+                ui.add(content, ui.button("查看" + answer.section().label, false, () -> {
+                    dialog.dismiss();
+                    openAnswerDetails(ref, answer.section());
+                }), 4);
+            }
         }
-        new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
-                .setNegativeButton("关闭", null).setNeutralButton("继续问", (dialog, button) -> composeInstruction(null, ref))
-                .setPositiveButton("查看详情", (dialog, button) -> {
-                    if (store.rememberedEntry(ref) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-                    dayFilter = null;
-                    openDetails(ref.id());
-                }).show();
+        dialog.show();
+    }
+
+    private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
+        if (store.rememberedEntry(ref) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+        dayFilter = null;
+        openDetails(ref.id());
+        if (section == null) return;
+        var viewport = scroll;
+        viewport.post(() -> {
+            if (scroll != viewport || openedId != ref.id()) return;
+            View heading = viewport.findViewWithTag(section);
+            if (heading == null) return;
+            var bounds = new android.graphics.Rect();
+            heading.getDrawingRect(bounds);
+            viewport.offsetDescendantRectToMyCoords(heading, bounds);
+            viewport.scrollTo(0, bounds.top);
+        });
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {

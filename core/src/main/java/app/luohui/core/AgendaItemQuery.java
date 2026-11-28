@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     private static final Pattern QUESTION = Pattern.compile("^(?:请\\s*)?(?:请问|问一下|我想知道|帮我(?:查|看)(?:一下)?|查一下|看一下|看看|查看|告诉我)?\\s*("
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
-    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态))");
+    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态|附件|作业|题目))");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
             + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
     private static final int MAX_ORIGINS = 5;
@@ -23,7 +23,7 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public static final String UNAVAILABLE = "这条事项已变化或已移除，请重新打开事项或查询后再试。";
     public static final String CONTINUE_TITLE = "汇入 · 继续问";
     public static final String CONTINUE_HINT = "例如：那来源呢？";
-    public static final String CONTINUE_HELP = "可以继续问截止时间、来源、处理状态、提交状态或入口。";
+    public static final String CONTINUE_HELP = "可以继续问截止时间、来源、状态、入口、作业要求或附件。";
 
     public enum Field {
         TIME("(?:最晚)?(?:什么(?:时候|时间)|何时|哪天|几[点号])(?:\\s*(?:截止|到期|开始|开场|前交|前提交|交))"
@@ -37,7 +37,11 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 + "|(?:有)?提交记录(?:吗|呢)?"),
         ENTRY("(?:作业|活动)?(?:提交|报名|作答)(?:入口|链接)(?:呢|在哪(?:儿|里)?|在哪里)?"
                 + "|(?:从哪(?:儿|里)?|在哪(?:儿|里)?|去哪(?:儿|里)?|怎么|如何)(?:提交|交作业|交|报名|作答)"
-                + "|(?:有|有没有)(?:提交|报名|作答)(?:链接|入口)(?:吗)?");
+                + "|(?:有|有没有)(?:提交|报名|作答)(?:链接|入口)(?:吗)?"),
+        REQUIREMENTS("(?:(?:具体|作业|任务)?要求(?:呢|是什么|有哪些|是啥)?|(?:需要|要|得)做(?:些什么|什么|哪些|啥)"
+                + "|(?:要|需要)交(?:什么|哪些|啥)(?:材料)?|(?:作业说明|作业内容|提交格式|提交材料)(?:呢|是什么|有哪些)?)"),
+        PROMPTS("(?:作业)?(?:题目|题干|题目内容)(?:呢|有哪些|是什么|是啥)?|(?:有|做)哪些题(?:目)?|(?:要做|做)哪几道题"),
+        ATTACHMENTS("(?:作业)?(?:附件(?:名称|文件)?(?:呢|有哪些|是什么|是什么文件)?|(?:有|有没有)附件(?:吗|呢)?|还?有哪些附件|附了什么文件)");
 
         private final Pattern text;
         Field(String pattern) { text = Pattern.compile("^(?:" + pattern + ")$"); }
@@ -53,7 +57,11 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     public record Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
                         boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
-                        String link, List<Origin> origins) implements AgendaReference.Item {}
+                        String link, List<Origin> origins, WorkBrief work) implements AgendaReference.Item {}
+
+    public record Answer(String text, WorkBrief.Section section) {
+        Answer(String text) { this(text, null); }
+    }
 
     public AgendaItemQuery { fields = List.copyOf(fields); }
 
@@ -92,7 +100,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 Classify a read-only question about a single record that the app has already selected.
                 Return only {"fields":["TIME"]} or a list of these distinct fields in the requested order:
                 TIME deadline or start, ORIGIN source, STATUS local review status or cancellation,
-                SUBMISSION official homework submission status, ENTRY where to submit or register.
+                SUBMISSION official homework submission status, ENTRY where to submit or register,
+                REQUIREMENTS homework requirements or what to do, PROMPTS homework questions, ATTACHMENTS recorded attachment names.
                 Return {"fields":[]} for another record, a mutation, an ambiguous request, an unsupported field, or mixed requests.
                 Never invent properties or values. You have only the user's question.
                 """;
@@ -120,6 +129,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     public boolean asks(Field field) { return fields.contains(field); }
 
+    public boolean asksWork() { return asks(Field.REQUIREMENTS) || asks(Field.PROMPTS) || asks(Field.ATTACHMENTS); }
+
     public static Timeline.Point point(HomeworkDates.Date time, LocalDate allDay, long updated, ZoneId zone) {
         if (allDay != null) return Timeline.allDay(allDay);
         return time == null ? Timeline.point(null, updated, zone) : time.point(zone);
@@ -130,14 +141,35 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         return reference.resolve(opened, previous, now, find, UNAVAILABLE);
     }
 
-    public List<String> answer(Facts facts, ZoneId zone) {
-        return fields.stream().map(field -> switch (field) {
-            case TIME -> time(facts, zone);
-            case ORIGIN -> origins(facts.origins);
-            case STATUS -> "状态 · " + status(facts);
-            case SUBMISSION -> submission(facts);
-            case ENTRY -> entry(facts);
-        }).collect(java.util.stream.Collectors.toList());
+    public List<Answer> answer(Facts facts, ZoneId zone) {
+        var answers = new LinkedHashSet<Answer>();
+        for (var field : fields) {
+            answers.addAll(switch (field) {
+                case TIME -> List.of(new Answer(time(facts, zone)));
+                case ORIGIN -> List.of(new Answer(origins(facts.origins)));
+                case STATUS -> List.of(new Answer("状态 · " + status(facts)));
+                case SUBMISSION -> List.of(new Answer(submission(facts)));
+                case ENTRY -> List.of(new Answer(entry(facts)));
+                case REQUIREMENTS -> work(facts, WorkBrief.Section.OVERVIEW, WorkBrief.Section.PROMPTS);
+                case PROMPTS -> work(facts, WorkBrief.Section.PROMPTS);
+                case ATTACHMENTS -> work(facts, WorkBrief.Section.ATTACHMENTS);
+            });
+        }
+        return List.copyOf(answers);
+    }
+
+    private static List<Answer> work(Facts facts, WorkBrief.Section... sections) {
+        var heading = sections[0].label;
+        if (facts.kind != Intake.Kind.HOMEWORK) return List.of(new Answer(heading + " · 这条事项属于" + facts.kind.label));
+        var answers = new java.util.ArrayList<Answer>();
+        for (var section : sections) {
+            var excerpt = facts.work.excerpt(section, facts.title);
+            var label = section == WorkBrief.Section.ATTACHMENTS ? "附件名称" : section.label + "摘录";
+            if (!excerpt.isEmpty()) answers.add(new Answer(label + "\n" + excerpt, section));
+        }
+        if (!answers.isEmpty()) return answers;
+        var missing = heading + (sections[0] == WorkBrief.Section.ATTACHMENTS ? "名称" : "");
+        return List.of(new Answer("暂未收录" + missing + "，可从详情核对。"));
     }
 
     private static String time(Facts facts, ZoneId zone) {

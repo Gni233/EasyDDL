@@ -5,6 +5,7 @@ import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.WorkBrief;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -700,8 +701,10 @@ final class DesktopInbox {
                 .filter(source -> !source.approximate)
                 .map(source -> new AgendaItemQuery.Origin(ItemRules.Source.valueOf(source.channel.name()), source.origin)).toList()
                 : List.<AgendaItemQuery.Origin>of();
+        var work = question.asksWork() && item.kind == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link) ? item.workDetail : null;
+        var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview, work.prompts, work.attachments);
         return new AgendaItemQuery.Facts(ref, item.title, item.kind, time, item.general.allDay(), correction != null,
-                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins);
+                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents);
     }
 
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {

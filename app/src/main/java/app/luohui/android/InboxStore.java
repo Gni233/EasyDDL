@@ -11,6 +11,7 @@ import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.WorkBrief;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
@@ -859,9 +860,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 .map(source -> new AgendaItemQuery.Origin(source.web() ? ItemRules.Source.WEB
                         : ItemRules.Source.valueOf(source.source().name()), source.context())).collect(java.util.stream.Collectors.toList())
                 : List.<AgendaItemQuery.Origin>of();
+        var work = question.asksWork() && item.kind() == Intake.Kind.HOMEWORK ? workDetail(item) : null;
+        var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview(), work.prompts(), work.attachments());
         if (!item.equals(rememberedEntry(ref))) return null;
         return new AgendaItemQuery.Facts(ref, item.title(), item.kind(), time, item.general().allDay(), correction != null,
-                item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins);
+                item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins, contents);
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {
