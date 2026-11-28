@@ -931,7 +931,7 @@ public final class MainActivity extends Activity {
         ModelClient.Configuration config = model.configuration();
         ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
         ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成汇入规则并学习作业通知样式。" :
-                config.model() + " · 已保存 " + preferences.homeworkPatterns().mappings().size() + " 条作业规则", 13, Paper.MUTED, false), 4);
+                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条作业规则", 13, Paper.MUTED, false), 4);
         ui.add(provider, ui.button("配置兼容模型", false, this::configureModel), 7);
         ui.add(body, provider, 10);
 
@@ -945,7 +945,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.71", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.72", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -976,9 +976,22 @@ public final class MainActivity extends Activity {
                 if (model.configuration().url().isEmpty()) return;
                 HomeworkPatterns.Corpus corpus;
                 try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
-                if (!corpus.usable() || preferences.homeworkPatterns().fingerprint().equals(corpus.fingerprint())) return;
+                var previous = preferences.homeworkPatterns();
+                if (!corpus.usable() || previous.fingerprint().equals(corpus.fingerprint())) return;
                 attempted = true;
-                preferences.saveHomeworkPatterns(model.learnHomework(corpus));
+                var learned = model.learnHomework(corpus);
+                boolean timingChanged = !learned.timing().equals(previous.timing());
+                if (timingChanged) try (var evidence = new InboxStore(context)) {
+                    if (!evidence.homeworkCorpus().timing().equals(corpus.timing())) {
+                        attempted = false;
+                        return;
+                    }
+                }
+                preferences.saveHomeworkPatterns(learned);
+                if (timingChanged) {
+                    InboxStore.changed();
+                    Reminders.schedule(context);
+                }
             } catch (Exception unavailable) {
                 System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName());
             } finally {

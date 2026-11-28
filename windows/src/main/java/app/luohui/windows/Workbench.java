@@ -2242,10 +2242,13 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     var learned = get();
+                    boolean timingChanged = !learned.timing().equals(inbox.homeworkPatterns().timing());
+                    if (timingChanged && !inbox.homeworkCorpus().timing().equals(corpus.timing())) return;
                     inbox.saveHomeworkPatterns(learned);
                     render(selected);
                     updateLearnedStatus();
-                    if (!learned.mappings().isEmpty()) status.setText("已学习 " + learned.mappings().size() + " 条作业通知规则");
+                    if (timingChanged) reminders();
+                    if (learned.count() > 0) status.setText("已学习 " + learned.count() + " 条作业通知规则");
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (Exception unavailable) {
@@ -2256,7 +2259,7 @@ public final class Workbench {
     }
 
     private void updateLearnedStatus() {
-        int count = inbox.homeworkPatterns().mappings().size();
+        int count = inbox.homeworkPatterns().count();
         learnedStatus.setText(count == 0 ? "作业规则将在模型配置完成后自动学习" : "已保存 " + count + " 条模型学习的作业规则");
     }
 

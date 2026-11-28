@@ -3,6 +3,7 @@ package app.luohui.core;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -50,13 +51,25 @@ public final class HomeworkPatterns {
 
     public record Example(String notice, String assignment) {}
 
-    public record Corpus(List<String> notices, List<String> assignments, List<Example> confirmed) {
-        public boolean usable() { return !notices.isEmpty() && !assignments.isEmpty(); }
-        public String fingerprint() { return "1\n" + String.join("\n", notices) + "\n\n" + String.join("\n", assignments); }
+    public record Corpus(List<String> notices, List<String> assignments, List<Example> confirmed, List<HomeworkTiming.Rule> timing) {
+        public Corpus(List<String> notices, List<String> assignments, List<Example> confirmed) {
+            this(notices, assignments, confirmed, List.of());
+        }
+        public boolean usable() { return !timing.isEmpty() || !notices.isEmpty() && !assignments.isEmpty(); }
+        public String fingerprint() {
+            String existing = "1\n" + String.join("\n", notices) + "\n\n" + String.join("\n", assignments);
+            return timing.isEmpty() ? existing : "2\n" + CourseProgress.hash(existing + "\n" + timing);
+        }
     }
 
-    public record Rules(String fingerprint, List<Example> mappings) {
+    public record Rules(String fingerprint, List<Example> mappings, Set<HomeworkTiming.Rule> timing) {
+        public Rules {
+            timing = Collections.unmodifiableSet(new LinkedHashSet<>(timing));
+        }
+        public Rules(String fingerprint, List<Example> mappings) { this(fingerprint, mappings, Set.of()); }
         public static Rules empty() { return new Rules("", Collections.emptyList()); }
+
+        public int count() { return mappings.size() + timing.size(); }
 
         public boolean recognizes(String text) { return !keys(text).isEmpty(); }
 
@@ -72,7 +85,13 @@ public final class HomeworkPatterns {
         }
 
         public JSONObject json() throws Exception {
-            return new JSONObject().put("fingerprint", fingerprint).put("rules", examples(mappings));
+            var data = new JSONObject().put("fingerprint", fingerprint).put("rules", examples(mappings));
+            if (!timing.isEmpty()) {
+                var array = new JSONArray();
+                for (var field : timing) array.put(new JSONObject().put("group", field.group()).put("marker", field.marker()));
+                data.put("timing", array);
+            }
+            return data;
         }
 
         public static Rules read(String raw) {
@@ -80,12 +99,17 @@ public final class HomeworkPatterns {
                 var data = new JSONObject(raw);
                 String fingerprint = data.getString("fingerprint");
                 if (fingerprint.length() > 4096) return empty();
-                return new Rules(fingerprint, decode(data.getJSONArray("rules"), null));
+                return new Rules(fingerprint, decode(data.getJSONArray("rules"), null), storedTiming(data.optJSONArray("timing")));
             } catch (Exception invalid) { return empty(); }
         }
     }
 
     public static Corpus corpus(Collection<String> rawNotices, Collection<String> titles, Collection<Example> pairs) {
+        return corpus(rawNotices, titles, pairs, List.of(), ZoneId.systemDefault());
+    }
+
+    public static Corpus corpus(Collection<String> rawNotices, Collection<String> titles, Collection<Example> pairs,
+                                Collection<HomeworkTiming.Sample> timing, ZoneId zone) {
         List<String> notices = shapes(rawNotices);
         List<String> assignments = shapes(titles);
         var confirmed = new ArrayList<Example>();
@@ -96,24 +120,48 @@ public final class HomeworkPatterns {
                 if (!confirmed.contains(example) && confirmed.size() < 8) confirmed.add(example);
             }
         }
-        return new Corpus(notices, assignments, immutable(confirmed));
+        return new Corpus(notices, assignments, immutable(confirmed), HomeworkTiming.candidates(timing, zone));
     }
 
     public static JSONObject request(String model, Corpus corpus) throws Exception {
         var examples = new JSONObject().put("群聊通知样式", new JSONArray(corpus.notices()))
                 .put("正式标题样式", new JSONArray(corpus.assignments())).put("已确认对应", examples(corpus.confirmed()));
+        if (!corpus.timing().isEmpty()) examples.put("候选截止标签", new JSONArray(corpus.timing().stream()
+                .map(HomeworkTiming.Rule::marker).distinct().collect(java.util.stream.Collectors.toList())));
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", """
                 从匿名通知与正式标题样式中提炼可复用的作业识别规则。优先使用已确认对应。
                 {n} 表示一个编号，槽位的数量和顺序需要保留。题型、章节、阶段、子编号都应对应。排除提问、泛泛提醒和不确定的关系。
                 notice 必须从群聊通知样式中原样选取。assignment 必须从正式标题样式中原样选取。
-                只返回 JSON，格式为 {"rules":[{"notice":"作业{n}已经发布","assignment":"作业{n}"}]}。最多 10 条。
+                如果给出候选截止标签，每个标签出现在“标签：{日期时间}”的独立字段中，都有本机重复核对的记录。
+                仅选语义可能表示最后允许作答或接收的标签。跳过只表示提交记录、开始时间或含义不清的说法。
+                deadlineLabels 必须从候选原样选取。没有候选时返回空数组。
+                只返回 JSON，格式为 {"rules":[{"notice":"作业{n}已经发布","assignment":"作业{n}"}],"deadlineLabels":[]}。rules 最多 10 条。
                 """)).put(new JSONObject().put("role", "user").put("content", examples.toString()));
         return ModelRules.jsonRequest(model, messages, 1400);
     }
 
     public static Rules response(String content, Corpus corpus) throws Exception {
-        var array = ModelRules.object(content).getJSONArray("rules");
-        return new Rules(corpus.fingerprint(), decode(array, corpus));
+        var object = ModelRules.object(content);
+        var labels = object.optJSONArray("deadlineLabels");
+        if (labels == null && !corpus.timing().isEmpty()) throw new IllegalArgumentException("模型未返回要核对的截止标签。");
+        var chosen = new LinkedHashSet<String>();
+        if (labels != null) for (int i = 0; i < Math.min(labels.length(), HomeworkTiming.LIMIT); i++) {
+            if (labels.opt(i) instanceof String label) chosen.add(label);
+        }
+        var timing = new LinkedHashSet<HomeworkTiming.Rule>();
+        for (var field : corpus.timing()) if (chosen.contains(field.marker())) timing.add(field);
+        return new Rules(corpus.fingerprint(), decode(object.getJSONArray("rules"), corpus), timing);
+    }
+
+    private static Set<HomeworkTiming.Rule> storedTiming(JSONArray rules) {
+        var result = new LinkedHashSet<HomeworkTiming.Rule>();
+        if (rules != null) for (int i = 0; i < Math.min(rules.length(), HomeworkTiming.LIMIT); i++) {
+            var entry = rules.optJSONObject(i);
+            if (entry == null) continue;
+            try { result.add(new HomeworkTiming.Rule(entry.optString("group"), entry.optString("marker"))); }
+            catch (IllegalArgumentException invalid) { /* Keep other rules when one stored rule is damaged. */ }
+        }
+        return result;
     }
 
     private static List<Example> decode(JSONArray array, Corpus corpus) throws Exception {

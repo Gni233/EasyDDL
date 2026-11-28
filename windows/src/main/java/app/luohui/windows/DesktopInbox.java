@@ -20,6 +20,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
@@ -202,12 +203,15 @@ final class DesktopInbox {
 
     HomeworkDates.Date homeworkDate(Item item, List<ItemRules.DeadlineMarker> markers) {
         if (item.kind != Kind.HOMEWORK || item.due != null || item.sample) return null;
-        return HomeworkDates.resolve(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
+        return HomeworkDates.resolve(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview,
+                item.updated, zone, markers, homeworkPatterns.timing());
     }
 
     private static List<HomeworkDates.Evidence> deadlineEvidence(Item item) {
-        return item.evidence.stream().filter(source -> !source.approximate)
-                .map(source -> new HomeworkDates.Evidence(source.body, source.time, ItemRules.Source.valueOf(source.channel.name()))).toList();
+        return item.evidence.stream().filter(source -> !source.approximate).map(source -> {
+            var platform = ItemRules.Source.valueOf(source.channel.name());
+            return new HomeworkDates.Evidence(source.body, source.time, platform, HomeworkTiming.verifiedGroup(platform, source.provenance, source.time));
+        }).toList();
     }
 
     private HomeworkDates.RevisionDecision homeworkRevision(Item item) {
@@ -329,17 +333,24 @@ final class DesktopInbox {
         var titles = new ArrayList<String>();
         var notices = new ArrayList<String>();
         var examples = new ArrayList<HomeworkPatterns.Example>();
+        var timing = new ArrayList<HomeworkTiming.Sample>();
+        long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         for (Item item : items) {
             if (item.sample || item.kind != Kind.HOMEWORK) continue;
             boolean formal = HomeworkMerge.official(item);
-            if (formal) titles.add(item.title);
+            if (formal) {
+                titles.add(item.title);
+                if (item.updated >= since) {
+                    timing.addAll(HomeworkTiming.samples(CourseLinks.assignmentKey(item.link), deadlineEvidence(item), since, zone));
+                }
+            }
             for (Evidence source : item.evidence) {
                 if (source.approximate || source.channel == Channel.CHAOXING || HomeworkPatterns.question(source.body)) continue;
                 notices.add(source.body);
                 if (formal) examples.add(new HomeworkPatterns.Example(source.body, item.title));
             }
         }
-        return HomeworkPatterns.corpus(notices, titles, examples);
+        return HomeworkPatterns.corpus(notices, titles, examples, timing, zone);
     }
 
     void saveHomeworkPatterns(HomeworkPatterns.Rules learned) throws Exception {

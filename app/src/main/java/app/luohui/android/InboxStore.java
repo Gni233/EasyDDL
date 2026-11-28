@@ -12,6 +12,7 @@ import app.luohui.core.SignupMatch;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
@@ -77,10 +78,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private final Context context;
+    private final Preferences preferences;
 
     InboxStore(Context context) {
         super(context.getApplicationContext(), "luohui-inbox.db", null, 11);
         this.context = context.getApplicationContext();
+        preferences = new Preferences(this.context);
     }
 
     @Override public void onConfigure(SQLiteDatabase database) {
@@ -749,18 +752,25 @@ final class InboxStore extends SQLiteOpenHelper {
         var titles = new ArrayList<String>();
         var notices = new ArrayList<String>();
         var pairs = new ArrayList<HomeworkPatterns.Example>();
+        var timing = new ArrayList<HomeworkTiming.Sample>();
+        var zone = ZoneId.systemDefault();
+        long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         for (Entry item : all()) {
             if (item.demo() || item.kind() != Intake.Kind.HOMEWORK) continue;
             var sources = evidence(item.id());
-            boolean platform = CourseLinks.assignmentKey(item.link()) != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
-            if (platform) titles.add(item.title());
+            var assignment = CourseLinks.assignmentKey(item.link());
+            boolean platform = assignment != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
+            if (platform) {
+                titles.add(item.title());
+                if (item.updated() >= since) timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), since, zone));
+            }
             for (Evidence source : sources) {
                 if (source.source() == Intake.Source.CHAOXING || source.body().contains("请问")) continue;
                 notices.add(source.body());
                 if (platform) pairs.add(new HomeworkPatterns.Example(source.body(), item.title()));
             }
         }
-        return HomeworkPatterns.corpus(notices, titles, pairs);
+        return HomeworkPatterns.corpus(notices, titles, pairs, timing, zone);
     }
 
     List<Entry> all() {
@@ -1017,12 +1027,16 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
         var detail = workDetail(item);
-        return HomeworkDates.resolve(deadlineEvidence(originals), detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
+        return HomeworkDates.resolve(deadlineEvidence(originals), detail == null ? null : detail.overview(),
+                item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
     }
 
     private static List<HomeworkDates.Evidence> deadlineEvidence(List<Evidence> originals) {
-        return originals.stream().map(source -> new HomeworkDates.Evidence(source.body(),
-                source.timestamp(), source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name())))
+        return originals.stream().map(source -> {
+            var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
+            return new HomeworkDates.Evidence(source.body(), source.timestamp(), platform,
+                    HomeworkTiming.verifiedGroup(platform, source.provenance(), source.timestamp()));
+        })
                 .collect(java.util.stream.Collectors.toList());
     }
 

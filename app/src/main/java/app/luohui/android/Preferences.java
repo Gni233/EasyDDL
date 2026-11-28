@@ -247,10 +247,22 @@ final class Preferences {
         store.edit().putLong("notification." + source.name(), timestamp).apply();
     }
 
-    HomeworkPatterns.Rules homeworkPatterns() { return HomeworkPatterns.Rules.read(store.getString("homeworkPatterns", "")); }
+    private String homeworkPatternText = "";
+    private HomeworkPatterns.Rules decodedHomeworkPatterns = HomeworkPatterns.Rules.empty();
+
+    synchronized HomeworkPatterns.Rules homeworkPatterns() {
+        String saved = store.getString("homeworkPatterns", "");
+        if (!homeworkPatternText.equals(saved)) {
+            decodedHomeworkPatterns = HomeworkPatterns.Rules.read(saved);
+            homeworkPatternText = saved;
+        }
+        return decodedHomeworkPatterns;
+    }
 
     void saveHomeworkPatterns(HomeworkPatterns.Rules rules) throws Exception {
-        store.edit().putString("homeworkPatterns", rules.json().toString()).apply();
+        if (!store.edit().putString("homeworkPatterns", rules.json().toString()).commit()) {
+            throw new IllegalStateException("无法保存作业规则，请重试。");
+        }
     }
 
     private static <E extends Enum<E>> EnumSet<E> fromMask(Class<E> type, int mask) {

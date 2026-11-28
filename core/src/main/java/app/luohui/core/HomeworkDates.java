@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class HomeworkDates {
@@ -25,6 +26,7 @@ public final class HomeworkDates {
             + "(?:(\\d{1,4})\\s*分钟\\s*)?(?:(\\d{1,2})\\s*秒\\s*)?\\(抓取时\\)\\s*$");
     static final String DATE_EXPRESSION = CALENDAR + "|(?:[上下本这])?(?:周|星期)[一二三四五六日天]|今天|今晚|明天|明晚|后天";
     private static final String NOTICE_VALUE = "((?:" + DATE_EXPRESSION + ")" + OPTIONAL_CLOCK + ")";
+    private static final Pattern TIMING_VALUE = Pattern.compile("^((?:" + DATE_EXPRESSION + ")(" + OPTIONAL_CLOCK + "))$");
     private static final String NOTICE_DATE = "\\s*(?:是|为|在|至|到)?\\s*:?\\s*" + NOTICE_VALUE;
     private static final Pattern NOTICE = Pattern.compile("(?:截止|截至|到期|最晚)(?:时间|日期)?" + NOTICE_DATE);
     private static final Pattern BEFORE_SUBMISSION = Pattern.compile(NOTICE_VALUE + "[ \\t]*(?:之前|以前|前)[ \\t]*(?:请|须|要)?[ \\t]*"
@@ -45,13 +47,16 @@ public final class HomeworkDates {
 
     private HomeworkDates() {}
 
-    public record Evidence(String body, long observedAt, ItemRules.Source source) {}
+    public record Evidence(String body, long observedAt, ItemRules.Source source, String group) {
+        public Evidence(String body, long observedAt, ItemRules.Source source) { this(body, observedAt, source, ""); }
+    }
 
     public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source) {
         public Long exactTime() { return date == null ? null : date.exactTime(); }
     }
 
     private record Formal(Date date, long transitioned, long observedAt, boolean conflict) {}
+    private record Notice(Date date, boolean unresolved) {}
 
     public record Date(LocalDate day, Long time, boolean approximate) {
         public Long exactTime() { return approximate ? null : time; }
@@ -153,8 +158,24 @@ public final class HomeworkDates {
         return left.day().equals(right.day()) && (left.time() == null || right.time() == null || Objects.equals(left.time(), right.time()));
     }
 
+    static Long learningReference(Collection<Evidence> originals, ZoneId zone) {
+        var current = formal(originals, zone);
+        if (current == null || current.conflict() || current.date().exactTime() == null) return null;
+        for (var original : originals) {
+            if (original.source() != ItemRules.Source.CHAOXING) continue;
+            var date = listDate(original.body(), original.observedAt(), zone);
+            if (date != null && !compatible(date, current.date())) return null;
+        }
+        return current.date().exactTime();
+    }
+
     public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
                                Collection<ItemRules.DeadlineMarker> markers) {
+        return resolve(evidence, overview, updated, zone, markers, Set.of());
+    }
+
+    public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
+                               Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
         var revision = revisionDecision(evidence, zone);
         if (revision != null) return revision.date();
         Date fromDetail = labeled(overview, updated, zone);
@@ -164,6 +185,8 @@ public final class HomeworkDates {
         long lastRelative = Long.MIN_VALUE;
         Date notice = null;
         boolean conflict = false;
+        Date learnedNotice = null;
+        boolean learnedConflict = false;
         for (var source : evidence) {
             if (source.source == ItemRules.Source.CHAOXING) {
                 String text = Intake.normalize(source.body());
@@ -181,13 +204,23 @@ public final class HomeworkDates {
                 }
             } else if (!HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()
                     && !revisionCue(Intake.normalize(Intake.withoutLinks(source.body())))) {
-                var date = noticeDate(source, zone, markers);
-                if (date == null) continue;
-                if (notice == null) notice = date;
-                else if (!notice.day.equals(date.day) || notice.time != null && date.time != null && !notice.time.equals(date.time)) conflict = true;
-                else if (notice.time == null) notice = date;
+                var reading = noticeDate(source, zone, markers, !learned.isEmpty());
+                var date = reading.date();
+                if (date != null) {
+                    if (notice == null) notice = date;
+                    else if (!compatible(notice, date)) conflict = true;
+                    else if (notice.time == null) notice = date;
+                }
+                if (reading.unresolved()) learnedConflict = true;
+                for (var learnedDate : HomeworkTiming.dates(source, zone, learned)) {
+                    if (learnedNotice == null) learnedNotice = learnedDate;
+                    else if (!compatible(learnedNotice, learnedDate)) learnedConflict = true;
+                    else if (learnedNotice.time() == null) learnedNotice = learnedDate;
+                }
             }
         }
+        if (!conflict && !learnedConflict && learnedNotice != null
+                && (notice == null || notice.time() == null && compatible(notice, learnedNotice))) notice = learnedNotice;
         if (platform == null || fromDetail != null && fromDetail.time != null) platform = fromDetail;
         if (platform != null && platform.time != null) return platform;
         Date dateBasis = platform == null ? relative : platform;
@@ -199,13 +232,25 @@ public final class HomeworkDates {
         return conflict ? null : notice;
     }
 
-    private static Date noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers) {
+    private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {
         String body = Intake.normalize(source.body);
         var formats = new ArrayList<>(List.of(NOTICE, BEFORE_SUBMISSION));
         for (var marker : markers) if (marker.source() == null || marker.source() == source.source) {
             formats.add(Pattern.compile(Pattern.quote(Intake.normalize(marker.text())) + NOTICE_DATE));
         }
-        return read(formats, body, source.observedAt, zone);
+        var date = read(formats, body, source.observedAt, zone);
+        return new Notice(date, checkUnresolved && date == null && formats.stream().anyMatch(format -> format.matcher(body).find()));
+    }
+
+    static Date timingValue(String value, long at, ZoneId zone) {
+        var match = TIMING_VALUE.matcher(value);
+        if (!match.matches()) return null;
+        String text = match.group(1).replace('t', ' ');
+        var day = Intake.deadlineDay(text, at, zone);
+        if (day == null) return null;
+        if (match.group(2).isBlank()) return new Date(day, null, false);
+        var time = Intake.deadline(text, at, zone);
+        return time == null ? null : fromTime(time, false, zone);
     }
 
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {
