@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.ModelRules;
 import app.luohui.core.Timeline;
@@ -777,6 +778,7 @@ public final class MainActivity extends Activity {
         ruleActions.addView(ui.button("设置汇入", true, this::instructionDialog));
         ui.marginButton(ruleActions, ui.button("编辑规则", false, this::editRule));
         ui.add(rules, ruleActions, 7);
+        if (!rule.chatAdditions().isEmpty()) ui.add(rules, ui.button("停止一条群聊汇入", false, this::stopChatRule), 5);
         ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
         ui.add(body, rules, 10);
 
@@ -798,7 +800,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.22", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.23", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -950,9 +952,9 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                Intake.Rule proposal = Intake.interpret(phrase, preferences.rule());
+                var proposal = ModelRules.localDraft(phrase, preferences.rule());
                 dialog.dismiss();
-                confirmRule(new ModelRules.Draft(proposal, Collections.emptyList()), phrase);
+                confirmRule(proposal, phrase);
             } catch (IllegalArgumentException error) {
                 input.setError(error.getMessage());
             }
@@ -984,13 +986,24 @@ public final class MainActivity extends Activity {
                             remote.setEnabled(true);
                             local.setEnabled(true);
                             remote.setText("用模型生成");
-                            String reason = error instanceof IllegalStateException ? error.getMessage() : "模型连接失败或返回格式无效。";
-                            input.setError(reason + " 可以使用本地生成。");
+                            String reason = error instanceof IllegalStateException || error instanceof IllegalArgumentException
+                                    ? error.getMessage() : "模型连接失败或返回格式无效。可以使用本地生成。";
+                            input.setError(reason);
                         });
                     }
                 });
             });
         }
+    }
+
+    private void stopChatRule() {
+        var current = preferences.rule();
+        var targets = ChatGroups.stopTargets(current);
+        if (targets.isEmpty()) return;
+        var labels = targets.stream().map(ChatGroups.StopTarget::summary).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("停止一条群聊汇入").setItems(labels, (dialog, which) ->
+                confirmRule(ModelRules.Draft.stopping(current, targets.get(which)), ""))
+                .setNegativeButton("取消", null).show();
     }
 
     private void confirmRule(ModelRules.Draft draft, String instruction) {
@@ -1002,16 +1015,18 @@ public final class MainActivity extends Activity {
             previews.add(candidate.preview());
         }
         try {
-            initial = IntakeConnections.prepare(previous, draft.rule(), existing, preferences.pendingWebsites(), instruction, draft.suggestions());
+            initial = IntakeConnections.prepare(previous, draft, existing, preferences.pendingWebsites(), instruction);
         }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String summary = "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
+        boolean stopping = draft.stop() != null;
+        String summary = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
+                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
                 + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
                 + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
-        new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
-                .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle(stopping ? "确认停止汇入" : "确认汇入范围").setMessage(summary)
+                .setNegativeButton("取消", null).setPositiveButton(stopping ? "停止汇入" : "开始汇入", (dialog, which) -> {
                     try {
                         var applied = preferences.confirm(previous, existing, draft, instruction);
                         if (applied == null) {
@@ -1019,7 +1034,7 @@ public final class MainActivity extends Activity {
                             return;
                         }
                         ruleChanged(previous, applied.rule());
-                        connectIntakeSources(applied.connections());
+                        if (!stopping) connectIntakeSources(applied.connections());
                     } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
                 }).show();
     }

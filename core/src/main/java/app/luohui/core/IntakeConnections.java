@@ -14,6 +14,13 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
     public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
 
+    public static Setup prepare(Rule previous, ModelRules.Draft draft, List<String> existing, List<PendingWebsites.Pending> pending,
+                                String instruction) {
+        if (draft.stop() == null) return prepare(previous, draft.rule(), existing, pending, instruction, draft.suggestions());
+        var unchanged = new IntakeConnections(false, Course.NONE, false, false, List.of(), "");
+        return new Setup(draft.stop().applyTo(previous), existing, pending, unchanged);
+    }
+
     public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction, List<PublicWebSuggestions.Candidate> suggestions) {
         draft = draft.withVerifiedWebsites(previous.verifiedWebsites());

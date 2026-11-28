@@ -382,6 +382,7 @@ public final class Intake {
     public static Rule interpret(String instruction, Rule current) {
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入汇入要求。");
+        if (ChatGroups.stopping(instruction)) return ChatGroups.stopRequest(current, instruction).localTarget().applyTo(current);
         if (ChatGroups.adding(instruction)) {
             var groups = ChatGroups.localChanges(instruction);
             var types = literalKinds(phrase);

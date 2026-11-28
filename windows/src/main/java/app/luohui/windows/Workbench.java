@@ -119,6 +119,7 @@ public final class Workbench {
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
+    private final JButton stopChatButton = button("停止一条群聊汇入", false, event -> stopChatRule());
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
     private final JList<Item> list = new JList<>(rows) {
@@ -343,6 +344,7 @@ public final class Workbench {
         var intakeActions = row(SURFACE, FlowLayout.LEFT);
         intakeActions.add(button("设置汇入", true, event -> draft()));
         intakeActions.add(button("编辑规则", false, event -> editRule()));
+        intakeActions.add(stopChatButton);
         add(rules, intakeActions, 0);
         add(setup, rules, 9);
 
@@ -355,7 +357,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.22", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.23", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -514,6 +516,7 @@ public final class Workbench {
         rendering = false;
         selected(sourceFilter, channel != null);
         summary.setText(describe(inbox.rule(), false));
+        stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
     }
 
@@ -905,7 +908,7 @@ public final class Workbench {
                 return;
             }
             try {
-                confirmRule(new ModelRules.Draft(Intake.interpret(text, inbox.rule()), List.of()), text);
+                confirmRule(ModelRules.localDraft(text, inbox.rule()), text);
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -927,7 +930,7 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     var proposal = get();
-                    if (!inbox.rule().equals(current)) {
+                    if (proposal.stop() == null && !inbox.rule().equals(current)) {
                         status.setText("汇入规则已变更，请重新生成。");
                         return;
                     }
@@ -939,6 +942,7 @@ public final class Workbench {
                     status.setText("汇入规则生成失败，可以尝试本地生成。");
                     Throwable cause = invalid.getCause();
                     if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
+                    else if (cause instanceof IllegalArgumentException) error(cause.getMessage());
                     else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {
                         error(cause.getMessage());
                     } else error("无法连接或验证模型结果。请检查设置，或使用本地生成。");
@@ -947,16 +951,27 @@ public final class Workbench {
         }.execute();
     }
 
+    private void stopChatRule() {
+        var current = inbox.rule();
+        var targets = ChatGroups.stopTargets(current);
+        if (targets.isEmpty()) return;
+        var choice = JOptionPane.showInputDialog(settingsWindow, "选择要停止的群聊范围。", "停止一条群聊汇入",
+                JOptionPane.PLAIN_MESSAGE, null, targets.toArray(), targets.getFirst());
+        if (choice instanceof ChatGroups.StopTarget target) confirmRule(ModelRules.Draft.stopping(current, target), "");
+    }
+
     private void confirmRule(ModelRules.Draft draft, String instruction) {
         var previous = inbox.rule();
         var existing = inbox.feeds();
         IntakeConnections.Setup initial;
         try {
-            initial = IntakeConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions());
+            initial = IntakeConnections.prepare(previous, draft, existing, inbox.pendingWebsites(), instruction);
         }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String preview = "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
+        boolean stopping = draft.stop() != null;
+        String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
+                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
                 + (plan.feedAddresses().isEmpty() ? "" :
                 "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
         if (!draft.suggestions().isEmpty()) {
@@ -965,19 +980,20 @@ public final class Workbench {
         }
         var summary = area(preview, Math.min(14, 6 + (plan.feedAddresses().size() + draft.suggestions().size()) * 3));
         summary.setEditable(false);
-        if (!ask("确认汇入范围", scroll(summary), "开始汇入")) return;
+        if (!ask(stopping ? "确认停止汇入" : "确认汇入范围", scroll(summary), stopping ? "停止汇入" : "开始汇入")) return;
         if (!previous.equals(inbox.rule()) || !existing.equals(inbox.feeds())) {
             confirmRule(draft, instruction);
             return;
         }
         try {
-            activate(IntakeConnections.prepare(previous, draft.rule(), existing, inbox.pendingWebsites(), instruction, draft.suggestions()),
-                    instruction);
+            var setup = IntakeConnections.prepare(previous, draft, existing, inbox.pendingWebsites(), instruction);
+            if (stopping) saveRule(setup.rule(), setup.feeds(), setup.pending(), true, null);
+            else activate(setup, instruction);
         } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
     }
 
     private void activate(IntakeConnections.Setup setup, String instruction) {
-        saveRule(setup.rule(), setup.feeds(), setup.pending(), () -> {
+        saveRule(setup.rule(), setup.feeds(), setup.pending(), false, () -> {
             var qq = chatSettings.get(Channel.QQ);
             if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
             connectIntakeSources(setup.connections());
@@ -1721,7 +1737,7 @@ public final class Workbench {
                 var updated = inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(),
                         Intake.keywords(keywords.getText()), Intake.keywords(excluded.getText()));
                 if (clearAdditions.isSelected()) updated = updated.withChatAdditions(List.of());
-                saveRule(updated, inbox.feeds(), inbox.pendingWebsites(), null);
+                saveRule(updated, inbox.feeds(), inbox.pendingWebsites(), false, null);
                 return;
             } catch (NumberFormatException invalid) {
                 error("请输入 0 到 168 小时。");
@@ -1731,15 +1747,17 @@ public final class Workbench {
         }
     }
 
-    private void saveRule(Rule proposal, List<String> feeds, List<PendingWebsites.Pending> waiting, Runnable connected) {
+    private void saveRule(Rule proposal, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean stopping, Runnable connected) {
         apply(() -> {
             boolean courseScopeChanged = !CourseProgress.scope(inbox.rule()).equals(CourseProgress.scope(proposal));
             inbox.saveRule(proposal, feeds, waiting);
-            for (var chat : chatSettings.entrySet()) {
-                if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
+            if (!stopping) {
+                for (var chat : chatSettings.entrySet()) {
+                    if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
+                }
             }
             render(selected);
-            status.setText("汇入规则已更新。");
+            status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
             if (courseScopeChanged) courseRetryAfter = 0;
             if (courseScopeChanged && courseRun != null && courseRun.background) {
                 courseRun.cancelled = true;
@@ -1748,7 +1766,7 @@ public final class Workbench {
             updateCourseStatus();
             updateChatStatuses();
             updateWebStatus();
-            checkPendingWebsite();
+            if (!stopping) checkPendingWebsite();
             reminders();
             if (connected != null) connected.run();
             if (courseScopeChanged) refreshCourses(false);

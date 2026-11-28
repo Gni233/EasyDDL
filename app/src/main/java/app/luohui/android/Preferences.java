@@ -63,7 +63,7 @@ final class Preferences {
     IntakeConnections.Setup confirm(Intake.Rule previous, List<String> existing, ModelRules.Draft draft, String instruction) {
         synchronized (WEB_SETTINGS) {
             if (!previous.equals(rule()) || !existing.equals(webFeeds())) return null;
-            var setup = IntakeConnections.prepare(previous, draft.rule(), existing, pendingWebsites(), instruction, draft.suggestions());
+            var setup = IntakeConnections.prepare(previous, draft, existing, pendingWebsites(), instruction);
             saveRule(setup.rule(), setup.connections().notifications(), setup.feeds(), setup.pending());
             return setup;
         }

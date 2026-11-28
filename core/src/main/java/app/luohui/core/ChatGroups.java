@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class ChatGroups {
     private static final Pattern CLAUSES = Pattern.compile("[，,。；;\\r\\n]|以及|并且|[和及](?=\\s*(?:QQ|微信))", Pattern.CASE_INSENSITIVE);
@@ -18,11 +19,52 @@ public final class ChatGroups {
     private static final Pattern QQ_TERM = Pattern.compile(
             "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期)");
     private static final Pattern APPEND = Pattern.compile("^\\s*(?:(?:请|帮我)\\s*)?(?:再|也|另外|另|顺便|还)\\s*(?:帮我\\s*)?(?:收|汇入)|^\\s*(?:请\\s*)?(?:追加|新增|加上)");
+    private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");
+    private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
 
     public record Addition(Source source, List<String> groups, Intake.Scope scope) {
         public Addition {
             groups = names(groups);
             if (!supports(source) || groups.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
+        }
+    }
+
+    public record StopTarget(Addition addition, String group) {
+        public StopTarget {
+            if (!addition.groups().contains(group)) throw new IllegalArgumentException("群名不在这条追加范围内。");
+        }
+
+        public String summary() {
+            return addition.source().label + "群「" + group + "」 · " + addition.scope().summary();
+        }
+
+        @Override public String toString() { return summary(); }
+
+        public Intake.Rule applyTo(Intake.Rule current) {
+            var additions = new ArrayList<>(current.chatAdditions());
+            int index = additions.indexOf(addition);
+            if (index < 0) throw new IllegalArgumentException("这条追加范围已变更，请重新核对。");
+            var remaining = new ArrayList<>(addition.groups());
+            remaining.remove(group);
+            if (remaining.isEmpty()) additions.remove(index);
+            else additions.set(index, new Addition(addition.source(), remaining, addition.scope()));
+            return current.withChatAdditions(additions);
+        }
+    }
+
+    record StopRequest(List<StopTarget> candidates, String details) {
+        StopTarget localTarget() {
+            var matching = details.isEmpty() ? candidates : candidates.stream().filter(target -> {
+                var scope = target.addition().scope();
+                var labels = new ArrayList<>(scope.topicKeywords());
+                labels.addAll(scope.keywords());
+                scope.kinds().forEach(kind -> labels.add(kind.label));
+                return labels.stream().anyMatch(word -> details.contains(key(word)));
+            }).collect(Collectors.toList());
+            if (matching.size() != 1) {
+                throw new IllegalArgumentException("无法确定要停止的范围。请写明主题，或从设置选择一条追加范围。");
+            }
+            return matching.get(0);
         }
     }
 
@@ -34,6 +76,45 @@ public final class ChatGroups {
         String text = FeedReader.withoutLinks(instruction);
         return APPEND.matcher(text).find() && text.contains("群")
                 && (Intake.QQ_SOURCE.matcher(Intake.normalize(text)).find() || text.contains("微信"));
+    }
+
+    static boolean stopping(String instruction) {
+        String text = Intake.normalize(FeedReader.withoutLinks(instruction));
+        return STOP.matcher(text).find() && text.contains("群");
+    }
+
+    public static List<StopTarget> stopTargets(Intake.Rule rule) {
+        return rule.chatAdditions().stream().flatMap(addition -> addition.groups().stream()
+                .map(group -> new StopTarget(addition, group))).collect(Collectors.toList());
+    }
+
+    static StopRequest stopRequest(Intake.Rule rule, String instruction) {
+        String text = Intake.normalize(FeedReader.withoutLinks(instruction));
+        var command = STOP.matcher(text);
+        if (!command.lookingAt()) throw new IllegalArgumentException("请单独说‘停止汇入’，然后写明 QQ 或微信群名。");
+        var prefix = GROUP.matcher(text.substring(command.end()).trim());
+        if (!prefix.find()) throw new IllegalArgumentException("请在‘停止汇入’后写明 QQ 或微信群名。");
+        var source = prefix.group(1).equals("qq") ? Source.QQ : Source.WECHAT;
+        String rest = prefix.replaceFirst("").trim().replaceFirst("[。.!！?？]+$", "");
+        var available = stopTargets(rule).stream().filter(target -> target.addition().source() == source).collect(Collectors.toList());
+        var quoted = QUOTED_TITLE.matcher(rest);
+        String name;
+        String details;
+        if (quoted.lookingAt()) {
+            name = key(quoted.group(1));
+            details = key(rest.substring(quoted.end()));
+        } else {
+            String compact = key(rest);
+            var names = available.stream().map(target -> key(target.group())).distinct().filter(group ->
+                    compact.equals(group) || compact.startsWith(group + "的") || compact.startsWith(group + "里的")
+                            || compact.startsWith(group + "中的")).collect(Collectors.toList());
+            if (names.size() > 1) throw new IllegalArgumentException("请用引号标出完整群名。");
+            name = names.isEmpty() ? "" : names.get(0);
+            details = compact.substring(name.length());
+        }
+        var candidates = available.stream().filter(target -> key(target.group()).equals(name)).collect(Collectors.toList());
+        if (candidates.isEmpty()) throw new IllegalArgumentException("这个群没有可停止的追加范围。可以在设置查看已有规则。");
+        return new StopRequest(candidates, details.replaceFirst("^(?:里|中)?的", ""));
     }
 
     public static boolean allowsGroup(Intake.Rule rule, Source source, String group) {
