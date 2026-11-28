@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.IntakeProbe;
+import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
@@ -174,6 +176,16 @@ final class DesktopInbox {
 
     Item item(long id) {
         return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
+    }
+
+    List<Long> findOriginal(IntakeProbe.Sample sample) {
+        var source = Channel.valueOf(sample.source() == IntakeProbe.Source.COURSE ? "CHAOXING" : sample.source().name());
+        String origin = sample.source() == IntakeProbe.Source.WEB && sample.origin().startsWith("https://") ? "" : sample.origin();
+        return items.stream().filter(item -> !item.sample && visible(item) && item.evidence.stream().anyMatch(evidence ->
+                        !evidence.approximate && evidence.channel == source && evidence.body.equals(sample.body())
+                                && (origin.isEmpty() || ChatGroups.key(evidence.origin).equals(ChatGroups.key(origin)))
+                                && (sample.sent() == null || Instant.ofEpochMilli(evidence.time).atZone(zone).toLocalDate().equals(sample.sent()))))
+                .map(Item::id).limit(2).toList();
     }
 
     HomeworkDates.Date homeworkDate(Item item, List<ItemRules.DeadlineMarker> markers) {
@@ -852,7 +864,7 @@ final class DesktopInbox {
         return ref == null ? null : deadlineTarget(ref);
     }
 
-    private AgendaSelection.Ref itemRef(long id) {
+    AgendaSelection.Ref itemRef(long id) {
         var item = item(id);
         if (item == null || !visible(item)) return null;
         return item.evidence.stream().filter(evidence -> !evidence.approximate).findFirst()

@@ -10,6 +10,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.IntakeProbe;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
@@ -1160,6 +1161,11 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
+                if (probe != null) {
+                    startIntakeProbe(probe);
+                    return;
+                }
                 var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
                 if (coverage != null) {
                     showSourceCoverage(coverage);
@@ -1267,8 +1273,104 @@ public final class Workbench {
         var pane = scroll(viewport);
         int height = Math.max(180, Math.min(460, body.getPreferredSize().height + 12));
         pane.setPreferredSize(new Dimension(565, height));
-        JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                null, new String[]{"关闭"}, "关闭");
+        var request = IntakeProbe.Request.from(query);
+        boolean canProbe = request.source() != null || query.targets().isEmpty() || query.diagnosing();
+        String[] buttons = canProbe ? new String[]{IntakeProbe.ACTION, "关闭"} : new String[]{"关闭"};
+        int choice = JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, buttons, "关闭");
+        if (canProbe && choice == 0) editIntakeProbe(request, null);
+    }
+
+    private void startIntakeProbe(IntakeProbe.Request request) {
+        if (request.source() != null && !request.body().isBlank()) {
+            showIntakeProbe(new IntakeProbe.Sample(request.source(), request.origin(), request.body(), null));
+        } else editIntakeProbe(request, null);
+    }
+
+    private void editIntakeProbe(IntakeProbe.Request request, LocalDate sent) {
+        var fields = column(PAPER);
+        var source = new JComboBox<>(IntakeProbe.Source.values());
+        source.setSelectedItem(request.source());
+        add(fields, label("来源", 13, MUTED, false), 3);
+        add(fields, source, 6);
+        var origin = new JTextField(request.origin(), 34);
+        add(fields, label("群名、课程名或网页源地址（选填）", 13, MUTED, false), 3);
+        add(fields, origin, 6);
+        var date = new JTextField(sent == null ? "" : sent.toString(), 12);
+        add(fields, label("发送或发布日期（选填，YYYY-MM-DD）", 13, MUTED, false), 3);
+        add(fields, date, 6);
+        var body = area(request.body(), 7);
+        add(fields, label("原文", 13, MUTED, false), 3);
+        add(fields, scroll(body), 0);
+        while (ask(IntakeProbe.HEADING, fields, "检查")) {
+            try {
+                var sample = new IntakeProbe.Sample((IntakeProbe.Source) source.getSelectedItem(), origin.getText(), body.getText(),
+                        IntakeProbe.date(date.getText(), LocalDate.now(zone)));
+                showIntakeProbe(sample);
+                return;
+            } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
+        }
+    }
+
+    private void showIntakeProbe(IntakeProbe.Sample sample) {
+        var result = probe(sample);
+        boolean found = result.storedIds().size() == 1;
+        boolean missing = result.storedIds().isEmpty();
+        var buttons = new ArrayList<>(List.of("关闭", "补充信息"));
+        if (found) buttons.add("查看已收录事项");
+        else if (missing) buttons.add("调整汇入范围");
+        int choice = JOptionPane.showOptionDialog(frame, wrapped(result.text(), PAPER), IntakeProbe.RESULT,
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, buttons.toArray(String[]::new), buttons.getFirst());
+        if (choice == 1) SwingUtilities.invokeLater(() -> editIntakeProbe(new IntakeProbe.Request(sample.source(),
+                sample.origin(), sample.body()), sample.sent()));
+        if (choice == 2 && found) {
+            var ref = inbox.itemRef(result.storedIds().getFirst());
+            if (ref != null) openAnswerDetails(ref, null);
+        } else if (choice == 2 && missing) SwingUtilities.invokeLater(() -> composeDraft(null, null, "汇入" + sample.source().label + "的"));
+    }
+
+    private IntakeProbe.Report probe(IntakeProbe.Sample sample) {
+        var found = inbox.findOriginal(sample);
+        var rule = inbox.rule();
+        var patterns = inbox.homeworkPatterns();
+        long now = System.currentTimeMillis();
+        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, inbox.feeds(), patterns, now, zone);
+        if (!found.isEmpty()) return new IntakeProbe.Report(null, found, List.of());
+        var chat = Channel.valueOf(sample.source().name());
+        var source = chat.source;
+        var settings = chatSettings.get(chat);
+        var base = rule.forSource(source);
+        var stamp = sample.time(now, zone);
+        var since = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4);
+        var group = sample.origin();
+        IntakeProbe.Match result = null;
+        for (var route : rule.chatRoutes(source, group)) {
+            var checked = IntakeProbe.history(route, source, group, sample.body(), stamp, zone, since, patterns);
+            if (checked.included() && checked.candidate().kind() == Kind.HOMEWORK) {
+                String course = settings.course(route);
+                boolean matched = ChatHistory.groupMatchesCourse(chat, group, course);
+                if (route.currentQqCourses()) {
+                    var saved = settings.coverage(route, base);
+                    var roster = currentCourseRoster(route);
+                    matched = saved.plan() != null && saved.plan().matches(route, course, roster) && saved.bindings().values().stream()
+                            .anyMatch(name -> ChatGroups.key(name).equals(ChatGroups.key(group)));
+                }
+                if (!matched) checked = new IntakeProbe.Match(checked.candidate(), group.isEmpty()
+                        ? IntakeProbe.Cause.GROUP_REQUIRED : IntakeProbe.Cause.COURSE_GROUP);
+            }
+            result = IntakeProbe.strongest(result, checked);
+            if (result.included()) break;
+        }
+        if (result == null) {
+            var notice = IntakeProbe.recognize(source, group, sample.body(), stamp, zone, patterns, null);
+            result = IntakeProbe.noChatRoute(rule, source, group, notice.candidate());
+        }
+        var notes = new ArrayList<String>();
+        if (sample.sent() == null && result.candidate() != null && result.candidate().kind() == Kind.HOMEWORK) {
+            notes.add("未填发送日期，无法核对原消息是否在最近四个月。");
+        }
+        notes.add("这里核对群聊补查的筛选规则。实际收录还取决于客户端是否读到这条消息。");
+        return new IntakeProbe.Report(result, List.of(), notes);
     }
 
     private void addCoverage(JPanel body, String name, String text, String label, Runnable open) {

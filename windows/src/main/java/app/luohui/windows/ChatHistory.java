@@ -465,13 +465,9 @@ final class ChatHistory {
             if (origin.isBlank() || origin.length() > 200 || body.isBlank() || body.length() > 12_000) return null;
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
-            var candidate = Intake.parse(channel.source, origin, body, received, zone, null);
-            boolean learnedNotice = learned.recognizes(body) && !HomeworkPatterns.question(body);
-            if ((candidate == null || candidate.kind() == Kind.OTHER) && learnedNotice) candidate = Intake.parse(channel.source, origin, body, received, zone, Kind.HOMEWORK);
-            candidate = Intake.applyTopic(rule, channel.source, origin, body, received, zone, candidate);
-            if (candidate == null || !rule.accepts(channel.source, candidate.kind(), origin, body)) return null;
-            if (candidate.kind() == Kind.HOMEWORK && (sentAt.toLocalDate().isBefore(homeworkSince)
-                    || (!HomeworkPatterns.announcement(body) && !learnedNotice) || !groupMatchesCourse(channel, origin, course))) return null;
+            var check = app.luohui.core.IntakeProbe.history(rule, channel.source, origin, body, received, zone, homeworkSince, learned);
+            var candidate = check.candidate();
+            if (!check.included() || candidate.kind() == Kind.HOMEWORK && !groupMatchesCourse(channel, origin, course)) return null;
             return new Input(channel, origin, body, received, candidate.kind(), false,
                     evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, received));
         } catch (DateTimeException | IllegalArgumentException malformed) {

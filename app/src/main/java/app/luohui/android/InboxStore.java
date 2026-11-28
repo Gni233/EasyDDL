@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.Intake;
+import app.luohui.core.IntakeProbe;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
@@ -258,8 +259,8 @@ final class InboxStore extends SQLiteOpenHelper {
         if (web && candidate.kind() == Intake.Kind.HOMEWORK
                 && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.IGNORED;
         if (notificationGroup != null && ChatGroups.supports(source) && candidate.kind() == Intake.Kind.HOMEWORK
-                && (!HomeworkPatterns.announcement(text) && !learnedNotice
-                || Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4)))) {
+                && IntakeProbe.homework(text, learnedNotice, Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate(),
+                        LocalDate.now(zone).minusMonths(4)) != IntakeProbe.Cause.INCLUDED) {
             return Result.IGNORED;
         }
         // Separate samples from live data and give identical daily deliveries an idempotent key.
@@ -383,15 +384,64 @@ final class InboxStore extends SQLiteOpenHelper {
                                                 long timestamp, ZoneId zone, QqCourseGroups.Observation conversation,
                                                 Intake.Candidate recognized) {
         NotificationRoute related = null;
-        for (var route : full.chatRoutes(source, group)) {
-            var candidate = Intake.applyTopic(route, source, sender, body, timestamp, zone, recognized);
-            if (candidate == null || !route.kinds().contains(candidate.kind())) continue;
-            if (route.currentQqCourses() && candidate.kind() == Intake.Kind.HOMEWORK
-                    && (conversation == null || !QqCourseGroups.verified(context, conversation))) continue;
-            if (route.accepts(source, candidate.kind(), sender, body)) return new NotificationRoute(route, candidate);
-            if (related == null && GeneralItems.supported(candidate.kind())) related = new NotificationRoute(route, candidate);
+        for (var route : IntakeProbe.notification(full, source, group, sender, body, timestamp, zone, recognized,
+                ignored -> conversation != null && QqCourseGroups.verified(context, conversation))) {
+            var match = route.match();
+            var candidate = match.candidate();
+            if (match.included()) return new NotificationRoute(route.rule(), candidate);
+            if (related == null && candidate != null && route.rule().kinds().contains(candidate.kind())
+                    && match.cause() != IntakeProbe.Cause.COURSE_GROUP && GeneralItems.supported(candidate.kind())) {
+                related = new NotificationRoute(route.rule(), candidate);
+            }
         }
         return related;
+    }
+
+    IntakeProbe.Report probe(IntakeProbe.Sample sample, Preferences preferences, long now, ZoneId zone) {
+        var found = findOriginal(sample, zone);
+        var rule = preferences.rule();
+        var patterns = preferences.homeworkPatterns();
+        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, preferences.webFeeds(), patterns, now, zone);
+        if (!found.isEmpty()) return new IntakeProbe.Report(null, found, List.of());
+        var source = sample.source().intake;
+        String origin = sample.origin();
+        String body = sample.body();
+        long time = sample.time(now, zone);
+        var notice = IntakeProbe.recognize(source, origin, body, time, zone, patterns, null);
+        IntakeProbe.Match match = null;
+        for (var route : IntakeProbe.notification(rule, source, origin, origin, body, time, zone, notice.candidate(), ignored -> false)) {
+            match = IntakeProbe.strongest(match, route.match());
+            if (match.included()) break;
+        }
+        if (match == null) match = IntakeProbe.noChatRoute(rule, source, origin, notice.candidate());
+        var notes = new ArrayList<String>();
+        if (match.included() && match.candidate().kind() == Intake.Kind.HOMEWORK) {
+            var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+            var check = IntakeProbe.homework(body, notice.learned(), Instant.ofEpochMilli(time).atZone(zone).toLocalDate(), today.minusMonths(4));
+            match = new IntakeProbe.Match(match.candidate(), check);
+            if (sample.sent() == null) notes.add("未填发送日期，无法核对原消息是否在最近四个月。");
+        }
+        if (match.cause() == IntakeProbe.Cause.COURSE_GROUP) notes.add("仅凭粘贴的群名，无法验证 Android 通知的 QQ 会话标识。");
+        if (match.cause() == IntakeProbe.Cause.REQUIRED_WORD && match.candidate() != null
+                && GeneralItems.supported(match.candidate().kind())) notes.add("已有事项的标题也可能参与归并时的关键词匹配。");
+        notes.add("实际通知还需要由系统提供这段正文与群信息。");
+        return new IntakeProbe.Report(match, List.of(), notes);
+    }
+
+    private List<Long> findOriginal(IntakeProbe.Sample sample, ZoneId zone) {
+        String source = sample.source() == IntakeProbe.Source.WEB ? "WEB" : sample.source().intake.name();
+        String origin = sample.source() == IntakeProbe.Source.WEB && sample.origin().startsWith("https://") ? "" : ChatGroups.key(sample.origin());
+        var found = new java.util.LinkedHashSet<Long>();
+        try (var rows = getReadableDatabase().rawQuery("""
+                SELECT e.entry_id, e.context, e.timestamp FROM evidence e JOIN entries i ON i.id = e.entry_id
+                WHERE i.demo = 0 AND e.source = ? AND e.body = ? ORDER BY e.entry_id
+                """, new String[]{source, sample.body()})) {
+            while (found.size() < 2 && rows.moveToNext()) {
+                if (sample.sent() != null && !Instant.ofEpochMilli(rows.getLong(2)).atZone(zone).toLocalDate().equals(sample.sent())) continue;
+                if (origin.isEmpty() || origin.equals(ChatGroups.key(rows.getString(1)))) found.add(rows.getLong(0));
+            }
+        }
+        return List.copyOf(found);
     }
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,

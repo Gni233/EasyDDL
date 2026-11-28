@@ -49,6 +49,15 @@ public final class Intake {
 
     }
 
+    public enum Exclusion {
+        SOURCE, KIND, EXCLUDED_WORD, REQUIRED_WORD, TOPIC
+    }
+
+    public record Admission(Exclusion exclusion, String word) {
+        private static final Admission INCLUDED = new Admission(null, "");
+        public boolean included() { return exclusion == null; }
+    }
+
     public record Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords, List<String> topicKeywords) {
         public Scope {
             kinds = kinds.clone();
@@ -388,16 +397,24 @@ public final class Intake {
         }
 
         public boolean accepts(Source source, Kind kind, String context, String body, String relatedTitle) {
-            if (!sources.contains(source)) return false;
+            return admission(source, kind, context, body, relatedTitle).included();
+        }
+
+        public Admission admission(Source source, Kind kind, String context, String body, String relatedTitle) {
+            if (!sources.contains(source)) return new Admission(Exclusion.SOURCE, "");
             Scope scope = scopes.get(source);
-            if (!(scope == null ? kinds : scope.kinds).contains(kind)) return false;
+            if (!(scope == null ? kinds : scope.kinds).contains(kind)) return new Admission(Exclusion.KIND, "");
             List<String> words = scope == null ? keywords : scope.keywords;
             boolean topic = kind == Kind.OTHER && !topics(scope).isEmpty();
-            if (!topic && words.isEmpty() && excludedKeywords.isEmpty() && (scope == null || scope.excludedKeywords.isEmpty())) return true;
+            if (!topic && words.isEmpty() && excludedKeywords.isEmpty() && (scope == null || scope.excludedKeywords.isEmpty())) return Admission.INCLUDED;
             String incoming = normalize(context + "\n" + body);
-            if (matchesAny(excludedKeywords, incoming) || scope != null && matchesAny(scope.excludedKeywords, incoming)) return false;
-            if (topic) return matchesAny(topics(scope), normalize(URL.matcher(body).replaceAll(" ")));
-            return words.isEmpty() || matchesAny(words, incoming + "\n" + normalize(relatedTitle));
+            String excluded = matchingWord(excludedKeywords, incoming);
+            if (excluded == null && scope != null) excluded = matchingWord(scope.excludedKeywords, incoming);
+            if (excluded != null) return new Admission(Exclusion.EXCLUDED_WORD, excluded);
+            if (topic) return matchesAny(topics(scope), normalize(URL.matcher(body).replaceAll(" "))) ? Admission.INCLUDED
+                    : new Admission(Exclusion.TOPIC, "");
+            return words.isEmpty() || matchesAny(words, incoming + "\n" + normalize(relatedTitle)) ? Admission.INCLUDED
+                    : new Admission(Exclusion.REQUIRED_WORD, "");
         }
 
         private List<String> topics(Scope scope) { return scope == null || scope.topicKeywords.isEmpty() ? topicKeywords : scope.topicKeywords; }
@@ -420,7 +437,12 @@ public final class Intake {
     }
 
     private static boolean matchesAny(List<String> words, String text) {
-        return words.stream().anyMatch(word -> text.contains(normalize(word)));
+        return matchingWord(words, text) != null;
+    }
+
+    private static String matchingWord(List<String> words, String text) {
+        for (var word : words) if (text.contains(normalize(word))) return word;
+        return null;
     }
 
     static Map<Source, Scope> retainFilters(Map<Source, Scope> draft, Map<Source, Scope> previous,

@@ -23,6 +23,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.IntakeProbe;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
@@ -938,7 +939,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.59", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.60", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1250,6 +1251,8 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
+        var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
+        if (probe != null) return () -> () -> startIntakeProbe(probe);
         var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
         if (coverage != null) return () -> () -> showSourceCoverage(coverage);
         long now = System.currentTimeMillis();
@@ -1300,8 +1303,13 @@ public final class MainActivity extends Activity {
 
     private void showSourceCoverage(SourceCoverage.Query query) {
         var content = dialogContent();
-        var dialog = new AlertDialog.Builder(this).setTitle(SourceCoverage.HEADING).setView(scrollDialog(content))
-                .setNegativeButton("关闭", null).create();
+        var builder = new AlertDialog.Builder(this).setTitle(SourceCoverage.HEADING).setView(scrollDialog(content))
+                .setNegativeButton("关闭", null);
+        var probe = IntakeProbe.Request.from(query);
+        if (probe.source() != null || query.targets().isEmpty() || query.diagnosing()) {
+            builder.setNeutralButton(IntakeProbe.ACTION, (window, action) -> editIntakeProbe(probe, null));
+        }
+        var dialog = builder.create();
         var rule = preferences.rule();
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
@@ -1350,6 +1358,69 @@ public final class MainActivity extends Activity {
             if (calendar) addCoverage(content, dialog, "日历", String.join("\n", SourceCoverage.web(true, rule, sources,
                     List.of(), schedule, Reminders::date)), "管理网页与日历", this::manageFeeds);
         }
+        dialog.show();
+    }
+
+    private void startIntakeProbe(IntakeProbe.Request request) {
+        if (request.source() != null && !request.body().isBlank()) {
+            try {
+                showIntakeProbe(new IntakeProbe.Sample(request.source(), request.origin(), request.body(), null));
+            } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
+        } else editIntakeProbe(request, null);
+    }
+
+    private void editIntakeProbe(IntakeProbe.Request request, java.time.LocalDate sent) {
+        var content = dialogContent();
+        var sources = new android.widget.Spinner(this);
+        var labels = new ArrayList<String>();
+        labels.add("选择来源");
+        for (var source : IntakeProbe.Source.values()) labels.add(source.label);
+        var adapter = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sources.setAdapter(adapter);
+        if (request.source() != null) sources.setSelection(request.source().ordinal() + 1);
+        ui.add(content, sources, 0);
+        var origin = field("群名、课程名或网页源地址（选填）", request.origin(), 1);
+        var date = field("发送或发布日期（选填，YYYY-MM-DD）", sent == null ? "" : sent.toString(), 1);
+        var raw = field("粘贴原文", request.body(), 6);
+        raw.setFilters(new InputFilter[]{new InputFilter.LengthFilter(IntakeProbe.MAX_BODY)});
+        ui.add(content, origin, 6);
+        ui.add(content, date, 5);
+        ui.add(content, raw, 5);
+        var dialog = new AlertDialog.Builder(this).setTitle(IntakeProbe.HEADING).setView(scrollDialog(content))
+                .setNegativeButton("取消", null).setPositiveButton("检查", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                int selection = sources.getSelectedItemPosition();
+                var source = selection <= 0 ? null : IntakeProbe.Source.values()[selection - 1];
+                var sample = new IntakeProbe.Sample(source, origin.getText().toString(), raw.getText().toString(),
+                        IntakeProbe.date(date.getText().toString(), java.time.LocalDate.now()));
+                var report = store.probe(sample, preferences, System.currentTimeMillis(), ZoneId.systemDefault());
+                dialog.dismiss();
+                showIntakeProbe(sample, report);
+            } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
+        });
+    }
+
+    private void showIntakeProbe(IntakeProbe.Sample sample) {
+        showIntakeProbe(sample, store.probe(sample, preferences, System.currentTimeMillis(), ZoneId.systemDefault()));
+    }
+
+    private void showIntakeProbe(IntakeProbe.Sample sample, IntakeProbe.Report report) {
+        var message = dialogContent();
+        var text = ui.text(report.text(), 14, Paper.INK, false);
+        text.setTextIsSelectable(true);
+        ui.add(message, text, 0);
+        var dialog = new AlertDialog.Builder(this).setTitle(IntakeProbe.RESULT).setView(scrollDialog(message)).setNegativeButton("关闭", null)
+                .setNeutralButton("补充信息", (window, action) -> editIntakeProbe(
+                        new IntakeProbe.Request(sample.source(), sample.origin(), sample.body()), sample.sent()));
+        if (report.storedIds().size() == 1) {
+            dialog.setPositiveButton("查看已收录事项", (window, action) -> {
+                var ref = store.itemRef(report.storedIds().get(0));
+                if (ref == null) toast(AgendaItemQuery.UNAVAILABLE); else openAnswerDetails(ref, null);
+            });
+        } else if (report.storedIds().isEmpty()) dialog.setPositiveButton("调整汇入范围", (window, action) ->
+                composeInstruction(null, null, "汇入" + sample.source().label + "的"));
         dialog.show();
     }
 
