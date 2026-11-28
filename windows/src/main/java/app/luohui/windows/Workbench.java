@@ -9,6 +9,7 @@ import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
@@ -184,6 +185,7 @@ public final class Workbench {
     private PendingWebsites.Pending checkingWebsite;
     private boolean modelBusy;
     private Channel runningChat;
+    private Rule runningChatRule;
     private boolean learning;
     private long nextLearning;
     private long courseRetryAfter;
@@ -390,7 +392,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.50", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows " + System.getProperty("luohui.version", "开发版"), 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1158,6 +1160,11 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
+                if (coverage != null) {
+                    showSourceCoverage(coverage);
+                    return;
+                }
                 var more = scope == null ? null : AgendaItemQuery.followUp(text);
                 if (more != null) {
                     showItemAnswer(more, scope);
@@ -1199,6 +1206,79 @@ public final class Workbench {
                 error(invalid.getMessage());
             }
         }
+    }
+
+    private void showSourceCoverage(SourceCoverage.Query query) {
+        var body = column(PAPER);
+        var rule = inbox.rule();
+        if (query.diagnosing()) add(body, wrapped(SourceCoverage.LIMIT, PAPER), 9);
+        if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
+            addCoverage(body, "系统通知", notificationState.getText(), "查看通知设置", this::openSettings);
+        }
+        for (var chat : CHAT_SOURCES) {
+            var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
+            if (!query.shows(target)) continue;
+            var routes = rule.chatRoutes(chat.source);
+            if (routes.isEmpty()) {
+                addCoverage(body, chat.label, "未纳入当前汇入规则", "调整汇入范围", () -> composeDraft(null, null, "汇入" + chat.label + "的"));
+                continue;
+            }
+            var lines = new ArrayList<String>();
+            String notification = notificationState.getText().lines().findFirst().orElse("");
+            if (rule.hasExclusiveChatScope(chat.source) || !rule.groups(chat.source).isEmpty()) {
+                lines.add(notification + " · 指定群消息由群聊补查");
+            } else if (chat == Channel.QQ && rule.currentQqCourses()) {
+                lines.add(notification + " · 本学期课程群作业由群聊补查");
+            } else lines.add(notification + " · 仅覆盖系统提供的通知正文");
+            var base = rule.forSource(chat.source);
+            for (var route : routes) {
+                lines.add(SourceCoverage.chatRange(route, chat.source));
+                lines.addAll(chatStatus(chat, route, base));
+            }
+            addCoverage(body, chat.label, String.join("\n", lines), "查看同步设置", () -> manageChat(chat));
+        }
+        if (query.shows(SourceCoverage.Target.COURSES)) {
+            addCoverage(body, "课程平台", courseStatus(), "打开课程平台", this::openCourseWindow);
+        }
+        for (var provider : Provider.values()) {
+            var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+            if (!query.shows(target)) continue;
+            var saved = courseSync.snapshot();
+            var active = courseRun != null && !courseRun.cancelled ? courseRun.provider : saved == null ? null : saved.provider();
+            String description = provider == active ? courseStatus()
+                    : active == null ? "尚未连接" : "当前记录来自" + active.label + "，此平台尚无同步记录";
+            if (!inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK)) {
+                description += "\n课程作业未纳入当前汇入规则";
+            }
+            addCoverage(body, provider.label, description, "打开" + provider.label, () -> launchChaoxing(provider, false));
+        }
+        boolean web = query.shows(SourceCoverage.Target.WEB);
+        boolean calendar = query.shows(SourceCoverage.Target.CALENDAR);
+        if (web || calendar) {
+            var sources = feedChecks.coverage(inbox.feeds(), rule, this::date);
+            String schedule = syncing ? "正在检查" : "运行期间约每 15 分钟检查";
+            if (web) addCoverage(body, "网页", String.join("\n", SourceCoverage.web(false, rule, sources, inbox.pendingWebsites(), schedule, this::date)),
+                    "管理网页源", this::manageFeeds);
+            if (calendar) addCoverage(body, "日历", String.join("\n", SourceCoverage.web(true, rule, sources, List.of(), schedule, this::date)),
+                    "管理网页与日历", this::manageFeeds);
+        }
+        var viewport = new DetailViewport();
+        viewport.add(body, BorderLayout.CENTER);
+        var pane = scroll(viewport);
+        int height = Math.max(180, Math.min(460, body.getPreferredSize().height + 12));
+        pane.setPreferredSize(new Dimension(565, height));
+        JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, new String[]{"关闭"}, "关闭");
+    }
+
+    private void addCoverage(JPanel body, String name, String text, String label, Runnable open) {
+        var card = settingsCard(name);
+        add(card, wrapped(text, SURFACE), 6);
+        add(card, button(label, false, event -> {
+            SwingUtilities.getWindowAncestor(body).dispose();
+            SwingUtilities.invokeLater(open);
+        }), 0);
+        add(body, card, 8);
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
@@ -1829,37 +1909,41 @@ public final class Workbench {
                 panel.status().setText("未纳入当前汇入规则");
                 return;
             }
-            Rule rule = routes.getFirst();
-            var settings = chatSettings.get(chat);
-            var saved = settings.coverage(rule, inbox.rule().forSource(chat.source));
-            String course = settings.course(rule);
-            CourseRoster roster = currentCourseRoster(rule);
-            boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
-            var lines = new ArrayList<String>();
-            if (runningChat == chat) lines.add("正在补查群聊");
-            else if (!settings.automatic()) lines.add("自动补收已暂停 · 可立即补收");
-            else if (settings.failed) lines.add("群聊补查失败 · 可重试");
-            else if (current && !saved.state().isEmpty() && !saved.state().equals("DONE")) lines.add(chatProblem(saved.state()));
-            else lines.add("自动补收 · 等待电脑空闲");
-            if (current) {
-                if (saved.checkedAt() > 0) lines.add("上次检查 " + date(saved.checkedAt())
-                        + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
-                        + (saved.lastPartial() ? " · 部分历史待核对" : ""));
-                if (saved.wechatCoverage() != null) lines.add(saved.wechatCoverage().summary());
-                if (saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
-                if (saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
-                long now = System.currentTimeMillis();
-                if (settings.automatic() && runningChat != chat && !settings.failed && !saved.due(rule, course, roster, now)
-                        && !saved.state().equals("LOGIN_REQUIRED") && !saved.state().equals("NOT_OPEN") && saved.nextCheckAt() > now) {
-                    lines.add("最早 " + date(saved.nextCheckAt()) + " · 电脑空闲时复查");
-                }
-            }
-            if (!rule.groups(chat.source).isEmpty()) lines.add("按指定群聊补收");
+            var lines = chatStatus(chat, routes.getFirst(), inbox.rule().forSource(chat.source));
             if (routes.size() > 1) lines.add("分开补查 " + routes.size() + " 个群聊范围");
-            if (rule.currentQqCourses()) lines.add(roster == null ? "等待国科大在线课程目录" : roster.term() + " · 自动匹配课程群"
-                    + (current ? " · 已确认 " + saved.bindings().size() + " 个" : ""));
             panel.status().setText(String.join("\n", lines));
         });
+    }
+
+    private List<String> chatStatus(Channel chat, Rule rule, Rule base) {
+        var settings = chatSettings.get(chat);
+        var saved = settings.coverage(rule, base);
+        String course = settings.course(rule);
+        CourseRoster roster = currentCourseRoster(rule);
+        boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
+        boolean running = runningChat == chat && rule.equals(runningChatRule);
+        var lines = new ArrayList<String>();
+        if (running) lines.add("正在补查群聊");
+        else if (!settings.automatic()) lines.add("自动补收已暂停 · 可立即补收");
+        else if (settings.failed) lines.add("群聊补查失败 · 可重试");
+        else if (current && !saved.state().isEmpty() && !saved.state().equals("DONE")) lines.add(chatProblem(saved.state()));
+        else lines.add("自动补收 · 等待电脑空闲");
+        if (current) {
+            if (saved.checkedAt() > 0) lines.add("上次检查 " + date(saved.checkedAt())
+                    + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
+                    + (saved.lastPartial() ? " · 部分历史待核对" : ""));
+            if (saved.wechatCoverage() != null) lines.add(saved.wechatCoverage().summary());
+            if (saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
+            if (saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
+            long now = System.currentTimeMillis();
+            if (settings.automatic() && !running && !settings.failed && !saved.due(rule, course, roster, now)
+                    && !saved.state().equals("LOGIN_REQUIRED") && !saved.state().equals("NOT_OPEN") && saved.nextCheckAt() > now) {
+                lines.add("最早 " + date(saved.nextCheckAt()) + " · 电脑空闲时复查");
+            }
+        } else if (!running) lines.add("当前范围尚无补查记录");
+        if (rule.currentQqCourses()) lines.add(roster == null ? "等待国科大在线课程目录" : roster.term() + " · 自动匹配课程群"
+                + (current ? " · 已确认 " + saved.bindings().size() + " 个" : ""));
+        return lines;
     }
 
     private static String chatProblem(String state) {
@@ -1907,6 +1991,7 @@ public final class Workbench {
         var saved = next.saved();
         var learned = inbox.homeworkPatterns();
         runningChat = chat;
+        runningChatRule = current;
         settings.failed = false;
         updateChatStatuses();
         if (manual) status.setText("正在查找" + chat.label + "群消息…");
@@ -1917,6 +2002,7 @@ public final class Workbench {
 
             @Override protected void done() {
                 runningChat = null;
+                runningChatRule = null;
                 if (!frame.isDisplayable()) return;
                 try {
                     ChatHistory.Scan scan = get();
@@ -2192,7 +2278,13 @@ public final class Workbench {
     }
 
     private void updateCourseStatus() {
+        courseState.setText(courseStatus());
+    }
+
+    private String courseStatus() {
         CourseSync.Snapshot saved = courseSync.snapshot();
+        String scope = CourseProgress.scope(inbox.rule());
+        String scopeHash = CourseProgress.hash(scope);
         var run = courseRun != null && !courseRun.cancelled && (!courseRun.finished || !courseRun.message.isEmpty()) ? courseRun : null;
         Provider platform = run != null ? run.provider : saved == null ? null : saved.provider();
         String activity;
@@ -2201,13 +2293,18 @@ public final class Workbench {
         else if (run != null) activity = run.background ? "正在后台检查课程" : "课程窗口已打开";
         else if (saved == null) activity = "课程平台尚未连接";
         else if (!courseSync.rememberLogin()) activity = "记住登录已关闭，自动同步暂停";
-        else activity = saved.problem() == null ? "自动检查已开启" : courseMessage(saved.problem());
+        else if (saved.problem() != null) activity = courseMessage(saved.problem());
+        else if (!saved.scopeHash().isEmpty() && !saved.scopeHash().equals(scopeHash)) activity = "汇入范围已更新 · 等待核对";
+        else activity = "自动检查已开启";
         String text = (platform == null ? "" : platform.label + " · ") + activity;
-        if (saved != null && saved.provider() == platform && saved.lastCheckedAt() > 0) text += "\n上次成功检查 · " + date(saved.lastCheckedAt());
+        if (saved != null && saved.provider() == platform && saved.lastCheckedAt() > 0) {
+            text += (saved.report() == null ? "\n上次保存进度 · " : "\n上次成功检查 · ") + date(saved.lastCheckedAt());
+        }
         if (saved != null && saved.provider() == platform && saved.report() != null) {
             var report = saved.report();
             text += "\n" + (report.term().isEmpty() ? "" : report.term() + " · ") + "已检查 " + report.scanned() + " / " + report.total()
-                    + " 门" + (report.partial() ? " · 部分内容未覆盖" : "");
+                    + " 门" + (report.partial() ? " · 部分内容未覆盖" : "")
+                    + (scopeHash.equals(saved.reportScope()) ? "" : "（先前的检查）");
             if (!report.unverified().isEmpty()) {
                 text += "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList())
                         + (report.unverified().size() > 3 ? " 等" : "");
@@ -2215,11 +2312,11 @@ public final class Workbench {
         }
         if (courseRun == null && saved != null && includesCourses() && courseSync.canResume(platform)) {
             long now = System.currentTimeMillis();
-            long planned = courseSync.due(now, CourseProgress.scope(inbox.rule())) ? 0 : saved.nextAttemptAt();
+            long planned = courseSync.due(now, scope) ? 0 : saved.nextAttemptAt();
             long earliest = Math.max(planned, courseRetryAfter);
             text += earliest > now ? "\n最早 " + date(earliest) + " · 运行期间复查" : "\n等待下一次自动检查";
         }
-        courseState.setText(text);
+        return text;
     }
 
     private static String courseMessage(ChaoxingConnect.State state) {

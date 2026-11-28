@@ -110,22 +110,31 @@ public final class FeedChecks {
     }
 
     public List<String> describe(List<String> sources, Intake.Rule rule, LongFunction<String> date) {
+        return coverage(sources, rule, date).stream().map(SourceStatus::text).collect(java.util.stream.Collectors.toList());
+    }
+
+    public record SourceStatus(boolean calendar, boolean active, String text) {}
+
+    public List<SourceStatus> coverage(List<String> sources, Intake.Rule rule, LongFunction<String> date) {
         var checks = read(sources);
-        var lines = new ArrayList<String>();
+        var lines = new ArrayList<SourceStatus>();
         for (String source : sources) {
             Check check = checks.get(source);
             boolean calendar = rule != null && rule.calendarFeed(source) || check != null && !check.calendarDetail.isEmpty();
             String label = calendar ? "日历 · " + FeedReader.address(source).getHost() : label(source);
             String scope = rule == null ? "" : rule.webSummary(source);
             if (!scope.isEmpty()) label += " · " + scope;
-            if (rule != null && !rule.usesWeb(source)) lines.add(label + " · 已暂停");
-            else if (check == null) lines.add(label + " · 待更新");
-            else lines.add(label + (!calendar && !check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
+            boolean active = rule == null || rule.usesWeb(source);
+            String text;
+            if (!active) text = label + " · 已暂停";
+            else if (check == null) text = label + " · 待更新";
+            else text = label + (!calendar && !check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
                     + (check.announcements >= 0 ? (check.history == null ? " · 公告列表 " : " · 本次读取 ") + check.announcements + " 条" : "")
                     + (check.history == null ? "" : " · " + check.history.description())
                     + (check.calendarDetail.isEmpty() ? "" : " · " + check.calendarDetail)
                     + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")
-                    + (check.problem.isEmpty() ? "" : " · " + check.problem));
+                    + (check.problem.isEmpty() ? "" : " · " + check.problem);
+            lines.add(new SourceStatus(calendar, active, text));
         }
         return lines;
     }

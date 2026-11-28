@@ -22,6 +22,7 @@ import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
@@ -849,20 +850,10 @@ public final class MainActivity extends Activity {
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
         boolean connected = NotificationCapture.isConnected();
-        String captureState = !configured ? "当前规则未纳入通知来源"
-                : !granted ? "需要系统授权"
-                : !enabled ? "通知采集已暂停"
-                : !connected ? "已授权 · 通知服务等待连接"
-                : "已接入 · 等待系统提供通知正文";
+        String captureState = notificationCoverageState(configured, granted, enabled, connected);
         ui.add(capture, ui.text(captureState, 13, Paper.MUTED, false), 4);
         for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
-            boolean selected = rule.usesSource(source);
-            long received = preferences.lastNotification(source);
-            String coverage = !selected ? "未纳入当前汇入规则"
-                    : received == 0 ? "等待匹配通知" : "最近收录 " + Reminders.date(received);
-            if (selected && rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
-            if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
-            ui.add(capture, ui.text(source.label + " · " + coverage, 13, Paper.INK, false), 4);
+            ui.add(capture, ui.text(source.label + " · " + notificationSourceCoverage(source, rule), 13, Paper.INK, false), 4);
         }
         LinearLayout captureButtons = ui.row();
         if (configured && (!granted || !enabled || !connected)) {
@@ -947,7 +938,23 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.58", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.59", 12, Paper.MUTED, false), 14);
+    }
+
+    private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
+        if (!configured) return "当前规则未纳入通知来源";
+        if (!granted) return "需要系统授权";
+        if (!enabled) return "通知采集已暂停";
+        return connected ? "已接入 · 等待系统提供通知正文" : "已授权 · 通知服务等待连接";
+    }
+
+    private String notificationSourceCoverage(Intake.Source source, Intake.Rule rule) {
+        if (!rule.usesSource(source)) return "未纳入当前汇入规则";
+        long received = preferences.lastNotification(source);
+        String coverage = received == 0 ? "未记录到匹配通知" : "最近收录 " + Reminders.date(received);
+        if (rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
+        if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
+        return coverage;
     }
 
     private void learnHomework() {
@@ -1243,6 +1250,8 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
+        var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
+        if (coverage != null) return () -> () -> showSourceCoverage(coverage);
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
         var more = scope == null ? null : AgendaItemQuery.followUp(text);
@@ -1287,6 +1296,72 @@ public final class MainActivity extends Activity {
             var plan = remote ? model.instructionPlan(text, current, previous) : InstructionPlan.local(text, current, previous);
             return () -> presentPlan(plan);
         };
+    }
+
+    private void showSourceCoverage(SourceCoverage.Query query) {
+        var content = dialogContent();
+        var dialog = new AlertDialog.Builder(this).setTitle(SourceCoverage.HEADING).setView(scrollDialog(content))
+                .setNegativeButton("关闭", null).create();
+        var rule = preferences.rule();
+        boolean granted = listenerGranted();
+        boolean enabled = preferences.capturing();
+        boolean connected = NotificationCapture.isConnected();
+        String captureAction = !granted ? "授权采集" : !enabled ? "开启采集" : !connected ? "重新接入通知" : "查看采集设置";
+        Runnable capture = granted && enabled && connected ? () -> { settingsOpen = true; render(false); } : this::enableCapture;
+        if (query.diagnosing()) ui.add(content, ui.text(SourceCoverage.LIMIT, 13, Paper.MUTED, false), 0);
+        if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
+            var sources = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
+            var lines = new ArrayList<String>();
+            boolean configured = sources.stream().anyMatch(rule::usesSource);
+            lines.add(notificationCoverageState(configured, granted, enabled, connected));
+            for (var source : sources) lines.add(source.label + " · " + notificationSourceCoverage(source, rule));
+            addCoverage(content, dialog, "系统通知", String.join("\n", lines),
+                    configured ? captureAction : "查看汇入规则", configured ? capture : this::editRule);
+        }
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            var target = source == Intake.Source.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
+            if (!query.shows(target)) continue;
+            if (!rule.usesSource(source)) {
+                addCoverage(content, dialog, source.label, "未纳入当前汇入规则", "调整汇入范围",
+                        () -> composeInstruction(null, null, "汇入" + source.label + "的"));
+                continue;
+            }
+            var lines = new ArrayList<String>();
+            lines.add(notificationCoverageState(true, granted, enabled, connected));
+            lines.add(notificationSourceCoverage(source, rule));
+            for (var route : rule.chatRoutes(source)) lines.add(SourceCoverage.chatRange(route, source));
+            lines.add("补收范围限系统仍保留的通知。静音和隐藏正文会影响可收录内容。");
+            addCoverage(content, dialog, source.label, String.join("\n", lines), captureAction, capture);
+        }
+        for (var provider : Provider.values()) {
+            var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+            if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
+                addCoverage(content, dialog, provider.label, courses.summary(provider, rule, checkingCourse == provider),
+                        courses.openLabel(provider) + provider.label, () -> LinkRouter.connect(this, provider));
+            }
+        }
+        boolean web = query.shows(SourceCoverage.Target.WEB);
+        boolean calendar = query.shows(SourceCoverage.Target.CALENDAR);
+        if (web || calendar) {
+            var sources = WebFeedJob.checks(this).coverage(preferences.webFeeds(), rule, Reminders::date);
+            String schedule = WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排检查";
+            if (web) addCoverage(content, dialog, "网页", String.join("\n", SourceCoverage.web(false, rule, sources,
+                    preferences.pendingWebsites(), schedule, Reminders::date)), "管理网页源", this::manageFeeds);
+            if (calendar) addCoverage(content, dialog, "日历", String.join("\n", SourceCoverage.web(true, rule, sources,
+                    List.of(), schedule, Reminders::date)), "管理网页与日历", this::manageFeeds);
+        }
+        dialog.show();
+    }
+
+    private void addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
+        var card = ui.panel(Paper.SURFACE);
+        ui.add(card, ui.text(name, 16, Paper.INK, true), 0);
+        ui.add(card, ui.text(details, 13, Paper.INK, false), 4);
+        ui.add(card, ui.button(label, false, () -> {
+            dialog.dismiss();
+            open.run();
+        }), 7);
+        ui.add(content, card, 8);
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {

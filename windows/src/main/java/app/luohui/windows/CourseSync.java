@@ -19,7 +19,8 @@ final class CourseSync {
     private static final long INTERVAL = TimeUnit.MINUTES.toMillis(15);
     private static final long RETRY = TimeUnit.MINUTES.toMillis(5);
 
-    record Snapshot(Provider provider, Report report, long lastCheckedAt, long nextAttemptAt, State problem, String scopeHash) {}
+    record Snapshot(Provider provider, Report report, long lastCheckedAt, long nextAttemptAt, State problem, String scopeHash,
+                    String reportScope) {}
 
     private final Path directory;
     private final Path file;
@@ -36,7 +37,7 @@ final class CourseSync {
 
     void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
         progress(provider).remember(scope, catalog, course, now);
-        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope)));
+        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope), ""));
     }
 
     boolean rememberLogin() {
@@ -64,20 +65,21 @@ final class CourseSync {
             Provider provider = Provider.forAssignment(item.link());
             if (provider != null) providers.add(provider);
         }
-        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, null, ""));
+        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, null, "", ""));
     }
 
     void record(Report report, String scope, long now) throws IOException {
         long previousCheck = snapshot != null && snapshot.provider == report.provider() ? snapshot.lastCheckedAt : 0;
         long checkedAt = report.confirmsCoverage() ? now : previousCheck;
-        save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null, CourseProgress.hash(scope)));
+        String hash = CourseProgress.hash(scope);
+        save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null, hash, hash));
         if (!report.partial()) progress(report.provider()).clear();
     }
 
     void failed(Provider provider, State problem, String scope, long now) throws IOException {
         if (problem == State.LOGIN) progress(provider).clear();
         if (problem == State.SCANNING || snapshot == null || snapshot.provider != provider) return;
-        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope)));
+        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope), snapshot.reportScope));
     }
 
     private Snapshot read() {
@@ -89,9 +91,10 @@ final class CourseSync {
                     Integer.parseInt(values.getProperty("scanned")), Integer.parseInt(values.getProperty("total")),
                     Boolean.parseBoolean(values.getProperty("partial")), values.getProperty("unverified", "").lines().toList()) : null;
             String problem = values.getProperty("problem", "");
+            String scope = values.getProperty("scope", "");
             return new Snapshot(provider, report, Long.parseLong(values.getProperty("lastCheckedAt", "0")),
                     Long.parseLong(values.getProperty("nextAttemptAt", "0")), problem.isEmpty() ? null : State.valueOf(problem),
-                    values.getProperty("scope", ""));
+                    scope, values.getProperty("reportScope", problem.isEmpty() && report != null ? scope : ""));
         } catch (IOException | IllegalArgumentException | NullPointerException unavailable) {
             return null;
         }
@@ -103,6 +106,7 @@ final class CourseSync {
         values.setProperty("lastCheckedAt", Long.toString(next.lastCheckedAt));
         values.setProperty("nextAttemptAt", Long.toString(next.nextAttemptAt));
         values.setProperty("scope", next.scopeHash);
+        if (!next.reportScope.isEmpty()) values.setProperty("reportScope", next.reportScope);
         if (next.problem != null) values.setProperty("problem", next.problem.name());
         if (next.report != null) {
             values.setProperty("term", next.report.term());

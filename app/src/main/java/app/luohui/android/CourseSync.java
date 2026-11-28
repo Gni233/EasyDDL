@@ -80,23 +80,28 @@ final class CourseSync {
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {
         String key = provider.name();
+        String scope = CourseProgress.scope(rule);
+        String scopeHash = CourseProgress.hash(scope);
         long success = values.getLong(key + ".success", 0);
+        String state = state(provider);
+        String lastScope = values.getString(key + ".scope", "");
+        String successScope = values.getString(key + ".successScope", state.equals(State.READY.name()) ? lastScope : "");
         String details = success == 0 ? "" : " · 上次检查 " + Reminders.date(success)
-                + " · " + values.getInt(key + ".checked", 0) + "/" + values.getInt(key + ".total", 0) + " 门";
+                + " · " + values.getInt(key + ".checked", 0) + "/" + values.getInt(key + ".total", 0) + " 门"
+                + (scopeHash.equals(successScope) ? "" : "（先前的检查）");
         String term = values.getString(key + ".term", "");
         if (!term.isEmpty()) details = " · " + term + details;
         if (!needed(rule, provider)) return "课程作业未纳入当前汇入规则" + details;
         if (checking) return "正在检查课程" + details;
-        String state = state(provider);
+        boolean awaitingScope = !lastScope.isEmpty() && !scopeHash.equals(lastScope);
         String activity = switch (state) {
-            case "READY" -> (rosterOnly(rule, provider) ? "课程目录已核对" : "自动同步") + details;
-            case "PARTIAL" -> (rosterOnly(rule, provider) ? "学期目录待核对" : "部分课程待核对") + details;
+            case "READY" -> (awaitingScope ? "汇入范围已更新 · 等待核对" : rosterOnly(rule, provider) ? "课程目录已核对" : "自动同步") + details;
+            case "PARTIAL" -> (awaitingScope ? "汇入范围已更新 · 等待核对" : rosterOnly(rule, provider) ? "学期目录待核对" : "部分课程待核对") + details;
             case "LOGIN" -> "需要在应用内登录" + details;
             case "UNAVAILABLE" -> "课程页暂不可用" + details;
             default -> "等待连接";
         };
         long now = System.currentTimeMillis();
-        String scope = CourseProgress.scope(rule);
         if (!state.equals(State.LOGIN.name()) && (hasSession(provider) || progress(provider).read(scope, now) != null)) {
             long planned = values.getLong(key + ".next", 0);
             activity += planned > now && !due(provider, now, scope)
@@ -109,11 +114,15 @@ final class CourseSync {
     void record(Provider provider, Report report, String scope) {
         long now = System.currentTimeMillis();
         String key = provider.name();
+        String hash = CourseProgress.hash(scope);
         var edit = values.edit().putString(key + ".state", report.state().name())
-                .putString(key + ".scope", CourseProgress.hash(scope))
+                .putString(key + ".scope", hash)
                 .putLong(key + ".next", now + (report.state() == State.READY ? INTERVAL : RETRY));
-        if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term())
+        if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term()).putString(key + ".successScope", hash)
                 .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());
+        else if (!values.contains(key + ".successScope") && state(provider).equals(State.READY.name())) {
+            edit.putString(key + ".successScope", values.getString(key + ".scope", ""));
+        }
         edit.apply();
     }
 

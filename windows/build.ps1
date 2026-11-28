@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.4.58'
+$version = '0.4.59'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -105,7 +105,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
 $packageArgs = @(
     '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
     '--main-jar', 'luohui.jar', '--main-class', 'app.luohui.windows.Workbench', '--icon', $icoPath,
-    '--java-options', '-Djava.net.useSystemProxies=true',
+    '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Dluohui.version=$version",
     '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
 )
 & $jpackage @packageArgs
