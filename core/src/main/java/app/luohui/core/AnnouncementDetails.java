@@ -6,7 +6,9 @@ import org.jsoup.nodes.Element;
 import org.jsoup.nodes.TextNode;
 
 import java.net.URI;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,14 +28,19 @@ final class AnnouncementDetails {
     private static final Pattern BOUND = Pattern.compile("截止(?:时间|日期)?(?!后|以后|之后)|截至|最晚|之前|以前|前(?!往|期)|之内");
     private static final Pattern UNCERTAIN = Pattern.compile("暂定|待定|预计|拟于|以.{0,10}(?:另行通知|为准)|示例");
     private static final Pattern LABEL_ONLY = Pattern.compile("[:：\\s]*$");
+    private static final String UPDATE = "(?:(?:更新|最新通知|重要通知|活动变更)[:：]\\s*)?";
+    private static final String THIS_EVENT = "(?:本次|本场|此次)(?:活动|讲座|讲堂|研讨会|工作坊|比赛|会议|论坛|公开课)";
+    private static final String STATEMENT_END = "(?=$|[，。；！,!;\\s])";
+    private static final Pattern CANCELLED = Pattern.compile("^" + UPDATE + THIS_EVENT + "(?:已|已经|现已|将|决定)?取消(?:举办|举行)?" + STATEMENT_END);
+    private static final Pattern REOPENED = Pattern.compile("^" + UPDATE + "(?:" + THIS_EVENT + "\\s*)?(?:恢复报名|重新开放报名|报名(?:已|现已)?(?:重新开放|恢复))" + STATEMENT_END);
 
     private AnnouncementDetails() {}
 
     static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone) {
-        return read(document, preview, base, zone, null);
+        return read(document, preview, base, zone, null, System.currentTimeMillis());
     }
 
-    static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule) {
+    static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule, long now) {
         String headline = preview.body().split("\n", 2)[0];
         Element content = findContent(document, normalizedTitle(headline));
         if (content == null) return null;
@@ -45,19 +52,56 @@ final class AnnouncementDetails {
         var classified = topicRule == null ? base : Intake.applyTopic(topicRule, Intake.Source.IMPORT,
                 preview.origin(), evidenceBody, preview.time(), zone, base);
         boolean topic = classified != base && classified.kind() == Kind.OTHER;
-        Long due = topic ? classified.due() : cutoff(lines, base.kind(), preview.time(), zone);
+        boolean event = !topic && base.kind() == Kind.EVENT;
+        var noticeStatus = event ? eventStatus(lines) : GeneralItems.Status.OPEN;
+        long revised = event && noticeStatus != null && !preview.feed().reference().isEmpty()
+                ? revisionTime(document, content, preview.time(), now) : 0;
+        long edition = revised == 0 ? preview.time() : revised;
+        Long due = topic ? classified.due() : cutoff(lines, base.kind(), edition, zone);
         if (topic && due == null && base.kind() == Kind.EVENT) due = cutoff(lines, base.kind(), preview.time(), zone);
-        String signup = !topic && base.kind() == Kind.EVENT ? signup(content, original, preview.articleAddress()) : null;
+        String signup = event ? signup(content, original, address) : null;
         String addressKey = GeneralItems.linkKey(address);
         String key = topic ? (addressKey == null ? null : "OTHER:link:" + addressKey) : base.key();
         var candidate = new Intake.Candidate(classified.kind(), base.title(), key, address,
-                topic ? due : due == null ? base.due() : due, !topic && base.isChange());
-        var fact = new GeneralItems.Article(candidate, headline, signup);
-        var evidence = new GeneralItems.Feed(preview.feed().reference(), "", false, fact);
+                topic || revised != 0 || due != null ? due : base.due(), !topic && base.isChange());
+        var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus);
+        var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
                 + (signup == null ? "" : "报名入口 " + signup + "\n") + original;
-        return new FeedReader.Entry(preview.origin() + " · 公告正文", body, preview.time(),
-                "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup), evidence);
+        return new FeedReader.Entry(preview.origin() + " · 公告正文", body, edition,
+                "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup)
+                        + (revised == 0 ? "" : "\nrevision:" + revised), evidence);
+    }
+
+    private static GeneralItems.Status eventStatus(List<String> lines) {
+        boolean cancelled = false;
+        boolean reopened = false;
+        for (String line : lines) {
+            String text = Intake.normalize(line);
+            if (UNCERTAIN.matcher(text).find() || GeneralItems.question(text) || text.indexOf('?') >= 0 || text.indexOf('？') >= 0) continue;
+            cancelled |= CANCELLED.matcher(text).find();
+            reopened |= REOPENED.matcher(text).find();
+        }
+        if (cancelled && reopened) return null;
+        return cancelled ? GeneralItems.Status.CANCELLED : reopened ? GeneralItems.Status.REOPENED : GeneralItems.Status.OPEN;
+    }
+
+    private static long revisionTime(Document document, Element content, long published, long now) {
+        var values = new ArrayList<String>();
+        for (Element meta : document.head().select("meta[property=article:modified_time][content]")) values.add(meta.attr("content"));
+        var article = content.closest("article");
+        for (Element field : (article == null ? content : article).select("[itemprop=dateModified][datetime], [itemprop=dateModified][content]")) {
+            values.add(field.hasAttr("datetime") ? field.attr("datetime") : field.attr("content"));
+        }
+        long timestamp = 0;
+        for (String value : values) {
+            try {
+                long millis = OffsetDateTime.parse(value.trim()).toInstant().toEpochMilli();
+                if (millis < published || millis > now || timestamp != 0 && timestamp != millis) return 0;
+                timestamp = millis;
+            } catch (DateTimeException | ArithmeticException ambiguous) { return 0; }
+        }
+        return timestamp;
     }
 
     private static String signup(Element content, String original, String articleAddress) {

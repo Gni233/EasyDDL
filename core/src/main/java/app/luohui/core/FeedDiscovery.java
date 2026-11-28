@@ -271,9 +271,9 @@ public final class FeedDiscovery {
 
     private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
                                       long now, long deadline, Connections connections) throws InterruptedException {
-        if (scope == null || scope.topicRule() == null || checks == null) return feed;
-        var topics = new AnnouncementHistory.Scope(scope.key(), false, false, false, scope.topicRule());
-        var details = enrich(source, feed.entries(), topics, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
+        if (scope == null || !scope.events() && scope.topicRule() == null || checks == null) return feed;
+        var articleScope = new AnnouncementHistory.Scope(scope.key(), false, false, scope.events(), scope.topicRule());
+        var details = enrich(source, feed.entries(), articleScope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
         var entries = new ArrayList<>(feed.entries());
         entries.addAll(details.entries());
         return new Loaded(feed.address(), Collections.unmodifiableList(entries), false, null, details.checks());
@@ -296,20 +296,22 @@ public final class FeedDiscovery {
                     || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart) continue;
             URI address = sameSite(source, source, preview.articleAddress());
             if (address == null || address.getPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar)$")) continue;
-            String key = FeedChecks.key(scope.key() + (scope.topicRule() == null ? "\n" : "\ntopic-article\n") + preview.key());
+            boolean event = base.kind() == Intake.Kind.EVENT && scope.events();
+            String suffix = event ? "\nevent-article\n" : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
+            String key = FeedChecks.key(scope.key() + suffix + preview.key());
             if (checks.containsKey(key)) continue;
             attempts++;
             FeedReader.Entry article = null;
             try {
                 // The listing's own detail URL is the only request. Authenticated redirects and attachments stay user actions.
                 var page = new Page(address, FeedReader.download(connections.open(address), WEB_TYPES, deadline));
-                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone, scope.topicRule());
+                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone, scope.topicRule(), now);
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception unavailable) {
                 // Preserve the listing and retry this original after a short interval.
             }
-            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : TimeUnit.DAYS.toMillis(1);
+            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : event ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
             checks.put(key, now + retry);
             if (article != null && (scope.checksDetails(base.kind()) || GeneralItems.topicArticle(article.feed()))) entries.add(article);
         }

@@ -29,26 +29,31 @@ public final class GeneralItems {
 
     private enum Signal { NONE, CHANGED, CANCEL, REOPEN }
 
-    public record Article(Intake.Candidate candidate, String headline, String signup) {
+    public record Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus) {
         public Article(Intake.Candidate candidate, String headline) { this(candidate, headline, null); }
+        public Article(Intake.Candidate candidate, String headline, String signup) { this(candidate, headline, signup, Status.OPEN); }
     }
 
     public record Feed(String reference, String publisher, boolean dated, Article article) {
         public Feed(String reference, String publisher, boolean dated) { this(reference, publisher, dated, null); }
     }
 
-    public record State(String reference, String publisher, long decidedAt, Status status) {
+    public record State(String reference, String publisher, long decidedAt, Status status, boolean articleDecision) {
         public static final State EMPTY = new State("", "", 0, Status.OPEN);
 
+        public State(String reference, String publisher, long decidedAt, Status status) { this(reference, publisher, decidedAt, status, false); }
+
         public String encode() {
-            return equals(EMPTY) ? "" : reference + '\t' + publisher + '\t' + decidedAt + '\t' + status.name();
+            if (equals(EMPTY)) return "";
+            return reference + '\t' + publisher + '\t' + decidedAt + (articleDecision ? "\tarticle" : "") + '\t' + status.name();
         }
 
         public static State decode(String encoded) {
             if (encoded == null || encoded.isEmpty()) return EMPTY;
             String[] fields = encoded.split("\t", -1);
-            if (fields.length != 4) return EMPTY;
-            try { return new State(fields[0], fields[1], Long.parseLong(fields[2]), Status.valueOf(fields[3])); }
+            boolean article = fields.length == 5 && fields[3].equals("article");
+            if (fields.length != 4 && !article) return EMPTY;
+            try { return new State(fields[0], fields[1], Long.parseLong(fields[2]), Status.valueOf(fields[fields.length - 1]), article); }
             catch (IllegalArgumentException invalid) { return EMPTY; }
         }
 
@@ -154,7 +159,9 @@ public final class GeneralItems {
         State state = before.state;
         String reference = state.reference;
         boolean direct = feed != null && feed.dated && !feed.publisher.isEmpty();
-        if (reference.isEmpty() && feed != null || direct && state.publisher.isEmpty()) reference = feed.reference;
+        Article article = feed == null ? null : feed.article();
+        boolean revision = direct && article != null;
+        if (reference.isEmpty() && feed != null || direct && !revision && state.publisher.isEmpty()) reference = feed.reference;
         String link = before.link == null ? notice.link() : before.link;
         String signup = articleSignup(feed);
         if (notice.kind() == Kind.OTHER && topicArticle(feed)) {
@@ -170,18 +177,23 @@ public final class GeneralItems {
                     new State(reference, state.publisher, state.decidedAt, state.status), false);
         }
 
-        Signal signal = signal(notice, feed != null && feed.article() != null ? feed.article().headline() : body);
-        boolean ownFeed = feed != null && state.matches(feed) && !state.publisher.isEmpty();
+        Signal signal = article != null && article.noticeStatus() == Status.CANCELLED ? Signal.CANCEL
+                : article != null && article.noticeStatus() == Status.REOPENED ? Signal.REOPEN
+                : signal(notice, article == null ? body : article.headline());
+        boolean sameReference = state.matches(feed);
+        boolean ownFeed = sameReference && !state.publisher.isEmpty();
         boolean authoritative = feed != null && feed.dated && (direct || ownFeed)
-                && (state.publisher.isEmpty() || ownFeed || state.publisher.equals(feed.publisher));
+                && (state.publisher.isEmpty() || ownFeed || state.publisher.equals(feed.publisher))
+                && (!revision || (state.reference.isEmpty() || sameReference)
+                    && (state.publisher.isEmpty() || state.publisher.equals(feed.publisher)));
         boolean firstPublisher = authoritative && state.publisher.isEmpty();
         boolean fresh = firstPublisher || state.decidedAt == 0 || received > state.decidedAt;
-        // On equal timestamps, only a corroborating deadline or an explicit cancellation can settle the earlier state.
-        boolean sameTime = received == state.decidedAt;
-        boolean settle = authoritative && (fresh || sameTime && (signal == Signal.CANCEL
-                || signal == Signal.NONE && notice.due() != null && Objects.equals(before.due, notice.due())));
+        // The actual article can clarify a preview of the same revision, once.
+        boolean sameTimePreview = received == state.decidedAt && !state.articleDecision;
+        boolean corroborates = signal == Signal.CANCEL || signal == Signal.NONE && notice.due() != null && Objects.equals(before.due, notice.due());
+        boolean settle = authoritative && (fresh || sameTimePreview && (revision ? ownFeed : corroborates));
         if (!settle) {
-            if (signup != null && (state.publisher.isEmpty() || ownFeed && received >= state.decidedAt)) link = signup;
+            if (signup != null && !revision && !state.articleDecision && (state.publisher.isEmpty() || ownFeed && received >= state.decidedAt)) link = signup;
             boolean newProvisional = state.publisher.isEmpty() && fresh;
             Long due = before.due;
             boolean attention = before.attention;
@@ -196,7 +208,7 @@ public final class GeneralItems {
                 }
             }
             return result(due, link, before.done, attention, before.completedAt,
-                    new State(reference, state.publisher, decidedAt, state.status), false);
+                    new State(reference, state.publisher, decidedAt, state.status, state.articleDecision), false);
         }
 
         String publisher = direct ? feed.publisher : state.publisher;
@@ -206,7 +218,9 @@ public final class GeneralItems {
         Long completed = before.completedAt;
         boolean attention = before.attention;
         boolean alert = false;
-        if (notice.link() != null) link = notice.link();
+        if (signup != null) link = signup;
+        else if (notice.link() != null && (before.link == null || !revision && !state.articleDecision
+                || signal == Signal.REOPEN && status == Status.CANCELLED)) link = notice.link();
         if (signal == Signal.CANCEL) {
             if (status != Status.CANCELLED) completed = done && completed != null ? completed : Math.min(now, received);
             status = Status.CANCELLED;
@@ -216,7 +230,8 @@ public final class GeneralItems {
             // The publisher must explicitly reopen a cancelled event.
             link = before.link;
         } else if (signal == Signal.REOPEN) {
-            if (status == Status.CANCELLED || status != Status.REOPENED && (before.done || !Objects.equals(due, notice.due()))) {
+            if (status == Status.CANCELLED || status != Status.REOPENED && before.done
+                    || (status != Status.REOPENED || revision && notice.due() != null) && !Objects.equals(due, notice.due())) {
                 status = Status.REOPENED;
                 due = notice.due();
                 alert = previous != null && (due == null || due > now);
@@ -227,14 +242,14 @@ public final class GeneralItems {
             boolean changed = due != null && !due.equals(notice.due());
             due = notice.due();
             attention = false;
-            if (changed && (!firstPublisher || signal == Signal.CHANGED)) {
+            if (changed && (!firstPublisher || signal == Signal.CHANGED || revision && sameReference)) {
                 status = Status.RESCHEDULED;
                 alert = due > now;
                 if (alert) { done = false; completed = null; }
             }
         } else if (signal == Signal.CHANGED && !done) attention = true;
         return result(due, link, done, attention, completed,
-                new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status), alert);
+                new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status, revision), alert);
     }
 
     private static Outcome result(Long due, String link, boolean done, boolean attention, Long completed, State state, boolean alert) {
