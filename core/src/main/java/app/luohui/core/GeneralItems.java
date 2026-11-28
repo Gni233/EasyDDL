@@ -18,6 +18,8 @@ public final class GeneralItems {
     private static final Pattern QUESTION = Pattern.compile("请问|我想问|问一下|有人知道|是否(?:已经|还可以|能)?报名|还能报名吗|怎么报名|如何取消报名");
     private static final Pattern CONDITIONAL = Pattern.compile("(?:如果|若|如遇|是否|可能|一旦|暂未).{0,12}(?:取消|恢复报名|重新开放报名)");
     private static final Pattern NOTICE = Pattern.compile("报名(?:已|现已)?(?:开放|开始|启动|入口|链接|截止|时间)|请.{0,12}报名|招募|名额|注册截止");
+    static final String SIGNUP_LABEL = "(?:请\\s*)?(?:(?:点此|点击(?:此处|这里)?)\\s*)?(?:在线|线上|本次|活动)?(?:报名|登记|注册)(?:入口|链接|表单|地址|网址|页面|表)?";
+    private static final Pattern SIGNUP_ANCHOR = Pattern.compile(SIGNUP_LABEL);
 
     public enum Status {
         OPEN(""), RESCHEDULED("已改期"), REOPENED("已恢复报名"), CANCELLED("已取消");
@@ -27,7 +29,9 @@ public final class GeneralItems {
 
     private enum Signal { NONE, CHANGED, CANCEL, REOPEN }
 
-    public record Article(Intake.Candidate candidate, String headline) {}
+    public record Article(Intake.Candidate candidate, String headline, String signup) {
+        public Article(Intake.Candidate candidate, String headline) { this(candidate, headline, null); }
+    }
 
     public record Feed(String reference, String publisher, boolean dated, Article article) {
         public Feed(String reference, String publisher, boolean dated) { this(reference, publisher, dated, null); }
@@ -69,6 +73,41 @@ public final class GeneralItems {
 
     public static boolean question(String text) { return QUESTION.matcher(text).find(); }
 
+    static boolean signupAnchor(String label) { return SIGNUP_ANCHOR.matcher(Intake.normalize(label)).matches(); }
+
+    static String signupKey(String address) {
+        URI uri = https(address);
+        if (uri == null || uri.getRawPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|png|jpe?g)$")) return null;
+        String key = linkKey(address);
+        if (key == null) return null;
+        // Bare reusable form and sign-in pages do not identify an event.
+        String path = uri.getRawPath();
+        return key.contains("?") || key.contains("#") || path.matches(".*/[^/]+/[^/]+/?$")
+                || path.matches("(?i).*[0-9].*") ? key : null;
+    }
+
+    public static String articleSignup(Feed feed) {
+        return feed == null || feed.article == null ? null : feed.article.signup;
+    }
+
+    public static boolean canJoinSignup(Item item, Long due) {
+        return item.state.reference.isEmpty() && item.state.publisher.isEmpty()
+                && !unconfirmedDeadlineConflict(item, due);
+    }
+
+    public static boolean unconfirmedDeadlineConflict(Item item, Long due) {
+        return item.state.publisher.isEmpty() && item.due != null && due != null && !item.due.equals(due);
+    }
+
+    public static Item combineSignup(Item published, Item forwarded) {
+        if (published == null) return forwarded;
+        Long due = published.due == null ? forwarded.due : published.due;
+        boolean done = published.done || forwarded.done;
+        Long completed = published.completedAt == null ? forwarded.completedAt : published.completedAt;
+        boolean attention = published.attention || !done && published.due == null && forwarded.attention;
+        return new Item(due, published.link, done, attention, completed, published.state);
+    }
+
     public static String origin(String address) {
         URI uri = https(address);
         if (uri == null) return "";
@@ -108,6 +147,7 @@ public final class GeneralItems {
         boolean direct = feed != null && feed.dated && !feed.publisher.isEmpty();
         if (reference.isEmpty() && feed != null || direct && state.publisher.isEmpty()) reference = feed.reference;
         String link = before.link == null ? notice.link() : before.link;
+        String signup = articleSignup(feed);
         if (notice.kind() == Kind.REFERENCE) {
             if (direct && notice.link() != null && (state.publisher.isEmpty() || state.publisher.equals(feed.publisher) && received > state.decidedAt)) {
                 return result(before.due, notice.link(), before.done, before.attention, before.completedAt,
@@ -128,6 +168,7 @@ public final class GeneralItems {
         boolean settle = authoritative && (fresh || sameTime && (signal == Signal.CANCEL
                 || signal == Signal.NONE && notice.due() != null && Objects.equals(before.due, notice.due())));
         if (!settle) {
+            if (signup != null && (state.publisher.isEmpty() || ownFeed && received >= state.decidedAt)) link = signup;
             boolean newProvisional = state.publisher.isEmpty() && fresh;
             Long due = before.due;
             boolean attention = before.attention;

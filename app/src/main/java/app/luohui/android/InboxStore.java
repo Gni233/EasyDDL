@@ -255,6 +255,7 @@ final class InboxStore extends SQLiteOpenHelper {
                                   Intake.Rule rule) {
         Result result;
         boolean cancelled;
+        long absorbed = -1;
         database.beginTransaction();
         try {
             Entry previous = null;
@@ -270,6 +271,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             }
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, GeneralItems.linkKey(candidate.link()), feed);
+            if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
+                    && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
             if (!knownFeed && feed != null && previous != null && previous.general().equals(GeneralItems.State.EMPTY)) {
                 try (Cursor original = database.rawQuery("SELECT 1 FROM evidence WHERE entry_id = ? AND source = 'WEB'"
                         + " AND timestamp = ? AND context = ? AND body = ? LIMIT 1",
@@ -281,8 +284,11 @@ final class InboxStore extends SQLiteOpenHelper {
             if (!demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, scopedText)) {
                 return Result.IGNORED;
             }
-            GeneralItems.Item before = previous == null ? null : new GeneralItems.Item(previous.due(), previous.link(),
-                    previous.done(), previous.attention(), previous.completedAt(), previous.general());
+            String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
+            Entry duplicate = signup == null ? null : findSignup(database, previous, candidate, demo, signup);
+            if (previous == null) { previous = duplicate; duplicate = null; }
+            GeneralItems.Item before = previous == null ? null : generalItem(previous);
+            if (duplicate != null) before = GeneralItems.combineSignup(before, generalItem(duplicate));
             var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, System.currentTimeMillis());
             var item = outcome.item();
             var values = new ContentValues();
@@ -302,7 +308,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 id = database.insertOrThrow("entries", null, values);
             } else {
                 if (previous.general().publisher().isEmpty() && !item.state().publisher().isEmpty()
-                        && item.state().status() == GeneralItems.Status.OPEN) values.put("title", candidate.title());
+                        && item.state().status() == GeneralItems.Status.OPEN
+                        || previous.general().reference().isEmpty() && signup != null) values.put("title", candidate.title());
+                if (duplicate != null && Objects.equals(duplicate.reminderSentFor(), item.due())) {
+                    values.put("remind_sent_due", duplicate.reminderSentFor());
+                }
                 if (outcome.alert()) {
                     values.put("updated", Math.max(timestamp, previous.updated()));
                     values.putNull("remind_sent_due");
@@ -310,6 +320,14 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("changed", 0);
                 id = previous.id();
                 database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+            }
+            if (duplicate != null) {
+                absorbed = duplicate.id();
+                var transfer = new ContentValues();
+                transfer.put("entry_id", id);
+                String[] oldId = {Long.toString(absorbed)};
+                database.update("evidence", transfer, "entry_id = ?", oldId);
+                database.delete("entries", "id = ?", oldId);
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()));
@@ -320,6 +338,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
+        if (absorbed >= 0 && !demo) Reminders.dismiss(context, absorbed);
         afterCapture(result, demo, cancelled);
         return result;
     }
@@ -450,17 +469,31 @@ final class InboxStore extends SQLiteOpenHelper {
         String ref = feed == null || feed.reference().isEmpty() ? null : feed.reference() + '\t';
         if (ref != null) {
             try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
-                    + " FROM entries WHERE kind = ? AND demo = ? AND substr(general_state,1,?) = ? ORDER BY id LIMIT 1",
+                    + " FROM entries WHERE kind = ? AND demo = ? AND substr(general_state,1,?) = ? LIMIT 2",
                     new String[]{kind.name(), sample, Integer.toString(ref.length()), ref})) {
-                if (rows.moveToFirst()) return entry(rows);
+                if (rows.moveToFirst()) return rows.getCount() == 1 ? entry(rows) : null;
             }
         }
         if (actionKey == null) return null;
+        return uniqueAction(database, kind, sample, actionKey, -1);
+    }
+
+    private Entry findSignup(SQLiteDatabase database, Entry parent, Intake.Candidate candidate, boolean demo, String signup) {
+        Entry match = uniqueAction(database, Intake.Kind.EVENT, demo ? "1" : "0", signup, parent == null ? -1 : parent.id());
+        Long due = candidate.due() != null || parent == null ? candidate.due() : parent.due();
+        return match != null && GeneralItems.canJoinSignup(generalItem(match), due) ? match : null;
+    }
+
+    private static GeneralItems.Item generalItem(Entry entry) {
+        return new GeneralItems.Item(entry.due(), entry.link(), entry.done(), entry.attention(), entry.completedAt(), entry.general());
+    }
+
+    private Entry uniqueAction(SQLiteDatabase database, Intake.Kind kind, String sample, String key, long except) {
         try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
-                + " FROM entries WHERE kind = ? AND demo = ? AND (action_key = ?"
-                + " OR id IN (SELECT entry_id FROM evidence WHERE action_key = ?)) ORDER BY id LIMIT 1",
-                new String[]{kind.name(), sample, actionKey, actionKey})) {
-            return rows.moveToFirst() ? entry(rows) : null;
+                + " FROM entries WHERE kind = ? AND demo = ? AND id <> ? AND (action_key = ?"
+                + " OR id IN (SELECT entry_id FROM evidence WHERE action_key = ?)) LIMIT 2",
+                new String[]{kind.name(), sample, Long.toString(except), key, key})) {
+            return rows.getCount() == 1 && rows.moveToFirst() ? entry(rows) : null;
         }
     }
 

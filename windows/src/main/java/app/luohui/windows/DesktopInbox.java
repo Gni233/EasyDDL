@@ -27,9 +27,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
@@ -217,23 +219,24 @@ final class DesktopInbox {
     List<Result> capture(List<Input> inputs) throws IOException {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
+        var redirects = new HashMap<Long, Long>();
         long id = nextId;
         boolean changed = false;
         for (Input input : inputs) {
-            Result result = merge(working, input, id);
+            Result result = merge(working, input, id, redirects);
             results.add(result);
             changed |= result.added;
             if (result.added && result.id == id) id++;
         }
         if (changed || !working.equals(items)) {
-            var redirects = HomeworkMerge.reconcile(working, homeworkPatterns);
+            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns));
             results.replaceAll(result -> new Result(redirects.getOrDefault(result.id, result.id), result.added, result.changed));
             commit(working, rule, feeds, id);
         }
         return results;
     }
 
-    private Result merge(List<Item> working, Input input, long id) {
+    private Result merge(List<Item> working, Input input, long id, Map<Long, Long> redirects) {
         String body = limited(input.body, 12_000);
         String origin = limited(input.origin, 240);
         if (body.isEmpty()) return Result.skipped();
@@ -284,10 +287,10 @@ final class DesktopInbox {
             if (old.sample != input.sample || candidate.kind() != old.kind) continue;
             if (general) {
                 int strength = old.general.matches(input.feed) ? 3
-                        : actionKey != null && (actionKey.equals(GeneralItems.linkKey(old.link))
-                        || old.evidence.stream().anyMatch(item -> actionKey.equals(GeneralItems.linkKey(item.link)))) ? 2
+                        : sharesAction(old, actionKey) ? 2
                         : old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
+                else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
             } else if (!old.sample && old.kind == Kind.HOMEWORK) {
                 String known = CourseLinks.assignmentKey(old.link);
                 String incoming = CourseLinks.assignmentKey(candidate.link());
@@ -302,9 +305,19 @@ final class DesktopInbox {
         }
 
         if (general) {
+            if (linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
+                    && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
             String scopedBody = linkedIndex < 0 ? body : working.get(linkedIndex).title + '\n' + body;
             if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, scopedBody)) return Result.skipped();
-            return mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed);
+            int signupIndex = signupMatch(working, linkedIndex, input, candidate);
+            if (linkedIndex < 0) { linkedIndex = signupIndex; signupIndex = -1; }
+            Item duplicate = signupIndex < 0 ? null : working.get(signupIndex);
+            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate);
+            if (duplicate != null) {
+                redirects.put(duplicate.id, result.id);
+                working.remove(signupIndex);
+            }
+            return result;
         }
 
         if (linkedIndex < 0) {
@@ -338,10 +351,35 @@ final class DesktopInbox {
         return new Result(old.id, true, amend);
     }
 
+    private static boolean sharesAction(Item item, String key) {
+        return key != null && (key.equals(GeneralItems.linkKey(item.link))
+                || item.evidence.stream().anyMatch(source -> key.equals(GeneralItems.linkKey(source.link))));
+    }
+
+    private static int signupMatch(List<Item> working, int parent, Input input, Intake.Candidate candidate) {
+        String key = GeneralItems.linkKey(GeneralItems.articleSignup(input.feed));
+        if (key == null) return -1;
+        Long due = candidate.due() != null || parent < 0 ? candidate.due() : working.get(parent).due;
+        int found = -1;
+        for (int index = 0; index < working.size(); index++) {
+            if (index == parent) continue;
+            Item item = working.get(index);
+            if (item.sample != input.sample || item.kind != Kind.EVENT || !sharesAction(item, key)) continue;
+            if (found >= 0 || !GeneralItems.canJoinSignup(generalItem(item), due)) return -1;
+            found = index;
+        }
+        return found;
+    }
+
+    private static GeneralItems.Item generalItem(Item item) {
+        return new GeneralItems.Item(item.due, item.link, item.done, item.attention, item.completedAt, item.general);
+    }
+
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
-                                Evidence evidence, boolean knownFeed) {
+                                Evidence evidence, boolean knownFeed, Item duplicate) {
         Item old = index < 0 ? null : working.get(index);
-        GeneralItems.Item previous = old == null ? null : new GeneralItems.Item(old.due, old.link, old.done, old.attention, old.completedAt, old.general);
+        GeneralItems.Item previous = old == null ? null : generalItem(old);
+        if (duplicate != null) previous = GeneralItems.combineSignup(previous, generalItem(duplicate));
         var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, System.currentTimeMillis());
         var resolved = outcome.item();
         if (old == null) {
@@ -351,12 +389,16 @@ final class DesktopInbox {
             return new Result(id, true, false);
         }
         var sources = new ArrayList<>(old.evidence);
+        if (duplicate != null) sources.addAll(duplicate.evidence);
         if (!knownFeed) sources.add(evidence);
         long updated = outcome.alert() ? Math.max(old.updated, input.time) : old.updated;
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
-                && resolved.state().status() == GeneralItems.Status.OPEN;
+                && resolved.state().status() == GeneralItems.Status.OPEN
+                || old.general.reference().isEmpty() && GeneralItems.articleSignup(input.feed) != null;
+        Long reminded = old.remindedFor;
+        if (duplicate != null && Objects.equals(duplicate.remindedFor, resolved.due())) reminded = duplicate.remindedFor;
         working.set(index, new Item(old.id, old.kind, firstPublisherTitle ? candidate.title() : old.title, old.identity, resolved.due(), resolved.link(), updated,
-                resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : old.remindedFor,
+                resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : reminded,
                 List.copyOf(sources), null, resolved.completedAt(), false, resolved.state()));
         return new Result(old.id, !knownFeed, outcome.alert());
     }

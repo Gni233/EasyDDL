@@ -5,9 +5,11 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.TextNode;
 
+import java.net.URI;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -15,6 +17,7 @@ import java.util.regex.Pattern;
 final class AnnouncementDetails {
     private static final int MAX_TEXT = 8_500;
     private static final Pattern TITLE_PUNCTUATION = Pattern.compile("[^\\p{L}\\p{N}]+");
+    private static final String ARTICLE_BODY = "[itemprop=articleBody], #vsb_content .v_news_content";
     private static final Pattern YEAR = Pattern.compile("(?<!\\d)(\\d{2})年(?=\\s*\\d{1,2}月)");
     private static final Pattern EVENT_ACTION = Pattern.compile("报名|报名表|登记|注册|申报|申请");
     private static final Pattern HOMEWORK_ACTION = Pattern.compile("作业|提交|交(?:齐|上|至)?|上传");
@@ -34,30 +37,52 @@ final class AnnouncementDetails {
         String original = String.join("\n", lines);
         if (original.length() < 30) return null;
         Long due = cutoff(lines, base.kind(), preview.time(), zone);
+        String signup = base.kind() == Kind.EVENT ? signup(content, original, preview.articleAddress()) : null;
         var candidate = new Intake.Candidate(base.kind(), base.title(), base.key(), preview.articleAddress(),
                 due == null ? base.due() : due, base.isChange());
-        var fact = new GeneralItems.Article(candidate, headline);
+        var fact = new GeneralItems.Article(candidate, headline, signup);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), "", false, fact);
-        String body = headline + "\n" + preview.articleAddress() + "\n" + original;
+        String body = headline + "\n" + preview.articleAddress() + "\n"
+                + (signup == null ? "" : "报名入口 " + signup + "\n") + original;
         return new FeedReader.Entry(preview.origin() + " · 公告正文", body, preview.time(),
-                "article:" + preview.key() + "\n" + FeedChecks.key(original), evidence);
+                "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup), evidence);
+    }
+
+    private static String signup(Element content, String original, String articleAddress) {
+        var links = new LinkedHashMap<String, String>();
+        for (String address : Intake.signupLinks(original)) links.put(GeneralItems.signupKey(address), address);
+        var base = URI.create(articleAddress);
+        for (Element anchor : content.select("a[href]")) {
+            if (!GeneralItems.signupAnchor(anchor.text()) || anchor.hasAttr("download")) continue;
+            try {
+                String address = base.resolve(anchor.attr("href").trim()).toString();
+                String key = GeneralItems.signupKey(address);
+                if (key != null && !key.equals(GeneralItems.linkKey(articleAddress))) links.putIfAbsent(key, address);
+            } catch (IllegalArgumentException invalid) {
+                // Ignore malformed addresses in the public page.
+            }
+        }
+        return links.size() == 1 ? links.values().iterator().next() : null;
     }
 
     private static Element findContent(Document document, String expected) {
         if (expected.length() < 4 || document.body() == null) return null;
-        document.select("nav, footer, aside, script, style, form, template, noscript, [hidden], [aria-hidden=true], "
+        document.select("nav, footer, aside, script, style, template, noscript, [hidden], [aria-hidden=true], "
                 + "[role=navigation], [role=banner], [role=contentinfo]").remove();
-        for (Element heading : document.select("h1, h2, h3, h4, [itemprop=headline]")) {
+        // This CMS wraps its read-only article in a form without a submission endpoint.
+        document.select("form[name=_newscontent_fromname]:not([action]):not([method]):has(.news_title):has(#vsb_content .v_news_content)").unwrap();
+        document.select("form, input, select, textarea, button").remove();
+        for (Element heading : document.select("h1, h2, h3, h4, [itemprop=headline], .news_title")) {
             if (!matchesTitle(expected, normalizedTitle(heading.text()))) continue;
             Element block = heading.parent();
             for (int level = 0; block != null && block != document.body() && level < 3; level++, block = block.parent()) {
-                Element semantic = block.selectFirst("[itemprop=articleBody]");
+                Element semantic = block.selectFirst(ARTICLE_BODY);
                 if (semantic != null && semantic.text().length() >= 30) return semantic;
                 if (block.select("p, li, tr").size() >= 2 || block.is("article, main, [role=main]") && block.text().length() >= 36) return block;
             }
         }
         if (matchesTitle(expected, normalizedTitle(document.title()))) {
-            var blocks = document.select("[itemprop=articleBody], article");
+            var blocks = document.select(ARTICLE_BODY + ", article");
             if (blocks.size() == 1) return blocks.first();
         }
         return null;

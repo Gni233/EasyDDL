@@ -215,6 +215,8 @@ public final class Intake {
     public record Candidate(Kind kind, String title, String key, String link, Long due, boolean isChange) {}
 
     private static final Pattern URL = Pattern.compile("https://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SIGNUP_URL = Pattern.compile("(?:^|[\\r\\n。；;，,])\\s*" + GeneralItems.SIGNUP_LABEL
+            + "\\s*(?:[:：]\\s*|[\\r\\n]+\\s*|[ \\t]+)(" + URL.pattern() + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern EVENT = Pattern.compile("报名|报满|招募|名额|注册截止");
     private static final Pattern HOMEWORK = Pattern.compile("作业|课后练习|习题|实验报告|提交实验|交实验");
     private static final Pattern REFERENCE = Pattern.compile("资料|文档|附件|讲义|指南|手册|教程");
@@ -372,6 +374,9 @@ public final class Intake {
         Long due = null;
         if (kind == Kind.HOMEWORK && (changed || DEADLINE.matcher(text).find())) due = deadline(dateText, received, zone);
         if (kind == Kind.EVENT && !GeneralItems.question(text)) {
+            var signup = signupLinks(body);
+            if (signup.size() > 1) link = null;
+            else if (!signup.isEmpty()) link = signup.get(0);
             if (changed && (DEADLINE.matcher(text).find() || SIGNUP_CHANGE.matcher(text).find())) due = deadline(dateText, received, zone);
             else if (!changed) due = eventDeadline(text, received, zone);
         }
@@ -411,6 +416,17 @@ public final class Intake {
             if (links.stream().noneMatch(existing -> CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(existing)) > 0)) links.add(address);
         }
         return links;
+    }
+
+    static List<String> signupLinks(String body) {
+        var links = new java.util.LinkedHashMap<String, String>();
+        var matches = SIGNUP_URL.matcher(body);
+        while (matches.find()) {
+            String address = matches.group(1).replaceFirst("[）)\\]】}>.,;!?]+$", "");
+            String key = GeneralItems.signupKey(address);
+            if (key != null) links.putIfAbsent(key, address);
+        }
+        return List.copyOf(links.values());
     }
 
     private static String itemTitle(String text) {
@@ -496,6 +512,7 @@ public final class Intake {
                     || "中午".equals(period) && hour <= 2)) hour += 12;
             if (hour == 12 && "凌晨".equals(period)) hour = 0;
             if (hours.find()) return null;
+            if (hour == 24 && minute == 0 && period == null) return date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
             return date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli();
         } catch (DateTimeException | NumberFormatException ignored) {
             return null;
