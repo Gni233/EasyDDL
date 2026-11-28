@@ -1,0 +1,202 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement) {
+    public static final String ITEMS_PREFIX = "事项规则：";
+    private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
+    private static final String GUIDANCE = """
+            Classify every numbered clause of an instruction to a personal information organizer. Output one JSON object
+            with a "routes" array with exactly one string per clause, in order:
+            INTAKE for collecting information, changing source/group/site scope, reminders, or stopping collection.
+            ITEMS for rules about already collected or future items, such as title formatting, order, or phrases
+            that mark a homework deadline. Merely mentioning a source when ordering titles does not request collection.
+            BOTH only if a clause explicitly requests both intake and item rules.
+            CONTEXT only for supporting words unrelated to any additional requested action. Preserve the reach of
+            pronouns such as 它们: clauses that order a prior target still belong to ITEMS.
+            UNSUPPORTED for unsupported actions such as submitting homework or sending messages automatically.
+            Use prior clauses as context for later ones. An intake clause may be a continuation of earlier intake
+            scopes, for example “微信摄影社群的报名” after “汇入QQ课程群的作业”.
+            The actual instruction is always in clauses when a JSON object is given.
+            Use confirmed history only to resolve references or ellipsis in this instruction. Never repeat past actions just because they appear in history.
+            A sectionHint is an optional navigation hint. Route by what the current clause asks.
+            Example ["汇入微信的报名通知","并把它们排在前面"] => {"routes":["INTAKE","ITEMS"]}.
+            Example ["汇入QQ作业","并把微信报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
+            Example ["所有作业标题用学科：作业"] => {"routes":["ITEMS"]}.
+            Example ["把微信的作业排前面"] => {"routes":["ITEMS"]}.
+            Example ["汇入国科大在线作业","提前一小时提醒"] => {"routes":["INTAKE","INTAKE"]}.
+            """;
+    private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
+            + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
+    private static final Pattern JOIN = Pattern.compile("(?:并|并且|同时|另外|然后|再)(?:把|将|让)");
+    private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
+
+    public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
+                           InstructionMemory memory) {
+        public Snapshot {
+            feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
+            pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
+        }
+    }
+
+    public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
+        this(before, intake, intakeText, items, "");
+    }
+
+    public interface Complete { String run(JSONObject request) throws Exception; }
+
+    public boolean changesItems() { return items != null && !items.equals(before.items); }
+
+    public IntakeConnections.Setup prepare() {
+        return intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
+    }
+
+    public InstructionMemory remember(IntakeConnections.Setup setup) {
+        var notes = new ArrayList<String>();
+        if (setup != null) {
+            if (intake.stop() != null) notes.add(intake.stop().summary());
+            else {
+                var rule = setup.rule();
+                var sources = new ArrayList<String>();
+                for (var source : rule.sources()) {
+                    var kinds = rule.forSource(source).kinds().stream().map(kind -> kind.label)
+                            .collect(java.util.stream.Collectors.toList());
+                    if (kinds.isEmpty()) continue;
+                    var groups = rule.groups(source);
+                    sources.add((source == Intake.Source.IMPORT ? "网页与导入" : source.label) + " " + String.join("、", kinds)
+                            + (groups.isEmpty() ? "" : "（" + String.join("、", groups) + "）"));
+                }
+                notes.add("汇入范围 · " + String.join(" / ", sources));
+            }
+        }
+        if (changesItems()) {
+            var added = items.rules().stream().filter(rule -> !before.items.rules().contains(rule)).collect(java.util.stream.Collectors.toList());
+            notes.add(added.isEmpty() ? "事项规则 · " + items.summary() : new ItemRules(added).summary());
+        }
+        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes));
+    }
+
+    public static String withItemsPrefix(String input) {
+        return PREFIX.matcher(input).find() ? input : ITEMS_PREFIX + input;
+    }
+
+    public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
+        return new InstructionPlan(before, draft, instruction, null, instruction);
+    }
+
+    public static InstructionPlan local(String instruction, Snapshot before) {
+        String original = validate(instruction);
+        String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original); }
+        catch (IllegalArgumentException item) {
+            if (ITEM_WORDS.matcher(text).find()) throw item;
+            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original);
+        }
+    }
+
+    public static InstructionPlan model(String name, String instruction, Snapshot before, Complete complete) throws Exception {
+        String original = validate(instruction);
+        var prefix = PREFIX.matcher(original);
+        boolean itemHint = prefix.find();
+        var parts = split(validate(itemHint ? original.substring(prefix.end()) : original));
+        var clauses = new JSONArray(parts.clauses);
+        var history = before.memory.json();
+        String input = before.memory.isEmpty() && !itemHint ? clauses.toString() : new JSONObject().put("clauses", clauses)
+                .put("confirmedHistory", history).put("sectionHint", itemHint ? "ITEMS" : "").toString();
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
+                .put(new JSONObject().put("role", "user").put("content", input));
+        var routing = ModelRules.jsonRequest(name, messages, 600).put("stream", false).put("temperature", 0);
+        var routes = ModelRules.object(complete.run(routing)).getJSONArray("routes");
+        if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
+        var intakeParts = new ArrayList<String>();
+        var itemParts = new ArrayList<String>();
+        var context = new ArrayList<String>();
+        for (int i = 0; i < routes.length(); i++) {
+            String clause = parts.clauses.get(i);
+            switch (routes.getString(i)) {
+                case "INTAKE" -> intakeParts.add(clause);
+                case "ITEMS" -> itemParts.add(clause);
+                case "BOTH" -> { intakeParts.add(clause); itemParts.add(clause); }
+                case "CONTEXT" -> context.add(clause);
+                case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
+                default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");
+            }
+        }
+        if (intakeParts.isEmpty() && itemParts.isEmpty()) throw new IllegalArgumentException("请说明要汇入的信息，或想怎样处理事项。");
+        String intakeText = parts.restore(String.join("，", intakeParts));
+        ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
+                before.items, String.join("，", intakeParts), String.join("，", context), history)));
+        JSONObject request = intakeParts.isEmpty() ? null : ModelRules.request(name, intakeText, before.intake).put("stream", false);
+        if (request != null && !before.memory.isEmpty()) {
+            var sent = request.getJSONArray("messages");
+            var system = sent.getJSONObject(0);
+            system.put("content", system.getString("content")
+                    + "\nUse confirmedHistory only to resolve references in the current instruction. Generate only the current requested changes.");
+            var user = sent.getJSONObject(1);
+            user.put("content", new JSONObject().put("instruction", user.getString("content")).put("confirmedHistory", history).toString());
+        }
+        ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
+                complete.run(request), before.intake, intakeText);
+        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original);
+    }
+
+    private static String validate(String raw) {
+        String instruction = raw.trim();
+        if (instruction.isEmpty() || instruction.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的规则要求。");
+        return instruction;
+    }
+
+    private record Parts(List<String> clauses, Map<String, String> addresses) {
+        String restore(String clause) {
+            for (var site : addresses.entrySet()) clause = clause.replace(site.getKey(), site.getValue());
+            return clause;
+        }
+    }
+
+    private static Parts split(String raw) {
+        var addresses = new LinkedHashMap<String, String>();
+        String marker = "网址引用";
+        while (raw.contains("⟦" + marker)) marker = "_" + marker;
+        var sites = new ArrayList<>(FeedReader.mentionedAddresses(raw));
+        sites.sort(java.util.Comparator.comparingInt(String::length).reversed());
+        for (var site : sites) {
+            String key = "⟦" + marker + (addresses.size() + 1) + "⟧";
+            addresses.put(key, site);
+            raw = raw.replace(site, key);
+        }
+        raw = HTTP.matcher(FeedReader.withoutLinks(raw)).replaceAll(" ");
+        var clauses = new ArrayList<String>();
+        var nesting = new StringBuilder();
+        var joined = JOIN.matcher(raw);
+        int start = 0;
+        String openings = "「『“‘【《（(";
+        String closings = "」』”’】》）)";
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (nesting.length() > 0 && nesting.charAt(nesting.length() - 1) == ch) { nesting.setLength(nesting.length() - 1); continue; }
+            int next = openings.indexOf(ch);
+            if (next >= 0 || ch == '"') nesting.append(ch == '"' ? ch : closings.charAt(next));
+            else if (nesting.length() == 0 && "，,；;。\n".indexOf(ch) >= 0) {
+                add(clauses, raw.substring(start, i));
+                start = i + 1;
+            } else if (nesting.length() == 0 && i > start && joined.region(i, raw.length()).lookingAt()) {
+                add(clauses, raw.substring(start, i));
+                start = i;
+            }
+        }
+        add(clauses, raw.substring(start));
+        if (clauses.isEmpty() || clauses.size() > 24) throw new IllegalArgumentException("请把这次规则要求整理成 1 至 24 小句。");
+        return new Parts(clauses, addresses);
+    }
+
+    private static void add(List<String> clauses, String clause) {
+        if (!clause.trim().isEmpty()) clauses.add(clause.trim());
+    }
+}

@@ -1,9 +1,8 @@
 package app.luohui.android;
 
-import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
-import app.luohui.core.ItemRules;
+import app.luohui.core.InstructionPlan;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -68,22 +67,16 @@ final class ModelClient {
         store.edit().clear().apply();
     }
 
-    ModelRules.Draft draft(String instruction, Intake.Rule current) throws Exception {
-        Configuration settings = configuration();
-        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return ModelRules.content(complete(settings, ModelRules.request(settings.model(), instruction, current).toString()), current, instruction);
-    }
-
     HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {
         Configuration settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return HomeworkPatterns.response(complete(settings, HomeworkPatterns.request(settings.model(), corpus).toString()), corpus);
     }
 
-    ItemRules itemRules(String instruction, ItemRules current) throws Exception {
-        Configuration settings = configuration();
+    InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before) throws Exception {
+        var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return ItemRules.response(complete(settings, ItemRules.request(settings.model(), instruction, current).toString()));
+        return InstructionPlan.model(settings.model(), instruction, before, request -> complete(settings, request.toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {

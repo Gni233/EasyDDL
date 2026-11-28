@@ -10,6 +10,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
+import app.luohui.core.InstructionPlan;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -142,7 +143,6 @@ public final class Workbench {
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
     private CourseRoster itemRoster;
-    private boolean generatingItemRules;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = List.of();
     private java.util.Map<LocalDate, List<Item>> previousBranches = java.util.Map.of();
@@ -353,14 +353,15 @@ public final class Workbench {
         var rules = settingsCard("汇入规则");
         add(rules, summary, 8);
         var intakeActions = row(SURFACE, FlowLayout.LEFT);
-        intakeActions.add(button("设置汇入", true, event -> draft()));
         intakeActions.add(button("编辑规则", false, event -> editRule()));
         intakeActions.add(stopChatButton);
         add(rules, intakeActions, 0);
         add(setup, rules, 9);
-        var itemRules = settingsCard("事项规则");
-        add(itemRules, button("用一句话设置", false, event -> itemRuleDialog()), 6);
-        add(setup, itemRules, 9);
+        if (!inbox.itemRules().rules().isEmpty()) {
+            var itemRules = settingsCard("事项规则");
+            add(itemRules, wrapped(inbox.itemRules().summary(), SURFACE), 6);
+            add(setup, itemRules, 9);
+        }
 
         var toolsCard = settingsCard("模型与数据");
         updateLearnedStatus();
@@ -371,7 +372,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.31", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.32", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1015,46 +1016,7 @@ public final class Workbench {
         }
     }
 
-    private void itemRuleDialog() {
-        if (generatingItemRules) return;
-        DesktopModel.Configuration config;
-        try { config = model.configuration(); }
-        catch (IOException failure) { error("无法读取模型设置。"); return; }
-        var current = inbox.itemRules();
-        var form = column(SURFACE);
-        var input = area("", 4);
-        add(form, label("例如：所有作业标题采用「学科：作业」的格式", 13, INK, false), 8);
-        add(form, scroll(input), 8);
-        add(form, wrapped(current.summary(), SURFACE), 0);
-        var options = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
-        int choice = JOptionPane.showOptionDialog(frame, form, "事项规则", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
-        if (choice < 0 || choice == options.length - 1) return;
-        String instruction = input.getText().strip();
-        if (instruction.isEmpty() || instruction.length() > 1000) { error("请输入 1 至 1000 字的规则要求。"); return; }
-        if (!config.configured() || choice == 1) {
-            try { confirmItemRules(current, ItemRules.local(instruction, current)); }
-            catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
-            return;
-        }
-        generatingItemRules = true;
-        status.setText("正在生成事项规则…");
-        new SwingWorker<ItemRules, Void>() {
-            @Override protected ItemRules doInBackground() throws Exception { return model.itemRules(config, instruction, current); }
-            @Override protected void done() {
-                generatingItemRules = false;
-                status.setText("");
-                try { confirmItemRules(current, get()); }
-                catch (Exception failure) {
-                    var cause = failure.getCause();
-                    error(cause instanceof IllegalArgumentException ? cause.getMessage() : "无法读取模型生成的事项规则。");
-                }
-            }
-        }.execute();
-    }
-
-    private void confirmItemRules(ItemRules current, ItemRules draft) {
-        if (current.equals(draft)) { status.setText("事项规则已是此设置。"); return; }
+    private String previewItemRules(ItemRules current, ItemRules draft) {
         var roster = CourseRoster.read(inbox.directory(), System.currentTimeMillis());
         var pending = inbox.items().stream().filter(item -> !item.done()).toList();
         var samples = pending.stream().map(item -> itemFacts(item, roster)).toList();
@@ -1063,17 +1025,12 @@ public final class Workbench {
             var date = recoverDate(item, draft, roster);
             after.add(itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
         }
-        if (!ask("应用事项规则", wrapped(draft.preview(current, samples, after), SURFACE), "应用")) return;
-        try {
-            inbox.saveItemRules(current, draft);
-            render(selected);
-            status.setText("事项规则已应用。");
-        } catch (Exception unavailable) { error("无法保存事项规则，请重试。"); }
+        return draft.preview(current, samples, after);
     }
 
     private void draft() {
         if (modelBusy) {
-            status.setText("正在生成汇入规则…");
+            status.setText("正在生成规则…");
             return;
         }
         DesktopModel.Configuration config;
@@ -1086,17 +1043,29 @@ public final class Workbench {
         JTextArea instruction = area("", 4);
         JPanel form = column(PAPER);
         add(form, scroll(instruction), 5);
-        add(form, label("例如：汇入 QQ 的作业和微信的报名通知", 12, MUTED, false), 4);
+        var options = row(PAPER, FlowLayout.LEFT);
+        var itemHint = button("事项规则", false, event -> {
+            String text = InstructionPlan.withItemsPrefix(instruction.getText());
+            if (text.length() > 1000) { error("这段要求已达到长度上限。"); return; }
+            instruction.setText(text);
+            instruction.setCaretPosition(instruction.getDocument().getLength());
+            instruction.requestFocusInWindow();
+        });
+        itemHint.setToolTipText("汇入 · 事项规则");
+        options.add(itemHint);
+        options.add(button("记忆", false, event -> instructionMemory()));
+        add(form, options, 0);
+        add(form, label("例如：汇入微信报名，把它们排在前面", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
-        add(form, label("模型只接收这段要求和当前汇入规则。", 12, MUTED, false), 0);
+        if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
         while (true) {
-            int choice = JOptionPane.showOptionDialog(frame, form, "你想汇入哪些信息？", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+            int choice = JOptionPane.showOptionDialog(frame, form, "汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
             if (choice < 0 || choice == buttons.length - 1) return;
             String text = instruction.getText();
             if (text.isBlank() || text.length() > 1000) {
-                error("请输入 1 至 1000 字的汇入要求。");
+                error("请输入 1 至 1000 字的规则要求。");
                 continue;
             }
             if (config.configured() && choice == 0) {
@@ -1104,7 +1073,7 @@ public final class Workbench {
                 return;
             }
             try {
-                confirmRule(ModelRules.localDraft(text, inbox.rule()), text);
+                confirmPlan(InstructionPlan.local(text, inbox.ruleSnapshot()));
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -1112,30 +1081,37 @@ public final class Workbench {
         }
     }
 
+    private void instructionMemory() {
+        var memory = inbox.ruleSnapshot().memory();
+        JTextArea text = area(memory.summary(), memory.isEmpty() ? 4 : 13);
+        text.setEditable(false);
+        String[] choices = memory.isEmpty() ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
+        int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
+        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求和应用记录？", "清除记忆")) {
+            apply(inbox::clearInstructionMemory);
+        }
+    }
+
     private void startModelDraft(DesktopModel.Configuration configuration, String text) {
-        Rule current = inbox.rule();
+        var current = inbox.ruleSnapshot();
         modelBusy = true;
-        status.setText("正在等待 " + configuration.model() + " 生成汇入规则…");
-        new SwingWorker<ModelRules.Draft, Void>() {
-            @Override protected ModelRules.Draft doInBackground() throws Exception {
-                return model.draft(configuration, text, current);
+        status.setText("正在等待 " + configuration.model() + " 生成规则…");
+        new SwingWorker<InstructionPlan, Void>() {
+            @Override protected InstructionPlan doInBackground() throws Exception {
+                return model.instructionPlan(configuration, text, current);
             }
 
             @Override protected void done() {
                 modelBusy = false;
                 if (!frame.isDisplayable()) return;
                 try {
-                    var proposal = get();
-                    if (proposal.stop() == null && !inbox.rule().equals(current)) {
-                        status.setText("汇入规则已变更，请重新生成。");
-                        return;
-                    }
-                    status.setText("模型已生成汇入规则，请确认范围。");
-                    confirmRule(proposal, text);
+                    status.setText("");
+                    confirmPlan(get());
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException invalid) {
-                    status.setText("汇入规则生成失败，可以尝试本地生成。");
+                    status.setText("规则生成失败，可以尝试本地生成。");
                     Throwable cause = invalid.getCause();
                     if (cause instanceof java.net.SocketTimeoutException) error("本机模型请求超时。");
                     else if (cause instanceof IllegalArgumentException) error(cause.getMessage());
@@ -1153,46 +1129,53 @@ public final class Workbench {
         if (targets.isEmpty()) return;
         var choice = JOptionPane.showInputDialog(settingsWindow, "选择要停止的群聊范围。", "停止一条群聊汇入",
                 JOptionPane.PLAIN_MESSAGE, null, targets.toArray(), targets.getFirst());
-        if (choice instanceof ChatGroups.StopTarget target) confirmRule(ModelRules.Draft.stopping(current, target), "");
+        if (choice instanceof ChatGroups.StopTarget target) {
+            confirmPlan(InstructionPlan.intakeOnly(inbox.ruleSnapshot(), ModelRules.Draft.stopping(current, target), ""));
+        }
     }
 
-    private void confirmRule(ModelRules.Draft draft, String instruction) {
-        var previous = inbox.rule();
-        var existing = inbox.feeds();
-        IntakeConnections.Setup initial;
-        try {
-            initial = IntakeConnections.prepare(previous, draft, existing, inbox.pendingWebsites(), instruction);
-        }
-        catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        var plan = initial.connections();
+    private String previewIntake(ModelRules.Draft draft, IntakeConnections.Setup initial) {
+        var connections = initial.connections();
         boolean stopping = draft.stop() != null;
         String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
-                + (plan.feedPreview().isEmpty() ? "" :
-                "\n\n网页汇入 · " + (plan.web() ? "确认后读取\n" : "确认后保存范围\n") + plan.feedPreview());
+                + (connections.feedPreview().isEmpty() ? "" :
+                "\n\n网页汇入 · " + (connections.web() ? "确认后读取\n" : "确认后保存范围\n") + connections.feedPreview());
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
                     draft.suggestions().stream().map(PublicWebSuggestions.Candidate::preview).toList());
         }
-        var summary = area(preview, Math.min(14, 6 + (plan.feedAddresses().size() + draft.suggestions().size()) * 3));
-        summary.setEditable(false);
-        if (!ask(stopping ? "确认停止汇入" : "确认汇入范围", scroll(summary), stopping ? "停止汇入" : "开始汇入")) return;
-        if (!previous.equals(inbox.rule()) || !existing.equals(inbox.feeds())) {
-            confirmRule(draft, instruction);
-            return;
-        }
-        try {
-            var setup = IntakeConnections.prepare(previous, draft, existing, inbox.pendingWebsites(), instruction);
-            if (stopping) saveRule(setup.rule(), setup.feeds(), setup.pending(), true, null);
-            else activate(setup, instruction);
-        } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
+        return preview;
     }
 
-    private void activate(IntakeConnections.Setup setup, String instruction) {
-        saveRule(setup.rule(), setup.feeds(), setup.pending(), false, () -> {
-            var qq = chatSettings.get(Channel.QQ);
-            if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-            connectIntakeSources(setup.connections());
+    private void confirmPlan(InstructionPlan plan) {
+        if (!inbox.ruleSnapshot().equals(plan.before())) { error("规则设置已变化，请重新生成。"); return; }
+        IntakeConnections.Setup setup;
+        try { setup = plan.prepare(); }
+        catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
+        if (setup == null && !plan.changesItems()) { status.setText("事项规则已是此设置。"); return; }
+        var sections = new ArrayList<String>();
+        if (setup != null) sections.add(previewIntake(plan.intake(), setup));
+        if (plan.changesItems()) sections.add(previewItemRules(plan.before().items(), plan.items()));
+        boolean stopping = setup != null && plan.intake().stop() != null;
+        String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
+        String preview = String.join("\n\n事项规则\n", sections);
+        var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));
+        summary.setEditable(false);
+        if (!ask(heading, scroll(summary), "应用")) return;
+        apply(() -> {
+            if (!inbox.applyPlan(plan, setup)) { error("规则设置已变化，请重新生成。"); return; }
+            if (setup == null) {
+                render(selected);
+                status.setText("事项规则已应用。");
+                return;
+            }
+            ruleSaved(plan.before().intake(), setup.rule(), stopping, stopping ? null : () -> {
+                var qq = chatSettings.get(Channel.QQ);
+                if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
+                connectIntakeSources(setup.connections());
+            });
+            if (plan.changesItems()) status.setText("规则已应用。");
         });
     }
 
@@ -1936,7 +1919,7 @@ public final class Workbench {
                 var updated = inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(),
                         Intake.keywords(keywords.getText()), Intake.keywords(excluded.getText()));
                 if (clearAdditions.isSelected()) updated = updated.withChatAdditions(List.of());
-                saveRule(updated, inbox.feeds(), inbox.pendingWebsites(), false, null);
+                saveRule(updated, inbox.feeds(), inbox.pendingWebsites());
                 return;
             } catch (NumberFormatException invalid) {
                 error("请输入 0 到 168 小时。");
@@ -1946,30 +1929,35 @@ public final class Workbench {
         }
     }
 
-    private void saveRule(Rule proposal, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean stopping, Runnable connected) {
+    private void saveRule(Rule proposal, List<String> feeds, List<PendingWebsites.Pending> waiting) {
         apply(() -> {
-            boolean courseScopeChanged = !CourseProgress.scope(inbox.rule()).equals(CourseProgress.scope(proposal));
+            Rule previous = inbox.rule();
             inbox.saveRule(proposal, feeds, waiting);
-            if (!stopping) {
-                for (var chat : chatSettings.entrySet()) {
-                    if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
-                }
-            }
-            render(selected);
-            status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
-            if (courseScopeChanged) courseRetryAfter = 0;
-            if (courseScopeChanged && courseRun != null && courseRun.background) {
-                courseRun.cancelled = true;
-                chaoxing.interruptBackground();
-            }
-            updateCourseStatus();
-            updateChatStatuses();
-            updateWebStatus();
-            if (!stopping) checkPendingWebsite();
-            reminders();
-            if (connected != null) connected.run();
-            if (courseScopeChanged) refreshCourses(false);
+            ruleSaved(previous, proposal, false, null);
         });
+    }
+
+    private void ruleSaved(Rule previous, Rule proposal, boolean stopping, Runnable connected) throws IOException {
+        boolean courseScopeChanged = !CourseProgress.scope(previous).equals(CourseProgress.scope(proposal));
+        if (!stopping) {
+            for (var chat : chatSettings.entrySet()) {
+                if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
+            }
+        }
+        render(selected);
+        status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
+        if (courseScopeChanged) courseRetryAfter = 0;
+        if (courseScopeChanged && courseRun != null && courseRun.background) {
+            courseRun.cancelled = true;
+            chaoxing.interruptBackground();
+        }
+        updateCourseStatus();
+        updateChatStatuses();
+        updateWebStatus();
+        if (!stopping) checkPendingWebsite();
+        reminders();
+        if (connected != null) connected.run();
+        if (courseScopeChanged) refreshCourses(false);
     }
 
     private void manageFeeds() {

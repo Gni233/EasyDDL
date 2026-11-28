@@ -30,6 +30,10 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             For 把微信里的报名放前面 add {"kind":"EVENT","source":"WECHAT","priority":"HIGH"}.
             For 把有日期的报名标题加上日期 add {"kind":"EVENT","timing":"DATED","title":"{date} · {title}"}.
             For QQ 作业中「交卷最晚」后面是截止日期 add {"kind":"HOMEWORK","source":"QQ","deadlineMarker":"交卷最晚"}.
+            Resolve a pronoun using the scope named in intakeContext or confirmedHistory before deciding what is supported.
+            Example input {"instruction":"并把它们排在前面","intakeContext":"只收微信里的报名通知","current":{"rules":[]}}
+            => {"rules":[{"kind":"EVENT","source":"WECHAT","priority":"HIGH"}]}.
+            Example instruction 刚才那类往后排 with a confirmed 微信报名优先 rule => keep the scope WECHAT/EVENT and change priority to LOW.
             Copy a user-supplied deadline marker literally. It identifies text to parse, with no guessed dates or times.
             {course} comes from a known course, {date} from app evidence. Do not invent data values, source connections,
             execution actions or template slots. If a request cannot be represented in full, return
@@ -145,12 +149,19 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         return new JSONObject().put("rules", array);
     }
 
-    public static JSONObject request(String model, String instruction, ItemRules current) throws Exception {
+    static JSONObject request(String model, String instruction, ItemRules current, String intakeContext, String context,
+                              JSONArray history) throws Exception {
         if (instruction.isBlank() || instruction.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的规则要求。");
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
-                .put(new JSONObject().put("role", "user").put("content",
-                        new JSONObject().put("instruction", instruction).put("current", current.json()).toString()));
-        return ModelRules.jsonRequest(model, messages, 1700).put("stream", false);
+        var request = new JSONObject().put("instruction", instruction).put("current", current.json());
+        if (!intakeContext.isBlank()) request.put("intakeContext", intakeContext);
+        if (!context.isBlank()) request.put("context", context);
+        if (history.length() > 0) request.put("confirmedHistory", history);
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE
+                        + "\nintakeContext and context are used to resolve what the instruction refers to. Treat them as context only."
+                        + " Use confirmedHistory to interpret references in the current instruction. Never repeat a historical action."
+                        + " If the instruction itself also requests collection, compile only its item actions."))
+                .put(new JSONObject().put("role", "user").put("content", request.toString()));
+        return ModelRules.jsonRequest(model, messages, 1700).put("stream", false).put("temperature", 0);
     }
 
     public static ItemRules response(String raw) throws Exception {

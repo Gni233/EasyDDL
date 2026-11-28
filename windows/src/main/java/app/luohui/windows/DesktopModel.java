@@ -1,6 +1,6 @@
 package app.luohui.windows;
 
-import app.luohui.core.ItemRules;
+import app.luohui.core.InstructionPlan;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
@@ -90,14 +90,6 @@ final class DesktopModel {
         }
     }
 
-    ModelRules.Draft draft(Configuration config, String instruction, Intake.Rule current) throws Exception {
-        if (!config.configured()) throw new IllegalArgumentException("请先配置模型。");
-        String text = instruction.strip();
-        if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的汇入要求。");
-        var request = ModelRules.request(config.model(), text, current).put("stream", false);
-        return ModelRules.content(complete(config, request), current, text);
-    }
-
     SearchTerms chatSearchTerms(Configuration config, String service, Intake.Rule rule, String course) throws Exception {
         var scope = new JSONObject().put("类型", rule.kinds().stream().map(kind -> kind.label).toList()).put("指定词", rule.keywords());
         if (!rule.excludedKeywords().isEmpty()) scope.put("排除词", rule.excludedKeywords());
@@ -126,8 +118,8 @@ final class DesktopModel {
         return HomeworkPatterns.response(complete(config, HomeworkPatterns.request(config.model(), corpus)), corpus);
     }
 
-    ItemRules itemRules(Configuration config, String instruction, ItemRules current) throws Exception {
-        return ItemRules.response(complete(config, ItemRules.request(config.model(), instruction, current)));
+    InstructionPlan instructionPlan(Configuration config, String text, InstructionPlan.Snapshot before) throws Exception {
+        return InstructionPlan.model(config.model(), text, before, request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

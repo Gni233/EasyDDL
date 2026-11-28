@@ -7,6 +7,9 @@ import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.ItemRules;
+import app.luohui.core.InstructionPlan;
+import app.luohui.core.InstructionMemory;
+import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
@@ -101,6 +104,7 @@ final class DesktopInbox {
     private final ZoneId zone;
     private final Path patternPath;
     private ItemRules itemRules = ItemRules.empty();
+    private InstructionMemory instructionMemory = InstructionMemory.empty();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -160,17 +164,23 @@ final class DesktopInbox {
 
     ItemRules itemRules() { return itemRules; }
 
-    void saveItemRules(ItemRules before, ItemRules after) throws Exception {
-        if (!itemRules.equals(before)) throw new IllegalStateException("事项规则已变化，请重新生成。");
-        Files.createDirectories(directory());
-        Path temporary = Files.createTempFile(directory(), "item-rules-", ".tmp");
-        try {
-            Files.writeString(temporary, after.json().toString());
-            Path target = directory().resolve("item-rules.json");
-            try { Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-            catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING); }
-        } finally { Files.deleteIfExists(temporary); }
-        itemRules = after;
+    InstructionPlan.Snapshot ruleSnapshot() {
+        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory);
+    }
+
+    void clearInstructionMemory() throws IOException {
+        if (!instructionMemory.isEmpty()) {
+            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, InstructionMemory.empty());
+        }
+    }
+
+    boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws IOException {
+        if (!ruleSnapshot().equals(plan.before())) return false;
+        var processing = plan.items() == null ? itemRules : plan.items();
+        var memory = plan.remember(preview);
+        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory);
+        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory);
+        return true;
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
@@ -607,6 +617,8 @@ final class DesktopInbox {
         }
         try {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
+            if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
+            instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
@@ -654,6 +666,11 @@ final class DesktopInbox {
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting, long newNextId) throws IOException {
+        commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory);
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
+                        long newNextId, ItemRules processing, InstructionMemory memory) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");
@@ -671,6 +688,11 @@ final class DesktopInbox {
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
         put(values, "rule.websiteNames", ModelRules.encodeWebsiteNames(newRule));
+        try {
+            put(values, "rule.itemRules", processing.json().toString());
+            if (!memory.isEmpty()) put(values, "rule.memory", memory.json().toString());
+        }
+        catch (Exception invalid) { throw new IOException("无法保存事项规则。", invalid); }
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
         put(values, "feeds", newFeeds.size());
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
@@ -695,6 +717,8 @@ final class DesktopInbox {
         rule = newRule;
         feeds = List.copyOf(newFeeds);
         pendingWebsites = List.copyOf(waiting);
+        itemRules = processing;
+        instructionMemory = memory;
         nextId = newNextId;
     }
 
