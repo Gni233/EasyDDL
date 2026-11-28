@@ -385,7 +385,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.47", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.48", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1075,7 +1075,9 @@ public final class Workbench {
 
     private void draft() { draft(null); }
 
-    private void draft(DeadlineEdit.Target target) {
+    private void draft(DeadlineEdit.Target target) { composeDraft(target, null, ""); }
+
+    private void composeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial) {
         if (modelBusy) {
             status.setText("正在理解要求…");
             return;
@@ -1087,11 +1089,15 @@ public final class Workbench {
             error("无法读取模型设置。");
             return;
         }
-        JTextArea instruction = area("", 4);
+        var item = scope == null ? null : inbox.rememberedItem(scope);
+        if (scope != null && item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+        JTextArea instruction = area(initial, 4);
         JPanel form = column(PAPER);
         if (target != null) add(form, wrapped(target.title(), PAPER), 5);
+        else if (item != null) add(form, wrapped(title(item), PAPER), 5);
         add(form, scroll(instruction), 5);
-        if (target == null) {
+        if (scope != null) add(form, label(AgendaItemQuery.CONTINUE_HINT, 12, MUTED, false), 4);
+        else if (target == null) {
             var options = row(PAPER, FlowLayout.LEFT);
             var itemHint = button("事项规则", false, event -> {
                 String text = InstructionPlan.withItemsPrefix(instruction.getText());
@@ -1110,7 +1116,7 @@ public final class Workbench {
             if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
         String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
-        String title = target == null ? "汇入" : "汇入 · 校正截止时间";
+        String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
         while (true) {
             int choice = JOptionPane.showOptionDialog(frame, form, title, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     null, buttons, buttons[0]);
@@ -1124,9 +1130,21 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                var more = scope == null ? null : AgendaItemQuery.followUp(text);
+                if (more != null) {
+                    showItemAnswer(more, scope);
+                    return;
+                }
                 var question = target == null ? AgendaItemQuery.read(text) : null;
                 if (question != null) {
                     presentItemQuery(question, inbox.questionTargets(question, now));
+                    return;
+                }
+                if (scope != null) {
+                    if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+                    if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
+                    startModelDraft(config, () -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope),
+                            () -> composeDraft(null, scope, text));
                     return;
                 }
                 var action = target == null ? AgendaItemAction.read(text) : null;
@@ -1158,18 +1176,26 @@ public final class Workbench {
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
-        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> {
-            var facts = inbox.answer(question, target.ref(), System.currentTimeMillis());
-            if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-            var message = agendaItemTitle(facts) + "\n\n" + String.join("\n", question.answer(facts, zone));
-            if (!ask(AgendaItemQuery.HEADING, wrapped(message, PAPER), "查看详情")) return;
-            var item = inbox.rememberedItem(facts.ref());
+        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
+        var facts = inbox.answer(question, ref, System.currentTimeMillis());
+        if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+        var message = agendaItemTitle(facts) + "\n\n" + String.join("\n", question.answer(facts, zone));
+        String[] actions = {"继续问", "查看详情", "关闭"};
+        int selection = JOptionPane.showOptionDialog(frame, wrapped(message, PAPER), AgendaItemQuery.HEADING,
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[0]);
+        if (selection == 0) {
+            SwingUtilities.invokeLater(() -> composeDraft(null, ref, ""));
+        } else if (selection == 1) {
+            var item = inbox.rememberedItem(ref);
             if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
             dayFilter = null;
             channel = null;
             search.setText("");
             openDetails(item.id());
-        });
+        }
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {
@@ -1252,6 +1278,11 @@ public final class Workbench {
 
     private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
                                      java.util.function.Consumer<T> show) {
+        startModelDraft(configuration, read, show, null);
+    }
+
+    private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
+                                     java.util.function.Consumer<T> show, Runnable onFailure) {
         modelBusy = true;
         status.setText("正在等待 " + configuration.model() + " 理解要求…");
         new SwingWorker<T, Void>() {
@@ -1275,6 +1306,7 @@ public final class Workbench {
                     else if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().startsWith("模型接口返回")) {
                         error(cause.getMessage());
                     } else error("无法连接或验证模型结果。请检查设置，或使用本地处理。");
+                    if (onFailure != null) SwingUtilities.invokeLater(onFailure);
                 }
             }
         }.execute();

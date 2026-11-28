@@ -1,5 +1,8 @@
 package app.luohui.core;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.LinkedHashSet;
@@ -11,11 +14,16 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     private static final Pattern QUESTION = Pattern.compile("^(?:请\\s*)?(?:请问|问一下|我想知道|帮我(?:查|看)(?:一下)?|查一下|看一下|看看|查看|告诉我)?\\s*("
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
     private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态))");
+    private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
+            + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
     private static final int MAX_ORIGINS = 5;
     public static final String HINT = "也可以问「刚才那条什么时候截止？」";
     public static final String HEADING = "事项问答";
     public static final String CHOOSE = "选择要查询的事项";
     public static final String UNAVAILABLE = "这条事项已变化或已移除，请重新打开事项或查询后再试。";
+    public static final String CONTINUE_TITLE = "汇入 · 继续问";
+    public static final String CONTINUE_HINT = "例如：那来源呢？";
+    public static final String CONTINUE_HELP = "可以继续问截止时间、来源、处理状态、提交状态或入口。";
 
     public enum Field {
         TIME("(?:最晚)?(?:什么(?:时候|时间)|何时|哪天|几[点号])(?:\\s*(?:截止|到期|开始|开场|前交|前提交|交))"
@@ -52,18 +60,57 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public static AgendaItemQuery read(String raw) {
         var match = QUESTION.matcher(Intake.normalize(raw));
         if (!match.matches()) return null;
+        var fields = readFields(match.group(2));
+        return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), fields);
+    }
+
+    public static AgendaItemQuery followUp(String raw) {
+        String question = FOLLOW_UP.matcher(Intake.normalize(raw)).replaceFirst("");
+        var fields = readFields(question);
+        return fields.isEmpty() ? null : new AgendaItemQuery(null, fields);
+    }
+
+    private static List<Field> readFields(String question) {
         var fields = new LinkedHashSet<Field>();
-        for (var part : PART.split(match.group(2))) {
+        for (var part : PART.split(question)) {
             var text = part.strip();
             if (text.isEmpty()) continue;
             var field = field(text);
             if (field == null) {
-                if (fields.isEmpty()) return null;
+                if (fields.isEmpty()) return List.of();
                 throw new IllegalArgumentException("请把这条事项的查询和其他要求分开说。");
             }
             fields.add(field);
         }
-        return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), List.copyOf(fields));
+        return List.copyOf(fields);
+    }
+
+    public static AgendaItemQuery modelFollowUp(String model, String raw, InstructionPlan.Complete complete) throws Exception {
+        var local = followUp(raw);
+        if (local != null) return local;
+        var guide = """
+                Classify a read-only question about a single record that the app has already selected.
+                Return only {"fields":["TIME"]} or a list of these distinct fields in the requested order:
+                TIME deadline or start, ORIGIN source, STATUS local review status or cancellation,
+                SUBMISSION official homework submission status, ENTRY where to submit or register.
+                Return {"fields":[]} for another record, a mutation, an ambiguous request, an unsupported field, or mixed requests.
+                Never invent properties or values. You have only the user's question.
+                """;
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guide))
+                .put(new JSONObject().put("role", "user").put("content", raw.strip()));
+        var request = ModelRules.jsonRequest(model, messages, 160).put("stream", false).put("temperature", 0);
+        var result = ModelRules.object(complete.run(request));
+        var fields = result.optJSONArray("fields");
+        if (result.length() != 1 || fields == null || fields.length() == 0 || fields.length() > Field.values().length) {
+            throw new IllegalArgumentException(CONTINUE_HELP);
+        }
+        var selected = new LinkedHashSet<Field>();
+        for (int index = 0; index < fields.length(); index++) {
+            try {
+                if (!(fields.opt(index) instanceof String name) || !selected.add(Field.valueOf(name))) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException invalid) { throw new IllegalArgumentException(CONTINUE_HELP); }
+        }
+        return new AgendaItemQuery(null, List.copyOf(selected));
     }
 
     private static Field field(String text) {

@@ -944,7 +944,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.47", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.48", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1117,15 +1117,21 @@ public final class MainActivity extends Activity {
 
     private void instructionDialog() { composeInstruction(null); }
 
-    private void composeInstruction(DeadlineEdit.Target target) {
+    private void composeInstruction(DeadlineEdit.Target target) { composeInstruction(target, null); }
+
+    private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope) {
+        var item = scope == null ? null : store.rememberedEntry(scope);
+        if (scope != null && item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         LinearLayout content = dialogContent();
         if (target != null) ui.add(content, ui.text(target.title(), 15, Paper.INK, true), 0);
-        EditText input = field(target == null ? "例如：这周还有哪些作业？" : DeadlineEdit.HINT, "", 3);
+        else if (item != null) ui.add(content, ui.text(title(item), 15, Paper.INK, true), 0);
+        String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：这周还有哪些作业？" : DeadlineEdit.HINT;
+        EditText input = field(example, "", 3);
         int limit = target == null ? 1000 : 200;
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         ui.add(content, input, 0);
         boolean modelConfigured = !model.configuration().url().isEmpty();
-        if (target == null) {
+        if (target == null && scope == null) {
             var options = ui.row();
             var itemHint = ui.button("事项规则", false, () -> {
                 String text = InstructionPlan.withItemsPrefix(input.getText().toString());
@@ -1143,7 +1149,8 @@ public final class MainActivity extends Activity {
             if (openedItem() != null) hint = AgendaItemQuery.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(target == null ? "汇入" : "汇入 · 校正截止时间").setView(content)
+        String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title).setView(content)
                 .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
         if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.show();
@@ -1151,7 +1158,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                var present = prepareInstruction(phrase, target, false).call();
+                var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
             } catch (Exception error) {
@@ -1167,7 +1174,7 @@ public final class MainActivity extends Activity {
                 }
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
-                    proposal = prepareInstruction(instruction, target, true);
+                    proposal = prepareInstruction(instruction, target, scope, true);
                 } catch (IllegalArgumentException error) {
                     input.setError(error.getMessage());
                     return;
@@ -1204,13 +1211,27 @@ public final class MainActivity extends Activity {
                 ? error.getMessage() : "无法理解这次要求，请核对后再试。";
     }
 
-    private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target, boolean remote) {
+    private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
+                                                                       AgendaSelection.Ref scope, boolean remote) {
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
+        var more = scope == null ? null : AgendaItemQuery.followUp(text);
+        if (more != null) {
+            if (store.rememberedEntry(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
+            return () -> () -> showItemAnswer(more, scope);
+        }
         var question = target == null ? AgendaItemQuery.read(text) : null;
         if (question != null) {
             var items = store.questionTargets(question, preferences, now);
             return () -> () -> presentItemQuery(question, items);
+        }
+        if (scope != null) {
+            if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+            if (store.rememberedEntry(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
+            return () -> {
+                var read = model.itemQuestion(text);
+                return () -> showItemAnswer(read, scope);
+            };
         }
         var action = target == null ? AgendaItemAction.read(text) : null;
         if (action != null) {
@@ -1239,23 +1260,26 @@ public final class MainActivity extends Activity {
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
-        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> {
-            var facts = store.answer(question, target.ref(), preferences);
-            if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-            var content = dialogContent();
-            ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
-            for (var answer : question.answer(facts, ZoneId.systemDefault())) {
-                var line = ui.text(answer, 14, Paper.INK, false);
-                line.setTextIsSelectable(true);
-                ui.add(content, line, 8);
-            }
-            new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
-                    .setNegativeButton("关闭", null).setPositiveButton("查看详情", (dialog, button) -> {
-                        if (store.rememberedEntry(facts.ref()) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-                        dayFilter = null;
-                        openDetails(facts.ref().id());
-                    }).show();
-        });
+        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
+        var facts = store.answer(question, ref, preferences);
+        if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+        var content = dialogContent();
+        ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+        for (var answer : question.answer(facts, ZoneId.systemDefault())) {
+            var line = ui.text(answer, 14, Paper.INK, false);
+            line.setTextIsSelectable(true);
+            ui.add(content, line, 8);
+        }
+        new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
+                .setNegativeButton("关闭", null).setNeutralButton("继续问", (dialog, button) -> composeInstruction(null, ref))
+                .setPositiveButton("查看详情", (dialog, button) -> {
+                    if (store.rememberedEntry(ref) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+                    dayFilter = null;
+                    openDetails(ref.id());
+                }).show();
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {
