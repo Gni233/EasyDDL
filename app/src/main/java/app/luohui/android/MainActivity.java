@@ -81,6 +81,8 @@ public final class MainActivity extends Activity {
     private CourseDiscovery courseDiscovery;
     private Provider checkingCourse;
     private String returnedAssignment;
+    private int returnedLookup;
+    private boolean resolvingReturned;
     private final Runnable courseTick = this::checkCourses;
     private LinearLayout root;
     private ScrollView scroll;
@@ -188,6 +190,8 @@ public final class MainActivity extends Activity {
         if (courseDiscovery != null) courseDiscovery.close();
         courseDiscovery = null;
         checkingCourse = null;
+        returnedLookup++;
+        resolvingReturned = false;
         super.onStop();
     }
 
@@ -799,7 +803,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.25", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.26", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -831,7 +835,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(courseTick);
         main.postDelayed(courseTick, 60_000L);
         if (courseDiscovery != null) return;
-        if (returnedAssignment != null && checkReturnedAssignment()) return;
+        if (returnedAssignment != null) { checkReturnedAssignment(); return; }
         var rule = preferences.rule();
         String scope = CourseProgress.scope(rule);
         for (Provider provider : Provider.values()) {
@@ -857,10 +861,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean checkReturnedAssignment() {
+    private void checkReturnedAssignment() {
+        if (resolvingReturned) return;
         String address = returnedAssignment;
+        int lookup = ++returnedLookup;
+        resolvingReturned = true;
+        CourseSync.resolveTarget(this, address, resolved -> {
+            if (lookup != returnedLookup || isFinishing() || isDestroyed()) return;
+            resolvingReturned = false;
+            if (address.equals(returnedAssignment) && courseDiscovery == null) beginReturnedCheck(address, resolved.list());
+        });
+    }
+
+    private void beginReturnedCheck(String address, String list) {
         Provider provider = CourseSync.provider(address);
-        String list = CourseSync.assignmentList(address);
         if (list != null) {
             try {
                 courseDiscovery = new CourseDiscovery(this, provider, report -> {
@@ -876,7 +890,7 @@ public final class MainActivity extends Activity {
                 });
                 checkingCourse = provider;
                 courseDiscovery.startAssignmentList(list, CourseLinks.assignmentKey(address));
-                return true;
+                return;
             } catch (java.io.IOException | RuntimeException unavailable) {
                 if (courseDiscovery != null) courseDiscovery.close();
                 courseDiscovery = null;
@@ -885,7 +899,8 @@ public final class MainActivity extends Activity {
         }
         returnedAssignment = null;
         courses.checkSoon(provider);
-        return false;
+        main.removeCallbacks(courseTick);
+        main.post(courseTick);
     }
 
     private boolean listenerGranted() {

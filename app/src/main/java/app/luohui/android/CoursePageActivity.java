@@ -34,6 +34,7 @@ public final class CoursePageActivity extends Activity {
     private int pageGeneration;
     private boolean automaticStarted;
     private boolean refreshEntry;
+    private boolean resolvingDiscovery;
     private CourseDiscovery discovery;
 
     @Override protected void onCreate(Bundle saved) {
@@ -118,9 +119,13 @@ public final class CoursePageActivity extends Activity {
             }
         });
         if (saved == null || page.restoreState(saved) == null) {
-            String target = CourseSync.target(address);
-            refreshEntry = assignmentKey != null && target.equals(address) && new CourseSync(this).hasSession(provider);
-            page.loadUrl(target);
+            if (assignmentKey == null) page.loadUrl(address);
+            else CourseSync.resolveTarget(this, address, resolved -> {
+                if (isFinishing() || isDestroyed() || pageGeneration != 0) return;
+                String target = resolved.launch();
+                refreshEntry = target.equals(address) && new CourseSync(this).hasSession(provider);
+                page.loadUrl(target);
+            });
         }
     }
 
@@ -183,10 +188,19 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void startDiscovery(boolean requested) {
-        if (discovery != null) { if (requested) toast("正在同步课程"); return; }
+        if (discovery != null || resolvingDiscovery) { if (requested) toast("正在同步课程"); return; }
         automaticStarted = true;
         if (assignmentKey != null) refreshEntry = false;
-        String list = requested ? CourseSync.assignmentList(address) : null;
+        if (requested && assignmentKey != null) {
+            resolvingDiscovery = true;
+            CourseSync.resolveTarget(this, address, resolved -> {
+                resolvingDiscovery = false;
+                if (!isFinishing() && !isDestroyed()) runDiscovery(true, resolved.list());
+            });
+        } else runDiscovery(requested, null);
+    }
+
+    private void runDiscovery(boolean requested, String list) {
         try {
             discovery = new CourseDiscovery(this, provider, report -> {
                 discovery = null;
@@ -196,8 +210,14 @@ public final class CoursePageActivity extends Activity {
                     toast("请在轻松汇内完成课程平台登录");
                     return;
                 }
-                String target = CourseSync.target(address);
-                if (assignmentKey != null && !address.equals(target) && !target.equals(page.getUrl()) && !requested) page.loadUrl(target);
+                if (assignmentKey != null && !requested) {
+                    int generation = pageGeneration;
+                    CourseSync.resolveTarget(this, address, resolved -> {
+                        if (isFinishing() || isDestroyed() || generation != pageGeneration) return;
+                        String target = resolved.launch();
+                        if (!address.equals(target) && !target.equals(page.getUrl())) page.loadUrl(target);
+                    });
+                }
                 if (list != null) toast(report.verified() ? "已核对该作业的提交状态" : "暂未读到该作业的提交状态");
                 else if (assignmentKey == null && CourseSync.rosterOnly(new Preferences(this).rule(), provider)) {
                     toast(report.verified() ? "已核对本学期课程目录" : "最新学期课程目录待核对");

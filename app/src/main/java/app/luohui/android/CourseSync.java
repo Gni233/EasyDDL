@@ -33,8 +33,6 @@ final class CourseSync {
     private static final long RETRY = 5 * 60_000L;
     private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
             "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
-    private record Target(String launch, String list) {}
-    private static final LinkedHashMap<String, Target> TARGETS = new LinkedHashMap<>();
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
     private final SharedPreferences values;
     private final Context context;
@@ -129,19 +127,19 @@ final class CourseSync {
         return null;
     }
 
-    static String target(String address) {
-        String key = CourseLinks.assignmentKey(address);
-        synchronized (TARGETS) {
-            var target = TARGETS.get(key);
-            return target == null ? address : target.launch();
-        }
-    }
-
-    static String assignmentList(String address) {
-        synchronized (TARGETS) {
-            var target = TARGETS.get(CourseLinks.assignmentKey(address));
-            return target == null ? null : target.list();
-        }
+    static void resolveTarget(Context context, String address, Consumer<CourseTargetStore.Target> done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            Provider provider = provider(address);
+            CourseTargetStore.Target resolved = null;
+            if (provider != null) {
+                try { resolved = CourseTargetStore.resolve(application, provider, address, System.currentTimeMillis()); }
+                catch (RuntimeException unavailable) { }
+            }
+            var target = resolved == null ? new CourseTargetStore.Target(address, null) : resolved;
+            main.post(() -> done.accept(target));
+        });
     }
 
     static String asset(Context context, String name) throws IOException {
@@ -215,10 +213,11 @@ final class CourseSync {
         }
         var rows = page.optJSONArray("rows");
         String list = page.optString("listUrl");
-        if (!provider.accepts(list) || !CourseLinks.assignmentList(list)) list = null;
+        if (!list.equals(page.optString("page")) || !CourseLinks.assignmentList(list)) list = null;
         long now = System.currentTimeMillis();
         int added = 0;
         boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();
+        var targets = new LinkedHashMap<String, CourseTargetStore.Target>();
         try (var inbox = new InboxStore(context)) {
             var rule = new Preferences(context).rule();
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
@@ -233,14 +232,8 @@ final class CourseSync {
                     pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
-                    synchronized (TARGETS) {
-                        var previous = TARGETS.get(key);
-                        if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) {
-                            launch = previous == null ? address : previous.launch();
-                        }
-                        if (previous == null && TARGETS.size() >= 1500) TARGETS.remove(TARGETS.keySet().iterator().next());
-                        TARGETS.put(key, new Target(launch, list != null ? list : previous == null ? null : previous.list()));
-                    }
+                    if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) launch = null;
+                    targets.put(key, new CourseTargetStore.Target(launch, list));
                 } else {
                     partial = true;
                     if (course.isEmpty()) continue;
@@ -258,6 +251,7 @@ final class CourseSync {
             completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
             if (reconcile) inbox.reconcileCourse(completed, reopened);
         }
+        CourseTargetStore.remember(context, provider, targets, now);
         return new Imported(added, partial, completed, pending, reopened);
     }
 }
