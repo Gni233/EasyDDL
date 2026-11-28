@@ -76,20 +76,19 @@ public final class Reminders extends BroadcastReceiver {
         var roster = settings.rules().rules().isEmpty() ? null : QqCourseGroups.roster(context);
         long now = System.currentTimeMillis();
         try (InboxStore store = new InboxStore(context)) {
-            for (InboxStore.Entry entry : store.pendingReminders(now)) {
-                Long at = store.reminderAt(entry, settings, roster);
-                if (at == null || at > now) continue;
+            for (var reminder : store.dueReminders(now, settings, roster)) {
                 if (!settings.equals(preferences.reminderSettings())) break;
+                var entry = reminder.entry();
                 String title = entry.title();
                 if (!settings.rules().rules().isEmpty()) {
-                    var day = Instant.ofEpochMilli(entry.due()).atZone(ZoneId.systemDefault()).toLocalDate();
+                    var day = Instant.ofEpochMilli(reminder.deadline()).atZone(ZoneId.systemDefault()).toLocalDate();
                     title = settings.rules().apply(store.itemFacts(entry, roster, day)).title();
                 }
                 String heading = entry.kind() == Intake.Kind.SCHEDULE ? "日程即将开始" : entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止";
-                if (!post(context, entry, title, heading, false)) continue;
+                if (!post(context, entry, title, heading, reminder.deadline(), false)) continue;
                 boolean recorded = false;
                 try {
-                    recorded = store.markReminded(entry);
+                    recorded = settings.equals(preferences.reminderSettings()) && store.markReminded(reminder, settings, roster);
                 } finally {
                     if (!recorded) context.getSystemService(NotificationManager.class).cancel("due:" + entry.id(), 1);
                 }
@@ -103,7 +102,7 @@ public final class Reminders extends BroadcastReceiver {
             Long at = null;
             long now = System.currentTimeMillis();
             if (enabled(context)) {
-                var roster = settings.rules().hasReminderRules() ? QqCourseGroups.roster(context) : null;
+                var roster = settings.rules().rules().isEmpty() ? null : QqCourseGroups.roster(context);
                 try (InboxStore store = new InboxStore(context)) { at = store.nextReminderAt(now, settings, roster); }
             }
             AlarmManager alarms = context.getSystemService(AlarmManager.class);
@@ -117,7 +116,7 @@ public final class Reminders extends BroadcastReceiver {
     }
 
     static void postChange(Context context, InboxStore.Entry entry) {
-        if (!entry.done() && enabled(context)) post(context, entry, entry.title(), ItemActions.changeHeading(entry.kind(), entry.general().status()), true);
+        if (!entry.done() && enabled(context)) post(context, entry, entry.title(), ItemActions.changeHeading(entry.kind(), entry.general().status()), entry.due(), true);
     }
 
     static void dismiss(Context context, long id) {
@@ -134,14 +133,14 @@ public final class Reminders extends BroadcastReceiver {
         return DISPLAY_DATE.format(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()));
     }
 
-    private static boolean post(Context context, InboxStore.Entry entry, String title, String heading, boolean change) {
+    private static boolean post(Context context, InboxStore.Entry entry, String title, String heading, Long deadline, boolean change) {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "事项提醒", NotificationManager.IMPORTANCE_DEFAULT));
         Intent target = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(OPEN_ENTRY, entry.id());
         PendingIntent content = PendingIntent.getActivity(context, Long.hashCode(entry.id()), target,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String body = title + (entry.due() == null ? "" : " · " + date(entry.due()));
+        String body = title + (deadline == null ? "" : " · " + date(deadline));
         Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_reminder).setContentTitle(heading).setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true)

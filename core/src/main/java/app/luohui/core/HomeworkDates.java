@@ -4,12 +4,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.regex.Pattern;
 
 public final class HomeworkDates {
-    private static final String CALENDAR = "(?:\\d{4}\\s*[年./-]\\s*)?\\d{1,2}\\s*[月./-]\\s*\\d{1,2}\\s*[日号]?";
-    private static final String STAMP = CALENDAR + "\\s*(?:t\\s*)?(?:\\d{1,2}:\\d{2}(?::\\d{2})?)?";
+    private static final String CALENDAR = "(?:\\d{4}[ \\t]*[年./-][ \\t]*)?\\d{1,2}[ \\t]*[月./-][ \\t]*\\d{1,2}(?!\\d)[ \\t]*[日号]?";
+    private static final String OPTIONAL_CLOCK = "(?:[ \\t]*(?:t[ \\t]*)?" + Intake.CLOCK_TEXT + ")?";
+    private static final String STAMP = CALENDAR + OPTIONAL_CLOCK;
     private static final Pattern LIST = Pattern.compile("^\\s*截止时间\\s+(" + STAMP + ")\\s*$", Pattern.MULTILINE);
     private static final Pattern CUTOFF = Pattern.compile("(?:截止|截至|结束)(?:时间|日期)?\\s*(?:为|至|到)?\\s*:?\\s*(" + STAMP + ")");
     private static final Pattern WINDOW = Pattern.compile("(?:作答|提交|开放)(?:时间|日期)\\s*:?\\s*" + STAMP
@@ -17,10 +20,13 @@ public final class HomeworkDates {
     private static final Pattern COUNTDOWN = Pattern.compile("^\\s*剩余\\s*(?:时间\\s*[:：]?\\s*)?"
             + "(?:(\\d{1,3})\\s*(?:天|日)\\s*)?(?:(\\d{1,4})\\s*(?:个\\s*)?小时\\s*)?"
             + "(?:(\\d{1,4})\\s*分钟\\s*)?(?:(\\d{1,2})\\s*秒\\s*)?\\(抓取时\\)\\s*$");
-    private static final String NOTICE_DATE = "\\s*(?:是|为|在|至|到)?\\s*:?\\s*"
-            + "((?:" + CALENDAR + "|(?:下|本|这)?(?:周|星期)[一二三四五六日天]|今天|今晚|明天|明晚|后天)[^，,。；;！!？?\\n]{0,24})";
+    private static final String NOTICE_VALUE = "((?:" + CALENDAR + "|(?:[上下本这])?(?:周|星期)[一二三四五六日天]|今天|今晚|明天|明晚|后天)"
+            + OPTIONAL_CLOCK + ")";
+    private static final String NOTICE_DATE = "\\s*(?:是|为|在|至|到)?\\s*:?\\s*" + NOTICE_VALUE;
     private static final Pattern NOTICE = Pattern.compile("(?:截止|截至|到期|最晚)(?:时间|日期)?" + NOTICE_DATE);
-    private static final Pattern UNCLEAR = Pattern.compile("暂定|待定|可能|预计|是否|如果|示例|原定|原先|原来|之前");
+    private static final Pattern BEFORE_SUBMISSION = Pattern.compile(NOTICE_VALUE + "[ \\t]*(?:之前|以前|前)[ \\t]*(?:请|须|要)?[ \\t]*"
+            + "(?:提交|上交|上传|补交|交作业|交(?=[。；，！？\\s]|$))");
+    private static final Pattern UNCLEAR = Pattern.compile("暂定|待定|可能|预计|是否|如果|示例|原定|原先|原来|此前|先前|之前(?:说|通知|发布|定|要求|公布)");
     private static final long MAX_COUNTDOWN = Duration.ofDays(125).toMillis();
 
     private HomeworkDates() {}
@@ -28,6 +34,7 @@ public final class HomeworkDates {
     public record Evidence(String body, long observedAt, ItemRules.Source source) {}
 
     public record Date(LocalDate day, Long time, boolean approximate) {
+        public Long exactTime() { return approximate ? null : time; }
         public Timeline.Point point(ZoneId zone) {
             return time == null ? new Timeline.Point(day, true, "") : new Timeline.Point(day, true,
                     Timeline.point(time, time, zone).time(), approximate);
@@ -36,6 +43,10 @@ public final class HomeworkDates {
         public long order(ZoneId zone) {
             return time == null ? day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1 : time;
         }
+    }
+
+    public static Long exactTime(Long stored, Date recovered) {
+        return stored != null || recovered == null ? stored : recovered.exactTime();
     }
 
     public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
@@ -71,24 +82,23 @@ public final class HomeworkDates {
             }
         }
         if (platform == null || fromDetail != null && fromDetail.time != null) platform = fromDetail;
-        if (platform != null && (platform.time != null || relative == null || !platform.day.equals(relative.day))) return platform;
-        if (relative != null) return relative;
+        if (platform != null && platform.time != null) return platform;
+        Date dateBasis = platform == null ? relative : platform;
+        if (dateBasis != null) {
+            if (!conflict && notice != null && notice.time != null && dateBasis.day.equals(notice.day)) return notice;
+            if (relative != null && dateBasis.day.equals(relative.day)) return relative;
+            return dateBasis;
+        }
         return conflict ? null : notice;
     }
 
     private static Date noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers) {
         String body = Intake.normalize(source.body);
-        var date = read(NOTICE, body, source.observedAt, zone);
+        var formats = new ArrayList<>(List.of(NOTICE, BEFORE_SUBMISSION));
         for (var marker : markers) if (marker.source() == null || marker.source() == source.source) {
-            var pattern = Pattern.compile(Pattern.quote(Intake.normalize(marker.text())) + NOTICE_DATE);
-            var found = read(pattern, body, source.observedAt, zone);
-            if (found == null) continue;
-            if (date != null && (!date.day.equals(found.day) || date.time != null && found.time != null && !date.time.equals(found.time))) {
-                return null;
-            }
-            if (date == null || date.time == null) date = found;
+            formats.add(Pattern.compile(Pattern.quote(Intake.normalize(marker.text())) + NOTICE_DATE));
         }
-        return date;
+        return read(formats, body, source.observedAt, zone);
     }
 
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {
@@ -127,16 +137,22 @@ public final class HomeworkDates {
     }
 
     private static Date read(Pattern format, String text, long at, ZoneId zone) {
-        var match = format.matcher(text);
+        return read(List.of(format), text, at, zone);
+    }
+
+    private static Date read(Collection<Pattern> formats, String text, long at, ZoneId zone) {
         Date result = null;
-        while (match.find()) {
-            String value = match.group(1).replace('t', ' ');
-            var day = Intake.deadlineDay(value, at, zone);
-            if (day == null) continue;
-            var time = Intake.deadline(value, at, zone);
-            var date = time == null ? new Date(day, null, false) : fromTime(time, false, zone);
-            if (result != null && !result.equals(date)) return null;
-            result = date;
+        for (var format : formats) {
+            var match = format.matcher(text);
+            while (match.find()) {
+                String value = match.group(1).replace('t', ' ');
+                var day = Intake.deadlineDay(value, at, zone);
+                if (day == null) continue;
+                var time = Intake.deadline(value, at, zone);
+                var date = time == null ? new Date(day, null, false) : fromTime(time, false, zone);
+                if (result != null && (!result.day.equals(date.day) || result.time != null && date.time != null && !result.time.equals(date.time))) return null;
+                if (result == null || result.time == null) result = date;
+            }
         }
         return result;
     }

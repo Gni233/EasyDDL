@@ -453,8 +453,12 @@ public final class Intake {
     private static final Pattern TOPIC_TIME = Pattern.compile("截止|截至|到期|最晚|开始时间|开始于|生效时间|生效于|(?:开始|启动)(?:维护|检修)|(?:维护|检修)将?于");
     private static final Pattern UNCERTAIN_TIME = Pattern.compile("暂定|待定|可能|预计|是否|示例|如果");
     private static final Pattern DATE = Pattern.compile("(?:(\\d{4})\\s*[年/.-]\\s*)?(\\d{1,2})\\s*[月/.-]\\s*(\\d{1,2})(?:\\s*[日号])?(?!\\d)");
-    private static final Pattern WEEKDAY = Pattern.compile("(下)?(?:周|星期)([一二三四五六日天])");
-    private static final Pattern TIME = Pattern.compile("(凌晨|上午|中午|下午|晚上|晚)?\\s*(\\d{1,2})[:点时](?:(\\d{1,2})\\s*分?|[整])?");
+    private static final Pattern WEEKDAY = Pattern.compile("([上下本这])?(?:周|星期)([一二三四五六日天])");
+    private static final String TIME_NUMBER = "(?:\\d{1,2}|[零一二两三四五六七八九十]{1,3})";
+    static final String CLOCK_TEXT = "(?:凌晨|早上|上午|中午|下午|晚上|晚)?[ \\t]*(?:\\d{1,2}:\\d{1,2}(?::\\d{2})?(?!\\d|:)|"
+            + TIME_NUMBER + "[点时](?:[ \\t]*" + TIME_NUMBER + "[ \\t]*分?|半|整)?)";
+    private static final Pattern TIME = Pattern.compile("(凌晨|早上|上午|中午|下午|晚上|晚)?\\s*(" + TIME_NUMBER
+            + ")(?::(\\d{1,2})(?::(\\d{2}))?|[点时](?:\\s*(" + TIME_NUMBER + ")\\s*分?|(半)|整)?)");
     private static final Pattern REMINDER = Pattern.compile("(?:提前|截止(?:时间)?前|到期前)\\s*([0-9一二两三四五六七八九十]{1,4})\\s*(个?小时|天|日)");
     private static final Pattern KEYWORDS = Pattern.compile("(?:关键词|包含)\\s*[：:]?\\s*[「“\"]?([^，,。；;」”\"]+)");
     private static final Pattern EXCLUSION = Pattern.compile("不收|别收|不要收|排除|屏蔽");
@@ -780,14 +784,16 @@ public final class Intake {
             if (date == null) return null;
             if (!hours.find()) return null;
             String period = hours.group(1);
-            int hour = Integer.parseInt(hours.group(2));
-            int minute = hours.group(3) == null ? 0 : Integer.parseInt(hours.group(3));
+            int hour = number(hours.group(2));
+            String minuteText = hours.group(3) == null ? hours.group(5) : hours.group(3);
+            int minute = hours.group(6) != null ? 30 : minuteText == null ? 0 : number(minuteText);
+            int second = hours.group(4) == null ? 0 : Integer.parseInt(hours.group(4));
             if (hour < 12 && ("下午".equals(period) || "晚上".equals(period) || "晚".equals(period)
                     || "中午".equals(period) && hour <= 2)) hour += 12;
             if (hour == 12 && "凌晨".equals(period)) hour = 0;
             if (hours.find()) return null;
-            if (hour == 24 && minute == 0 && period == null) return date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
-            return date.atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli();
+            if (hour == 24 && minute == 0 && second == 0 && period == null) return date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+            return date.atTime(LocalTime.of(hour, minute, second)).atZone(zone).toInstant().toEpochMilli();
         } catch (DateTimeException | NumberFormatException ignored) {
             return null;
         }
@@ -809,12 +815,13 @@ public final class Intake {
         if (text.contains("今天") || text.contains("今晚")) return today;
         Matcher week = WEEKDAY.matcher(text);
         if (!week.find()) return null;
-        boolean next = week.group(1) != null;
+        String modifier = week.group(1);
         int day = "一二三四五六日天".indexOf(week.group(2)) + 1;
         if (week.find()) return null;
         DayOfWeek weekday = DayOfWeek.of(Math.min(day, 7));
-        return next ? today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(1).with(weekday)
-                : today.with(TemporalAdjusters.nextOrSame(weekday));
+        if (modifier == null) return today.with(TemporalAdjusters.nextOrSame(weekday));
+        int weekOffset = "下".equals(modifier) ? 1 : "上".equals(modifier) ? -1 : 0;
+        return today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset).with(weekday);
     }
 
     static int number(String input) {

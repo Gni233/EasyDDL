@@ -704,19 +704,14 @@ public final class MainActivity extends Activity {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
-            Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
-            if (reminderAt != null && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
-                String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
-                ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
-            } else if (!entry.done() && Integer.valueOf(0).equals(entry.reminderOverride())) {
-                ui.add(body, ui.text("此事项的时间提醒已关闭", 12, Paper.MUTED, false), 4);
-            }
+            addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.day().toString() + " " + found.point(ZoneId.systemDefault()).axisTime(entry.kind());
             ui.add(body, ui.text(when, 16, Paper.INK, true), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
+            if (found.exactTime() != null) addDetailReminder(body, entry);
         } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
@@ -908,7 +903,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.42", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.43", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1182,7 +1177,8 @@ public final class MainActivity extends Activity {
                 origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp()));
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
-                    title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
+                    title(item), origins, item.general().allDay() == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : null,
+                    item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
         var results = query.find(facts, now, zone);
@@ -1232,6 +1228,17 @@ public final class MainActivity extends Activity {
         }
         previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒", "已更新 " + targets.size() + " 项提醒",
                 () -> store.applyReminder(targets, edit));
+    }
+
+    private void addDetailReminder(LinearLayout body, InboxStore.Entry entry) {
+        if (entry.done() || entry.attention()) return;
+        Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
+        if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
+            String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
+            ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
+        } else if (Integer.valueOf(0).equals(entry.reminderOverride())) {
+            ui.add(body, ui.text("此事项的时间提醒已关闭", 12, Paper.MUTED, false), 4);
+        }
     }
 
     private void showAgendaStatus(AgendaStatus edit) {

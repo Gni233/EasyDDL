@@ -164,6 +164,13 @@ final class DesktopInbox {
         return HomeworkDates.resolve(proof, item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
     }
 
+    private Long exactDeadline(Item item, CourseRoster roster) {
+        if (item.due != null || item.kind != Kind.HOMEWORK) return item.due;
+        var markers = itemRules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
+                : itemRules.deadlineMarkers(itemFacts(item, roster, null));
+        return HomeworkDates.exactTime(null, homeworkDate(item, markers));
+    }
+
     ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
         var sources = EnumSet.noneOf(ItemRules.Source.class);
         String course = "";
@@ -629,10 +636,15 @@ final class DesktopInbox {
     }
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
+        return reminderTarget(ref, now, itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now));
+    }
+
+    private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {
         var item = rememberedItem(ref);
-        if (item == null || item.done || item.sample || item.attention || item.general.allDay() != null || item.due == null || item.due <= now
+        if (item == null || item.done || item.sample || item.attention || item.general.allDay() != null
                 || item.general.status().sourceClosed()) return null;
-        return new AgendaReminder.Target(ref, item.due, item.reminderOverride, item.title, item.kind);
+        Long deadline = exactDeadline(item, roster);
+        return deadline == null || deadline <= now ? null : new AgendaReminder.Target(ref, deadline, item.reminderOverride, item.title, item.kind);
     }
 
     AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
@@ -662,9 +674,10 @@ final class DesktopInbox {
 
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) throws IOException {
         long now = System.currentTimeMillis();
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var ids = new java.util.HashSet<Long>();
         for (var target : targets) {
-            if (!edit.applies(target) || !target.equals(reminderTarget(target.ref(), now))) return false;
+            if (!edit.applies(target) || !target.equals(reminderTarget(target.ref(), now, roster))) return false;
             ids.add(target.ref().id());
         }
         if (ids.isEmpty()) return false;
@@ -677,36 +690,40 @@ final class DesktopInbox {
 
     List<Item> dueReminders(long now) throws IOException {
         boolean scoped = itemRules.hasReminderRules();
-        var roster = scoped ? CourseRoster.read(directory(), now) : null;
-        List<Item> due = items.stream().filter(item -> !item.done && !item.sample && !item.attention && item.due != null
-                && visible(item) && now < item.due && !Objects.equals(item.remindedFor, item.due)).filter(item -> {
-            Long at = reminderAt(item, roster, scoped);
-            return at != null && now >= at;
-        }).toList();
-        if (due.isEmpty()) return due;
-        List<Item> checked = items.stream().map(item -> due.contains(item) ? withReminder(item) : item).toList();
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        var due = new java.util.LinkedHashMap<Long, Item>();
+        for (var item : items) {
+            if (item.done || item.sample || item.attention || item.general.allDay() != null || !visible(item)
+                    || item.reminderOverride == null && !scoped && rule.reminderHours() == 0) continue;
+            Long deadline = exactDeadline(item, roster);
+            if (deadline == null || deadline <= now || Objects.equals(item.remindedFor, deadline)) continue;
+            Long at = reminderAt(item, roster, deadline);
+            if (at != null && now >= at) due.put(item.id, withReminder(item, deadline));
+        }
+        if (due.isEmpty()) return List.of();
+        List<Item> checked = items.stream().map(item -> due.getOrDefault(item.id, item)).toList();
         commit(checked, rule, feeds, nextId);
-        return due;
+        return List.copyOf(due.values());
     }
 
     Long reminderAt(Item item, CourseRoster roster) {
-        return reminderAt(item, roster, itemRules.hasReminderRules());
+        return reminderAt(item, roster, exactDeadline(item, roster));
     }
 
-    private Long reminderAt(Item item, CourseRoster roster, boolean scoped) {
-        if (item.due() == null || item.general.allDay() != null) return null;
-        if (item.reminderOverride != null) return ReminderSchedule.at(item.due(), item.reminderOverride);
+    private Long reminderAt(Item item, CourseRoster roster, Long deadline) {
+        if (deadline == null || item.general.allDay() != null) return null;
+        if (item.reminderOverride != null) return ReminderSchedule.at(deadline, item.reminderOverride);
         int minutes = rule.reminderHours() * 60;
-        if (scoped) {
-            var date = Instant.ofEpochMilli(item.due()).atZone(zone).toLocalDate();
+        if (itemRules.hasReminderRules()) {
+            var date = Instant.ofEpochMilli(deadline).atZone(zone).toLocalDate();
             minutes = itemRules.reminderMinutes(itemFacts(item, roster, date), minutes);
         }
-        return ReminderSchedule.at(item.due(), minutes);
+        return ReminderSchedule.at(deadline, minutes);
     }
 
-    private static Item withReminder(Item item) {
+    private static Item withReminder(Item item, long deadline) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                item.attention, item.sample, item.amended, item.due, item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride);
+                item.attention, item.sample, item.amended, deadline, item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride);
     }
 
     private void replace(long id, java.util.function.UnaryOperator<Item> change) throws IOException {

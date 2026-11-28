@@ -377,7 +377,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.42", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.43", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -773,18 +773,14 @@ public final class Workbench {
             } else if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
                 add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
-                Long reminderAt = inbox.reminderAt(item, itemRoster);
-                if (reminderAt != null && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
-                    add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
-                } else if (!item.done() && Integer.valueOf(0).equals(item.reminderOverride())) {
-                    add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
-                }
+                addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
                 String when = found.day().toString() + " " + found.point(zone).axisTime(item.kind());
                 add(pane, label(when, 15, INK, true), 5);
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
                 add(pane, label(basis, 12, MUTED, false), 6);
+                if (found.exactTime() != null) addDetailReminder(pane, item);
             } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
@@ -1145,7 +1141,8 @@ public final class Workbench {
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
-                    title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
+                    title(item), origins, item.general().allDay() == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : null,
+                    item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
         var results = query.find(facts, now, zone);
@@ -2274,8 +2271,18 @@ public final class Workbench {
         apply(() -> {
             var due = inbox.dueReminders(System.currentTimeMillis());
             for (Item item : due) notice(item.kind() == Kind.SCHEDULE ? "日程即将开始" : item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止",
-                    title(item) + " · " + date(item.due()));
+                    title(item) + " · " + date(item.remindedFor()));
         });
+    }
+
+    private void addDetailReminder(JPanel pane, Item item) {
+        if (item.done() || item.attention()) return;
+        Long reminderAt = inbox.reminderAt(item, itemRoster);
+        if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
+            add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
+        } else if (Integer.valueOf(0).equals(item.reminderOverride())) {
+            add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
+        }
     }
 
     private void installTray() {
