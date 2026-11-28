@@ -24,7 +24,11 @@ public final class AnnouncementHistory {
 
     public enum Stop { MORE, END, AGE, LIMIT, UNVERIFIED }
 
-    public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
+    public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule) {
+        public Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
+            this(key, homeworkOnly, homework, events, null);
+        }
+
         public static Scope of(Intake.Rule rule) {
             var web = rule.forSource(Intake.Source.IMPORT);
             var kinds = web.kinds();
@@ -32,12 +36,14 @@ public final class AnnouncementHistory {
             String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
             return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
-                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT));
+                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT), topics.isEmpty() ? null : web);
         }
 
         boolean checksDetails(Intake.Kind kind) {
             return kind == Intake.Kind.HOMEWORK && homework || kind == Intake.Kind.EVENT && events;
         }
+
+        boolean checksTopicDetails(Intake.Kind kind) { return topicRule != null && kind != Intake.Kind.HOMEWORK; }
     }
 
     public record Progress(String scope, String head, List<String> seen, String next, int pages, Stop stop, String issue) {

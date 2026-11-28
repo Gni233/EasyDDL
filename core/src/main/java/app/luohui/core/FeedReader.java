@@ -209,7 +209,7 @@ public final class FeedReader {
             String body = title + "\n" + summary + (link.isEmpty() ? "" : "\n" + link);
             String revision = dated && stamp == revised && revised != published ? "\nrevision:" + stamp : "";
             output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + sourceAddress + "\n" + stable + "\n" + body + revision,
-                    new GeneralItems.Feed(reference, publisher, dated)));
+                    new GeneralItems.Feed(reference, publisher, dated), dated && !publisher.isEmpty() && !title.isEmpty() ? link : null));
         }
         return new Parsed(sourceAddress, Collections.unmodifiableList(output), feedTitle);
     }

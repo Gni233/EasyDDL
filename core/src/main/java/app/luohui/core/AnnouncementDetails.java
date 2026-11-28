@@ -30,19 +30,31 @@ final class AnnouncementDetails {
     private AnnouncementDetails() {}
 
     static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone) {
+        return read(document, preview, base, zone, null);
+    }
+
+    static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule) {
         String headline = preview.body().split("\n", 2)[0];
         Element content = findContent(document, normalizedTitle(headline));
         if (content == null) return null;
         List<String> lines = paragraphs(content, headline);
         String original = String.join("\n", lines);
         if (original.length() < 30) return null;
-        Long due = cutoff(lines, base.kind(), preview.time(), zone);
-        String signup = base.kind() == Kind.EVENT ? signup(content, original, preview.articleAddress()) : null;
-        var candidate = new Intake.Candidate(base.kind(), base.title(), base.key(), preview.articleAddress(),
-                due == null ? base.due() : due, base.isChange());
+        String address = preview.articleAddress();
+        String evidenceBody = headline + "\n" + address + "\n" + original;
+        var classified = topicRule == null ? base : Intake.applyTopic(topicRule, Intake.Source.IMPORT,
+                preview.origin(), evidenceBody, preview.time(), zone, base);
+        boolean topic = classified != base && classified.kind() == Kind.OTHER;
+        Long due = topic ? classified.due() : cutoff(lines, base.kind(), preview.time(), zone);
+        if (topic && due == null && base.kind() == Kind.EVENT) due = cutoff(lines, base.kind(), preview.time(), zone);
+        String signup = !topic && base.kind() == Kind.EVENT ? signup(content, original, preview.articleAddress()) : null;
+        String addressKey = GeneralItems.linkKey(address);
+        String key = topic ? (addressKey == null ? null : "OTHER:link:" + addressKey) : base.key();
+        var candidate = new Intake.Candidate(classified.kind(), base.title(), key, address,
+                topic ? due : due == null ? base.due() : due, !topic && base.isChange());
         var fact = new GeneralItems.Article(candidate, headline, signup);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), "", false, fact);
-        String body = headline + "\n" + preview.articleAddress() + "\n"
+        String body = topic ? evidenceBody : headline + "\n" + address + "\n"
                 + (signup == null ? "" : "报名入口 " + signup + "\n") + original;
         return new FeedReader.Entry(preview.origin() + " · 公告正文", body, preview.time(),
                 "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup), evidence);

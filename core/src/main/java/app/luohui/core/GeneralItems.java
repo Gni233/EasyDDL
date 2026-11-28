@@ -90,6 +90,15 @@ public final class GeneralItems {
         return feed == null || feed.article == null ? null : feed.article.signup;
     }
 
+    public static boolean topicArticle(Feed feed) {
+        return feed != null && feed.article != null && feed.article.candidate.kind() == Kind.OTHER;
+    }
+
+    public static boolean sameAnnouncement(State state, String savedLink, Feed feed, String incomingLink) {
+        String address = linkKey(incomingLink);
+        return address != null && state.matches(feed) && address.equals(linkKey(savedLink));
+    }
+
     public static boolean canJoinSignup(Item item, Long due) {
         return item.state.reference.isEmpty() && item.state.publisher.isEmpty()
                 && !unconfirmedDeadlineConflict(item, due);
@@ -99,7 +108,7 @@ public final class GeneralItems {
         return item.state.publisher.isEmpty() && item.due != null && due != null && !item.due.equals(due);
     }
 
-    public static Item combineSignup(Item published, Item forwarded) {
+    public static Item combineEvidence(Item published, Item forwarded) {
         if (published == null) return forwarded;
         Long due = published.due == null ? forwarded.due : published.due;
         boolean done = published.done || forwarded.done;
@@ -148,6 +157,10 @@ public final class GeneralItems {
         if (reference.isEmpty() && feed != null || direct && state.publisher.isEmpty()) reference = feed.reference;
         String link = before.link == null ? notice.link() : before.link;
         String signup = articleSignup(feed);
+        if (notice.kind() == Kind.OTHER && topicArticle(feed)) {
+            return result(notice.due(), notice.link(), before.done, !before.done && before.due != null && notice.due() == null,
+                    before.completedAt, new State(reference, state.publisher, state.decidedAt, Status.OPEN), false);
+        }
         if (notice.kind() == Kind.REFERENCE) {
             if (direct && notice.link() != null && (state.publisher.isEmpty() || state.publisher.equals(feed.publisher) && received > state.decidedAt)) {
                 return result(before.due, notice.link(), before.done, before.attention, before.completedAt,

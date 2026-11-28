@@ -224,14 +224,14 @@ public final class FeedDiscovery {
             Page previous = fetch(source, saved, connections, deadline);
             int status = previous.reply().status();
             if (status != 404 && status != 410 && !previous.reply().html()) {
-                try { return previous.feed(now); }
+                try { return feedDetails(source, previous.feed(now), scope, articleChecks, now, deadline, connections); }
                 catch (FeedReader.FeedException invalid) { if (status != 200) throw invalid; }
             }
         }
         Page page = fetch(source, source, connections, deadline);
         page.reply().body();
         if (!page.reply().html()) {
-            try { return page.feed(now); }
+            try { return feedDetails(source, page.feed(now), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 if (!page.looksHtml()) throw invalid;
             }
@@ -241,7 +241,7 @@ public final class FeedDiscovery {
         FeedReader.FeedException brokenFeed = null;
         if (target != null) {
             Page feed = fetch(source, target, connections, deadline);
-            try { return feed.feed(now); }
+            try { return feedDetails(source, feed.feed(now), scope, articleChecks, now, deadline, connections); }
             catch (FeedReader.FeedException invalid) {
                 int status = feed.reply().status();
                 if (status != 200 && status != 404 && status != 410) throw invalid;
@@ -269,6 +269,16 @@ public final class FeedDiscovery {
 
     private record Details(List<FeedReader.Entry> entries, Map<String, Long> checks, int attempts) {}
 
+    private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
+                                      long now, long deadline, Connections connections) throws InterruptedException {
+        if (scope == null || scope.topicRule() == null || checks == null) return feed;
+        var topics = new AnnouncementHistory.Scope(scope.key(), false, false, false, scope.topicRule());
+        var details = enrich(source, feed.entries(), topics, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
+        var entries = new ArrayList<>(feed.entries());
+        entries.addAll(details.entries());
+        return new Loaded(feed.address(), Collections.unmodifiableList(entries), false, null, details.checks());
+    }
+
     private static Details enrich(URI source, List<FeedReader.Entry> previews, AnnouncementHistory.Scope scope, Map<String, Long> oldChecks,
                                   long now, long deadline, Connections connections, int allowance) throws InterruptedException {
         var checks = new LinkedHashMap<String, Long>();
@@ -282,17 +292,18 @@ public final class FeedDiscovery {
         for (FeedReader.Entry preview : previews) {
             if (attempts >= allowance || System.nanoTime() >= deadline) break;
             var base = Intake.parse(Intake.Source.IMPORT, preview.origin(), preview.body(), preview.time(), zone, null);
-            if (base == null || !scope.checksDetails(base.kind()) || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart) continue;
+            if (base == null || !scope.checksDetails(base.kind()) && !scope.checksTopicDetails(base.kind())
+                    || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart) continue;
             URI address = sameSite(source, source, preview.articleAddress());
             if (address == null || address.getPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar)$")) continue;
-            String key = FeedChecks.key(scope.key() + "\n" + preview.key());
+            String key = FeedChecks.key(scope.key() + (scope.topicRule() == null ? "\n" : "\ntopic-article\n") + preview.key());
             if (checks.containsKey(key)) continue;
             attempts++;
             FeedReader.Entry article = null;
             try {
                 // The listing's own detail URL is the only request. Authenticated redirects and attachments stay user actions.
                 var page = new Page(address, FeedReader.download(connections.open(address), WEB_TYPES, deadline));
-                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone);
+                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone, scope.topicRule());
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception unavailable) {
@@ -300,7 +311,7 @@ public final class FeedDiscovery {
             }
             long retry = article == null ? TimeUnit.HOURS.toMillis(3) : TimeUnit.DAYS.toMillis(1);
             checks.put(key, now + retry);
-            if (article != null) entries.add(article);
+            if (article != null && (scope.checksDetails(base.kind()) || GeneralItems.topicArticle(article.feed()))) entries.add(article);
         }
         while (checks.size() > MAX_ARTICLE_CHECKS) checks.remove(checks.keySet().iterator().next());
         return new Details(entries, Collections.unmodifiableMap(checks), attempts);

@@ -146,6 +146,7 @@ final class InboxStore extends SQLiteOpenHelper {
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
         ZoneId zone = ZoneId.systemDefault();
+        boolean topicArticle = GeneralItems.topicArticle(feed);
         Intake.Candidate candidate = feed != null && feed.article() != null ? feed.article().candidate()
                 : Intake.parse(source, sender, text, timestamp, zone, chosen);
         Preferences preferences = new Preferences(context);
@@ -157,10 +158,10 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         var learned = preferences.homeworkPatterns();
         boolean learnedNotice = chosen == null && learned.recognizes(text) && !HomeworkPatterns.question(text);
-        if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
+        if (!topicArticle && (candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
-        if (chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
+        if (!topicArticle && chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
             candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
         }
         if (notificationGroup != null && source == Intake.Source.QQ && rule.currentQqCourses()
@@ -171,6 +172,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
+        if (topicArticle && !rule.acceptsTopic(source, sender, text)) return Result.IGNORED;
         if (web && candidate.kind() == Intake.Kind.HOMEWORK
                 && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.IGNORED;
         if (notificationGroup != null && ChatGroups.supports(source) && candidate.kind() == Intake.Kind.HOMEWORK
@@ -188,7 +190,7 @@ final class InboxStore extends SQLiteOpenHelper {
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
-        if (GeneralItems.supported(candidate.kind())) {
+        if (GeneralItems.supported(candidate.kind()) || topicArticle) {
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule);
         }
         Result result;
@@ -260,8 +262,18 @@ final class InboxStore extends SQLiteOpenHelper {
         Result result;
         boolean cancelled;
         long absorbed = -1;
+        boolean topicArticle = GeneralItems.topicArticle(feed);
         database.beginTransaction();
         try {
+            String action = GeneralItems.linkKey(candidate.link());
+            boolean topicPreview = candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null
+                    && action != null && !rule.forSource(Intake.Source.IMPORT).topicKeywords().isEmpty();
+            if (candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null) {
+                var topic = findGeneral(database, Intake.Kind.OTHER, demo, action, null);
+                if (topic != null && GeneralItems.sameAnnouncement(topic.general(), topic.link(), feed, candidate.link())) {
+                    return new Result(topic.id(), false, false);
+                }
+            }
             Entry previous = null;
             boolean knownFeed = false;
             try (Cursor existing = database.rawQuery("SELECT entry_id FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
@@ -274,7 +286,9 @@ final class InboxStore extends SQLiteOpenHelper {
                     knownFeed = true;
                 }
             }
-            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, GeneralItems.linkKey(candidate.link()), feed);
+            String topicKey = topicArticle && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
+            if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
+            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
             if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
             if (!knownFeed && feed != null && previous != null && previous.general().equals(GeneralItems.State.EMPTY)) {
@@ -289,10 +303,14 @@ final class InboxStore extends SQLiteOpenHelper {
                 return Result.IGNORED;
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
-            Entry duplicate = signup == null ? null : findSignup(database, previous, candidate, demo, signup);
+            Entry duplicate = null;
+            if (topicArticle) {
+                var preview = findGeneral(database, Intake.Kind.REFERENCE, demo, action, null);
+                if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicate = preview;
+            } else if (signup != null) duplicate = findSignup(database, previous, candidate, demo, signup);
             if (previous == null) { previous = duplicate; duplicate = null; }
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
-            if (duplicate != null) before = GeneralItems.combineSignup(before, generalItem(duplicate));
+            if (duplicate != null) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, System.currentTimeMillis());
             var item = outcome.item();
             var values = new ContentValues();
@@ -303,6 +321,11 @@ final class InboxStore extends SQLiteOpenHelper {
             values.put("attention", item.attention() ? 1 : 0);
             values.put("completed_at", item.completedAt());
             values.put("general_state", item.state().encode());
+            if (topicArticle) {
+                values.put("item_key", topicKey);
+                values.put("kind", candidate.kind().name());
+                values.put("title", candidate.title());
+            }
             long id;
             if (previous == null) {
                 values.put("kind", candidate.kind().name());

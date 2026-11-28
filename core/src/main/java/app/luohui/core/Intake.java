@@ -244,6 +244,10 @@ public final class Intake {
             return accepts(source, kind, context, body, "");
         }
 
+        public boolean acceptsTopic(Source source, String context, String body) {
+            return !topics(scopes.get(source)).isEmpty() && accepts(source, Kind.OTHER, context, body);
+        }
+
         public boolean accepts(Source source, Kind kind, String context, String body, String relatedTitle) {
             if (!sources.contains(source)) return false;
             Scope scope = scopes.get(source);
@@ -475,7 +479,7 @@ public final class Intake {
     public static Candidate applyTopic(Rule rule, Source source, String context, String body, long received, ZoneId zone, Candidate classified) {
         if (classified != null && (classified.kind == Kind.HOMEWORK
                 || classified.kind == Kind.EVENT && rule.accepts(source, Kind.EVENT, context, body))
-                || rule.topics(rule.scopes.get(source)).isEmpty() || !rule.accepts(source, Kind.OTHER, context, body)) return classified;
+                || !rule.acceptsTopic(source, context, body)) return classified;
         String plain = normalize(URL.matcher(body).replaceAll(" "));
         String link = topicLink(body);
         String title = classified == null ? itemTitle(URL.matcher(body).replaceAll(" ")) : classified.title;

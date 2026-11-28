@@ -244,13 +244,15 @@ final class DesktopInbox {
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
         var candidate = candidate(input, parsingSource, origin, body);
-        if (automatic && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
+        boolean topicArticle = GeneralItems.topicArticle(input.feed);
+        if (automatic && !topicArticle && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
             candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
         }
         if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
                 && !routingRule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
+        if (topicArticle && !routingRule.acceptsTopic(parsingSource, origin, body)) return Result.skipped();
         if (automatic && input.channel == Channel.WEB && candidate.kind() == Intake.Kind.HOMEWORK
                 && Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.skipped();
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
@@ -261,12 +263,16 @@ final class DesktopInbox {
         String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
-        boolean general = GeneralItems.supported(candidate.kind());
+        boolean general = GeneralItems.supported(candidate.kind()) || topicArticle;
         String actionKey = general ? GeneralItems.linkKey(candidate.link()) : null;
+        boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
+                && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
         Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false);
         int linkedIndex = -1;
+        int previewIndex = -1;
+        int previewMatches = 0;
         int matchStrength = 0;
         boolean knownFeed = false;
         for (int i = 0; i < working.size(); i++) {
@@ -287,9 +293,18 @@ final class DesktopInbox {
                 linkedIndex = i;
                 break;
             }
-            if (old.sample != input.sample || candidate.kind() != old.kind) continue;
+            if (old.sample != input.sample) continue;
+            if (candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null && old.kind == Kind.OTHER
+                    && GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())) return new Result(old.id, false, false);
+            if (topicArticle && old.kind == Kind.REFERENCE && GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())) {
+                previewIndex = i;
+                previewMatches++;
+            }
+            if (candidate.kind() != old.kind) continue;
             if (general) {
-                int strength = old.general.matches(input.feed) ? 3
+                boolean sameReference = topicArticle || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())
+                        : old.general.matches(input.feed);
+                int strength = sameReference ? 3
                         : sharesAction(old, actionKey) ? 2
                         : old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
@@ -312,13 +327,13 @@ final class DesktopInbox {
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
             String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
             if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
-            int signupIndex = signupMatch(working, linkedIndex, input, candidate);
-            if (linkedIndex < 0) { linkedIndex = signupIndex; signupIndex = -1; }
-            Item duplicate = signupIndex < 0 ? null : working.get(signupIndex);
+            int duplicateIndex = topicArticle ? (previewMatches == 1 ? previewIndex : -1) : signupMatch(working, linkedIndex, input, candidate);
+            if (linkedIndex < 0) { linkedIndex = duplicateIndex; duplicateIndex = -1; }
+            Item duplicate = duplicateIndex < 0 ? null : working.get(duplicateIndex);
             Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate);
             if (duplicate != null) {
                 redirects.put(duplicate.id, result.id);
-                working.remove(signupIndex);
+                working.remove(duplicateIndex);
             }
             return result;
         }
@@ -382,7 +397,7 @@ final class DesktopInbox {
                                 Evidence evidence, boolean knownFeed, Item duplicate) {
         Item old = index < 0 ? null : working.get(index);
         GeneralItems.Item previous = old == null ? null : generalItem(old);
-        if (duplicate != null) previous = GeneralItems.combineSignup(previous, generalItem(duplicate));
+        if (duplicate != null) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
         var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, System.currentTimeMillis());
         var resolved = outcome.item();
         if (old == null) {
@@ -395,12 +410,14 @@ final class DesktopInbox {
         if (duplicate != null) sources.addAll(duplicate.evidence);
         if (!knownFeed) sources.add(evidence);
         long updated = outcome.alert() ? Math.max(old.updated, input.time) : old.updated;
+        boolean titleFromArticle = GeneralItems.topicArticle(input.feed);
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
                 && resolved.state().status() == GeneralItems.Status.OPEN
                 || old.general.reference().isEmpty() && GeneralItems.articleSignup(input.feed) != null;
         Long reminded = old.remindedFor;
         if (duplicate != null && Objects.equals(duplicate.remindedFor, resolved.due())) reminded = duplicate.remindedFor;
-        working.set(index, new Item(old.id, old.kind, firstPublisherTitle ? candidate.title() : old.title, old.identity, resolved.due(), resolved.link(), updated,
+        working.set(index, new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle ? candidate.title() : old.title,
+                titleFromArticle ? identity : old.identity, resolved.due(), resolved.link(), updated,
                 resolved.done(), resolved.attention(), old.sample, false, outcome.alert() ? null : reminded,
                 List.copyOf(sources), null, resolved.completedAt(), false, resolved.state()));
         return new Result(old.id, !knownFeed, outcome.alert());
