@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.50", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.51", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1228,30 +1228,30 @@ public final class MainActivity extends Activity {
             var items = store.questionTargets(question, preferences, now);
             return () -> () -> presentItemQuery(question, items);
         }
+        var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
+        if (action != null) {
+            var items = store.itemTargets(action, scope, preferences, now);
+            return () -> {
+                var edit = remote ? model.itemAction(action) : action.local();
+                return () -> presentItemAction(items, edit);
+            };
+        }
+        var followUp = target == null ? DeadlineFollowUp.read(text, scope != null) : null;
+        var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
+                : store.deadlineTargets(followUp, scope, preferences, now);
+        if (targets != null) {
+            String phrase = followUp == null ? text : followUp.phrase();
+            return () -> {
+                var edit = remote ? model.deadline(phrase, now, zone) : DeadlineEdit.local(phrase, now, zone);
+                return () -> presentDeadline(targets, edit);
+            };
+        }
         if (scope != null) {
             if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
             if (store.rememberedEntry(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
             return () -> {
                 var read = model.itemQuestion(text);
                 return () -> showItemAnswer(read, scope);
-            };
-        }
-        var action = target == null ? AgendaItemAction.read(text) : null;
-        if (action != null) {
-            var items = store.itemTargets(action, preferences, now);
-            return () -> {
-                var edit = remote ? model.itemAction(action) : action.local();
-                return () -> presentItemAction(items, edit);
-            };
-        }
-        var followUp = target == null ? DeadlineFollowUp.read(text) : null;
-        var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
-                : store.deadlineTargets(followUp, preferences, now);
-        if (targets != null) {
-            String phrase = followUp == null ? text : followUp.phrase();
-            return () -> {
-                var edit = remote ? model.deadline(phrase, now, zone) : DeadlineEdit.local(phrase, now, zone);
-                return () -> presentDeadline(targets, edit);
             };
         }
         var current = preferences.ruleSnapshot();

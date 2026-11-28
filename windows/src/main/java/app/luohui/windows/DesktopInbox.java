@@ -691,8 +691,12 @@ final class DesktopInbox {
     }
 
     AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, long now) {
+        return itemTargets(action, null, now);
+    }
+
+    AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, AgendaSelection.Ref scope, long now) {
         var roster = action.type() == AgendaItemAction.Type.REMINDER && !itemRules.rules().isEmpty() ? CourseRoster.read(directory(), now) : null;
-        return action.resolve(recentlyOpened, agendaSelection, now, ref -> reminderTarget(ref, now, roster), this::statusTarget);
+        return action.resolve(scope, recentlyOpened, agendaSelection, now, ref -> reminderTarget(ref, now, roster), this::statusTarget);
     }
 
     AgendaReference.Choices<AgendaItemQuery.Target> questionTargets(AgendaItemQuery question, long now) {

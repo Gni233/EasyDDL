@@ -816,18 +816,26 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     AgendaReference.Choices<DeadlineEdit.Target> deadlineTargets(DeadlineFollowUp request, Preferences preferences, long now) {
+        return deadlineTargets(request, null, preferences, now);
+    }
+
+    AgendaReference.Choices<DeadlineEdit.Target> deadlineTargets(DeadlineFollowUp request, AgendaSelection.Ref scope, Preferences preferences, long now) {
         var rules = preferences.itemRules();
         var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
         var database = getReadableDatabase();
-        return request.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
+        return request.resolve(scope, preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> deadlineTarget(database, ref, rules, roster));
     }
 
     AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, Preferences preferences, long now) {
+        return itemTargets(action, null, preferences, now);
+    }
+
+    AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, AgendaSelection.Ref scope, Preferences preferences, long now) {
         var rules = preferences.itemRules();
         var roster = action.type() == AgendaItemAction.Type.REMINDER && !rules.rules().isEmpty() ? QqCourseGroups.roster(context) : null;
         var database = getReadableDatabase();
-        return action.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
+        return action.resolve(scope, preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> reminderTarget(database, ref, now, rules, roster), ref -> statusTarget(database, ref));
     }
 

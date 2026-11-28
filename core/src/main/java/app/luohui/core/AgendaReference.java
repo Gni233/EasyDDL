@@ -6,7 +6,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
-public record AgendaReference(boolean query, int ordinal, Intake.Kind kind) {
+public record AgendaReference(boolean query, int ordinal, Intake.Kind kind, boolean current) {
     private static final String OPENED = "(?:(?:刚才|刚刚|刚|上次)(?:我)?(?:打开|查看|看)过?的?|(?:我)?(?:打开|查看|看)(?:过的?|的))"
             + "(?:(?:那|这)(?:一)?[条项]|事项)?"
             + "|(?:刚才|刚刚)的?(?:那|这)(?:一)?[条项]|这(?:一)?[条项]";
@@ -19,6 +19,12 @@ public record AgendaReference(boolean query, int ordinal, Intake.Kind kind) {
     static final String SINGLE_POINTER = "(?:" + QUERY + "\\s*" + QUERY_ITEM + "|" + ORDER + "|" + OPENED + ")" + KIND;
     static final String POLITE = "(?:请\\s*)?(?:帮我\\s*)?";
     static final Pattern MULTIPLE = Pattern.compile("[,，。;；、!?？！\\r\\n]");
+    static final Pattern EXTRA_ACTION = Pattern.compile("(?:并|同时|顺便|然后|再把|再给|另外)");
+    private static final Pattern CURRENT_POINTER = Pattern.compile("它|(?:刚才|刚刚)?[这那](?:一)?[条项]" + KIND);
+    private static final String CURRENT_ITEM = "(" + CURRENT_POINTER + ")\\s*的?\\s*";
+    private static final Pattern CONTEXT_PREFIX = Pattern.compile("^(?:(?:那么|那就|那(?!一?[条项]))\\s*)?"
+            + POLITE + "(?:(?:把|将|给|让)?\\s*" + CURRENT_ITEM + ")?");
+    private static final Pattern CONTEXT_OBJECT = Pattern.compile("^(关闭|取消|恢复|使用)\\s*" + CURRENT_ITEM);
     private static final Pattern QUERY_POINTER = Pattern.compile("^(?:" + QUERY + "|第)");
     private static final Pattern ORDINAL = Pattern.compile("第(" + ORDER_NUMBER + ")[条项个]");
 
@@ -37,18 +43,52 @@ public record AgendaReference(boolean query, int ordinal, Intake.Kind kind) {
         }
     }
 
-    static AgendaReference from(String reference) {
-        var order = ORDINAL.matcher(reference);
-        Intake.Kind kind = reference.endsWith("作业") ? Intake.Kind.HOMEWORK : reference.endsWith("报名") ? Intake.Kind.EVENT
+    record CurrentPhrase(AgendaReference reference, String phrase) {}
+
+    static CurrentPhrase currentPhrase(String text) {
+        var prefix = CONTEXT_PREFIX.matcher(text);
+        prefix.lookingAt();
+        String pointer = prefix.group(1);
+        String phrase = text.substring(prefix.end());
+        var object = CONTEXT_OBJECT.matcher(phrase);
+        if (pointer == null && object.lookingAt()) {
+            pointer = object.group(2);
+            phrase = object.group(1) + phrase.substring(object.end());
+        }
+        return new CurrentPhrase(new AgendaReference(false, 0, namedKind(pointer), true), phrase);
+    }
+
+    private static Intake.Kind namedKind(String reference) {
+        if (reference == null) return null;
+        return reference.endsWith("作业") ? Intake.Kind.HOMEWORK : reference.endsWith("报名") ? Intake.Kind.EVENT
                 : reference.endsWith("资料") ? Intake.Kind.REFERENCE : reference.endsWith("日程") ? Intake.Kind.SCHEDULE : null;
-        if (!order.find()) return new AgendaReference(QUERY_POINTER.matcher(reference).find(), 0, kind);
+    }
+
+    static AgendaReference from(String reference) {
+        return from(reference, false);
+    }
+
+    static AgendaReference from(String reference, boolean inConversation) {
+        var order = ORDINAL.matcher(reference);
+        var kind = namedKind(reference);
+        if (inConversation && CURRENT_POINTER.matcher(reference).matches()) return new AgendaReference(false, 0, kind, true);
+        if (!order.find()) return new AgendaReference(QUERY_POINTER.matcher(reference).find(), 0, kind, false);
         int position = Intake.number(order.group(1));
         if (position == 0) throw new IllegalArgumentException("查询序号从第一条开始。");
-        return new AgendaReference(true, position, kind);
+        return new AgendaReference(true, position, kind, false);
     }
 
     public <T extends Item> Choices<T> resolve(AgendaSelection.Opened opened, AgendaSelection previous, long now,
                                               Function<AgendaSelection.Ref, T> find, String unavailable) {
+        return resolve(null, opened, previous, now, find, unavailable);
+    }
+
+    public <T extends Item> Choices<T> resolve(AgendaSelection.Ref scope, AgendaSelection.Opened opened, AgendaSelection previous,
+                                              long now, Function<AgendaSelection.Ref, T> find, String unavailable) {
+        if (current) {
+            if (scope == null) throw new IllegalArgumentException(unavailable);
+            return one(scope, 0, find, unavailable);
+        }
         if (!query) {
             if (opened == null || !opened.recent(now)) throw new IllegalArgumentException("请先打开要操作的事项，再回到「汇入」。");
             return one(opened.ref(), 0, find, unavailable);

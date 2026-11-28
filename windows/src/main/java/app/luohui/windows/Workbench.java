@@ -1150,28 +1150,26 @@ public final class Workbench {
                     presentItemQuery(question, inbox.questionTargets(question, now));
                     return;
                 }
-                if (scope != null) {
-                    if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
-                    if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
-                    startModelDraft(config, () -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope),
-                            () -> composeDraft(null, scope, text));
-                    return;
-                }
-                var action = target == null ? AgendaItemAction.read(text) : null;
+                Runnable retry = scope == null ? null : () -> composeDraft(null, scope, text);
+                var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
                 if (action != null) {
-                    var items = inbox.itemTargets(action, now);
-                    if (remote) startModelDraft(config, () -> model.itemAction(config, action), edit -> presentItemAction(items, edit));
+                    var items = inbox.itemTargets(action, scope, now);
+                    if (remote) startModelDraft(config, () -> model.itemAction(config, action), edit -> presentItemAction(items, edit), retry);
                     else presentItemAction(items, action.local());
                     return;
                 }
-                var followUp = target == null ? DeadlineFollowUp.read(text) : null;
+                var followUp = target == null ? DeadlineFollowUp.read(text, scope != null) : null;
                 var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
-                        : followUp.resolve(inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
+                        : followUp.resolve(scope, inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
                 if (targets != null) {
                     var phrase = followUp == null ? text : followUp.phrase();
                     if (remote) startModelDraft(config, () -> model.deadline(config, phrase, now, zone),
-                            edit -> presentDeadline(targets, edit));
+                            edit -> presentDeadline(targets, edit), retry);
                     else presentDeadline(targets, DeadlineEdit.local(phrase, now, zone));
+                } else if (scope != null) {
+                    if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+                    if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
+                    startModelDraft(config, () -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope), retry);
                 } else {
                     var current = inbox.ruleSnapshot();
                     var previous = inbox.recentAgenda();
