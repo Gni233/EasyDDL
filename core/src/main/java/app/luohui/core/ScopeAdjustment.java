@@ -131,7 +131,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
     public static InstructionPlan model(String name, InstructionPlan.Snapshot before, Target target, String raw,
                                         InstructionPlan.Complete complete) throws Exception {
         String requirement = instruction(raw);
-        String response = complete.run(ModelRules.sourceScopeRequest(name, requirement, target.current()));
+        String response = complete.run(ModelRules.sourceScopeRequest(name, requirement, target.current(), before.memory()));
         return create(before, target, ModelRules.sourceScopeEdit(response, target.current(), requirement, target.source), requirement);
     }
 

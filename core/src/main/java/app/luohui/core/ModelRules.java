@@ -379,7 +379,7 @@ public final class ModelRules {
         return value;
     }
 
-    static JSONObject sourceScopeRequest(String model, String instruction, Intake.Scope current) throws Exception {
+    static JSONObject sourceScopeRequest(String model, String instruction, Intake.Scope current, InstructionMemory memory) throws Exception {
         String guidance = """
                 Update the filters of one source, website, or chat group already chosen by the app. Output only one JSON object
                 with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER, SCHEDULE), keywords (up to eight literal inclusion words),
@@ -389,8 +389,9 @@ public final class ModelRules {
                 If the request is not a filter change for the already chosen source (for example 关闭整个网页汇入),
                 return {"unsupported":true}.
                 """;
-        var data = new JSONObject().put("instruction", instruction).put("current", scopeObject(current));
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guidance))
+        var data = memory.modelContext(new JSONObject().put("instruction", instruction).put("current", scopeObject(current)));
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guidance
+                        + "Use confirmedHistory only to resolve references in the current instruction." + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", data.toString()));
         return jsonRequest(model, messages, 700).put("stream", false).put("temperature", 0);
     }

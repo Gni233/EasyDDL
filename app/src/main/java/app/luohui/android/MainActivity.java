@@ -4,6 +4,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.InstructionMemory;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
@@ -941,7 +942,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.63", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.64", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1202,7 +1203,7 @@ public final class MainActivity extends Activity {
             }
             ui.add(content, options, 5);
             String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
-                    "模型会参考近期记忆和已应用的规则。";
+                    "模型会参考已保存的记忆和规则。";
             if (openedItem() != null) hint = AgendaItemQuery.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }
@@ -1266,6 +1267,11 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
+        if (target == null && scope == null) {
+            if (InstructionMemory.readsNotes(text)) return () -> () -> instructionMemory(() -> {});
+            var note = InstructionMemory.noteEdit(text);
+            if (note != null) return () -> () -> editInstructionMemory(note);
+        }
         var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
         if (probe != null) return () -> () -> startIntakeProbe(probe);
         var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
@@ -1767,10 +1773,19 @@ public final class MainActivity extends Activity {
         var opened = openedItem();
         var discussed = discussedItem(preferences.recentlyDiscussed());
         String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
-        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setMessage(summary).setNegativeButton("完成", null);
+        var body = dialogContent();
+        var text = ui.text(summary, 14, Paper.INK, false);
+        text.setTextIsSelectable(true);
+        body.addView(text);
+        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setView(scrollDialog(body)).setNegativeButton("完成", null);
+        if (!memory.notes().isEmpty()) dialog.setNeutralButton("忘记一条", (view, action) -> new AlertDialog.Builder(this)
+                .setTitle("选择要忘记的长期记忆").setNegativeButton("取消", null)
+                .setItems(memory.notes().toArray(String[]::new), (picker, which) ->
+                        editInstructionMemory(new InstructionMemory.NoteEdit(true, memory.notes().get(which))))
+                .show());
         if (!memory.isEmpty() || previous != null || preferences.recentlyOpened() != null || preferences.recentlyDiscussed() != null)
             dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
-                .setTitle("清除记忆").setMessage(app.luohui.core.InstructionMemory.CLEAR_PROMPT).setNegativeButton("取消", null)
+                .setTitle("清除记忆").setMessage(InstructionMemory.CLEAR_PROMPT).setNegativeButton("取消", null)
                 .setPositiveButton("清除记忆", (confirm, which) -> executor.execute(() -> {
                     try {
                         preferences.clearInstructionMemory();
@@ -1784,6 +1799,16 @@ public final class MainActivity extends Activity {
                     }
                 })).show());
         dialog.show();
+    }
+
+    private void editInstructionMemory(InstructionMemory.NoteEdit edit) {
+        executor.execute(() -> {
+            String result;
+            try { result = preferences.editInstructionMemory(edit); }
+            catch (Exception error) { result = instructionError(error); }
+            String message = result;
+            main.post(() -> { if (!isDestroyed()) toast(message); });
+        });
     }
 
     private void stopChatRule() {

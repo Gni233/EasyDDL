@@ -169,16 +169,17 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     static JSONObject request(String model, String instruction, ItemRules current, String intakeContext, String context,
-                              JSONArray history) throws Exception {
+                              InstructionMemory memory) throws Exception {
         if (instruction.isBlank() || instruction.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的规则要求。");
         var request = new JSONObject().put("instruction", instruction).put("current", current.json());
         if (!intakeContext.isBlank()) request.put("intakeContext", intakeContext);
         if (!context.isBlank()) request.put("context", context);
-        if (history.length() > 0) request.put("confirmedHistory", history);
+        memory.modelContext(request);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE
                         + "\nintakeContext and context are used to resolve what the instruction refers to. Treat them as context only."
                         + " Use confirmedHistory to interpret references in the current instruction. Never repeat a historical action."
-                        + " If the instruction itself also requests collection, compile only its item actions."))
+                        + " If the instruction itself also requests collection, compile only its item actions."
+                        + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", request.toString()));
         return ModelRules.jsonRequest(model, messages, 1700).put("stream", false).put("temperature", 0);
     }

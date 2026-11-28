@@ -16,6 +16,7 @@ import app.luohui.core.NotificationReplay;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.InstructionMemory;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
@@ -1152,7 +1153,7 @@ public final class Workbench {
             add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT,
                     12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
-            if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
+            if (config.configured()) add(form, label("模型会参考已保存的记忆和规则。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
         String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
         String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
@@ -1169,6 +1170,17 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                if (target == null && scope == null) {
+                    if (InstructionMemory.readsNotes(text)) {
+                        instructionMemory(() -> {});
+                        return;
+                    }
+                    var note = InstructionMemory.noteEdit(text);
+                    if (note != null) {
+                        apply(() -> status.setText(inbox.editInstructionMemory(note)));
+                        return;
+                    }
+                }
                 var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
                 if (probe != null) {
                     startIntakeProbe(probe);
@@ -1556,11 +1568,28 @@ public final class Workbench {
         String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
         JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
         text.setEditable(false);
-        String[] choices = memory.isEmpty() && previous == null && inbox.recentlyOpened() == null && inbox.recentlyDiscussed() == null
-                ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
+        var choices = new ArrayList<String>();
+        choices.add("完成");
+        if (!memory.notes().isEmpty()) choices.add("忘记一条");
+        if (!memory.isEmpty() || previous != null || inbox.recentlyOpened() != null || inbox.recentlyDiscussed() != null) choices.add("清除记忆");
         int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
-        if (choice == 1 && ask("清除记忆", app.luohui.core.InstructionMemory.CLEAR_PROMPT, "清除记忆")) {
+                JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
+        if (choice < 0) return;
+        if (choices.get(choice).equals("忘记一条")) {
+            var notes = new JList<>(memory.notes().toArray(String[]::new));
+            var renderer = new javax.swing.DefaultListCellRenderer();
+            renderer.putClientProperty("html.disable", true);
+            notes.setCellRenderer(renderer);
+            notes.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+            var picker = scroll(notes);
+            picker.setPreferredSize(new Dimension(480, 168));
+            if (JOptionPane.showOptionDialog(frame, picker, "选择要忘记的长期记忆", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                    null, new String[]{"忘记", "取消"}, "取消") == 0 && notes.getSelectedValue() != null) {
+                var change = new InstructionMemory.NoteEdit(true, notes.getSelectedValue());
+                try { apply(() -> status.setText(inbox.editInstructionMemory(change))); }
+                catch (IllegalArgumentException missing) { error(missing.getMessage()); }
+            }
+        } else if (choices.get(choice).equals("清除记忆") && ask("清除记忆", InstructionMemory.CLEAR_PROMPT, "清除记忆")) {
             apply(() -> {
                 inbox.clearInstructionMemory();
                 cleared.run();

@@ -193,12 +193,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         } catch (IllegalArgumentException specific) { return null; }
     }
 
-    static JSONObject request(String model, String instruction, LocalDate today, JSONArray history,
+    static JSONObject request(String model, String instruction, LocalDate today, InstructionMemory memory,
                               AgendaQuery previous) throws Exception {
-        var data = new JSONObject().put("instruction", instruction).put("today", today.toString());
-        if (history.length() > 0) data.put("confirmedHistory", history);
+        var data = memory.modelContext(new JSONObject().put("instruction", instruction).put("today", today.toString()));
         if (previous != null) data.put("previousQuery", previous.json());
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", data.toString()));
         return ModelRules.jsonRequest(model, messages, 800).put("stream", false).put("temperature", 0);
     }

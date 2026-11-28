@@ -288,6 +288,14 @@ final class DesktopInbox {
         }
     }
 
+    String editInstructionMemory(InstructionMemory.NoteEdit edit) throws IOException {
+        var next = instructionMemory.edit(edit);
+        boolean changed = next != instructionMemory;
+        if (changed) commit(items, rule, feeds, pendingWebsites, nextId, itemRules, next, recentAgenda, agendaSelection,
+                recentlyOpened, recentlyDiscussed);
+        return edit.result(changed);
+    }
+
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws IOException {
         if (!ruleSnapshot().equals(plan.before())) return false;
         var processing = plan.items() == null ? itemRules : plan.items();
@@ -1142,7 +1150,7 @@ final class DesktopInbox {
         put(values, "rule.websiteNames", ModelRules.encodeWebsiteNames(newRule));
         try {
             put(values, "rule.itemRules", processing.json().toString());
-            if (!memory.isEmpty()) put(values, "rule.memory", memory.json().toString());
+            if (!memory.isEmpty()) put(values, "rule.memory", memory.encoded());
             if (agenda != null) put(values, "agenda.query", agenda.json().toString());
             if (selection != null) put(values, "agenda.results", selection.json().toString());
             if (opened != null) put(values, "agenda.opened", opened.encode());

@@ -85,9 +85,12 @@ final class Preferences {
 
     InstructionPlan.Snapshot ruleSnapshot() {
         synchronized (WEB_SETTINGS) {
-            var memory = InstructionMemory.stored(store.getString("instructionMemory", ""));
-            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), memory);
+            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory());
         }
+    }
+
+    private InstructionMemory instructionMemory() {
+        return InstructionMemory.stored(store.getString("instructionMemory", ""));
     }
 
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
@@ -129,13 +132,25 @@ final class Preferences {
         }
     }
 
+    String editInstructionMemory(InstructionMemory.NoteEdit edit) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var current = instructionMemory();
+            var next = current.edit(edit);
+            boolean changed = next != current;
+            if (changed && !store.edit().putString("instructionMemory", next.encoded()).commit()) {
+                throw new IllegalStateException("无法保存长期记忆，请重试。");
+            }
+            return edit.result(changed);
+        }
+    }
+
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws Exception {
         synchronized (WEB_SETTINGS) {
             if (!ruleSnapshot().equals(plan.before())) return false;
             var editor = preview == null ? store.edit() : ruleEditor(preview.rule(), preview.connections().notifications(), preview.feeds(), preview.pending());
             if (plan.items() != null) editor.putString("itemRules", plan.items().json().toString());
             var memory = plan.remember(preview);
-            if (!memory.equals(plan.before().memory())) editor.putString("instructionMemory", memory.json().toString());
+            if (!memory.equals(plan.before().memory())) editor.putString("instructionMemory", memory.encoded());
             if (!editor.commit()) throw new IllegalStateException("无法保存规则，请重试。");
             return true;
         }

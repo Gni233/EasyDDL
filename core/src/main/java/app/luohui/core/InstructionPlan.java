@@ -213,11 +213,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (activity != null) return new InstructionPlan(before, null, "", null, original, null, null, activity, null);
         }
         var clauses = new JSONArray(parts.clauses);
-        var history = before.memory.modelHistory();
-        String input = before.memory.isEmpty() && !itemHint && previous == null ? clauses.toString() : new JSONObject().put("clauses", clauses)
-                .put("confirmedHistory", history).put("sectionHint", itemHint ? "ITEMS" : "")
-                .put("hasPreviousQuery", previous != null).toString();
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
+        var memory = before.memory;
+        String input = memory.isEmpty() && !itemHint && previous == null ? clauses.toString()
+                : memory.modelContext(new JSONObject().put("clauses", clauses).put("sectionHint", itemHint ? "ITEMS" : "")
+                        .put("hasPreviousQuery", previous != null)).toString();
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", input));
         var routing = ModelRules.jsonRequest(name, messages, 600).put("stream", false).put("temperature", 0);
         var routes = ModelRules.object(complete.run(routing)).getJSONArray("routes");
@@ -256,25 +256,26 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (!websiteText.isEmpty()) {
             var target = RememberedWebsite.resolve(before);
             var current = target.currentScope(before.intake);
-            var scope = compileScope(name, websiteText, current, Intake.Source.IMPORT, complete);
+            var scope = compileScope(name, websiteText, current, Intake.Source.IMPORT, memory, complete);
             website = new RememberedWebsite.Change(target, scope);
         }
         RememberedGroup.Change group = null;
         if (!groupText.isEmpty()) {
             var target = RememberedGroup.resolve(before, groupText);
-            group = new RememberedGroup.Change(target, compileScope(name, groupText, target.scope(), target.source(), complete));
+            group = new RememberedGroup.Change(target, compileScope(name, groupText, target.scope(), target.source(), memory, complete));
         }
         String intakeText = parts.restore(String.join("，", intakeParts));
         ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
-                before.items, String.join("，", intakeParts), String.join("，", context), history)));
+                before.items, String.join("，", intakeParts), String.join("，", context), memory)));
         JSONObject request = intakeParts.isEmpty() ? null : ModelRules.request(name, intakeText, before.intake).put("stream", false);
-        if (request != null && !before.memory.isEmpty()) {
+        if (request != null && !memory.isEmpty()) {
             var sent = request.getJSONArray("messages");
             var system = sent.getJSONObject(0);
             system.put("content", system.getString("content")
-                    + "\nUse confirmedHistory only to resolve references in the current instruction. Generate only the current requested changes.");
+                    + "\nUse confirmedHistory only to resolve references in the current instruction. Generate only the current requested changes."
+                    + memory.modelGuidance());
             var user = sent.getJSONObject(1);
-            user.put("content", new JSONObject().put("instruction", user.getString("content")).put("confirmedHistory", history).toString());
+            user.put("content", memory.modelContext(new JSONObject().put("instruction", user.getString("content"))).toString());
         }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
                 complete.run(request), before.intake, intakeText);
@@ -284,14 +285,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (intakeParts.isEmpty() && itemParts.isEmpty() && website == null && group == null && !context.isEmpty()) {
                 queryText += "，" + String.join("，", context);
             }
-            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), history, previous)));
+            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
     }
 
     private static Intake.Scope compileScope(String model, String instruction, Intake.Scope current, Intake.Source source,
-                                             Complete complete) throws Exception {
-        String reply = complete.run(ModelRules.sourceScopeRequest(model, instruction, current));
+                                             InstructionMemory memory, Complete complete) throws Exception {
+        String reply = complete.run(ModelRules.sourceScopeRequest(model, instruction, current, memory));
         return ModelRules.sourceScopeEdit(reply, current, instruction, source);
     }
 
