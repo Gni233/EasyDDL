@@ -5,6 +5,7 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
@@ -376,7 +377,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.41", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.42", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -792,7 +793,7 @@ public final class Workbench {
             if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
                 add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
                 addWorkDetail(pane, item.workDetail());
-            } else if (!cancelled && item.link() != null) {
+            } else if (!item.general().status().sourceClosed() && item.link() != null) {
                 String action = ItemActions.label(item.kind(), item.link());
                 add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
@@ -802,7 +803,7 @@ public final class Workbench {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
             }
             JPanel actions = row(SURFACE, FlowLayout.LEFT);
-            if (!cancelled && !item.submitted()) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            if (!item.general().status().sourceClosed() && !item.submitted()) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
                 var menu = new JPopupMenu();
@@ -1145,7 +1146,7 @@ public final class Workbench {
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
                     title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
         var results = query.find(facts, now, zone);
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
@@ -2179,11 +2180,13 @@ public final class Workbench {
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
-        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, FeedChecks.Result> checks) {}
+        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, FeedChecks.Result> checks,
+                    java.util.Map<String, CalendarCoverage> calendars) {}
         new SwingWorker<Sync, Void>() {
             @Override protected Sync doInBackground() {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
                 var checks = new LinkedHashMap<String, FeedChecks.Result>();
+                var calendars = new LinkedHashMap<String, CalendarCoverage>();
                 var routes = feedChecks.routes(activeFeeds);
                 var histories = feedChecks.histories(activeFeeds);
                 var articles = feedChecks.articles(activeFeeds);
@@ -2192,7 +2195,9 @@ public final class Workbench {
                         var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), scopes.get(feed),
                                 articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed), websiteNames.get(feed));
                         entries.addAll(loaded.entries());
-                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles()));
+                        if (loaded.calendar() != null) calendars.put(feed, loaded.calendar());
+                        String detail = loaded.calendar() == null ? "" : loaded.calendar().summary(loaded.entries().size());
+                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail));
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         break;
@@ -2200,7 +2205,7 @@ public final class Workbench {
                         checks.put(feed, new FeedChecks.Result("", FeedReader.describeFailure(unavailable)));
                     }
                 }
-                return new Sync(entries, checks);
+                return new Sync(entries, checks, calendars);
             }
 
             @Override protected void done() {
@@ -2219,12 +2224,15 @@ public final class Workbench {
                                 || !java.util.Objects.equals(websiteNames.get(site), liveNames.get(site))).toList();
                         var settled = new java.util.HashSet<>(active);
                         settled.removeAll(changed);
-                        var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList());
+                        var calendars = result.calendars().entrySet().stream().filter(entry -> settled.contains(entry.getKey()))
+                                .map(java.util.Map.Entry::getValue).toList();
+                        var before = calendars.isEmpty() ? List.<Item>of() : inbox.items();
+                        var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList(), calendars);
                         var kept = new LinkedHashMap<>(result.checks());
                         kept.keySet().retainAll(settled);
                         if (!kept.isEmpty()) feedChecks.record(configured, kept, System.currentTimeMillis());
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
-                        if (added > 0) render(selected);
+                        if (added > 0 || !calendars.isEmpty() && !before.equals(inbox.items())) render(selected);
                         long failed = kept.values().stream().filter(check -> !check.problem().isEmpty()).count();
                         if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (failed == 0 ? "" : " · " + failed + " 个源待重试"));

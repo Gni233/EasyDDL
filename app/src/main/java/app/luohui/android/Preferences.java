@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.Intake;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSelection;
+import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
@@ -121,6 +122,15 @@ final class Preferences {
     }
 
     List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
+
+    void withCurrentWebScope(String source, AnnouncementHistory.Scope expected, Runnable action) {
+        synchronized (WEB_SETTINGS) {
+            var current = rule();
+            if (current.usesWeb(source) && webFeeds().contains(source) && expected.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))) {
+                action.run();
+            }
+        }
+    }
 
     List<PendingWebsites.Pending> pendingWebsites() { return PendingWebsites.decode(store.getString("pendingWebsites", "")); }
 

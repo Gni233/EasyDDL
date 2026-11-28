@@ -19,16 +19,20 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 public final class FeedChecks {
-    public record Result(String address, String problem, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles) {
+    public record Result(String address, String problem, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles,
+                         String calendarDetail) {
         public Result(String address, String problem) { this(address, problem, -1); }
         public Result(String address, String problem, int announcements) { this(address, problem, announcements, null); }
         public Result(String address, String problem, int announcements, AnnouncementHistory.Progress history) {
             this(address, problem, announcements, history, Collections.emptyMap());
         }
+        public Result(String address, String problem, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles) {
+            this(address, problem, announcements, history, articles, "");
+        }
     }
     public record Route(String address, String identity) {}
     private record Check(long lastSuccess, String problem, String address, String identity, int announcements, AnnouncementHistory.Progress history,
-                         Map<String, Long> articles) {}
+                         Map<String, Long> articles, String calendarDetail) {}
 
     private final Path file;
 
@@ -41,11 +45,12 @@ public final class FeedChecks {
             if (result == null) continue;
             Check previous = checks.get(source);
             String identity = previous != null && !previous.identity.isEmpty() ? previous.identity : result.address();
-            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), identity, result.announcements(), result.history(), result.articles())
+            checks.put(source, result.problem().isEmpty() ? new Check(now, "", result.address(), identity, result.announcements(), result.history(), result.articles(), result.calendarDetail())
                     : new Check(previous == null ? 0 : previous.lastSuccess, result.problem(),
                     previous == null ? "" : previous.address, previous == null ? "" : previous.identity,
                     previous == null ? -1 : previous.announcements,
-                    previous == null ? null : previous.history, previous == null ? Collections.emptyMap() : previous.articles));
+                    previous == null ? null : previous.history, previous == null ? Collections.emptyMap() : previous.articles,
+                    previous == null ? "" : previous.calendarDetail));
         }
         var properties = new Properties();
         checks.forEach((source, check) -> {
@@ -55,6 +60,7 @@ public final class FeedChecks {
             properties.setProperty("address." + key, check.address);
             if (!check.identity.isEmpty()) properties.setProperty("identity." + key, check.identity);
             properties.setProperty("announcements." + key, Integer.toString(check.announcements));
+            if (!check.calendarDetail.isEmpty()) properties.setProperty("calendar." + key, check.calendarDetail);
             if (check.history != null) properties.setProperty("history." + key, check.history.encode());
             if (!check.articles.isEmpty()) {
                 var fields = new ArrayList<String>();
@@ -107,16 +113,17 @@ public final class FeedChecks {
         var checks = read(sources);
         var lines = new ArrayList<String>();
         for (String source : sources) {
-            boolean calendar = rule != null && rule.calendarFeed(source);
+            Check check = checks.get(source);
+            boolean calendar = rule != null && rule.calendarFeed(source) || check != null && !check.calendarDetail.isEmpty();
             String label = calendar ? "日历 · " + FeedReader.address(source).getHost() : label(source);
             String scope = rule == null ? "" : rule.webSummary(source);
             if (!scope.isEmpty()) label += " · " + scope;
-            Check check = checks.get(source);
             if (rule != null && !rule.usesWeb(source)) lines.add(label + " · 已暂停");
             else if (check == null) lines.add(label + " · 待更新");
             else lines.add(label + (!calendar && !check.address.isEmpty() && !check.address.equals(source) ? " → " + label(check.address) : "")
                     + (check.announcements >= 0 ? (check.history == null ? " · 公告列表 " : " · 本次读取 ") + check.announcements + " 条" : "")
                     + (check.history == null ? "" : " · " + check.history.description())
+                    + (check.calendarDetail.isEmpty() ? "" : " · " + check.calendarDetail)
                     + (check.lastSuccess > 0 ? " · 上次成功 " + date.apply(check.lastSuccess) : "")
                     + (check.problem.isEmpty() ? "" : " · " + check.problem));
         }
@@ -156,7 +163,7 @@ public final class FeedChecks {
                     if (articles.size() >= FeedDiscovery.MAX_ARTICLE_CHECKS) break;
                 }
                 checks.put(source, new Check(Long.parseLong(success), properties.getProperty("problem." + key, ""), address, identity, announcements,
-                        history, articles));
+                        history, articles, properties.getProperty("calendar." + key, "")));
             }
             catch (IllegalArgumentException invalid) { }
         }

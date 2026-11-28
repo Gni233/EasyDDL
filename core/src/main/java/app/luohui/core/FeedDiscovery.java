@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 public final class FeedDiscovery {
     private static final String WEB_TYPES = FeedReader.FEED_TYPES + ",text/html,application/xhtml+xml";
     private static final Pattern ALTERNATE = Pattern.compile("(?:^|\\s)alternate(?:\\s|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CALENDAR_METHOD = Pattern.compile("(?:^|;)\\s*method\\s*=");
     private static final Pattern CHARSET = Pattern.compile("(?:^|;)\\s*charset\\s*=\\s*['\"]?([^\\s'\";]+)", Pattern.CASE_INSENSITIVE);
     private static final int ARTICLES_PER_REFRESH = 3;
     private static final Pattern BLOG = Pattern.compile("博客|(?i:\\b(?:blogs?|weblog)\\b)");
@@ -36,9 +37,13 @@ public final class FeedDiscovery {
     public interface Connections { HttpURLConnection open(URI address) throws IOException; }
 
     public record Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history,
-                         Map<String, Long> articleChecks) {
+                         Map<String, Long> articleChecks, CalendarCoverage calendar) {
         Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history) {
             this(address, entries, announcementList, history, Collections.emptyMap());
+        }
+        Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history,
+               Map<String, Long> articleChecks) {
+            this(address, entries, announcementList, history, articleChecks, null);
         }
 
         public int announcements() {
@@ -49,9 +54,14 @@ public final class FeedDiscovery {
     private record Page(URI address, FeedReader.Reply reply) {
         Loaded feed(long now, URI identity, boolean named, URI source) throws Exception {
             byte[] content = reply.body();
-            var parsed = !named && CalendarFeed.looksLike(content) ? CalendarFeed.parse(content, address, source, now, ZoneId.systemDefault())
-                    : FeedReader.parseFeed(content, address, now, !named, identity);
+            if (!named && CalendarFeed.looksLike(content)) return calendar(content, source, now);
+            var parsed = FeedReader.parseFeed(content, address, now, !named, identity);
             return new Loaded(parsed.address().toString(), parsed.entries(), false, null);
+        }
+
+        Loaded calendar(byte[] content, URI source, long now) throws FeedReader.FeedException {
+            var parsed = CalendarFeed.parse(content, address, source, now, ZoneId.systemDefault(), !CALENDAR_METHOD.matcher(reply.type()).find());
+            return new Loaded(parsed.address().toString(), parsed.entries(), false, null, Collections.emptyMap(), parsed.coverage());
         }
 
         Document document() throws IOException {
@@ -232,9 +242,7 @@ public final class FeedDiscovery {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
         if (scope != null && scope.calendarOnly()) {
             var page = fetch(source, source, connections, deadline);
-            var content = page.reply().body();
-            var calendar = CalendarFeed.parse(content, page.address(), source, now, ZoneId.systemDefault());
-            return new Loaded(calendar.address().toString(), calendar.entries(), false, null);
+            return page.calendar(page.reply().body(), source, now);
         }
         URI saved = route == null ? null : sameSite(source, source, route.address());
         URI identity = website == null || route == null ? null : sameSite(source, source, route.identity());
@@ -321,7 +329,7 @@ public final class FeedDiscovery {
 
     private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
                                       long now, long deadline, Connections connections) throws InterruptedException {
-        if (scope == null || !scope.events() && scope.topicRule() == null || checks == null) return feed;
+        if (feed.calendar() != null || scope == null || !scope.events() && scope.topicRule() == null || checks == null) return feed;
         var articleScope = new AnnouncementHistory.Scope(scope.key(), false, false, scope.events(), scope.topicRule());
         var details = enrich(source, feed.entries(), articleScope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
         var entries = new ArrayList<>(feed.entries());

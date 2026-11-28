@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -293,6 +294,10 @@ final class DesktopInbox {
     }
 
     List<Result> capture(List<Input> inputs) throws IOException {
+        return capture(inputs, List.of());
+    }
+
+    List<Result> capture(List<Input> inputs, List<CalendarCoverage> calendars) throws IOException {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
         var redirects = new HashMap<Long, Long>();
@@ -303,6 +308,21 @@ final class DesktopInbox {
             results.add(result);
             changed |= result.added;
             if (result.added && result.id == id) id++;
+        }
+        if (!calendars.isEmpty()) {
+            var coverage = new HashMap<String, CalendarCoverage>();
+            for (var snapshot : calendars) coverage.put(snapshot.sourceKey(), snapshot);
+            for (int index = 0; index < working.size(); index++) {
+                var old = working.get(index);
+                if (old.sample || old.general.calendar() == null) continue;
+                var snapshot = coverage.get(old.general.calendar().sourceKey());
+                if (snapshot == null) continue;
+                var previous = generalItem(old);
+                var updated = snapshot.reconcile(previous);
+                if (!updated.equals(previous)) working.set(index, new Item(old.id, old.kind, old.title, old.identity, old.due,
+                        old.link, old.updated, updated.done(), old.attention, old.sample, old.amended, old.remindedFor,
+                        old.evidence, old.workDetail, updated.completedAt(), old.submitted, updated.state(), old.reminderOverride));
+            }
         }
         if (changed || !working.equals(items)) {
             redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns));
@@ -364,7 +384,8 @@ final class DesktopInbox {
                     || general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)
                     && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
                     && evidence.origin.equals(origin))) {
-                if (general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)) {
+                if (general && input.feed != null && (old.general.equals(GeneralItems.State.EMPTY)
+                        || GeneralItems.refreshCalendarEvidence(old.general, input.feed))) {
                     linkedIndex = i;
                     knownFeed = true;
                     break;
@@ -561,12 +582,12 @@ final class DesktopInbox {
 
     void setDone(long id, boolean done) throws IOException {
         var item = item(id);
-        if (item == null || item.submitted || item.done == done || item.general.status() == GeneralItems.Status.CANCELLED) return;
+        if (item == null || item.submitted || item.done == done || item.general.status().sourceClosed()) return;
         replace(id, previous -> withDone(previous, done, false, System.currentTimeMillis()));
     }
 
     private static Item withDone(Item item, boolean done, boolean submitted, long now) {
-        if (item.general.status() == GeneralItems.Status.CANCELLED) return item;
+        if (item.general.status().sourceClosed()) return item;
         if (item.done == done && item.submitted == submitted) return item;
         Long reminded = !done && item.submitted ? null : item.remindedFor;
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
@@ -610,13 +631,13 @@ final class DesktopInbox {
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
         var item = rememberedItem(ref);
         if (item == null || item.done || item.sample || item.attention || item.general.allDay() != null || item.due == null || item.due <= now
-                || item.general.status() == GeneralItems.Status.CANCELLED) return null;
+                || item.general.status().sourceClosed()) return null;
         return new AgendaReminder.Target(ref, item.due, item.reminderOverride, item.title, item.kind);
     }
 
     AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
         var item = rememberedItem(ref);
-        if (item == null || item.submitted || item.general.status() == GeneralItems.Status.CANCELLED) return null;
+        if (item == null || item.submitted || item.general.status().sourceClosed()) return null;
         return new AgendaStatus.Target(ref, item.kind, item.title, item.done, item.completedAt, item.updated, item.due, item.sample);
     }
 

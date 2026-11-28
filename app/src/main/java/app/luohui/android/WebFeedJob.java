@@ -205,12 +205,17 @@ public final class WebFeedJob extends JobService {
                                 || verified.contains(source) != current.verifiedWebsites().contains(source)
                                 || !java.util.Objects.equals(websiteNames.get(source), current.websiteNames().get(source))) continue;
                         if (!preferences.webFeeds().contains(source)) continue;
+                        boolean captured = true;
                         for (var entry : loaded.entries()) {
                             if (Thread.currentThread().isInterrupted()) return;
-                            if (!preferences.rule().usesWeb(source) || !preferences.webFeeds().contains(source)) break;
+                            if (!preferences.rule().usesWeb(source) || !preferences.webFeeds().contains(source)) { captured = false; break; }
                             inbox.captureFeed(source, entry);
                         }
-                        results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
+                        if (!captured || Thread.currentThread().isInterrupted()) continue;
+                        var calendar = loaded.calendar();
+                        if (calendar != null) preferences.withCurrentWebScope(source, scope, () -> inbox.reconcileCalendar(calendar));
+                        String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
+                        results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks(), detail));
                     }
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();

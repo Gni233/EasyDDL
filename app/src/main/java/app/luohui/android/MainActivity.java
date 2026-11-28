@@ -722,7 +722,7 @@ public final class MainActivity extends Activity {
         }
         if (entry.attention()) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
-        if (!cancelled && entry.link() != null) {
+        if (!entry.general().status().sourceClosed() && entry.link() != null) {
             String action = ItemActions.label(entry.kind(), entry.link());
             ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
@@ -741,7 +741,7 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout actions = ui.row();
-        if (!cancelled && !entry.submitted()) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
+        if (!entry.general().status().sourceClosed() && !entry.submitted()) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
             store.setDone(entry.id(), !entry.done());
             if (!entry.done()) {
                 openedId = -1;
@@ -908,7 +908,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.41", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.42", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1183,7 +1183,7 @@ public final class MainActivity extends Activity {
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
                     title(item), origins, item.general().allDay() == null ? item.due() : null, item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo()));
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
         }
         var results = query.find(facts, now, zone);
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)

@@ -33,7 +33,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             sources is an array drawn from QQ, WECHAT, CHAOXING (includes 国科大在线), WEB, IMPORT. Empty means all.
             keywords is an array of up to eight literal phrases to match in titles, course names, or source display names.
             Do not add generic category words as keywords. A keyword can be a requested course or group name.
-            status is OPEN (default), DONE (handled), SUBMITTED (confirmed homework submission), CANCELLED, or ALL.
+            status is OPEN (default), DONE (handled), SUBMITTED (confirmed homework submission), CANCELLED (explicitly cancelled),
+            SOURCE_MISSING (confirmation that a calendar source no longer lists the item), or ALL.
             period is ANY, TODAY, TOMORROW, THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS, OVERDUE, NO_DATE or RANGE.
             dateBy is DEADLINE (default), COMPLETED (for when items were handled or submitted), or RECEIVED (for items received during a period).
             For a custom RANGE return both from and through as inclusive local YYYY-MM-DD dates, using today to resolve missing years.
@@ -49,14 +50,19 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             If this cannot be answered by filters over existing items, return {"unsupported":true}.
             """;
 
-    public enum Status { OPEN, DONE, SUBMITTED, CANCELLED, ALL }
+    public enum Status { OPEN, DONE, SUBMITTED, CANCELLED, SOURCE_MISSING, ALL }
     public enum Period { ANY, TODAY, TOMORROW, THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS, OVERDUE, NO_DATE, RANGE }
     public enum DateBy { DEADLINE, COMPLETED, RECEIVED }
 
     public record Origin(ItemRules.Source source, String name, long receivedAt) {}
     public record Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins,
                        Long preciseDue, Long completed, boolean done, boolean submitted, boolean cancelled,
-                       boolean sample) {}
+                       boolean sample, boolean sourceMissing) {
+        public Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins, Long preciseDue, Long completed,
+                    boolean done, boolean submitted, boolean cancelled, boolean sample) {
+            this(id, item, displayTitle, origins, preciseDue, completed, done, submitted, cancelled, sample, false);
+        }
+    }
 
     public AgendaQuery {
         kinds = Collections.unmodifiableSet(kinds.isEmpty() ? EnumSet.noneOf(Intake.Kind.class) : EnumSet.copyOf(kinds));
@@ -112,13 +118,15 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 : phrase.contains("下周") ? Period.NEXT_WEEK : phrase.contains("这周") || phrase.contains("本周") ? Period.THIS_WEEK
                 : phrase.contains("明天") ? Period.TOMORROW : phrase.contains("今天") ? Period.TODAY : Period.ANY;
         Status status = period == Period.OVERDUE ? Status.OPEN : phrase.contains("已提交") ? Status.SUBMITTED
+                : phrase.contains("日历未显示") || phrase.contains("从日历消失") ? Status.SOURCE_MISSING
+                : phrase.contains("已取消") ? Status.CANCELLED
                 : phrase.contains("已完成") || phrase.contains("已处理") ? Status.DONE : Status.OPEN;
         String remainder = phrase.replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
                 + "|还有多少|有多少|还有几|有几|还剩哪些|还剩多少|过期|逾期|下周|这周|本周|今天|明天|已提交|已完成|已处理|还未完成|未完成|待做|待办|要交"
-                + "|国科大在线|学习通|qq|微信|网页|作业|报名|资料|日程|事项|待处理|的|和|[\\s？?！!。,.，]", "");
+                + "|日历未显示|从日历消失|已取消|国科大在线|学习通|qq|微信|网页|作业|报名|资料|日程|事项|待处理|的|和|[\\s？?！!。,.，]", "");
         if (!remainder.isEmpty()) throw new IllegalArgumentException("这条查询包含更具体的条件，请用模型查询。");
         return new AgendaQuery(kinds, sources, List.of(), status, period,
-                status == Status.DONE || status == Status.SUBMITTED ? DateBy.COMPLETED : DateBy.DEADLINE, null, null);
+                status == Status.OPEN ? DateBy.DEADLINE : DateBy.COMPLETED, null, null);
     }
 
     static JSONObject request(String model, String instruction, LocalDate today, JSONArray history,
@@ -212,10 +220,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private boolean matches(Fact row, LocalDate today, long time, ZoneId zone) {
         if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
         boolean matchesStatus = switch (status) {
-            case OPEN -> !row.done && !row.cancelled;
-            case DONE -> row.done && !row.cancelled;
+            case OPEN -> !row.done && !row.cancelled && !row.sourceMissing;
+            case DONE -> row.done && !row.cancelled && !row.sourceMissing;
             case SUBMITTED -> row.submitted;
             case CANCELLED -> row.cancelled;
+            case SOURCE_MISSING -> row.sourceMissing;
             case ALL -> true;
         };
         if (!matchesStatus) return false;
@@ -250,10 +259,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         LocalDate date = basis(fact, zone);
         String when = switch (dateBy) {
             case DEADLINE -> point.scanTime(fact.item.kind(), today, true);
-            case COMPLETED -> date == null ? "" : Timeline.label(date, today) + "处理";
+            case COMPLETED -> date == null ? "" : Timeline.label(date, today) + (fact.sourceMissing ? "核对" : fact.cancelled ? "取消" : "处理");
             case RECEIVED -> date == null ? "" : Timeline.label(date, today) + "收录";
         };
-        String state = fact.cancelled ? "已取消" : fact.submitted ? "已提交" : fact.done ? "已处理" : "";
+        String state = fact.sourceMissing ? GeneralItems.Status.SOURCE_MISSING.label : fact.cancelled ? "已取消"
+                : fact.submitted ? "已提交" : fact.done ? "已处理" : "";
         var details = new ArrayList<String>();
         if (!when.isEmpty()) details.add(when);
         if (!state.isEmpty()) details.add(state);
@@ -270,6 +280,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case DONE -> "已处理";
             case SUBMITTED -> "已提交";
             case CANCELLED -> "已取消";
+            case SOURCE_MISSING -> GeneralItems.Status.SOURCE_MISSING.label;
             default -> "";
         });
         if (period != Period.ANY) tokens.add(switch (period) {

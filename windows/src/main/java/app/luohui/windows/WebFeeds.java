@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.PublicWebSuggestions;
 
@@ -17,7 +18,8 @@ import java.util.Map;
 final class WebFeeds {
     private WebFeeds() {}
 
-    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements, AnnouncementHistory.Progress history, Map<String, Long> articles) {}
+    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements, AnnouncementHistory.Progress history,
+                  Map<String, Long> articles, CalendarCoverage calendar) {}
 
     static Loaded load(String input, String resolved, long now) throws Exception {
         return load(input, resolved, null, null, now);
@@ -45,7 +47,7 @@ final class WebFeeds {
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed(), input))
                 .toList();
-        return new Loaded(loaded.address(), entries, loaded.announcements(), loaded.history(), loaded.articleChecks());
+        return new Loaded(loaded.address(), entries, loaded.announcements(), loaded.history(), loaded.articleChecks(), loaded.calendar());
     }
 
     static HttpURLConnection open(URI target) throws IOException {

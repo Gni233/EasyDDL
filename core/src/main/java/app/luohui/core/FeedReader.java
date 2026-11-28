@@ -126,6 +126,7 @@ public final class FeedReader {
             connection.setConnectTimeout(timeout);
             connection.setReadTimeout(timeout);
             connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
             connection.setRequestProperty("User-Agent", "Qingsonghui/1.0");
             connection.setRequestProperty("Accept", accept);
             int status = connection.getResponseCode();
@@ -145,7 +146,7 @@ public final class FeedReader {
     }
 
     public static List<Entry> parse(byte[] data, URI uri, long now) throws Exception {
-        if (CalendarFeed.looksLike(data)) return CalendarFeed.parse(data, uri, uri, now, java.time.ZoneId.systemDefault()).entries();
+        if (CalendarFeed.looksLike(data)) return CalendarFeed.parse(data, uri, uri, now, java.time.ZoneId.systemDefault(), false).entries();
         return parseFeed(data, uri, now, false).entries();
     }
 

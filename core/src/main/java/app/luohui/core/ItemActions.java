@@ -20,7 +20,7 @@ public final class ItemActions {
     }
 
     public static String state(boolean done, boolean submitted, GeneralItems.Status status) {
-        return status == GeneralItems.Status.CANCELLED || !done && status != GeneralItems.Status.OPEN
+        return status.sourceClosed() || !done && status != GeneralItems.Status.OPEN
                 ? status.label : state(done, submitted);
     }
 

@@ -25,14 +25,17 @@ public final class GeneralItems {
     private static final Pattern SIGNUP_ANCHOR = Pattern.compile(SIGNUP_LABEL);
 
     public enum Status {
-        OPEN(""), RESCHEDULED("已改期"), REOPENED("已恢复报名"), CANCELLED("已取消");
+        OPEN(""), RESCHEDULED("已改期"), REOPENED("已恢复报名"), CANCELLED("已取消"), SOURCE_MISSING("日历未显示");
         public final String label;
         Status(String label) { this.label = label; }
+        public boolean sourceClosed() { return this == CANCELLED || this == SOURCE_MISSING; }
     }
 
     private enum Signal { NONE, CHANGED, CANCEL, REOPEN }
 
-    public record CalendarSlot(LocalDate day, int sequence) {}
+    public record CalendarSlot(LocalDate day, int sequence, String sourceKey, String seriesKey, long missingSince) {
+        public CalendarSlot(LocalDate day, int sequence) { this(day, sequence, "", "", 0); }
+    }
 
     public record Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus, CalendarSlot calendar) {
         public Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus) {
@@ -56,8 +59,11 @@ public final class GeneralItems {
 
         public String encode() {
             if (equals(EMPTY)) return "";
-            String detail = calendar != null ? "\tcalendar:" + calendar.sequence + ":" + (calendar.day == null ? "" : calendar.day)
-                    : articleDecision ? "\tarticle" : "";
+            String detail = articleDecision ? "\tarticle" : "";
+            if (calendar != null) {
+                detail = "\tcalendar:" + calendar.sequence + ":" + (calendar.day == null ? "" : calendar.day);
+                if (!calendar.sourceKey.isEmpty()) detail += ":" + calendar.sourceKey + ":" + calendar.seriesKey + ":" + calendar.missingSince;
+            }
             return reference + '\t' + publisher + '\t' + decidedAt + detail + '\t' + status.name();
         }
 
@@ -71,8 +77,11 @@ public final class GeneralItems {
                 CalendarSlot calendar = null;
                 if (schedule) {
                     var parts = fields[3].split(":", -1);
-                    if (parts.length != 3) return EMPTY;
-                    calendar = new CalendarSlot(parts[2].isEmpty() ? null : LocalDate.parse(parts[2]), Integer.parseInt(parts[1]));
+                    if (parts.length != 3 && parts.length != 6) return EMPTY;
+                    var day = parts[2].isEmpty() ? null : LocalDate.parse(parts[2]);
+                    int sequence = Integer.parseInt(parts[1]);
+                    calendar = parts.length == 3 ? new CalendarSlot(day, sequence)
+                            : new CalendarSlot(day, sequence, parts[3], parts[4], Long.parseLong(parts[5]));
                 }
                 return new State(fields[0], fields[1], Long.parseLong(fields[2]), Status.valueOf(fields[fields.length - 1]), article, calendar);
             } catch (RuntimeException invalid) { return EMPTY; }
@@ -93,6 +102,12 @@ public final class GeneralItems {
     public static boolean supported(Kind kind) { return kind == Kind.EVENT || kind == Kind.REFERENCE || kind == Kind.SCHEDULE; }
 
     public static boolean calendar(Feed feed) { return feed != null && feed.article != null && feed.article.calendar != null; }
+
+    public static boolean refreshCalendarEvidence(State state, Feed feed) {
+        if (!calendar(feed) || state.calendar == null || !state.matches(feed) || !state.publisher.equals(feed.publisher)) return false;
+        var slot = state.calendar;
+        return slot.sourceKey.isEmpty() || slot.missingSince != 0;
+    }
 
     static boolean announceEvent(String text, String link) {
         if (QUESTION.matcher(text).find()) return false;
@@ -283,6 +298,7 @@ public final class GeneralItems {
         var slot = feed.article.calendar;
         boolean cancelled = feed.article.noticeStatus == Status.CANCELLED;
         boolean previouslyCancelled = prior.status == Status.CANCELLED;
+        boolean wasMissing = prior.status == Status.SOURCE_MISSING;
         if (prior.calendar != null) {
             if (!prior.matches(feed) || !prior.publisher.equals(feed.publisher)
                     || slot.sequence < prior.calendar.sequence || slot.sequence == prior.calendar.sequence
@@ -292,16 +308,17 @@ public final class GeneralItems {
             Long completed = before.completedAt == null ? Math.min(now, received) : before.completedAt;
             return result(before.due, before.link, true, false, completed,
                     new State(feed.reference, feed.publisher, received, Status.CANCELLED, false, prior.calendar == null ? slot
-                            : new CalendarSlot(prior.calendar.day, slot.sequence)), false);
+                            : new CalendarSlot(prior.calendar.day, slot.sequence, slot.sourceKey, slot.seriesKey, 0)), false);
         }
         boolean moved = prior.calendar != null && (!Objects.equals(slot.day, prior.calendar.day)
                 || slot.day == null && !Objects.equals(before.due, notice.due()));
-        boolean future = slot.day != null ? !slot.day.isBefore(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate())
+        boolean future = slot.day != null ? slot.day.isAfter(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate())
                 : notice.due() != null && notice.due() > now;
         boolean alert = future && (moved || previouslyCancelled);
-        return result(notice.due(), notice.link(), before.done && !alert, false, alert ? null : before.completedAt,
-                new State(feed.reference, feed.publisher, received, previouslyCancelled ? Status.REOPENED : alert ? Status.RESCHEDULED : prior.status,
-                        false, slot), alert);
+        boolean resume = alert || future && wasMissing;
+        Status state = previouslyCancelled || wasMissing ? Status.REOPENED : alert ? Status.RESCHEDULED : prior.status;
+        return result(notice.due(), notice.link(), before.done && !resume, false, resume ? null : before.completedAt,
+                new State(feed.reference, feed.publisher, received, state, false, slot), alert);
     }
 
     private static Outcome result(Long due, String link, boolean done, boolean attention, Long completed, State state, boolean alert) {

@@ -13,12 +13,15 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 final class CalendarFeed {
@@ -60,36 +63,51 @@ final class CalendarFeed {
 
     private record Event(String uid, Start start, Start recurrence, String title, String notes, String location, String link,
                          Duration duration, long dayCount, long changed, int sequence, boolean cancelled,
-                         String rule, List<Start> included, List<Start> excluded) {}
+                         String rule, List<Start> included, List<Start> excluded, boolean complete) {}
     private record Weekday(int ordinal, DayOfWeek day) {}
+    private record Dates(List<Start> values, boolean complete) {}
+    private record Expansion(List<Start> values, boolean complete) {}
+    record Parsed(URI address, List<FeedReader.Entry> entries, CalendarCoverage coverage) {}
 
-    static FeedReader.Parsed parse(byte[] bytes, URI resource, URI source, long now, ZoneId device) throws FeedReader.FeedException {
+    static Parsed parse(byte[] bytes, URI resource, URI source, long now, ZoneId device, boolean snapshotResponse) throws FeedReader.FeedException {
         String content = new String(bytes, StandardCharsets.UTF_8).replaceFirst("^\ufeff", "");
         // Unfold before reading event fields. Nested components such as alarms are ignored.
         content = content.replaceAll("(?:\r\n|\n|\r)[ \t]", "");
         var calendar = new LinkedHashMap<String, List<Property>>();
         var groups = new LinkedHashMap<String, LinkedHashMap<String, Event>>();
+        var incomplete = new LinkedHashSet<String>();
+        var components = new ArrayDeque<String>();
         Map<String, List<Property>> event = null;
-        int depth = 0;
         boolean finished = false;
+        boolean complete = snapshotResponse && content.indexOf('\ufffd') < 0;
         for (String line : content.split("\r\n|\n|\r")) {
             if (line.isBlank()) continue;
+            if (finished) { complete = false; break; }
             var property = property(line);
-            if (property == null) continue;
+            if (property == null) { complete = false; continue; }
+            int depth = components.size();
             if (property.name.equals("BEGIN")) {
-                if (depth == 0 && !property.value.equalsIgnoreCase("VCALENDAR")) break;
-                if (depth == 1 && property.value.equalsIgnoreCase("VEVENT")) event = new LinkedHashMap<>();
-                depth++;
+                String component = property.value.toUpperCase(Locale.ROOT);
+                if (depth == 0 && !component.equals("VCALENDAR")) break;
+                if (depth == 1 && component.equals("VEVENT")) event = new LinkedHashMap<>();
+                components.push(component);
             } else if (property.name.equals("END")) {
-                if (event != null && depth == 2 && property.value.equalsIgnoreCase("VEVENT")) {
+                if (components.isEmpty() || !components.pop().equalsIgnoreCase(property.value)) break;
+                if (event != null && depth == 2) {
+                    String uid = value(event, "UID").trim();
+                    Event parsed = null;
                     try {
-                        var parsed = event(event, device);
-                        if (parsed != null) groups.computeIfAbsent(parsed.uid, key -> new LinkedHashMap<>())
-                                .merge(parsed.recurrence == null ? "" : parsed.recurrence.key(), parsed, CalendarFeed::newer);
+                        parsed = event(event, device);
                     } catch (RuntimeException invalidEvent) { }
+                    if (parsed != null) groups.computeIfAbsent(parsed.uid, key -> new LinkedHashMap<>())
+                            .merge(parsed.recurrence == null ? "" : parsed.recurrence.key(), parsed, CalendarFeed::newer);
+                    if (parsed == null || !parsed.complete) {
+                        if (uid.isEmpty() || uid.length() > 1000 || event.get("UID").size() != 1) complete = false;
+                        else incomplete.add(series(source, uid));
+                    }
                     event = null;
                 }
-                if (--depth == 0) { finished = property.value.equalsIgnoreCase("VCALENDAR"); break; }
+                if (components.isEmpty()) finished = property.value.equalsIgnoreCase("VCALENDAR");
             } else if (depth == 1 || depth == 2 && event != null) {
                 (depth == 1 ? calendar : event).computeIfAbsent(property.name, key -> new ArrayList<>()).add(property);
             }
@@ -102,26 +120,30 @@ final class CalendarFeed {
         var first = today.minusDays(7);
         var last = today.plusDays(45);
         var entries = new ArrayList<FeedReader.Entry>();
+        var present = new LinkedHashSet<String>();
+        String sourceKey = FeedChecks.key(source.toString());
         int[] budget = {MAX_EXPANSION_DAYS};
         for (var group : groups.values()) {
             var base = group.remove("");
             if (base != null) {
                 boolean repeating = !base.rule.isEmpty() || !base.included.isEmpty() || !group.isEmpty() || !base.excluded.isEmpty();
                 if (!repeating) {
-                    add(entries, source, name, base, null, base.start, first, last, device, now, base.cancelled);
+                    add(entries, present, source, sourceKey, name, base, null, base.start, first, last, device, now, base.cancelled);
                 } else {
                     var starts = new LinkedHashMap<String, Start>();
                     if (base.start != null) {
                         starts.put(base.start.key(), base.start);
-                        expand(base, first, last, device, budget).forEach(start -> starts.putIfAbsent(start.key(), start));
+                        var expansion = expand(base, first, last, device, budget);
+                        expansion.values.forEach(start -> starts.putIfAbsent(start.key(), start));
+                        if (!expansion.complete) incomplete.add(series(source, base.uid));
                     }
                     for (var start : base.included) starts.putIfAbsent(start.key(), start);
                     for (var start : base.excluded) {
                         starts.remove(start.key());
-                        if (!group.containsKey(start.key())) add(entries, source, name, base, start, start, first, last, device, now, true);
+                        if (!group.containsKey(start.key())) add(entries, present, source, sourceKey, name, base, start, start, first, last, device, now, true);
                     }
                     for (var start : starts.values()) if (!group.containsKey(start.key())) {
-                        add(entries, source, name, base, start, start, first, last, device, now, base.cancelled);
+                        add(entries, present, source, sourceKey, name, base, start, start, first, last, device, now, base.cancelled);
                     }
                 }
             }
@@ -133,14 +155,19 @@ final class CalendarFeed {
                         change.duration == null ? base.duration : change.duration, change.dayCount < 0 ? base.dayCount : change.dayCount,
                         base.cancelled && base.sequence >= change.sequence ? Math.max(base.changed, change.changed) : change.changed,
                         Math.max(base.cancelled ? base.sequence : 0, change.sequence), change.cancelled || base.cancelled && base.sequence >= change.sequence,
-                        "", List.of(), List.of());
-                add(entries, source, name, change, change.recurrence, start, first, last, device, now, change.cancelled);
+                        "", List.of(), List.of(), change.complete);
+                add(entries, present, source, sourceKey, name, change, change.recurrence, start, first, last, device, now, change.cancelled);
             }
         }
         entries.sort(Comparator.comparingLong(entry -> entry.feed().article().candidate().due() == null
                 ? Long.MIN_VALUE : entry.feed().article().candidate().due()));
-        if (entries.size() > MAX_OUTPUT) entries = new ArrayList<>(entries.subList(0, MAX_OUTPUT));
-        return new FeedReader.Parsed(resource, List.copyOf(entries), name);
+        if (entries.size() > MAX_OUTPUT) {
+            complete = false;
+            entries = new ArrayList<>(entries.subList(0, MAX_OUTPUT));
+        }
+        boolean auditable = complete && "2.0".equals(value(calendar, "VERSION").trim()) && !calendar.containsKey("METHOD");
+        var coverage = new CalendarCoverage(sourceKey, now, last, device, present, incomplete, auditable);
+        return new Parsed(resource, List.copyOf(entries), coverage);
     }
 
     private static Event newer(Event a, Event b) {
@@ -149,7 +176,7 @@ final class CalendarFeed {
 
     private static Event event(Map<String, List<Property>> fields, ZoneId device) {
         String uid = value(fields, "UID").trim();
-        if (uid.isEmpty() || uid.length() > 1000) return null;
+        if (uid.isEmpty() || uid.length() > 1000 || fields.get("UID").size() != 1) return null;
         boolean cancelled = value(fields, "STATUS").equalsIgnoreCase("CANCELLED");
         var start = start(first(fields, "DTSTART"), device);
         var identifier = first(fields, "RECURRENCE-ID");
@@ -172,19 +199,24 @@ final class CalendarFeed {
         var link = value(fields, "URL").trim();
         if (GeneralItems.origin(link).isEmpty()) link = null;
         var sequence = value(fields, "SEQUENCE");
+        var included = dates(fields, "RDATE", device);
+        var excluded = dates(fields, "EXDATE", device);
+        boolean complete = included.complete && excluded.complete && fields.getOrDefault("RRULE", List.of()).size() <= 1
+                && !fields.containsKey("EXRULE");
         return new Event(uid, start, recurrence, text(value(fields, "SUMMARY")).replaceAll("[\\t\\n]+", " "), text(value(fields, "DESCRIPTION")),
                 text(value(fields, "LOCATION")), link, duration, days, changed == null ? 0 : changed.millis(),
                 sequence.isEmpty() ? 0 : Math.max(0, Integer.parseInt(sequence)), cancelled, value(fields, "RRULE"),
-                dates(fields, "RDATE", device), dates(fields, "EXDATE", device));
+                included.values, excluded.values, complete);
     }
 
-    private static void add(List<FeedReader.Entry> entries, URI source, String name, Event event, Start occurrence, Start start,
+    private static void add(List<FeedReader.Entry> entries, Set<String> present, URI source, String sourceKey, String name, Event event, Start occurrence, Start start,
                             LocalDate first, LocalDate last, ZoneId device, long now, boolean cancelled) {
+        String reference = FeedChecks.key(source + "\n" + event.uid + "\n" + (occurrence == null ? "" : occurrence.key()));
+        present.add(reference);
         if (entries.size() >= 4 * MAX_OUTPUT) return;
         var day = start == null ? null : start.in(device);
         var original = occurrence == null ? null : occurrence.in(device);
         if (day == null && !cancelled || day != null && !within(day, first, last) && !within(original, first, last)) return;
-        String reference = FeedChecks.key(source + "\n" + event.uid + "\n" + (occurrence == null ? "" : occurrence.key()));
         var title = event.title.isEmpty() ? "日程" : event.title;
         Long due = start == null ? null : start.millis();
         LocalDate allDay = start == null || start.clock != null ? null : start.date;
@@ -202,37 +234,39 @@ final class CalendarFeed {
         var body = cut(display.toString(), 11000);
         var candidate = new Intake.Candidate(Intake.Kind.SCHEDULE, cut(title, 160), null, event.link, due, false);
         var article = new GeneralItems.Article(candidate, title, null, cancelled ? GeneralItems.Status.CANCELLED : GeneralItems.Status.OPEN,
-                new GeneralItems.CalendarSlot(allDay, event.sequence));
+                new GeneralItems.CalendarSlot(allDay, event.sequence, sourceKey, series(source, event.uid), 0));
         long stamp = event.changed > 0 && event.changed < now + 172_800_000L ? event.changed : now;
         entries.add(new FeedReader.Entry(cut(name, 200), body, stamp,
                 "calendar:" + reference + "\n" + event.sequence + "\n" + event.changed + "\n" + cancelled + "\n" + due + "\n" + body,
                 new GeneralItems.Feed(reference, GeneralItems.origin(source.toString()), true, article)));
     }
 
+    private static String series(URI source, String uid) { return FeedChecks.key(source + "\n" + uid); }
+
     private static boolean within(LocalDate day, LocalDate first, LocalDate last) {
         return day != null && !day.isBefore(first) && !day.isAfter(last);
     }
 
-    private static List<Start> expand(Event event, LocalDate first, LocalDate last, ZoneId device, int[] budget) {
-        if (event.rule.isEmpty()) return List.of();
+    private static Expansion expand(Event event, LocalDate first, LocalDate last, ZoneId device, int[] budget) {
+        if (event.rule.isEmpty()) return new Expansion(List.of(), true);
         try {
             var options = new LinkedHashMap<String, String>();
             for (String option : event.rule.toUpperCase(Locale.ROOT).split(";")) {
                 int equals = option.indexOf('=');
                 if (equals <= 0 || !List.of("FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH", "WKST").contains(option.substring(0, equals))
-                        || options.put(option.substring(0, equals), option.substring(equals + 1)) != null) return List.of();
+                        || options.put(option.substring(0, equals), option.substring(equals + 1)) != null) return new Expansion(List.of(), false);
             }
             String frequency = options.getOrDefault("FREQ", "");
-            if (!List.of("DAILY", "WEEKLY", "MONTHLY", "YEARLY").contains(frequency)) return List.of();
+            if (!List.of("DAILY", "WEEKLY", "MONTHLY", "YEARLY").contains(frequency)) return new Expansion(List.of(), false);
             int interval = Integer.parseInt(options.getOrDefault("INTERVAL", "1"));
             int count = Integer.parseInt(options.getOrDefault("COUNT", Integer.toString(Integer.MAX_VALUE)));
             if (interval < 1 || count < 1 || options.containsKey("COUNT") && options.containsKey("UNTIL")
-                    || frequency.equals("WEEKLY") && options.containsKey("BYMONTHDAY")) return List.of();
+                    || frequency.equals("WEEKLY") && options.containsKey("BYMONTHDAY")) return new Expansion(List.of(), false);
             var weekdays = new ArrayList<Weekday>();
             if (options.containsKey("BYDAY")) for (String day : options.get("BYDAY").split(",")) {
                 String prefix = day.substring(0, day.length() - 2);
                 int ordinal = prefix.isEmpty() ? 0 : Integer.parseInt(prefix);
-                if (ordinal != 0 && (!frequency.equals("MONTHLY") && !(frequency.equals("YEARLY") && options.containsKey("BYMONTH")))) return List.of();
+                if (ordinal != 0 && (!frequency.equals("MONTHLY") && !(frequency.equals("YEARLY") && options.containsKey("BYMONTH")))) return new Expansion(List.of(), false);
                 weekdays.add(new Weekday(ordinal, weekday(day.substring(day.length() - 2))));
             }
             var monthDays = numbers(options.get("BYMONTHDAY"));
@@ -256,8 +290,8 @@ final class CalendarFeed {
                 seen++;
                 if (within(start.in(device), first, last)) output.add(start);
             }
-            return output;
-        } catch (RuntimeException invalid) { return List.of(); }
+            return new Expansion(output, budget[0] > 0);
+        } catch (RuntimeException invalid) { return new Expansion(List.of(), false); }
     }
 
     private static boolean matchesDate(LocalDate day, LocalDate base, String frequency, List<Weekday> weekdays,
@@ -302,13 +336,14 @@ final class CalendarFeed {
         return null;
     }
 
-    private static List<Start> dates(Map<String, List<Property>> fields, String name, ZoneId device) {
+    private static Dates dates(Map<String, List<Property>> fields, String name, ZoneId device) {
         var output = new ArrayList<Start>();
+        boolean complete = true;
         for (var property : fields.getOrDefault(name, List.of())) for (String token : property.value.split(",")) {
             try { output.add(start(new Property(name, property.parameters, token), device)); }
-            catch (RuntimeException unsupported) { }
+            catch (RuntimeException unsupported) { complete = false; }
         }
-        return output;
+        return new Dates(output, complete);
     }
 
     private static Start start(Property property, ZoneId device) {

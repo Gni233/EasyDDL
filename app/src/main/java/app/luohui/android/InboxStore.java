@@ -11,6 +11,7 @@ import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
+import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
 
@@ -40,7 +41,7 @@ final class InboxStore extends SQLiteOpenHelper {
             "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override";
     private static final String PENDING_REMINDERS =
             "done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)"
-            + " AND (general_state IS NULL OR general_state NOT LIKE '%\tcalendar:%:____-__-__\t%')";
+            + " AND (general_state IS NULL OR general_state NOT GLOB '*\tcalendar:*:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][:\t]*')";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
@@ -325,8 +326,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     long id = existing.getLong(0);
                     if (feed == null) return new Result(id, false, false);
                     previous = find(database, "id", Long.toString(id));
-                    if (previous == null || previous.kind() != candidate.kind()
-                            || !previous.general().equals(GeneralItems.State.EMPTY)) return new Result(id, false, false);
+                    if (previous == null || previous.kind() != candidate.kind() || !previous.general().equals(GeneralItems.State.EMPTY)
+                            && !GeneralItems.refreshCalendarEvidence(previous.general(), feed)) return new Result(id, false, false);
                     knownFeed = true;
                 }
             }
@@ -591,6 +592,36 @@ final class InboxStore extends SQLiteOpenHelper {
         return new GeneralItems.Item(entry.due(), entry.link(), entry.done(), entry.attention(), entry.completedAt(), entry.general());
     }
 
+    void reconcileCalendar(CalendarCoverage snapshot) {
+        var database = getWritableDatabase();
+        var removed = new ArrayList<Long>();
+        database.beginTransaction();
+        try {
+            var candidates = query("kind = ? AND demo = 0 AND done = 0", new String[]{Intake.Kind.SCHEDULE.name()}, "id");
+            for (var entry : candidates) {
+                var previous = generalItem(entry);
+                var updated = snapshot.reconcile(previous);
+                if (updated.equals(previous)) continue;
+                var values = new ContentValues();
+                values.put("general_state", updated.state().encode());
+                if (updated.done()) {
+                    values.put("done", 1);
+                    values.put("completed_at", updated.completedAt());
+                    removed.add(entry.id());
+                }
+                database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        if (!removed.isEmpty()) {
+            for (long id : removed) Reminders.dismiss(context, id);
+            changed();
+            Reminders.schedule(context);
+        }
+    }
+
     private Entry uniqueAction(SQLiteDatabase database, Intake.Kind kind, String sample, String key, long except) {
         try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
                 + " FROM entries WHERE kind = ? AND demo = ? AND id <> ? AND (action_key = ?"
@@ -668,7 +699,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaSelection.Ref ref, long now) {
         var entry = rememberedEntry(database, ref);
         if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.general().allDay() != null || entry.due() == null || entry.due() <= now
-                || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
+                || entry.general().status().sourceClosed()) return null;
         return new AgendaReminder.Target(ref, entry.due(), entry.reminderOverride(), entry.title(), entry.kind());
     }
 
@@ -678,7 +709,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private AgendaStatus.Target statusTarget(SQLiteDatabase database, AgendaSelection.Ref ref) {
         var entry = rememberedEntry(database, ref);
-        if (entry == null || entry.submitted() || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
+        if (entry == null || entry.submitted() || entry.general().status().sourceClosed()) return null;
         return new AgendaStatus.Target(ref, entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(), entry.due(), entry.demo());
     }
 
@@ -745,8 +776,8 @@ final class InboxStore extends SQLiteOpenHelper {
 
     void setDone(long id, boolean done) {
         int updated = getWritableDatabase().update("entries", manualStatus(done),
-                "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR general_state NOT LIKE ?)",
-                new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED"});
+                "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR (general_state NOT LIKE ? AND general_state NOT LIKE ?))",
+                new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED", "%\tSOURCE_MISSING"});
         if (updated == 0) return;
         if (done) Reminders.dismiss(context, id);
         changed();
