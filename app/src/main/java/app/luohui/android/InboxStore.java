@@ -9,6 +9,8 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
+import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaReference;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -810,12 +812,20 @@ final class InboxStore extends SQLiteOpenHelper {
         return deadlineTarget(getReadableDatabase(), ref, rules, roster);
     }
 
-    DeadlineFollowUp.Targets deadlineTargets(DeadlineFollowUp request, Preferences preferences, long now) {
+    AgendaReference.Choices<DeadlineEdit.Target> deadlineTargets(DeadlineFollowUp request, Preferences preferences, long now) {
         var rules = preferences.itemRules();
         var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
         var database = getReadableDatabase();
         return request.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> deadlineTarget(database, ref, rules, roster));
+    }
+
+    AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, Preferences preferences, long now) {
+        var rules = preferences.itemRules();
+        var roster = action.type() == AgendaItemAction.Type.REMINDER && !rules.rules().isEmpty() ? QqCourseGroups.roster(context) : null;
+        var database = getReadableDatabase();
+        return action.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
+                ref -> reminderTarget(database, ref, now, rules, roster), ref -> statusTarget(database, ref));
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {

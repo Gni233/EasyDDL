@@ -13,6 +13,9 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaAction;
+import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
@@ -381,7 +384,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.45", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.46", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1100,7 +1103,7 @@ public final class Workbench {
             options.add(itemHint);
             options.add(button("记忆", false, event -> instructionMemory()));
             add(form, options, 0);
-            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : DeadlineFollowUp.HINT,
+            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : AgendaItemAction.HINT,
                     12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
@@ -1119,10 +1122,17 @@ public final class Workbench {
             }
             long now = System.currentTimeMillis();
             try {
-                var followUp = target == null ? DeadlineFollowUp.read(text) : null;
-                var targets = target != null ? DeadlineFollowUp.Targets.bound(target) : followUp == null ? null
-                        : followUp.resolve(inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
                 boolean remote = config.configured() && choice == 0;
+                var action = target == null ? AgendaItemAction.read(text) : null;
+                if (action != null) {
+                    var items = inbox.itemTargets(action, now);
+                    if (remote) startModelDraft(config, () -> model.itemAction(config, action), edit -> presentItemAction(items, edit));
+                    else presentItemAction(items, action.local());
+                    return;
+                }
+                var followUp = target == null ? DeadlineFollowUp.read(text) : null;
+                var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
+                        : followUp.resolve(inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
                 if (targets != null) {
                     var phrase = followUp == null ? text : followUp.phrase();
                     if (remote) startModelDraft(config, () -> model.deadline(config, phrase, now, zone),
@@ -1141,33 +1151,52 @@ public final class Workbench {
         }
     }
 
-    private void presentDeadline(DeadlineFollowUp.Targets targets, DeadlineEdit edit) {
+    private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {
+        chooseItem(targets, DeadlineFollowUp.CHOOSE, target -> " · " + DeadlineEdit.display(target.current(), zone),
+                target -> confirmDeadline(target, edit));
+    }
+
+    private void presentItemAction(AgendaReference.Choices<AgendaReference.Item> targets, AgendaAction edit) {
+        var eligible = targets.matching(item -> AgendaItemAction.applies(edit, item));
+        if (eligible.choices().isEmpty()) { error(AgendaItemAction.NO_CHANGE); return; }
+        chooseItem(eligible, AgendaItemAction.CHOOSE, target -> {
+            if (target instanceof AgendaReminder.Target reminder) return " · " + date(reminder.due());
+            var state = (AgendaStatus.Target) target;
+            return (state.done() ? " · 已处理" : " · 待办") + (state.due() == null ? "" : " · " + date(state.due()));
+        }, target -> {
+            if (edit instanceof AgendaReminder reminder && target instanceof AgendaReminder.Target item) previewReminder(reminder, List.of(item));
+            else if (edit instanceof AgendaStatus state && target instanceof AgendaStatus.Target item) previewStatus(state, List.of(item));
+        });
+    }
+
+    private <T extends AgendaReference.Item> void chooseItem(AgendaReference.Choices<T> targets, String heading,
+            java.util.function.Function<T, String> caption, java.util.function.Consumer<T> selected) {
         if (!targets.choose()) {
-            confirmDeadline(targets.choices().getFirst().target(), edit);
+            selected.accept(targets.choices().getFirst().target());
             return;
         }
-        var options = targets.choices().stream().map(choice -> {
-            var target = choice.target();
-            return choice.position() + ". " + deadlineTitle(target) + " · " + DeadlineEdit.display(target.current(), zone);
-        }).toArray(String[]::new);
+        var options = targets.choices().stream().map(choice -> choice.position() + ". " + agendaItemTitle(choice.target())
+                + caption.apply(choice.target())).toArray(String[]::new);
         var list = new JList<>(options);
         var renderer = new javax.swing.DefaultListCellRenderer();
         renderer.putClientProperty("html.disable", true);
         list.setCellRenderer(renderer);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setVisibleRowCount(Math.min(9, options.length));
-        if (!ask(DeadlineFollowUp.CHOOSE, scroll(list), "继续")) return;
-        if (list.getSelectedIndex() < 0) { error("请选择一条事项再继续。"); return; }
-        confirmDeadline(targets.choices().get(list.getSelectedIndex()).target(), edit);
+        while (ask(heading, scroll(list), "继续")) {
+            int index = list.getSelectedIndex();
+            if (index >= 0) { selected.accept(targets.choices().get(index).target()); return; }
+            error("请选择一条事项再继续。");
+        }
     }
 
-    private String deadlineTitle(DeadlineEdit.Target target) {
+    private String agendaItemTitle(AgendaReference.Item target) {
         var item = inbox.item(target.ref().id());
-        return item == null ? target.title() : title(item);
+        return item == null || !item.title().equals(target.title()) ? target.title() : title(item);
     }
 
     private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
-        if (!ask("确认校正截止时间", wrapped(target.preview(deadlineTitle(target), edit, zone), PAPER), "应用")) return;
+        if (!ask("确认校正截止时间", wrapped(target.preview(agendaItemTitle(target), edit, zone), PAPER), "应用")) return;
         try {
             if (!inbox.applyDeadline(target, edit)) { error(AgendaSelection.STALE); return; }
             long id = target.ref().id();
@@ -1301,7 +1330,11 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var targets = selection.refs().stream().map(ref -> inbox.reminderTarget(ref, now)).filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
-        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id()))
+        previewReminder(edit, targets);
+    }
+
+    private void previewReminder(AgendaReminder edit, List<AgendaReminder.Target> targets) {
+        var rows = targets.stream().map(target -> agendaItemTitle(target)
                 + (target.kind() == Kind.SCHEDULE ? " · 开始 " : " · 截止 ") + date(target.due())).toList();
         if (!previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒")) return;
         apply(() -> {
@@ -1316,7 +1349,11 @@ public final class Workbench {
         if (selection == null) { error(AgendaSelection.MISSING); return; }
         var targets = selection.refs().stream().map(inbox::statusTarget).filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查询的结果中没有可「" + edit.description() + "」的事项。"); return; }
-        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id()))
+        previewStatus(edit, targets);
+    }
+
+    private void previewStatus(AgendaStatus edit, List<AgendaStatus.Target> targets) {
+        var rows = targets.stream().map(target -> agendaItemTitle(target)
                 + (target.due() == null ? "" : " · " + date(target.due())) + (target.sample() ? " · 示例" : "")).toList();
         if (!previewAgendaAction("处理事项", edit.description(), rows, edit.description())) return;
         apply(() -> {

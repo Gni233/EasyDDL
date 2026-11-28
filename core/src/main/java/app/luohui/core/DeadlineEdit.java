@@ -46,7 +46,7 @@ public record DeadlineEdit(LocalDate day, Long time) {
         }
     }
 
-    public record Target(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date source, Saved previous) {
+    public record Target(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date source, Saved previous) implements AgendaReference.Item {
         public HomeworkDates.Date current() {
             var correction = corrected(previous);
             return correction == null ? source : correction;

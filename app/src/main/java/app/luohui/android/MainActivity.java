@@ -5,6 +5,9 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaAction;
+import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
@@ -940,7 +943,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.45", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.46", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1136,7 +1139,7 @@ public final class MainActivity extends Activity {
             ui.add(content, options, 5);
             String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
                     "模型会参考近期记忆和已应用的规则。";
-            if (openedItem() != null) hint = DeadlineFollowUp.HINT;
+            if (openedItem() != null) hint = AgendaItemAction.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(target == null ? "汇入" : "汇入 · 校正截止时间").setView(content)
@@ -1147,21 +1150,11 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                long now = System.currentTimeMillis();
-                var followUp = target == null ? DeadlineFollowUp.read(phrase) : null;
-                var targets = deadlineTargets(target, followUp, now);
-                Runnable present;
-                if (targets == null) {
-                    var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot(), preferences.recentAgenda());
-                    present = () -> presentPlan(proposal);
-                } else {
-                    var edit = DeadlineEdit.local(followUp == null ? phrase : followUp.phrase(), now, ZoneId.systemDefault());
-                    present = () -> presentDeadline(targets, edit);
-                }
+                var present = prepareInstruction(phrase, target, false).call();
                 dialog.dismiss();
                 present.run();
-            } catch (IllegalArgumentException error) {
-                input.setError(error.getMessage());
+            } catch (Exception error) {
+                input.setError(instructionError(error));
             }
         });
         if (modelConfigured) {
@@ -1171,19 +1164,13 @@ public final class MainActivity extends Activity {
                     input.setError("请输入 1 至 " + limit + " 字的要求。");
                     return;
                 }
-                long now = System.currentTimeMillis();
-                DeadlineFollowUp followUp;
-                DeadlineFollowUp.Targets targets;
+                java.util.concurrent.Callable<Runnable> proposal;
                 try {
-                    followUp = target == null ? DeadlineFollowUp.read(instruction) : null;
-                    targets = deadlineTargets(target, followUp, now);
+                    proposal = prepareInstruction(instruction, target, true);
                 } catch (IllegalArgumentException error) {
                     input.setError(error.getMessage());
                     return;
                 }
-                var current = targets == null ? preferences.ruleSnapshot() : null;
-                var previous = targets == null ? preferences.recentAgenda() : null;
-                var zone = ZoneId.systemDefault();
                 Button remote = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
                 Button local = dialog.getButton(localButton);
                 remote.setEnabled(false);
@@ -1191,14 +1178,7 @@ public final class MainActivity extends Activity {
                 remote.setText("正在理解");
                 executor.execute(() -> {
                     try {
-                        Runnable present;
-                        if (targets == null) {
-                            var proposal = model.instructionPlan(instruction, current, previous);
-                            present = () -> presentPlan(proposal);
-                        } else {
-                            var edit = model.deadline(followUp == null ? instruction : followUp.phrase(), now, zone);
-                            present = () -> presentDeadline(targets, edit);
-                        }
+                        var present = proposal.call();
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
@@ -1210,9 +1190,7 @@ public final class MainActivity extends Activity {
                             remote.setEnabled(true);
                             local.setEnabled(true);
                             remote.setText("继续");
-                            String reason = error instanceof IllegalStateException || error instanceof IllegalArgumentException
-                                    ? error.getMessage() : "模型连接失败或返回格式无效。可以使用本地处理。";
-                            input.setError(reason);
+                            input.setError(instructionError(error));
                         });
                     }
                 });
@@ -1220,32 +1198,80 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private DeadlineFollowUp.Targets deadlineTargets(DeadlineEdit.Target target, DeadlineFollowUp followUp, long now) {
-        if (target != null) return DeadlineFollowUp.Targets.bound(target);
-        return followUp == null ? null : store.deadlineTargets(followUp, preferences, now);
+    private static String instructionError(Exception error) {
+        return error instanceof IllegalStateException || error instanceof IllegalArgumentException
+                ? error.getMessage() : "无法理解这次要求，请核对后再试。";
     }
 
-    private void presentDeadline(DeadlineFollowUp.Targets targets, DeadlineEdit edit) {
+    private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target, boolean remote) {
+        long now = System.currentTimeMillis();
+        var zone = ZoneId.systemDefault();
+        var action = target == null ? AgendaItemAction.read(text) : null;
+        if (action != null) {
+            var items = store.itemTargets(action, preferences, now);
+            return () -> {
+                var edit = remote ? model.itemAction(action) : action.local();
+                return () -> presentItemAction(items, edit);
+            };
+        }
+        var followUp = target == null ? DeadlineFollowUp.read(text) : null;
+        var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
+                : store.deadlineTargets(followUp, preferences, now);
+        if (targets != null) {
+            String phrase = followUp == null ? text : followUp.phrase();
+            return () -> {
+                var edit = remote ? model.deadline(phrase, now, zone) : DeadlineEdit.local(phrase, now, zone);
+                return () -> presentDeadline(targets, edit);
+            };
+        }
+        var current = preferences.ruleSnapshot();
+        var previous = preferences.recentAgenda();
+        return () -> {
+            var plan = remote ? model.instructionPlan(text, current, previous) : InstructionPlan.local(text, current, previous);
+            return () -> presentPlan(plan);
+        };
+    }
+
+    private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {
+        var zone = ZoneId.systemDefault();
+        chooseItem(targets, DeadlineFollowUp.CHOOSE, target -> "\n" + DeadlineEdit.display(target.current(), zone),
+                target -> confirmDeadline(target, edit));
+    }
+
+    private void presentItemAction(AgendaReference.Choices<AgendaReference.Item> targets, AgendaAction edit) {
+        var eligible = targets.matching(item -> AgendaItemAction.applies(edit, item));
+        if (eligible.choices().isEmpty()) { toast(AgendaItemAction.NO_CHANGE); return; }
+        chooseItem(eligible, AgendaItemAction.CHOOSE, target -> {
+            if (target instanceof AgendaReminder.Target reminder) return "\n" + Reminders.date(reminder.due());
+            var state = (AgendaStatus.Target) target;
+            return (state.done() ? "\n已处理" : "\n待办") + (state.due() == null ? "" : " · " + Reminders.date(state.due()));
+        }, target -> {
+            if (edit instanceof AgendaReminder reminder && target instanceof AgendaReminder.Target item) previewReminder(reminder, List.of(item));
+            else if (edit instanceof AgendaStatus state && target instanceof AgendaStatus.Target item) previewStatus(state, List.of(item));
+        });
+    }
+
+    private <T extends AgendaReference.Item> void chooseItem(AgendaReference.Choices<T> targets, String heading,
+            java.util.function.Function<T, String> caption, java.util.function.Consumer<T> selected) {
         if (!targets.choose()) {
-            confirmDeadline(targets.choices().get(0).target(), edit);
+            selected.accept(targets.choices().get(0).target());
             return;
         }
-        var zone = ZoneId.systemDefault();
-        var labels = targets.choices().stream().map(choice -> choice.position() + ". " + deadlineTitle(choice.target())
-                + "\n" + DeadlineEdit.display(choice.target().current(), zone)).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle(DeadlineFollowUp.CHOOSE)
-                .setItems(labels, (dialog, position) -> confirmDeadline(targets.choices().get(position).target(), edit))
+        var labels = targets.choices().stream().map(choice -> choice.position() + ". " + agendaItemTitle(choice.target())
+                + caption.apply(choice.target())).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(heading)
+                .setItems(labels, (dialog, position) -> selected.accept(targets.choices().get(position).target()))
                 .setNegativeButton("取消", null).show();
     }
 
-    private String deadlineTitle(DeadlineEdit.Target target) {
+    private String agendaItemTitle(AgendaReference.Item target) {
         var item = store.find(target.ref().id());
-        return item == null ? target.title() : title(item);
+        return item == null || !item.title().equals(target.title()) ? target.title() : title(item);
     }
 
     private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
         new AlertDialog.Builder(this).setTitle("确认校正截止时间")
-                .setMessage(target.preview(deadlineTitle(target), edit, ZoneId.systemDefault())).setNegativeButton("取消", null)
+                .setMessage(target.preview(agendaItemTitle(target), edit, ZoneId.systemDefault())).setNegativeButton("取消", null)
                 .setPositiveButton("应用", (dialog, button) -> {
                     try {
                         if (!store.applyDeadline(target, edit)) { toast(AgendaSelection.STALE); return; }
@@ -1328,10 +1354,13 @@ public final class MainActivity extends Activity {
         var targets = selection.refs().stream().map(ref -> store.reminderTarget(ref, now)).filter(edit::applies)
                 .collect(java.util.stream.Collectors.toList());
         if (targets.isEmpty()) { toast("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
+        previewReminder(edit, targets);
+    }
+
+    private void previewReminder(AgendaReminder edit, List<AgendaReminder.Target> targets) {
         var rows = new ArrayList<String>();
         for (var target : targets) {
-            var entry = store.find(target.ref().id());
-            rows.add((entry == null ? target.title() : title(entry)) + (target.kind() == Intake.Kind.SCHEDULE ? " · 开始 " : " · 截止 ")
+            rows.add(agendaItemTitle(target) + (target.kind() == Intake.Kind.SCHEDULE ? " · 开始 " : " · 截止 ")
                     + Reminders.date(target.due()));
         }
         previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒", "已更新 " + targets.size() + " 项提醒",
@@ -1355,10 +1384,13 @@ public final class MainActivity extends Activity {
         var targets = selection.refs().stream().map(store::statusTarget).filter(edit::applies)
                 .collect(java.util.stream.Collectors.toList());
         if (targets.isEmpty()) { toast("上次查询的结果中没有可「" + edit.description() + "」的事项。"); return; }
+        previewStatus(edit, targets);
+    }
+
+    private void previewStatus(AgendaStatus edit, List<AgendaStatus.Target> targets) {
         var rows = new ArrayList<String>();
         for (var target : targets) {
-            var entry = store.find(target.ref().id());
-            rows.add((entry == null ? target.title() : title(entry)) + (target.due() == null ? "" : " · " + Reminders.date(target.due()))
+            rows.add(agendaItemTitle(target) + (target.due() == null ? "" : " · " + Reminders.date(target.due()))
                     + (target.sample() ? " · 示例" : ""));
         }
         previewAgendaAction("处理事项", edit.description(), rows, edit.description(), edit.applied(targets.size()), () -> {

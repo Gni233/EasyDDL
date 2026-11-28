@@ -18,6 +18,11 @@ public record AgendaStatus(boolean done, Intake.Kind kind) implements AgendaActi
             + "|(?:归|收|放|挪)(?:到|进|入)已处理|恢复[^。！!？?，,]{0,30}(?:待办|待处理)");
     private static final Pattern NEGATIVE = Pattern.compile("(?:别|不要|不用|无需|不必|暂不)(?:把|将|帮我|先)?[^。！!？?，,]{0,30}(?:" + COMPLETE + "|" + RESTORE + ")");
     private static final Pattern NARROWER = Pattern.compile("(?:第|最前面|前|最后)[0-9一二两三四五六七八九十]+(?:项|条|个)|标题(?:里|含|包含)|关键词(?:为|是)");
+    private static final Pattern ITEM_DONE = Pattern.compile("^(?:" + COMPLETE + "|我已处理|已处理完)" + ENDING);
+    private static final Pattern ITEM_REOPEN = Pattern.compile("^" + RESTORE + ENDING);
+    private static final Pattern ITEM_CUE = Pattern.compile("^(?:" + COMPLETE + "|" + RESTORE
+            + "|(?:归|收|放|挪)(?:到|进|入)已处理|我已处理|已处理完)");
+    private static final String ITEM_UNKNOWN = "可以说「把刚才那条标记已处理」或「把刚才那条恢复待办」。";
     static final String UNKNOWN = "可以说「把这些事项标记为已处理」或「把这些事项恢复为待办」。";
 
     public String description() { return done ? "标记为已处理" : "恢复为待办"; }
@@ -51,19 +56,48 @@ public record AgendaStatus(boolean done, Intake.Kind kind) implements AgendaActi
                 send, delete, change reminders or rules, or any combination of actions. Do not treat a statement about events as a command.
                 Example: 可以把刚才查到的资料归到已处理那边吗 => {"operation":"COMPLETE"}.
                 """;
+        return parseModel(model, text, AgendaSelection.namedKind(phrase), guide, complete, UNKNOWN);
+    }
+
+    static boolean itemCue(String text) { return ITEM_CUE.matcher(text).find(); }
+
+    static AgendaStatus localItem(String text, Intake.Kind kind) {
+        if (ITEM_DONE.matcher(text).matches()) return new AgendaStatus(true, kind);
+        if (ITEM_REOPEN.matcher(text).matches()) return new AgendaStatus(false, kind);
+        return null;
+    }
+
+    static AgendaStatus requireItem(String text, Intake.Kind kind) {
+        var result = localItem(text, kind);
+        if (result == null) throw new IllegalArgumentException(ITEM_UNKNOWN);
+        return result;
+    }
+
+    static AgendaStatus modelItem(String model, String text, Intake.Kind kind, InstructionPlan.Complete complete) throws Exception {
+        if (NEGATIVE.matcher(text).find()) throw new IllegalArgumentException(ITEM_UNKNOWN);
+        var guide = """
+                Interpret an explicit request to change the local review state of one item already selected by the app.
+                Return only {"operation":"COMPLETE"} to mark handled or {"operation":"RESTORE"} to restore pending.
+                Return {"unsupported":true} for ambiguity, negation, multiple operations, changing other items or actual submission.
+                """;
+        return parseModel(model, text, kind, guide, complete, ITEM_UNKNOWN);
+    }
+
+    private static AgendaStatus parseModel(String model, String text, Intake.Kind kind, String guide,
+                                           InstructionPlan.Complete complete, String unsupported) throws Exception {
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guide))
                 .put(new JSONObject().put("role", "user").put("content", text));
         var request = ModelRules.jsonRequest(model, messages, 200).put("stream", false).put("temperature", 0);
         var response = ModelRules.object(complete.run(request));
-        if (response.length() != 1 || !response.has("operation")) throw new IllegalArgumentException(UNKNOWN);
+        if (response.length() != 1 || !response.has("operation")) throw new IllegalArgumentException(unsupported);
         boolean done = switch (response.getString("operation")) {
             case "COMPLETE" -> true;
             case "RESTORE" -> false;
-            default -> throw new IllegalArgumentException(UNKNOWN);
+            default -> throw new IllegalArgumentException(unsupported);
         };
-        return new AgendaStatus(done, AgendaSelection.namedKind(phrase));
+        return new AgendaStatus(done, kind);
     }
 
     public record Target(AgendaSelection.Ref ref, Intake.Kind kind, String title, boolean done, Long completedAt,
-                         long updated, Long due, boolean sample) {}
+                         long updated, Long due, boolean sample) implements AgendaReference.Item {}
 }

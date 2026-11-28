@@ -4,6 +4,8 @@ import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaAction;
+import app.luohui.core.AgendaItemAction;
 import app.luohui.core.DeadlineEdit;
 import java.time.ZoneId;
 
@@ -86,6 +88,12 @@ final class ModelClient {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return DeadlineEdit.model(settings.model(), instruction, now, zone, request -> complete(settings, request.toString()));
+    }
+
+    AgendaAction itemAction(AgendaItemAction action) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return action.model(settings.model(), request -> complete(settings, request.toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {

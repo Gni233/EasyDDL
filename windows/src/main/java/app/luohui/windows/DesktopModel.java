@@ -5,6 +5,8 @@ import java.time.ZoneId;
 
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaAction;
+import app.luohui.core.AgendaItemAction;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
@@ -128,6 +130,10 @@ final class DesktopModel {
 
     DeadlineEdit deadline(Configuration config, String text, long now, ZoneId zone) throws Exception {
         return DeadlineEdit.model(config.model(), text, now, zone, request -> complete(config, request));
+    }
+
+    AgendaAction itemAction(Configuration config, AgendaItemAction action) throws Exception {
+        return action.model(config.model(), request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

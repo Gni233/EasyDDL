@@ -3,6 +3,8 @@ package app.luohui.windows;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
@@ -664,6 +666,11 @@ final class DesktopInbox {
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
         return reminderTarget(ref, now, itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now));
+    }
+
+    AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, long now) {
+        var roster = action.type() == AgendaItemAction.Type.REMINDER && !itemRules.rules().isEmpty() ? CourseRoster.read(directory(), now) : null;
+        return action.resolve(recentlyOpened, agendaSelection, now, ref -> reminderTarget(ref, now, roster), this::statusTarget);
     }
 
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {
