@@ -2,6 +2,8 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.ModelRules;
+import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
@@ -767,7 +769,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.6", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.7", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -889,7 +891,7 @@ public final class MainActivity extends Activity {
                 String phrase = input.getText().toString();
                 Intake.Rule proposal = Intake.interpret(phrase, preferences.rule());
                 dialog.dismiss();
-                confirmRule(proposal, phrase);
+                confirmRule(new ModelRules.Draft(proposal, Collections.emptyList()), phrase);
             } catch (IllegalArgumentException error) {
                 input.setError(error.getMessage());
             }
@@ -909,7 +911,7 @@ public final class MainActivity extends Activity {
                 remote.setText("正在生成");
                 executor.execute(() -> {
                     try {
-                        Intake.Rule proposal = model.draft(instruction, current);
+                        var proposal = model.draft(instruction, current);
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
@@ -930,20 +932,64 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void confirmRule(Intake.Rule proposal, String instruction) {
+    private void confirmRule(ModelRules.Draft draft, String instruction) {
         var previous = preferences.rule();
         var existing = preferences.webFeeds();
-        var plan = SubscriptionConnections.afterConfirmation(previous, proposal, instruction);
-        var applied = plan.preserveOtherWebScopes(previous, proposal, existing);
-        List<String> feeds;
-        try { feeds = FeedReader.addAddresses(existing, plan.feedAddresses()); }
+        SubscriptionConnections.Setup initial;
+        var candidates = new ArrayList<String>();
+        var previews = new ArrayList<String>();
+        for (var candidate : draft.suggestions()) {
+            candidates.add(candidate.address());
+            previews.add(candidate.preview());
+        }
+        try {
+            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, Collections.emptyList());
+            FeedReader.addAddresses(initial.feeds(), candidates);
+        }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
-        String summary = ruleSummary(applied) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
+        var plan = initial.connections();
+        String summary = ruleSummary(initial.rule()) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
+                + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
-                    applyRule(applied, plan.notifications(), feeds);
-                    connectSubscription(plan);
+                    if (draft.suggestions().isEmpty()) activate(initial);
+                    else verifyDraft(draft, instruction, previous, existing);
                 }).show();
+    }
+
+    private void verifyDraft(ModelRules.Draft draft, String instruction, Intake.Rule previous, List<String> existing) {
+        var checking = new AlertDialog.Builder(this).setMessage("正在验证公开网页…").setNegativeButton("取消", null).show();
+        var task = executor.submit(() -> {
+            try {
+                var verified = PublicWebSuggestions.verify(draft.suggestions(),
+                        address -> (java.net.HttpURLConnection) address.toURL().openConnection());
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !checking.isShowing()) return;
+                    checking.dismiss();
+                    if (!previous.equals(preferences.rule()) || !existing.equals(preferences.webFeeds())) {
+                        toast("汇入设置已变更，请重新确认。");
+                        return;
+                    }
+                    try { activate(SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, verified)); }
+                    catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
+                });
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !checking.isShowing()) return;
+                    checking.dismiss();
+                    new AlertDialog.Builder(this).setTitle("网页暂未接入").setMessage(FeedReader.describeFailure(failure))
+                            .setPositiveButton("关闭", null).show();
+                });
+            }
+        });
+        checking.setOnDismissListener(dialog -> task.cancel(true));
+    }
+
+    private void activate(SubscriptionConnections.Setup setup) {
+        applyRule(setup.rule(), setup.connections().notifications(), setup.feeds());
+        connectSubscription(setup.connections());
     }
 
     private void applyRule(Intake.Rule proposal) {

@@ -17,6 +17,7 @@ final class WebIntake {
     private WebIntake() {}
 
     static Rule bind(Rule current, Rule proposed, String instruction, Map<Integer, Scope> supplied) {
+        proposed = proposed.withVerifiedWebsites(current.verifiedWebsites());
         var web = new LinkedHashMap<>(current.webScopes());
         if (!proposed.sources().contains(Source.IMPORT)) return proposed.withWebScopes(web);
         var targets = PublicSources.requested(instruction);
@@ -50,13 +51,13 @@ final class WebIntake {
         return targets.isEmpty() ? bound : withDefaultWords(bound, priorDefaultWords);
     }
 
-    private static Rule withDefaultWords(Rule rule, List<String> words) {
+    static Rule withDefaultWords(Rule rule, List<String> words) {
         var defaults = rule.forSource(Source.IMPORT);
         if (defaults.keywords().equals(words)) return rule;
         var scopes = new EnumMap<Source, Scope>(Source.class);
         scopes.putAll(rule.scopes());
         scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words));
         return new Rule(rule.sources(), rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(),
-                scopes, rule.chatGroups(), rule.webScopes());
+                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites());
     }
 }

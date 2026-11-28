@@ -148,7 +148,7 @@ public final class FeedReader {
         return parseFeed(data, uri, now, false).entries();
     }
 
-    record Parsed(URI address, List<Entry> entries) {}
+    record Parsed(URI address, List<Entry> entries, String title) {}
 
     static Parsed parseFeed(byte[] data, URI uri, long now, boolean honorSelfLink) throws Exception {
         if (data.length > MAX_BYTES) throw new FeedException("网页源文件超过 2 MB。");
@@ -178,8 +178,8 @@ public final class FeedReader {
         }
         Element channel = child(root, "channel");
         URI sourceAddress = honorSelfLink ? selfAddress(channel == null ? root : channel, uri) : uri;
-        String origin = plain(text(channel == null ? root : channel, "title"));
-        if (origin.isEmpty()) origin = uri.getHost();
+        String feedTitle = plain(text(channel == null ? root : channel, "title"));
+        String origin = feedTitle.isEmpty() ? uri.getHost() : feedTitle;
         NodeList entries = root.getElementsByTagNameNS("*", "feed".equals(name) ? "entry" : "item");
         var output = new ArrayList<Entry>();
         for (int i = 0; i < Math.min(entries.getLength(), 40); i++) {
@@ -211,7 +211,7 @@ public final class FeedReader {
             output.add(new Entry(origin, body, dated ? stamp : now, "feed:" + sourceAddress + "\n" + stable + "\n" + body + revision,
                     new GeneralItems.Feed(reference, publisher, dated)));
         }
-        return new Parsed(sourceAddress, Collections.unmodifiableList(output));
+        return new Parsed(sourceAddress, Collections.unmodifiableList(output), feedTitle);
     }
 
     private static URI selfAddress(Element feed, URI origin) {

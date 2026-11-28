@@ -15,7 +15,7 @@ final class PublicSources {
             + "|网页|网站|github|" + PUBLISHERS + "))");
     private static final Pattern PRIVATE = Pattern.compile("私有|群聊|内部|登录后|手动导入");
     private static final Pattern EXCLUDED = Pattern.compile(
-            "(?:不|别|不要)(?:收|跟进|汇入|关注)|(?:取消|关闭|停止)(?:跟进|汇入|关注)|排除");
+            "(?:不|别|不要|不用|无需)(?:收|跟进|汇入|关注)|(?:取消|关闭|停止)(?:跟进|汇入|关注)|排除");
     private static final Pattern NATIVE_SOURCE = Pattern.compile(NATIVE);
     private static final Pattern QUALIFIER = Pattern.compile("^\\s*(?:(?:只|仅)(?:收|汇入|跟进)|关键词|包含|不限关键词|清除关键词)");
     private static final Pattern NOTICE = Pattern.compile("公告|公示|通知|报名");
@@ -48,6 +48,10 @@ final class PublicSources {
 
     static String[] clauses(String instruction) { return CLAUSE.split(instruction); }
     static boolean mentionsChatOrCourse(String text) { return NATIVE_SOURCE.matcher(text).find(); }
+
+    static boolean canSuggest(String clause) {
+        return !PRIVATE.matcher(clause).find() && !EXCLUDED.matcher(clause).find() && namedClause(clause).isEmpty();
+    }
 
     static List<Target> namedClause(String clause) {
         String text = Intake.normalize(FeedReader.withoutLinks(clause));

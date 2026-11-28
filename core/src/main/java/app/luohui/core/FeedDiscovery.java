@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +27,9 @@ public final class FeedDiscovery {
     private static final Pattern ALTERNATE = Pattern.compile("(?:^|\\s)alternate(?:\\s|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHARSET = Pattern.compile("(?:^|;)\\s*charset\\s*=\\s*['\"]?([^\\s'\";]+)", Pattern.CASE_INSENSITIVE);
     private static final int ARTICLES_PER_REFRESH = 3;
+    private static final Pattern BLOG = Pattern.compile("博客|(?i:\\b(?:blogs?|weblog)\\b)");
+    private static final Pattern NEWS = Pattern.compile("新闻|公告|资讯|动态|(?i:\\b(?:news|announcements|press)\\b)");
+    private static final Pattern RELEASES = Pattern.compile("发布|版本|(?i:\\b(?:releases?|changelog|versions?)\\b)");
     static final int MAX_ARTICLE_CHECKS = 128;
 
     @FunctionalInterface
@@ -65,6 +69,126 @@ public final class FeedDiscovery {
     }
 
     private FeedDiscovery() {}
+
+    static String verifyPublic(PublicWebSuggestions.Candidate candidate, Connections connections, long until) throws Exception {
+        URI source = FeedReader.address(candidate.address());
+        long now = System.currentTimeMillis();
+        Pattern requested = requestedSection(candidate.request());
+        Page first = fetch(source, source, connections, until);
+        var direct = asFeed(first, now);
+        if (direct != null) {
+            if (!PublicWebSuggestions.namesPublisher(direct.title(), candidate.publisher()) || !datedFromSite(direct, source)) {
+                throw new FeedReader.FeedException("更新源标题或带日期的原文与发布方无法核对。");
+            }
+            if (requested == null || requested.matcher(first.address().getPath()).find() || requested.matcher(direct.title()).find()) {
+                return first.address().toString();
+            }
+            URI root = source.resolve("/");
+            if (root.equals(first.address())) throw new FeedReader.FeedException("未找到要求中的公开栏目。");
+            first = fetch(source, root, connections, until);
+            if (!first.looksHtml()) throw new FeedReader.FeedException("未找到要求中的公开栏目。");
+        }
+        Document document = first.document();
+        if (!publisherMatches(document, candidate.publisher()) || !hasSameSiteCanonical(document, first.address())) {
+            throw new FeedReader.FeedException("网页信息与发布方名称不匹配。");
+        }
+        var sections = updateSections(source, first.address(), document, requested);
+        if (matchesSection(first.address(), document, requested)
+                && hasUpdates(source, first, document, now, connections, until)) return first.address().toString();
+        for (URI section : sections) {
+            try {
+                Page next = fetch(source, section, connections, until);
+                var feed = asFeed(next, now);
+                if (feed != null && datedFromSite(feed, source)) return next.address().toString();
+                if (feed == null) {
+                    Document updates = next.document();
+                    if (hasSameSiteCanonical(updates, next.address()) && hasUpdates(source, next, updates, now, connections, until)) {
+                        return next.address().toString();
+                    }
+                }
+            } catch (FeedReader.FeedException ignored) {
+                // The next explicitly linked section may still be readable.
+            }
+        }
+        throw new FeedReader.FeedException("未找到可读的同站更新源或带日期的公告列表。");
+    }
+
+    private static FeedReader.Parsed asFeed(Page page, long now) throws Exception {
+        if (page.reply().html()) return null;
+        try { return FeedReader.parseFeed(page.reply().body(), page.address(), now, true); }
+        catch (FeedReader.FeedException failure) {
+            if (!page.looksHtml()) throw failure;
+            return null;
+        }
+    }
+
+    private static boolean publisherMatches(Document page, String publisher) {
+        if (PublicWebSuggestions.namesPublisher(page.title(), publisher)) return true;
+        for (var meta : page.head().select("meta[property=og:site_name], meta[name=application-name]")) {
+            if (PublicWebSuggestions.namesPublisher(meta.attr("content"), publisher)) return true;
+        }
+        for (var heading : page.select("h1")) {
+            if (heading.closest("nav, footer, aside, [hidden], [aria-hidden=true], template, noscript") == null
+                    && PublicWebSuggestions.namesPublisher(heading.text(), publisher)) return true;
+        }
+        return false;
+    }
+
+    private static Pattern requestedSection(String request) {
+        if (BLOG.matcher(request).find()) return BLOG;
+        if (NEWS.matcher(request).find()) return NEWS;
+        return RELEASES.matcher(request).find() ? RELEASES : null;
+    }
+
+    private static boolean matchesSection(URI address, Document page, Pattern requested) {
+        if (requested == null || requested.matcher(address.getPath()).find() || requested.matcher(page.title()).find()) return true;
+        for (var heading : page.select("main h1, [role=main] h1")) {
+            if (requested.matcher(heading.text()).find()) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasSameSiteCanonical(Document page, URI address) {
+        for (var link : page.head().select("link[rel=canonical][href]")) {
+            if (sameSite(address, address, link.absUrl("href")) == null) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasUpdates(URI source, Page page, Document document, long now, Connections connections, long until) throws Exception {
+        URI declared = declaredFeed(source, document, page.address());
+        if (declared != null) {
+            try {
+                var feed = asFeed(fetch(source, declared, connections, until), now);
+                if (feed != null && datedFromSite(feed, source)) return true;
+            } catch (FeedReader.FeedException ignored) {
+                // A broken declared feed does not rule out an otherwise readable list.
+            }
+        }
+        return !AnnouncementPage.read(document, page.address(), page.address(), null, now).entries().isEmpty();
+    }
+
+    private static boolean datedFromSite(FeedReader.Parsed feed, URI source) {
+        String site = GeneralItems.origin(source.toString());
+        return feed.entries().stream().anyMatch(entry -> entry.feed().dated() && site.equals(entry.feed().publisher()));
+    }
+
+    private static List<URI> updateSections(URI source, URI page, Document document, Pattern requested) {
+        var sections = new LinkedHashMap<URI, Integer>();
+        for (var link : document.select("a[href]")) {
+            String label = link.text();
+            if (label.isEmpty() || label.length() > 48 || link.closest("[hidden], [aria-hidden=true], template, noscript") != null) continue;
+            boolean named = requested == null ? BLOG.matcher(label).find() || NEWS.matcher(label).find() || RELEASES.matcher(label).find()
+                    : requested.matcher(label).find();
+            if (!named) continue;
+            URI target = sameSite(source, page, link.absUrl("href"));
+            if (target == null || target.equals(page) || target.getRawQuery() != null || target.getPath().length() > 160) continue;
+            int depth = target.getPath().split("/", -1).length;
+            if (depth > 5) continue;
+            sections.putIfAbsent(target, depth);
+        }
+        return sections.keySet().stream().sorted(Comparator.comparingInt(sections::get)).limit(2).collect(java.util.stream.Collectors.toList());
+    }
 
     public static Loaded load(String input, String resolved, long now, Connections connections) throws Exception {
         return load(input, resolved, null, null, now, connections);
@@ -272,8 +396,9 @@ public final class FeedDiscovery {
     }
 
     private static URI declaredFeed(URI source, Document page, URI address) {
-        for (var link : page.head().select("link[rel][type][href]")) {
-            if (link.closest("template, noscript") != null || !ALTERNATE.matcher(link.attr("rel")).find()) continue;
+        for (var link : page.select("link[rel][type][href]")) {
+            if (link.closest("template, noscript, [hidden], [aria-hidden=true]") != null
+                    || !ALTERNATE.matcher(link.attr("rel")).find()) continue;
             String type = link.attr("type").trim().toLowerCase(Locale.ROOT);
             if (!type.equals("application/rss+xml") && !type.equals("application/atom+xml")) continue;
             URI feed = sameSite(source, address, link.absUrl("href"));

@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -17,7 +18,7 @@ public final class ModelRules {
     private static final Pattern SEPARATOR = Pattern.compile("[、，,\\r\\n]");
     private static final String INSTRUCTIONS = """
             Convert the user's instruction into a subscription draft for a personal information inbox.
-            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and optional webScopes.
+            Return a JSON object with sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, and the optional fields webScopes and webSuggestions.
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
@@ -31,10 +32,19 @@ public final class ModelRules {
             The app replaces URLs with numbered 网页源 labels. These are source markers, not topic keywords.
             webScopes is an object keyed only by the IDs listed under Web targets in this request. Each value has its own
             nonempty kinds array and keywords array. Keep the filters distinct. For campus registration and GitHub releases
-            use EVENT for the campus target and REFERENCE for the GitHub target. Never add a website or infer an address.
+            use EVENT for the campus target and REFERENCE for the GitHub target. Do not put URLs in webScopes.
             Put keywords for a specific website in that target's webScopes entry. Keep default keywords for other sources.
             Keep a target's current scope when the user just follows it again and asks for no new filter.
             Omit webScopes or use an empty object when no web targets are listed.
+            If the user names a publisher and asks to follow its public website, blog, news or release site and
+            it is not one of the listed targets, you may include webSuggestions with up to three entries.
+            Each entry has publisher (copy the publisher name exactly from the instruction), address (its public,
+            first-party HTTPS homepage or updates page, no query or fragment), kinds, and keywords using the same scope format.
+            Use IMPORT for these sources. Leave the publisher name out of the keywords. Suggest one page per publisher.
+            For a request to follow the official blog of an explicitly named project, use the project name as publisher
+            and REFERENCE as its kind. Use the blog page for blog requests and the release page for release requests.
+            Without a topic restriction the keywords are empty.
+            Omit webSuggestions for known targets, supplied URLs, private content, accounts, or when you cannot identify a confident public entry.
             scopes is an object keyed by selected source. Each entry has its own nonempty kinds array and keywords array.
             An entry replaces the common kinds and keywords for its source. The top-level kinds must include every scoped kind.
             For "QQ assignments and WeChat event registrations", set scopes.QQ kinds to HOMEWORK and scopes.WECHAT kinds to EVENT.
@@ -47,10 +57,12 @@ public final class ModelRules {
             Example final answer for "只收 QQ 的 C 语言课程群作业，另收微信摄影社群的报名":
             {"sources":["QQ","WECHAT"],"kinds":["HOMEWORK","EVENT"],"reminderHours":24,"notifyChanges":true,"keywords":[],"scopes":{"QQ":{"kinds":["HOMEWORK"],"keywords":[]},"WECHAT":{"kinds":["EVENT"],"keywords":[]}},"chatGroups":{"QQ":["C 语言"],"WECHAT":["摄影社"]}}
             For "只汇入网页的公开资料，跟进网页源", use sources ["IMPORT"], kinds ["REFERENCE"], and no topic keywords.
-            Do not output links, tools, credentials, or commentary.
+            The only addresses allowed are in webSuggestions. Do not output tools, credentials, or commentary.
             """;
 
     private ModelRules() {}
+
+    public record Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions) {}
 
     public static JSONObject request(String model, String instruction, Intake.Rule current) throws Exception {
         JSONObject base = new JSONObject();
@@ -101,7 +113,7 @@ public final class ModelRules {
 
     public static JSONObject object(String content) throws Exception { return new JSONObject(objectText(content)); }
 
-    public static Intake.Rule content(String content, Intake.Rule current, String instruction) throws Exception {
+    public static Draft content(String content, Intake.Rule current, String instruction) throws Exception {
         JSONObject values = draftObject(content);
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
         EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
@@ -144,7 +156,21 @@ public final class ModelRules {
                 web.put(index, readScope(selected.getJSONObject(key)));
             }
         }
-        return WebIntake.bind(current, proposed, instruction, web);
+        var suggestions = new ArrayList<PublicWebSuggestions.Candidate>();
+        if (values.has("webSuggestions")) {
+            var suggested = values.getJSONArray("webSuggestions");
+            if (suggested.length() > 3 || suggested.length() > 0 && !sources.contains(Intake.Source.IMPORT)) {
+                throw new IllegalArgumentException("模型建议超出了网页汇入范围。");
+            }
+            var distinct = new LinkedHashSet<String>();
+            for (int i = 0; i < suggested.length(); i++) {
+                var entry = suggested.getJSONObject(i);
+                var candidate = PublicWebSuggestions.candidate(entry.getString("publisher"), entry.getString("address"), readScope(entry), instruction);
+                if (!distinct.add(candidate.address())) throw new IllegalArgumentException("模型返回了重复的候选地址。");
+                suggestions.add(candidate);
+            }
+        }
+        return new Draft(WebIntake.bind(current, proposed, instruction, web), Collections.unmodifiableList(suggestions));
     }
 
     private static JSONObject draftObject(String content) throws Exception {

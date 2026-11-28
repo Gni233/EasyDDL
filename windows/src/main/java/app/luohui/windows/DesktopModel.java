@@ -86,7 +86,7 @@ final class DesktopModel {
         }
     }
 
-    Intake.Rule draft(Configuration config, String instruction, Intake.Rule current) throws Exception {
+    ModelRules.Draft draft(Configuration config, String instruction, Intake.Rule current) throws Exception {
         if (!config.configured()) throw new IllegalArgumentException("请先配置模型。");
         String text = instruction.strip();
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的汇入要求。");

@@ -9,6 +9,8 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.SubscriptionConnections;
+import app.luohui.core.ModelRules;
+import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Timeline;
@@ -344,7 +346,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.6", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.7", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -854,7 +856,7 @@ public final class Workbench {
 
     private void draft() {
         if (modelBusy) {
-            status.setText("正在等待模型返回汇入规则…");
+            status.setText("正在生成或验证汇入规则…");
             return;
         }
         DesktopModel.Configuration config;
@@ -886,7 +888,7 @@ public final class Workbench {
                 return;
             }
             try {
-                confirmRule(Intake.interpret(text, inbox.rule()), text);
+                confirmRule(new ModelRules.Draft(Intake.interpret(text, inbox.rule()), List.of()), text);
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -898,8 +900,8 @@ public final class Workbench {
         Rule current = inbox.rule();
         modelBusy = true;
         status.setText("正在等待 " + configuration.model() + " 生成汇入规则…");
-        new SwingWorker<Rule, Void>() {
-            @Override protected Rule doInBackground() throws Exception {
+        new SwingWorker<ModelRules.Draft, Void>() {
+            @Override protected ModelRules.Draft doInBackground() throws Exception {
                 return model.draft(configuration, text, current);
             }
 
@@ -907,7 +909,7 @@ public final class Workbench {
                 modelBusy = false;
                 if (!frame.isDisplayable()) return;
                 try {
-                    Rule proposal = get();
+                    var proposal = get();
                     if (!inbox.rule().equals(current)) {
                         status.setText("汇入规则已变更，请重新生成。");
                         return;
@@ -928,22 +930,65 @@ public final class Workbench {
         }.execute();
     }
 
-    private void confirmRule(Rule proposal, String instruction) {
+    private void confirmRule(ModelRules.Draft draft, String instruction) {
         var previous = inbox.rule();
         var existing = inbox.feeds();
-        var connections = SubscriptionConnections.afterConfirmation(previous, proposal, instruction);
-        var applied = connections.preserveOtherWebScopes(previous, proposal, existing);
-        List<String> feeds;
-        try { feeds = FeedReader.addAddresses(existing, connections.feedAddresses()); }
+        SubscriptionConnections.Setup initial;
+        try {
+            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, List.of());
+            FeedReader.addAddresses(initial.feeds(), draft.suggestions().stream().map(PublicWebSuggestions.Candidate::address).toList());
+        }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        String preview = describe(applied, true) + (connections.feedAddresses().isEmpty() ? "" :
-                "\n\n网页汇入 · 确认后读取\n" + connections.feedPreview());
-        var summary = area(preview, Math.min(12, 4 + connections.feedAddresses().size() * 3));
+        var plan = initial.connections();
+        String preview = describe(initial.rule(), true) + (plan.feedAddresses().isEmpty() ? "" :
+                "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
+        if (!draft.suggestions().isEmpty()) {
+            preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
+                    draft.suggestions().stream().map(PublicWebSuggestions.Candidate::preview).toList());
+        }
+        var summary = area(preview, Math.min(14, 4 + (plan.feedAddresses().size() + draft.suggestions().size()) * 3));
         summary.setEditable(false);
-        if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(applied, feeds, () -> {
+        if (!ask("确认汇入范围", scroll(summary), "开始汇入")) return;
+        if (draft.suggestions().isEmpty()) activate(initial, instruction);
+        else verifyDraft(draft, instruction, previous, existing);
+    }
+
+    private void verifyDraft(ModelRules.Draft draft, String instruction, Rule previous, List<String> existing) {
+        modelBusy = true;
+        status.setText("正在验证公开网页…");
+        new SwingWorker<List<PublicWebSuggestions.Verified>, Void>() {
+            @Override protected List<PublicWebSuggestions.Verified> doInBackground() throws Exception {
+                return PublicWebSuggestions.verify(draft.suggestions(), WebFeeds::open);
+            }
+
+            @Override protected void done() {
+                modelBusy = false;
+                if (!frame.isDisplayable()) return;
+                try {
+                    var verified = get();
+                    if (!previous.equals(inbox.rule()) || !existing.equals(inbox.feeds())) {
+                        status.setText("汇入设置已变更，请重新确认。");
+                        return;
+                    }
+                    activate(SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, verified), instruction);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException failure) {
+                    status.setText("公开网页验证未通过。");
+                    Throwable cause = failure.getCause();
+                    error(cause instanceof Exception problem ? FeedReader.describeFailure(problem) : "无法读取建议的公开网页。");
+                } catch (IllegalArgumentException invalid) {
+                    error(invalid.getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private void activate(SubscriptionConnections.Setup setup, String instruction) {
+        saveRule(setup.rule(), setup.feeds(), () -> {
             var qq = chatSettings.get(Channel.QQ);
             if (ChatGroups.allGroups(Source.QQ, instruction) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-            connectSubscription(connections);
+            connectSubscription(setup.connections());
         });
     }
 
@@ -1695,6 +1740,7 @@ public final class Workbench {
             return;
         }
         var scopes = AnnouncementHistory.webScopes(inbox.rule(), feeds);
+        var publicSites = inbox.rule().verifiedWebsites();
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
@@ -1709,7 +1755,7 @@ public final class Workbench {
                 for (String feed : feeds) {
                     try {
                         var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scopes.get(feed),
-                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis());
+                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed));
                         entries.addAll(loaded.entries());
                         checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles()));
                     } catch (InterruptedException cancelled) {
@@ -1728,7 +1774,8 @@ public final class Workbench {
                 try {
                     Sync result = get();
                     apply(() -> {
-                        if (!feeds.equals(inbox.feeds()) || !scopes.equals(AnnouncementHistory.webScopes(inbox.rule(), feeds))) {
+                        if (!feeds.equals(inbox.feeds()) || !scopes.equals(AnnouncementHistory.webScopes(inbox.rule(), feeds))
+                                || !publicSites.equals(inbox.rule().verifiedWebsites())) {
                             refreshFeeds(true);
                             return;
                         }

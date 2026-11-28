@@ -15,9 +15,11 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -64,7 +66,7 @@ public final class Intake {
 
     public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
                        List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
-                       Map<String, Scope> webScopes) {
+                       Map<String, Scope> webScopes, Set<String> verifiedWebsites) {
         public Rule {
             sources = sources.clone();
             kinds = kinds.clone();
@@ -82,11 +84,18 @@ public final class Intake {
             }
             chatGroups = Collections.unmodifiableMap(groups);
             webScopes = Collections.unmodifiableMap(new LinkedHashMap<>(webScopes));
+            verifiedWebsites = Collections.unmodifiableSet(new LinkedHashSet<>(verifiedWebsites));
             for (var entry : scopes.entrySet()) {
                 if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                    List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
+                    Map<String, Scope> webScopes) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, Collections.emptySet());
         }
 
         public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
@@ -128,20 +137,26 @@ public final class Intake {
         }
 
         Rule withWebScopes(Map<String, Scope> web) {
-            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web);
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites);
+        }
+
+        Rule withVerifiedWebsites(Set<String> websites) {
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites);
         }
 
         public Rule keepWebScopes(List<String> addresses) {
-            if (addresses.containsAll(webScopes.keySet())) return this;
+            if (addresses.containsAll(webScopes.keySet()) && addresses.containsAll(verifiedWebsites)) return this;
             var web = new LinkedHashMap<>(webScopes);
+            var verified = new LinkedHashSet<>(verifiedWebsites);
             web.keySet().retainAll(addresses);
-            return withWebScopes(web);
+            verified.retainAll(addresses);
+            return withWebScopes(web).withVerifiedWebsites(verified);
         }
 
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
             boolean sameScope = sources.equals(selected) && kinds.equals(types) && keywords.equals(words);
             return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap(),
-                    updatedGroups(selected, Collections.emptyMap()), webScopes);
+                    updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites);
         }
 
         Map<Source, List<String>> updatedGroups(EnumSet<Source> selected, Map<Source, List<String>> changes) {

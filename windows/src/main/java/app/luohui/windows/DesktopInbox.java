@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
@@ -474,7 +476,8 @@ final class DesktopInbox {
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
-                    ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")));
+                    ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
+                    new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -520,6 +523,7 @@ final class DesktopInbox {
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
+        put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
         put(values, "feeds", newFeeds.size());
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());

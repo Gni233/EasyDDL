@@ -7,11 +7,33 @@ import app.luohui.core.Intake.Source;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
                                       List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
+    public record Setup(Rule rule, List<String> feeds, SubscriptionConnections connections) {}
+
+    public static Setup prepare(Rule previous, Rule draft, List<String> existing, String instruction,
+                                List<PublicWebSuggestions.Verified> verified) {
+        var plan = afterConfirmation(previous, draft, instruction);
+        if (!verified.isEmpty()) {
+            var addresses = new ArrayList<>(plan.feedAddresses());
+            var scopes = new LinkedHashMap<>(draft.webScopes());
+            var checked = new LinkedHashSet<>(draft.verifiedWebsites());
+            for (var candidate : verified) {
+                addresses.add(candidate.address());
+                scopes.put(candidate.address(), candidate.scope());
+                checked.add(candidate.address());
+            }
+            draft = WebIntake.withDefaultWords(draft.withWebScopes(scopes).withVerifiedWebsites(checked),
+                    previous.forSource(Source.IMPORT).keywords());
+            plan = new SubscriptionConnections(plan.notifications(), plan.course(), true, false,
+                    FeedReader.addAddresses(Collections.emptyList(), addresses), plan.feedPreview());
+        }
+        return new Setup(plan.preserveOtherWebScopes(previous, draft, existing), FeedReader.addAddresses(existing, plan.feedAddresses()), plan);
+    }
 
     public static SubscriptionConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));

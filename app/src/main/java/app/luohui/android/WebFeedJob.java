@@ -5,6 +5,7 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.Intake;
+import app.luohui.core.PublicWebSuggestions;
 
 import android.app.job.JobInfo;
 import android.app.job.JobParameters;
@@ -114,7 +115,12 @@ public final class WebFeedJob extends JobService {
     private void refresh(Network network) throws Exception {
         var preferences = new Preferences(this);
         var sources = preferences.webFeeds();
-        var scopes = AnnouncementHistory.webScopes(preferences.rule(), sources);
+        var rule = preferences.rule();
+        var scopes = AnnouncementHistory.webScopes(rule, sources);
+        var verified = rule.verifiedWebsites();
+        FeedDiscovery.Connections connections = address -> (HttpURLConnection) (network == null
+                ? address.toURL().openConnection() : network.openConnection(address.toURL()));
+        var publicConnections = PublicWebSuggestions.guarded(connections);
         var resolved = checks(this).resolved(sources);
         var histories = checks(this).histories(sources);
         var articles = checks(this).articles(sources);
@@ -126,9 +132,10 @@ public final class WebFeedJob extends JobService {
                 try {
                     var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
                             articles.getOrDefault(source, java.util.Collections.emptyMap()),
-                            System.currentTimeMillis(), address -> (HttpURLConnection) (network == null
-                                    ? address.toURL().openConnection() : network.openConnection(address.toURL())));
-                    if (!scope.equals(AnnouncementHistory.Scope.of(preferences.rule().forWeb(source)))) continue;
+                            System.currentTimeMillis(), verified.contains(source) ? publicConnections : connections);
+                    var current = preferences.rule();
+                    if (!scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
+                            || verified.contains(source) != current.verifiedWebsites().contains(source)) continue;
                     if (!preferences.webFeeds().contains(source)) continue;
                     for (var entry : loaded.entries()) {
                         if (Thread.currentThread().isInterrupted()) return;
@@ -145,8 +152,10 @@ public final class WebFeedJob extends JobService {
             }
         }
         var latest = preferences.webFeeds();
-        var effective = AnnouncementHistory.webScopes(preferences.rule(), latest);
-        results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source)));
+        var applied = preferences.rule();
+        var effective = AnnouncementHistory.webScopes(applied, latest);
+        results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
+                || verified.contains(source) != applied.verifiedWebsites().contains(source));
         if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
         checks(this).record(latest, results, System.currentTimeMillis());
         InboxStore.changed();

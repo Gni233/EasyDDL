@@ -2,7 +2,9 @@ package app.luohui.windows;
 
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.AnnouncementHistory;
+import app.luohui.core.PublicWebSuggestions;
 
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -26,16 +28,24 @@ final class WebFeeds {
 
     static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope,
                        Map<String, Long> articles, long now) throws Exception {
-        var loaded = FeedDiscovery.load(input, resolved, history, scope, articles, now, target -> {
-            var proxy = configuredProxy(target);
-            var url = target.toURL();
-            return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
-        });
+        return load(input, resolved, history, scope, articles, now, false);
+    }
+
+    static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope,
+                       Map<String, Long> articles, long now, boolean verifiedWebsite) throws Exception {
+        FeedDiscovery.Connections connections = verifiedWebsite ? PublicWebSuggestions.guarded(WebFeeds::open) : WebFeeds::open;
+        var loaded = FeedDiscovery.load(input, resolved, history, scope, articles, now, connections);
         var entries = loaded.entries().stream()
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed(), input))
                 .toList();
         return new Loaded(loaded.address(), entries, loaded.announcements(), loaded.history(), loaded.articleChecks());
+    }
+
+    static HttpURLConnection open(URI target) throws IOException {
+        var proxy = configuredProxy(target);
+        var url = target.toURL();
+        return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
     }
 
     private static Proxy configuredProxy(URI target) {
