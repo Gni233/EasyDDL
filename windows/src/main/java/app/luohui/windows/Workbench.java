@@ -15,6 +15,7 @@ import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -384,7 +385,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.46", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.47", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1103,7 +1104,7 @@ public final class Workbench {
             options.add(itemHint);
             options.add(button("记忆", false, event -> instructionMemory()));
             add(form, options, 0);
-            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : AgendaItemAction.HINT,
+            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : AgendaItemQuery.HINT,
                     12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
@@ -1123,6 +1124,11 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                var question = target == null ? AgendaItemQuery.read(text) : null;
+                if (question != null) {
+                    presentItemQuery(question, inbox.questionTargets(question, now));
+                    return;
+                }
                 var action = target == null ? AgendaItemAction.read(text) : null;
                 if (action != null) {
                     var items = inbox.itemTargets(action, now);
@@ -1149,6 +1155,21 @@ public final class Workbench {
                 error(invalid.getMessage());
             }
         }
+    }
+
+    private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
+        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> {
+            var facts = inbox.answer(question, target.ref(), System.currentTimeMillis());
+            if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+            var message = agendaItemTitle(facts) + "\n\n" + String.join("\n", question.answer(facts, zone));
+            if (!ask(AgendaItemQuery.HEADING, wrapped(message, PAPER), "查看详情")) return;
+            var item = inbox.rememberedItem(facts.ref());
+            if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+            dayFilter = null;
+            channel = null;
+            search.setText("");
+            openDetails(item.id());
+        });
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {

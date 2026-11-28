@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -673,6 +674,36 @@ final class DesktopInbox {
         return action.resolve(recentlyOpened, agendaSelection, now, ref -> reminderTarget(ref, now, roster), this::statusTarget);
     }
 
+    AgendaReference.Choices<AgendaItemQuery.Target> questionTargets(AgendaItemQuery question, long now) {
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        return question.resolve(recentlyOpened, agendaSelection, now, ref -> {
+            var item = rememberedItem(ref);
+            if (item == null) return null;
+            boolean closed = item.general.status().sourceClosed();
+            var correction = item.correctedDeadline();
+            var time = closed ? null : correction == null ? sourceDeadline(item, roster) : correction;
+            var point = AgendaItemQuery.point(time, closed ? null : item.general.allDay(), item.updated, zone);
+            return new AgendaItemQuery.Target(ref, item.title, item.kind, point);
+        });
+    }
+
+    AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, long now) {
+        var item = rememberedItem(ref);
+        if (item == null) return null;
+        var correction = item.correctedDeadline();
+        HomeworkDates.Date time = correction;
+        if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general.status().sourceClosed()) {
+            var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+            time = sourceDeadline(item, roster);
+        }
+        var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? item.evidence.reversed().stream()
+                .filter(source -> !source.approximate)
+                .map(source -> new AgendaItemQuery.Origin(ItemRules.Source.valueOf(source.channel.name()), source.origin)).toList()
+                : List.<AgendaItemQuery.Origin>of();
+        return new AgendaItemQuery.Facts(ref, item.title, item.kind, time, item.general.allDay(), correction != null,
+                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins);
+    }
+
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {
         var item = rememberedItem(ref);
         if (item == null || item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null
@@ -689,7 +720,7 @@ final class DesktopInbox {
                 corrected == null ? item.due : corrected.exactTime(), item.sample);
     }
 
-    private Item rememberedItem(AgendaSelection.Ref ref) {
+    Item rememberedItem(AgendaSelection.Ref ref) {
         var item = item(ref.id());
         return item != null && visible(item) && item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key))
                 ? item : null;

@@ -10,6 +10,7 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
@@ -826,6 +827,41 @@ final class InboxStore extends SQLiteOpenHelper {
         var database = getReadableDatabase();
         return action.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> reminderTarget(database, ref, now, rules, roster), ref -> statusTarget(database, ref));
+    }
+
+    AgendaReference.Choices<AgendaItemQuery.Target> questionTargets(AgendaItemQuery question, Preferences preferences, long now) {
+        var database = getReadableDatabase();
+        var zone = ZoneId.systemDefault();
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        return question.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now, ref -> {
+            var item = rememberedEntry(database, ref);
+            if (item == null) return null;
+            boolean closed = item.general().status().sourceClosed();
+            var correction = item.correctedDeadline();
+            var time = closed ? null : correction == null ? sourceDeadline(item, rules, roster) : correction;
+            var point = AgendaItemQuery.point(time, closed ? null : item.general().allDay(), item.updated(), zone);
+            return new AgendaItemQuery.Target(ref, item.title(), item.kind(), point);
+        });
+    }
+
+    AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, Preferences preferences) {
+        var item = rememberedEntry(ref);
+        if (item == null) return null;
+        var correction = item.correctedDeadline();
+        HomeworkDates.Date time = correction;
+        if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general().status().sourceClosed()) {
+            var rules = preferences.itemRules();
+            var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+            time = sourceDeadline(item, rules, roster);
+        }
+        var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? evidence(item.id()).stream()
+                .map(source -> new AgendaItemQuery.Origin(source.web() ? ItemRules.Source.WEB
+                        : ItemRules.Source.valueOf(source.source().name()), source.context())).collect(java.util.stream.Collectors.toList())
+                : List.<AgendaItemQuery.Origin>of();
+        if (!item.equals(rememberedEntry(ref))) return null;
+        return new AgendaItemQuery.Facts(ref, item.title(), item.kind(), time, item.general().allDay(), correction != null,
+                item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins);
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {

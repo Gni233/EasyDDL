@@ -1,0 +1,141 @@
+package app.luohui.core;
+
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+
+public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
+    private static final Pattern QUESTION = Pattern.compile("^(?:请\\s*)?(?:请问|问一下|我想知道|帮我(?:查|看)(?:一下)?|查一下|看一下|看看|查看|告诉我)?\\s*("
+            + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
+    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态))");
+    private static final int MAX_ORIGINS = 5;
+    public static final String HINT = "也可以问「刚才那条什么时候截止？」";
+    public static final String HEADING = "事项问答";
+    public static final String CHOOSE = "选择要查询的事项";
+    public static final String UNAVAILABLE = "这条事项已变化或已移除，请重新打开事项或查询后再试。";
+
+    public enum Field {
+        TIME("(?:最晚)?(?:什么(?:时候|时间)|何时|哪天|几[点号])(?:\\s*(?:截止|到期|开始|开场|前交|前提交|交))"
+                + "|(?:作业|报名|活动)?(?:截止(?:时间|日期|时刻)?|开始时间|到期时间|ddl)(?:\\s*(?:呢|是几[点号]|是哪天|是什么时候|是什么))?"
+                + "|(?:截止|到期|开始)(?:到|在)?(?:什么时候|哪天|几[点号])"),
+        ORIGIN("来源(?:\\s*(?:呢|是哪里|是哪个群|在哪(?:儿|里)?|是什么))?"
+                + "|(?:是)?(?:从哪(?:儿|里|个群|个平台|个应用)?(?:来|发)的?|来自哪(?:儿|里)?|哪(?:儿|里)来的|哪个群发的)"),
+        STATUS("(?:当前)?(?:处理)?状态(?:呢|是什么|怎么样)?|(?:现在)?(?:是待办吗|处理了吗|完成了吗|(?:已经|已)处理了吗|是否(?:已|已经)?处理|是否待办|取消了吗)"),
+        SUBMISSION("(?:作业)?提交状态(?:呢|是什么|怎么样)?|(?:已经|已)?(?:提交|交)(?:了吗|过了吗|没有|了没|没)"
+                + "|是否(?:已经|已)?(?:提交|交了)"
+                + "|(?:有)?提交记录(?:吗|呢)?"),
+        ENTRY("(?:作业|活动)?(?:提交|报名|作答)(?:入口|链接)(?:呢|在哪(?:儿|里)?|在哪里)?"
+                + "|(?:从哪(?:儿|里)?|在哪(?:儿|里)?|去哪(?:儿|里)?|怎么|如何)(?:提交|交作业|交|报名|作答)"
+                + "|(?:有|有没有)(?:提交|报名|作答)(?:链接|入口)(?:吗)?");
+
+        private final Pattern text;
+        Field(String pattern) { text = Pattern.compile("^(?:" + pattern + ")$"); }
+    }
+
+    public record Target(AgendaSelection.Ref ref, String title, Intake.Kind kind, Timeline.Point point) implements AgendaReference.Item {
+        public String caption() { return point.deadline() ? " · " + point.day() + " · " + point.axisTime(kind) : " · " + kind.label; }
+    }
+
+    public record Origin(ItemRules.Source source, String context) {
+        String label() { return source.label + (context.isBlank() ? "" : " · " + context.strip()); }
+    }
+
+    public record Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
+                        boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
+                        String link, List<Origin> origins) implements AgendaReference.Item {}
+
+    public AgendaItemQuery { fields = List.copyOf(fields); }
+
+    public static AgendaItemQuery read(String raw) {
+        var match = QUESTION.matcher(Intake.normalize(raw));
+        if (!match.matches()) return null;
+        var fields = new LinkedHashSet<Field>();
+        for (var part : PART.split(match.group(2))) {
+            var text = part.strip();
+            if (text.isEmpty()) continue;
+            var field = field(text);
+            if (field == null) {
+                if (fields.isEmpty()) return null;
+                throw new IllegalArgumentException("请把这条事项的查询和其他要求分开说。");
+            }
+            fields.add(field);
+        }
+        return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), List.copyOf(fields));
+    }
+
+    private static Field field(String text) {
+        for (var field : Field.values()) if (field.text.matcher(text).matches()) return field;
+        return null;
+    }
+
+    public boolean asks(Field field) { return fields.contains(field); }
+
+    public static Timeline.Point point(HomeworkDates.Date time, LocalDate allDay, long updated, ZoneId zone) {
+        if (allDay != null) return Timeline.allDay(allDay);
+        return time == null ? Timeline.point(null, updated, zone) : time.point(zone);
+    }
+
+    public AgendaReference.Choices<Target> resolve(AgendaSelection.Opened opened, AgendaSelection previous, long now,
+                                                   Function<AgendaSelection.Ref, Target> find) {
+        return reference.resolve(opened, previous, now, find, UNAVAILABLE);
+    }
+
+    public List<String> answer(Facts facts, ZoneId zone) {
+        return fields.stream().map(field -> switch (field) {
+            case TIME -> time(facts, zone);
+            case ORIGIN -> origins(facts.origins);
+            case STATUS -> "状态 · " + status(facts);
+            case SUBMISSION -> submission(facts);
+            case ENTRY -> entry(facts);
+        }).collect(java.util.stream.Collectors.toList());
+    }
+
+    private static String time(Facts facts, ZoneId zone) {
+        var heading = switch (facts.kind) {
+            case SCHEDULE -> "开始时间";
+            case EVENT -> "报名截止";
+            case HOMEWORK -> "截止时间";
+            default -> "事项时间";
+        };
+        if (facts.status.sourceClosed()) return heading + " · " + facts.status.label;
+        if (facts.allDay != null) return heading + " · " + facts.allDay + " · 全天";
+        if (facts.time == null) return heading + " · " + (facts.attention ? "来源待核对" : "暂无明确时间");
+        var basis = facts.corrected ? "本机校正" : facts.attention ? "来源待核对"
+                : facts.time.approximate() ? "根据倒计时估算" : facts.recovered ? "根据已收录原文提取" : "";
+        return heading + " · " + DeadlineEdit.display(facts.time, zone) + (basis.isEmpty() ? "" : " · " + basis);
+    }
+
+    private static String origins(List<Origin> source) {
+        var labels = source.stream().map(Origin::label).distinct().collect(java.util.stream.Collectors.toList());
+        if (labels.isEmpty()) return "来源 · 暂无可核对的来源记录";
+        var visible = labels.subList(0, Math.min(labels.size(), MAX_ORIGINS));
+        return "来源 · " + String.join("\n           ", visible) + (labels.size() > MAX_ORIGINS ? "\n详情还有其他来源。" : "");
+    }
+
+    private static String status(Facts facts) {
+        if (facts.status.sourceClosed()) return facts.status.label;
+        if (facts.submitted) return "已提交";
+        var state = facts.done ? "已处理" : "待办";
+        var sourceState = ItemActions.state(facts.kind, facts.done, false, facts.status);
+        return sourceState.isEmpty() || sourceState.equals(state) ? state : state + " · " + sourceState;
+    }
+
+    private static String submission(Facts facts) {
+        if (facts.kind != Intake.Kind.HOMEWORK) return "事项类型 · " + facts.kind.label;
+        if (facts.submitted) return "提交状态 · 已由课程平台确认";
+        return "提交状态 · 暂未核对到已提交记录" + (facts.done ? " · 本机已处理" : "");
+    }
+
+    private static String entry(Facts facts) {
+        if (facts.status.sourceClosed()) return "入口 · " + facts.status.label;
+        if (facts.link == null || facts.link.isBlank()) return "入口 · 暂无可用链接";
+        if (facts.kind == Intake.Kind.HOMEWORK && CourseLinks.assignmentKey(facts.link) == null) {
+            return "入口 · 可在详情打开作业相关链接，提交入口待核对";
+        }
+        if (facts.kind == Intake.Kind.EVENT) return "入口 · 可在详情打开报名相关链接并核对入口";
+        return "入口 · 详情中选择「" + ItemActions.label(facts.kind, facts.link) + "」";
+    }
+}

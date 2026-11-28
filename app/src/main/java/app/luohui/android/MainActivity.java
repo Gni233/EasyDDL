@@ -7,6 +7,7 @@ import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
+import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -943,7 +944,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.46", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.47", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1139,7 +1140,7 @@ public final class MainActivity extends Activity {
             ui.add(content, options, 5);
             String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
                     "模型会参考近期记忆和已应用的规则。";
-            if (openedItem() != null) hint = AgendaItemAction.HINT;
+            if (openedItem() != null) hint = AgendaItemQuery.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(target == null ? "汇入" : "汇入 · 校正截止时间").setView(content)
@@ -1206,6 +1207,11 @@ public final class MainActivity extends Activity {
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target, boolean remote) {
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
+        var question = target == null ? AgendaItemQuery.read(text) : null;
+        if (question != null) {
+            var items = store.questionTargets(question, preferences, now);
+            return () -> () -> presentItemQuery(question, items);
+        }
         var action = target == null ? AgendaItemAction.read(text) : null;
         if (action != null) {
             var items = store.itemTargets(action, preferences, now);
@@ -1230,6 +1236,26 @@ public final class MainActivity extends Activity {
             var plan = remote ? model.instructionPlan(text, current, previous) : InstructionPlan.local(text, current, previous);
             return () -> presentPlan(plan);
         };
+    }
+
+    private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
+        chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> {
+            var facts = store.answer(question, target.ref(), preferences);
+            if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+            var content = dialogContent();
+            ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+            for (var answer : question.answer(facts, ZoneId.systemDefault())) {
+                var line = ui.text(answer, 14, Paper.INK, false);
+                line.setTextIsSelectable(true);
+                ui.add(content, line, 8);
+            }
+            new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
+                    .setNegativeButton("关闭", null).setPositiveButton("查看详情", (dialog, button) -> {
+                        if (store.rememberedEntry(facts.ref()) == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+                        dayFilter = null;
+                        openDetails(facts.ref().id());
+                    }).show();
+        });
     }
 
     private void presentDeadline(AgendaReference.Choices<DeadlineEdit.Target> targets, DeadlineEdit edit) {

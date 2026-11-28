@@ -13,7 +13,6 @@ public record AgendaItemAction(AgendaReference reference, Type type, String phra
     private static final Pattern EXTRA_ACTION = Pattern.compile("(?:并|同时|顺便|然后|再把|再给|另外)");
 
     public static final String CHOOSE = "选择要操作的事项";
-    public static final String HINT = "也可以说「刚才那条提前两小时提醒」。";
     public static final String NO_CHANGE = "这次要求与选定事项的当前设置一致。";
 
     public static AgendaItemAction read(String raw) {
