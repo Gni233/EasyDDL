@@ -23,6 +23,7 @@ import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.SignupMatch;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
@@ -511,11 +512,15 @@ final class DesktopInbox {
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
         Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false);
+        var published = !input.sample && input.channel == Channel.WEB ? SignupMatch.incoming(input.feed, body, input.time, zone) : null;
+        var forwarded = !input.sample && input.feed == null && candidate.kind() == Kind.EVENT && !candidate.isChange()
+                && signupChat(source) ? SignupMatch.forwarded(body, candidate.due(), candidate.link(), input.time, zone) : null;
         int linkedIndex = -1;
         int previewIndex = -1;
         int previewMatches = 0;
         int matchStrength = 0;
         boolean knownFeed = false;
+        boolean signupReplay = false;
         boolean reobservedCourse = false;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
@@ -523,8 +528,10 @@ final class DesktopInbox {
                     || general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)
                     && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
                     && evidence.origin.equals(origin))) {
+                signupReplay = published != null && old.general.matches(input.feed) && published.equals(publishedSignup(old, published.key()))
+                        && published.form().equals(GeneralItems.linkKey(old.link));
                 if (general && input.feed != null && (old.general.equals(GeneralItems.State.EMPTY)
-                        || GeneralItems.refreshCalendarEvidence(old.general, input.feed))) {
+                        || GeneralItems.refreshCalendarEvidence(old.general, input.feed) || signupReplay)) {
                     linkedIndex = i;
                     knownFeed = true;
                     break;
@@ -577,15 +584,29 @@ final class DesktopInbox {
         if (general) {
             if (linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
+            var peers = signupPeers(working, published == null ? forwarded : published.key());
+            if (linkedIndex < 0 && forwarded != null) {
+                var formal = uniquePublication(peers, forwarded);
+                if (formal != null) linkedIndex = working.indexOf(formal);
+            }
             String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
             if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
-            int duplicateIndex = calendar ? -1 : topicArticle ? (previewMatches == 1 ? previewIndex : -1) : signupMatch(working, linkedIndex, input, candidate);
-            if (linkedIndex < 0) { linkedIndex = duplicateIndex; duplicateIndex = -1; }
-            Item duplicate = duplicateIndex < 0 ? null : working.get(duplicateIndex);
-            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate, events);
-            if (duplicate != null) {
+            var duplicates = new ArrayList<Item>();
+            int exact = calendar || signupReplay ? -1 : topicArticle ? (previewMatches == 1 ? previewIndex : -1)
+                    : signupMatch(working, linkedIndex, input, candidate);
+            if (exact >= 0 && exact != linkedIndex) duplicates.add(working.get(exact));
+            if (published != null && SignupMatch.acceptsPublication(linkedIndex < 0 ? null : generalItem(working.get(linkedIndex)), input.feed, published)
+                    && peers.stream().noneMatch(item -> !item.general.matches(input.feed)
+                    && publishedSignup(item, published.key()) != null)) {
+                for (var peer : peers) if ((linkedIndex < 0 || peer != working.get(linkedIndex)) && !duplicates.contains(peer)
+                        && linklessSignup(peer, published.key())) duplicates.add(peer);
+            }
+            if (signupReplay && duplicates.isEmpty()) return new Result(working.get(linkedIndex).id, false, false);
+            if (linkedIndex < 0 && !duplicates.isEmpty()) linkedIndex = working.indexOf(duplicates.removeFirst());
+            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicates, events);
+            for (Item duplicate : duplicates) {
                 transfers.put(duplicate.id, result.id);
-                working.remove(duplicateIndex);
+                working.remove(duplicate);
             }
             return result;
         }
@@ -662,13 +683,54 @@ final class DesktopInbox {
         return new GeneralItems.Item(item.due, item.link, item.done, item.attention, item.completedAt, item.general);
     }
 
+    private static boolean signupChat(Evidence evidence) {
+        return !evidence.approximate && (evidence.channel == Channel.QQ || evidence.channel == Channel.WECHAT || evidence.channel == Channel.IMPORT);
+    }
+
+    private static List<Item> signupPeers(List<Item> items, SignupMatch.Key key) {
+        if (key == null) return List.of();
+        var peers = items.stream().filter(item -> !item.sample && item.kind == Kind.EVENT && Objects.equals(item.due, key.deadline()))
+                .limit(SignupMatch.MAX_PEERS + 1L).toList();
+        return peers.size() > SignupMatch.MAX_PEERS ? List.of() : peers;
+    }
+
+    private SignupMatch.Published publishedSignup(Item item, SignupMatch.Key key) {
+        if (item.general.reference().isEmpty() || item.general.status() != GeneralItems.Status.OPEN
+                || item.attention || !Objects.equals(item.due, key.deadline())) return null;
+        Evidence latest = null;
+        for (var evidence : item.evidence) {
+            if (evidence.channel == Channel.WEB && !evidence.approximate && SignupMatch.inspected(evidence.origin)
+                    && (latest == null || evidence.time >= latest.time)) latest = evidence;
+        }
+        if (latest == null) return null;
+        var proof = SignupMatch.stored(latest.origin, latest.body, latest.link, item.due, latest.time, zone);
+        return proof != null && proof.key().equals(key) ? proof : null;
+    }
+
+    private Item uniquePublication(List<Item> peers, SignupMatch.Key key) {
+        Item found = null;
+        for (var peer : peers) {
+            var proof = publishedSignup(peer, key);
+            if (proof == null) continue;
+            if (found != null || proof.form() == null || !proof.form().equals(GeneralItems.linkKey(peer.link))) return null;
+            found = peer;
+        }
+        return found;
+    }
+
+    private boolean linklessSignup(Item item, SignupMatch.Key key) {
+        return item.link == null && !item.attention && GeneralItems.canJoinSignup(generalItem(item), key.deadline())
+                && !item.evidence.isEmpty() && item.evidence.stream().allMatch(evidence -> signupChat(evidence)
+                        && key.equals(SignupMatch.forwarded(evidence.body, item.due, evidence.link, evidence.time, zone)));
+    }
+
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
-                                Evidence evidence, boolean knownFeed, Item duplicate, Map<Long, List<AgendaActivity>> events) {
+                                Evidence evidence, boolean knownFeed, List<Item> duplicates, Map<Long, List<AgendaActivity>> events) {
         Item old = index < 0 ? null : working.get(index);
         boolean calendar = GeneralItems.calendar(input.feed);
         if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
-        if (duplicate != null) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
+        for (var duplicate : duplicates) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
         long now = System.currentTimeMillis();
         var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, now);
         var resolved = outcome.item();
@@ -682,7 +744,7 @@ final class DesktopInbox {
             return new Result(id, true, false);
         }
         var sources = new ArrayList<>(old.evidence);
-        if (duplicate != null) sources.addAll(duplicate.evidence);
+        for (var duplicate : duplicates) sources.addAll(duplicate.evidence);
         if (!knownFeed) sources.add(evidence);
         long updated = outcome.alert() ? Math.max(old.updated, input.time) : old.updated;
         boolean titleFromArticle = GeneralItems.topicArticle(input.feed);
@@ -690,17 +752,22 @@ final class DesktopInbox {
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
                 && resolved.state().status() == GeneralItems.Status.OPEN
                 || old.general.reference().isEmpty() && GeneralItems.articleSignup(input.feed) != null;
-        var local = DeadlineEdit.Saved.newer(old.localDeadline, duplicate == null ? null : duplicate.localDeadline);
+        var local = old.localDeadline;
+        var reminderOverride = old.reminderOverride;
+        for (var duplicate : duplicates) {
+            local = DeadlineEdit.Saved.newer(local, duplicate.localDeadline);
+            if (reminderOverride == null) reminderOverride = duplicate.reminderOverride;
+        }
         var correction = DeadlineEdit.corrected(local);
         Long effective = correction == null ? resolved.due() : correction.exactTime();
         Long reminded = outcome.alert() && correction == null ? null : old.remindedFor;
-        if (duplicate != null && effective != null && effective.equals(duplicate.remindedFor)) reminded = duplicate.remindedFor;
+        if (effective != null && duplicates.stream().anyMatch(duplicate -> effective.equals(duplicate.remindedFor))) reminded = effective;
         working.set(index, new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle || calendarUpdate ? candidate.title() : old.title,
                 titleFromArticle ? identity : old.identity, resolved.due(), resolved.link(), updated,
                 resolved.done(), resolved.attention(), old.sample, false, reminded,
                 List.copyOf(sources), null, resolved.completedAt(), false, resolved.state(),
-                old.reminderOverride != null || duplicate == null ? old.reminderOverride : duplicate.reminderOverride, local));
-        return new Result(old.id, !knownFeed, outcome.alert());
+                reminderOverride, local));
+        return new Result(old.id, !knownFeed, outcome.alert(), !duplicates.isEmpty());
     }
 
     private Intake.Candidate candidate(Input input, Source source, String origin, String body) {

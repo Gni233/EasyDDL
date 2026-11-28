@@ -118,6 +118,10 @@ public final class GeneralItems {
 
     public static boolean question(String text) { return QUESTION.matcher(text).find(); }
 
+    static boolean openingNotice(String text) {
+        return !question(text) && !CANCEL.matcher(text).find() && !REOPEN.matcher(text).find();
+    }
+
     static boolean signupAnchor(String label) { return SIGNUP_ANCHOR.matcher(Intake.normalize(label)).matches(); }
 
     static String signupKey(String address) {

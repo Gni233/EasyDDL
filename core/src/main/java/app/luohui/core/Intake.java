@@ -853,6 +853,8 @@ public final class Intake {
         return today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset).with(weekday);
     }
 
+    static boolean hasCalendarDate(String text) { return DATE.matcher(text).find(); }
+
     static int number(String input) {
         if (input.chars().allMatch(Character::isDigit)) return Integer.parseInt(input);
         int ten = input.indexOf('十');

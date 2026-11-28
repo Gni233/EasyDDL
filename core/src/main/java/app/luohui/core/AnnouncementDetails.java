@@ -17,6 +17,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class AnnouncementDetails {
+    static final String ARTICLE_SUFFIX = " · 公告正文";
+    static final String FORM_LINE = "报名入口 ";
     private static final int MAX_TEXT = 8_500;
     private static final Pattern TITLE_PUNCTUATION = Pattern.compile("[^\\p{L}\\p{N}]+");
     private static final String ARTICLE_BODY = "[itemprop=articleBody], #vsb_content .v_news_content";
@@ -67,8 +69,8 @@ final class AnnouncementDetails {
         var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
-                + (signup == null ? "" : "报名入口 " + signup + "\n") + original;
-        return new FeedReader.Entry(preview.origin() + " · 公告正文", body, edition,
+                + (signup == null ? "" : FORM_LINE + signup + "\n") + original;
+        return new FeedReader.Entry(preview.origin() + ARTICLE_SUFFIX, body, edition,
                 "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup)
                         + (revised == 0 ? "" : "\nrevision:" + revised), evidence);
     }
@@ -174,6 +176,14 @@ final class AnnouncementDetails {
     }
 
     private static Long cutoff(List<String> paragraphs, Kind kind, long published, ZoneId zone) {
+        return cutoff(paragraphs, kind, published, zone, false);
+    }
+
+    static Long exactSignupCutoff(List<String> paragraphs, long published, ZoneId zone) {
+        return eventStatus(paragraphs) == GeneralItems.Status.OPEN ? cutoff(paragraphs, Kind.EVENT, published, zone, true) : null;
+    }
+
+    private static Long cutoff(List<String> paragraphs, Kind kind, long published, ZoneId zone, boolean exactCalendarDate) {
         Pattern label = kind == Kind.HOMEWORK ? HOMEWORK_LABEL : EVENT_LABEL;
         Pattern action = kind == Kind.HOMEWORK ? HOMEWORK_ACTION : EVENT_ACTION;
         int century = Instant.ofEpochMilli(published).atZone(zone).getYear() / 100 * 100;
@@ -189,16 +199,25 @@ final class AnnouncementDetails {
                 String afterLabel = labelled ? clause.substring(marker.end()).trim() : "";
                 boolean carried = nextLineLabelled;
                 nextLineLabelled = labelled && LABEL_ONLY.matcher(afterLabel).matches();
-                if (nextLineLabelled || UNCERTAIN.matcher(clause).find()) continue;
+                if (nextLineLabelled) continue;
                 if (labelled && (afterLabel.startsWith("后") || afterLabel.startsWith("之后") || afterLabel.startsWith("以后"))) continue;
                 boolean dueLabel = heading.contains("截止") || heading.contains("截至");
                 boolean explicitBound = BOUND.matcher(clause).find();
                 if (!(dueLabel || explicitBound && (labelled || carried || action.matcher(clause).find()))) continue;
+                if (UNCERTAIN.matcher(clause).find()) {
+                    if (exactCalendarDate) return null;
+                    continue;
+                }
                 var year = YEAR.matcher(clause);
                 var expanded = new StringBuffer();
                 while (year.find()) year.appendReplacement(expanded, (century + Integer.parseInt(year.group(1))) + "年");
-                Long date = Intake.deadline(year.appendTail(expanded).toString(), published, zone);
-                if (date == null) continue;
+                String dateText = year.appendTail(expanded).toString();
+                if (exactCalendarDate && !Intake.hasCalendarDate(dateText)) return null;
+                Long date = Intake.deadline(dateText, published, zone);
+                if (date == null) {
+                    if (exactCalendarDate) return null;
+                    continue;
+                }
                 if (result != null && !result.equals(date)) return null;
                 result = date;
             }

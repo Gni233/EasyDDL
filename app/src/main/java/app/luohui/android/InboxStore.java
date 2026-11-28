@@ -7,6 +7,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
+import app.luohui.core.SignupMatch;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
@@ -275,7 +276,7 @@ final class InboxStore extends SQLiteOpenHelper {
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
         if (GeneralItems.supported(candidate.kind()) || topicArticle) {
-            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule);
+            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone);
         }
         Result result;
         boolean refreshedCountdown = false;
@@ -449,11 +450,14 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,
                                   String text, long timestamp, boolean demo, boolean web, String fingerprint, GeneralItems.Feed feed,
-                                  Intake.Rule rule) {
+                                  Intake.Rule rule, ZoneId zone) {
         Result result;
         boolean cancelled;
-        long absorbed = -1;
+        var absorbed = new ArrayList<Long>();
         boolean topicArticle = GeneralItems.topicArticle(feed);
+        var published = !demo && web ? SignupMatch.incoming(feed, text, timestamp, zone) : null;
+        var forwarded = !demo && !web && candidate.kind() == Intake.Kind.EVENT && !candidate.isChange() && signupChat(source)
+                ? SignupMatch.forwarded(text, candidate.due(), candidate.link(), timestamp, zone) : null;
         database.beginTransaction();
         try {
             boolean calendar = GeneralItems.calendar(feed);
@@ -468,13 +472,18 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             Entry previous = null;
             boolean knownFeed = false;
+            boolean signupReplay = false;
             try (Cursor existing = database.rawQuery("SELECT entry_id FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
                 if (existing.moveToFirst()) {
                     long id = existing.getLong(0);
                     if (feed == null) return new Result(id, false, false);
                     previous = find(database, "id", Long.toString(id));
-                    if (previous == null || previous.kind() != candidate.kind() || !previous.general().equals(GeneralItems.State.EMPTY)
-                            && !GeneralItems.refreshCalendarEvidence(previous.general(), feed)) return new Result(id, false, false);
+                    if (previous == null || previous.kind() != candidate.kind()) return new Result(id, false, false);
+                    signupReplay = published != null && previous.general().matches(feed)
+                            && published.equals(publishedSignup(previous, published.key(), zone))
+                            && published.form().equals(GeneralItems.linkKey(previous.link()));
+                    if (!previous.general().equals(GeneralItems.State.EMPTY) && !GeneralItems.refreshCalendarEvidence(previous.general(), feed)
+                            && !signupReplay) return new Result(id, false, false);
                     knownFeed = true;
                 }
             }
@@ -483,6 +492,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
             if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
+            var peers = signupPeers(database, published == null ? forwarded : published.key());
+            if (previous == null && forwarded != null) previous = uniquePublication(peers, forwarded, zone);
             if (!knownFeed && feed != null && previous != null && previous.general().equals(GeneralItems.State.EMPTY)) {
                 try (Cursor original = database.rawQuery("SELECT 1 FROM evidence WHERE entry_id = ? AND source = 'WEB'"
                         + " AND timestamp = ? AND context = ? AND body = ? LIMIT 1",
@@ -495,15 +506,25 @@ final class InboxStore extends SQLiteOpenHelper {
                 return Result.IGNORED;
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
-            Entry duplicate = null;
+            var duplicates = new ArrayList<Entry>();
             if (topicArticle) {
                 var preview = findGeneral(database, Intake.Kind.REFERENCE, demo, action, null);
-                if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicate = preview;
-            } else if (signup != null) duplicate = findSignup(database, previous, candidate, demo, signup);
-            if (previous == null) { previous = duplicate; duplicate = null; }
+                if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicates.add(preview);
+            } else if (signup != null && !signupReplay) {
+                var exact = findSignup(database, previous, candidate, demo, signup);
+                if (exact != null) duplicates.add(exact);
+            }
+            if (published != null && SignupMatch.acceptsPublication(previous == null ? null : generalItem(previous), feed, published)
+                    && peers.stream().noneMatch(entry -> !entry.general().matches(feed)
+                    && publishedSignup(entry, published.key(), zone) != null)) {
+                for (var peer : peers) if ((previous == null || previous.id() != peer.id()) && !duplicates.contains(peer)
+                        && linklessSignup(peer, published.key(), zone)) duplicates.add(peer);
+            }
+            if (signupReplay && duplicates.isEmpty()) return new Result(previous.id(), false, false);
+            if (previous == null && !duplicates.isEmpty()) previous = duplicates.remove(0);
             if (previous == null && calendar && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
-            if (duplicate != null) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
+            for (var duplicate : duplicates) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             long now = System.currentTimeMillis();
             var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, now);
             var item = outcome.item();
@@ -532,27 +553,30 @@ final class InboxStore extends SQLiteOpenHelper {
                         && item.state().status() == GeneralItems.Status.OPEN
                         || previous.general().reference().isEmpty() && signup != null
                         || calendar && !item.equals(before) && item.state().status() != GeneralItems.Status.CANCELLED) values.put("title", candidate.title());
-                var local = DeadlineEdit.Saved.newer(previous.localDeadline(), duplicate == null ? null : duplicate.localDeadline());
+                var local = previous.localDeadline();
+                var reminderOverride = previous.reminderOverride();
+                for (var duplicate : duplicates) {
+                    local = DeadlineEdit.Saved.newer(local, duplicate.localDeadline());
+                    if (reminderOverride == null) reminderOverride = duplicate.reminderOverride();
+                }
                 if (!Objects.equals(local, previous.localDeadline())) values.put("local_deadline", local.encode());
                 var correction = DeadlineEdit.corrected(local);
                 Long effective = correction == null ? item.due() : correction.exactTime();
-                if (previous.reminderOverride() == null && duplicate != null && duplicate.reminderOverride() != null) {
-                    values.put("reminder_override", duplicate.reminderOverride());
-                }
+                if (previous.reminderOverride() == null && reminderOverride != null) values.put("reminder_override", reminderOverride);
                 if (outcome.alert()) {
                     values.put("updated", Math.max(timestamp, previous.updated()));
                     if (correction == null) values.putNull("remind_sent_due");
                 }
-                if (duplicate != null && effective != null && effective.equals(duplicate.reminderSentFor())) {
-                    values.put("remind_sent_due", duplicate.reminderSentFor());
+                if (effective != null && duplicates.stream().anyMatch(duplicate -> effective.equals(duplicate.reminderSentFor()))) {
+                    values.put("remind_sent_due", effective);
                 }
                 values.put("changed", 0);
                 id = previous.id();
                 database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
             }
-            if (duplicate != null) {
-                absorbed = duplicate.id();
-                absorbEvidence(database, absorbed, id);
+            for (var duplicate : duplicates) {
+                absorbed.add(duplicate.id());
+                absorbEvidence(database, duplicate.id(), id);
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()));
@@ -564,7 +588,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
-        if (absorbed >= 0 && !demo) Reminders.dismiss(context, absorbed);
+        if (!demo) for (long id : absorbed) Reminders.dismiss(context, id);
         afterCapture(result, demo, cancelled);
         return result;
     }
@@ -813,6 +837,50 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static GeneralItems.Item generalItem(Entry entry) {
         return new GeneralItems.Item(entry.due(), entry.link(), entry.done(), entry.attention(), entry.completedAt(), entry.general());
+    }
+
+    private static boolean signupChat(Intake.Source source) {
+        return source == Intake.Source.QQ || source == Intake.Source.WECHAT || source == Intake.Source.IMPORT;
+    }
+
+    private List<Entry> signupPeers(SQLiteDatabase database, SignupMatch.Key key) {
+        if (key == null) return List.of();
+        try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
+                + " FROM entries WHERE kind = 'EVENT' AND demo = 0 AND due = ? ORDER BY id LIMIT " + (SignupMatch.MAX_PEERS + 1),
+                new String[]{Long.toString(key.deadline())})) {
+            if (rows.getCount() > SignupMatch.MAX_PEERS) return List.of();
+            var peers = new ArrayList<Entry>();
+            while (rows.moveToNext()) peers.add(entry(rows));
+            return peers;
+        }
+    }
+
+    private SignupMatch.Published publishedSignup(Entry entry, SignupMatch.Key key, ZoneId zone) {
+        if (entry.general().reference().isEmpty() || entry.general().status() != GeneralItems.Status.OPEN
+                || entry.attention() || !Objects.equals(entry.due(), key.deadline())) return null;
+        for (var record : evidence(entry.id())) if (record.web() && SignupMatch.inspected(record.context())) {
+            var proof = SignupMatch.stored(record.context(), record.body(), record.link(), entry.due(), record.timestamp(), zone);
+            return proof != null && proof.key().equals(key) ? proof : null;
+        }
+        return null;
+    }
+
+    private Entry uniquePublication(List<Entry> peers, SignupMatch.Key key, ZoneId zone) {
+        Entry found = null;
+        for (var peer : peers) {
+            var proof = publishedSignup(peer, key, zone);
+            if (proof == null) continue;
+            if (found != null || proof.form() == null || !proof.form().equals(GeneralItems.linkKey(peer.link()))) return null;
+            found = peer;
+        }
+        return found;
+    }
+
+    private boolean linklessSignup(Entry entry, SignupMatch.Key key, ZoneId zone) {
+        if (entry.link() != null || entry.attention() || !GeneralItems.canJoinSignup(generalItem(entry), key.deadline())) return false;
+        var records = evidence(entry.id());
+        return !records.isEmpty() && records.stream().allMatch(record -> !record.web() && signupChat(record.source())
+                && key.equals(SignupMatch.forwarded(record.body(), entry.due(), record.link(), record.timestamp(), zone)));
     }
 
     void reconcileCalendar(CalendarCoverage snapshot) {
