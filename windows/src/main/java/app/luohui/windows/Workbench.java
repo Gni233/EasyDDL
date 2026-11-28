@@ -1138,7 +1138,7 @@ public final class Workbench {
                 options.add(resume);
             }
             add(form, options, 0);
-            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：这周还有哪些作业？" : AgendaItemQuery.HINT,
+            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT,
                     12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("模型会参考近期记忆和已应用的规则。", 12, MUTED, false), 0);
@@ -1396,7 +1396,9 @@ public final class Workbench {
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample(),
+                    item.general().status() == GeneralItems.Status.SOURCE_MISSING,
+                    query.dateBy() == AgendaQuery.DateBy.ACTIVITY ? inbox.activity(item.id()) : List.of()));
         }
         var results = query.find(facts, now, zone);
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());

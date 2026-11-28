@@ -193,6 +193,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var followUp = AgendaQuery.followUp(text, previous);
         if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         var parts = split(text);
+        if (parts.clauses.size() == 1) {
+            var activity = AgendaQuery.simpleActivity(parts.clauses.get(0));
+            if (activity != null) return new InstructionPlan(before, null, "", null, original, null, null, activity, null);
+        }
         var clauses = new JSONArray(parts.clauses);
         var history = before.memory.modelHistory();
         String input = before.memory.isEmpty() && !itemHint && previous == null ? clauses.toString() : new JSONObject().put("clauses", clauses)

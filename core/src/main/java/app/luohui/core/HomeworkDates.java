@@ -47,7 +47,7 @@ public final class HomeworkDates {
 
     public record Evidence(String body, long observedAt, ItemRules.Source source) {}
 
-    public record RevisionDecision(Date date, boolean revised, boolean conflict) {
+    public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source) {
         public Long exactTime() { return date == null ? null : date.exactTime(); }
     }
 
@@ -94,6 +94,7 @@ public final class HomeworkDates {
         if (!established || originals.isEmpty()) return null;
         long latest = Long.MIN_VALUE;
         Date target = null;
+        ItemRules.Source publisher = null;
         boolean conflict = false;
         for (var source : originals.values()) {
             if (source.observedAt() < latest) continue;
@@ -102,17 +103,21 @@ public final class HomeworkDates {
             if (source.observedAt() > latest) {
                 latest = source.observedAt();
                 target = next;
+                publisher = source.source();
                 conflict = false;
             } else if (!compatible(target, next)) conflict = true;
-            else if (target.time() == null) target = next;
+            else if (target.time() == null && next.time() != null || Objects.equals(target, next) && source.source().compareTo(publisher) < 0) {
+                target = next;
+                publisher = source.source();
+            }
         }
         if (target == null) return null;
         var course = formal(evidence, zone);
         if (course != null && !course.conflict() && (conflict || course.transitioned() >= latest)) {
-            return new RevisionDecision(course.date(), false, false);
+            return new RevisionDecision(course.date(), false, false, course.transitioned(), ItemRules.Source.CHAOXING);
         }
         return conflict || course != null && course.conflict() && course.observedAt() >= latest
-                ? new RevisionDecision(null, false, true) : new RevisionDecision(target, true, false);
+                ? new RevisionDecision(null, false, true, 0, publisher) : new RevisionDecision(target, true, false, latest, publisher);
     }
 
     public static boolean reobservedCourseChange(Collection<Evidence> previous, String body, long at, ZoneId zone) {

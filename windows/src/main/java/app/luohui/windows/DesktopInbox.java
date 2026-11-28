@@ -1,5 +1,6 @@
 package app.luohui.windows;
 
+import app.luohui.core.AgendaActivity;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
@@ -126,6 +127,7 @@ final class DesktopInbox {
     private AgendaSelection.Opened recentlyOpened;
     private AgendaSelection.Opened recentlyDiscussed;
     private Map<Long, Long> itemTransfers = Map.of();
+    private Map<Long, List<AgendaActivity>> activity = Map.of();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -160,6 +162,8 @@ final class DesktopInbox {
                 .thenComparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
     }
+
+    List<AgendaActivity> activity(long id) { return activity.getOrDefault(id, List.of()); }
 
     private boolean visible(Item item) {
         return item.evidence.stream().anyMatch(source -> !source.approximate
@@ -368,10 +372,11 @@ final class DesktopInbox {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
         var transfers = new HashMap<Long, Long>();
+        var events = new HashMap<Long, List<AgendaActivity>>();
         long id = nextId;
         boolean changed = false;
         for (Input input : inputs) {
-            Result result = merge(working, input, id, transfers);
+            Result result = merge(working, input, id, transfers, events);
             results.add(result);
             changed |= result.added;
             if (result.added && result.id == id) id++;
@@ -386,9 +391,12 @@ final class DesktopInbox {
                 if (snapshot == null) continue;
                 var previous = generalItem(old);
                 var updated = snapshot.reconcile(previous);
-                if (!updated.equals(previous)) working.set(index, new Item(old.id, old.kind, old.title, old.identity, old.due,
+                if (!updated.equals(previous)) {
+                    recordActivity(events, old.id, AgendaActivity.transition(previous, updated, snapshot.checkedAt()));
+                    working.set(index, new Item(old.id, old.kind, old.title, old.identity, old.due,
                         old.link, old.updated, updated.done(), old.attention, old.sample, old.amended, old.remindedFor,
                         old.evidence, old.workDetail, updated.completedAt(), old.submitted, updated.state(), old.reminderOverride, old.localDeadline));
+                }
             }
         }
         if (changed || !working.equals(items)) {
@@ -404,17 +412,28 @@ final class DesktopInbox {
                 return withHomeworkRevision(item, decision);
             });
             var announced = new java.util.HashSet<Long>();
-            results.replaceAll(result -> {
+            for (int index = 0; index < results.size(); index++) {
+                var result = results.get(index);
                 long target = transferredId(result.id, redirects);
                 var decision = reconciled.get(target);
                 var old = before.get(target);
-                boolean amended = decision == null ? result.changed : old != null && !old.done && !decision.conflict()
+                var input = inputs.get(index);
+                boolean amended = decision == null ? result.changed : old != null && !decision.conflict()
                         && revisedSince(old, decision) && announced.add(target);
-                return new Result(target, result.added, amended, result.evidenceChanged);
-            });
-            commitMerged(working, id, transfers);
+                if (amended && old != null && old.kind == Kind.HOMEWORK && !old.sample) {
+                    recordActivity(events, target, new AgendaActivity(AgendaActivity.Type.RESCHEDULED,
+                            decision == null ? ItemRules.Source.valueOf(input.channel.name()) : decision.source(),
+                            decision == null ? input.time : decision.changedAt()));
+                }
+                results.set(index, new Result(target, result.added, amended && (decision == null || !old.done), result.evidenceChanged));
+            }
+            commitMerged(working, id, transfers, events);
         }
         return results;
+    }
+
+    private static void recordActivity(Map<Long, List<AgendaActivity>> events, long id, AgendaActivity event) {
+        if (event != null && event.at() > 0) events.computeIfAbsent(id, key -> new ArrayList<>()).add(event);
     }
 
     private boolean revisedSince(Item old, HomeworkDates.RevisionDecision decision) {
@@ -424,7 +443,8 @@ final class DesktopInbox {
         return previous == null || !Objects.equals(previous.date(), decision.date());
     }
 
-    private Result merge(List<Item> working, Input input, long id, Map<Long, Long> transfers) {
+    private Result merge(List<Item> working, Input input, long id, Map<Long, Long> transfers,
+                         Map<Long, List<AgendaActivity>> events) {
         String body = limited(input.body, 12_000);
         String origin = limited(input.origin, 240);
         if (body.isEmpty()) return Result.skipped();
@@ -536,7 +556,7 @@ final class DesktopInbox {
             int duplicateIndex = calendar ? -1 : topicArticle ? (previewMatches == 1 ? previewIndex : -1) : signupMatch(working, linkedIndex, input, candidate);
             if (linkedIndex < 0) { linkedIndex = duplicateIndex; duplicateIndex = -1; }
             Item duplicate = duplicateIndex < 0 ? null : working.get(duplicateIndex);
-            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate);
+            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, duplicate, events);
             if (duplicate != null) {
                 transfers.put(duplicate.id, result.id);
                 working.remove(duplicateIndex);
@@ -617,14 +637,18 @@ final class DesktopInbox {
     }
 
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
-                                Evidence evidence, boolean knownFeed, Item duplicate) {
+                                Evidence evidence, boolean knownFeed, Item duplicate, Map<Long, List<AgendaActivity>> events) {
         Item old = index < 0 ? null : working.get(index);
         boolean calendar = GeneralItems.calendar(input.feed);
         if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
         if (duplicate != null) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
-        var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        var outcome = GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, now);
         var resolved = outcome.item();
+        if (old != null && !old.sample && input.feed != null) {
+            recordActivity(events, old.id, AgendaActivity.transition(previous, resolved, now));
+        }
         if (old == null) {
             working.add(new Item(id, candidate.kind(), candidate.title(), identity, resolved.due(), resolved.link(), input.time,
                     resolved.done(), resolved.attention(), input.sample, false, null, List.of(evidence), null,
@@ -969,6 +993,7 @@ final class DesktopInbox {
             feeds = List.copyOf(addresses);
             pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
             ArrayList<Item> saved = new ArrayList<>();
+            var savedActivity = new HashMap<Long, List<AgendaActivity>>();
             for (int i = 0; i < integer(values, "items"); i++) {
                 String p = "i." + i + ".";
                 ArrayList<Evidence> sources = new ArrayList<>();
@@ -991,8 +1016,11 @@ final class DesktopInbox {
                         nullable(values, p + "completedAt"), yes(values, p + "submitted"), GeneralItems.State.decode(values.getProperty(p + "general")),
                         values.containsKey(p + "reminderOverride") ? integer(values, p + "reminderOverride") : null,
                         DeadlineEdit.Saved.decode(values.getProperty(p + "localDeadline"))));
+                var events = AgendaActivity.stored(values.getProperty(p + "activity", ""));
+                if (!events.isEmpty()) savedActivity.put(saved.getLast().id, events);
             }
             items = List.copyOf(saved);
+            activity = Map.copyOf(savedActivity);
             nextId = number(values, "next");
             var transfers = new HashMap<Long, Long>();
             for (var property : values.stringPropertyNames()) {
@@ -1020,8 +1048,27 @@ final class DesktopInbox {
     }
 
     private void commitMerged(List<Item> updated, long newNextId, Map<Long, Long> transfers) throws IOException {
+        commitMerged(updated, newNextId, transfers, Map.of());
+    }
+
+    private void commitMerged(List<Item> updated, long newNextId, Map<Long, Long> transfers,
+                              Map<Long, List<AgendaActivity>> events) throws IOException {
         commit(updated, rule, feeds, pendingWebsites, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
-                recentlyOpened, recentlyDiscussed, transfers);
+                recentlyOpened, recentlyDiscussed, transfers, events);
+    }
+
+    private Map<Long, List<AgendaActivity>> mergedActivity(List<Item> updated, Map<Long, Long> transfers,
+                                                           Map<Long, List<AgendaActivity>> events) {
+        if (activity.isEmpty() && events.isEmpty()) return Map.of();
+        var combined = new HashMap<Long, java.util.LinkedHashSet<AgendaActivity>>();
+        activity.forEach((id, changes) -> combined.computeIfAbsent(transferredId(id, transfers), key -> new java.util.LinkedHashSet<>()).addAll(changes));
+        events.forEach((id, changes) -> combined.computeIfAbsent(transferredId(id, transfers), key -> new java.util.LinkedHashSet<>()).addAll(changes));
+        var retained = new HashMap<Long, List<AgendaActivity>>();
+        for (var item : updated) {
+            var changes = combined.get(item.id);
+            if (changes != null) retained.put(item.id, List.copyOf(changes));
+        }
+        return Map.copyOf(retained);
     }
 
     private static long transferredId(long id, Map<Long, Long> transfers) {
@@ -1045,15 +1092,16 @@ final class DesktopInbox {
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaSelection.Opened discussed) throws IOException {
-        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed, Map.of());
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed, Map.of(), Map.of());
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaSelection.Opened discussed,
-                        Map<Long, Long> transfers) throws IOException {
+                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
+        var updateHistory = mergedActivity(updated, transfers, events);
         Properties values = new Properties();
         values.setProperty("format", "1");
         put(values, "next", newNextId);
@@ -1085,7 +1133,13 @@ final class DesktopInbox {
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());
-        for (int i = 0; i < updated.size(); i++) writeItem(values, "i." + i + ".", updated.get(i));
+        for (int i = 0; i < updated.size(); i++) {
+            var item = updated.get(i);
+            String key = "i." + i + ".";
+            writeItem(values, key, item);
+            var changes = updateHistory.get(item.id);
+            if (changes != null) put(values, key + "activity", AgendaActivity.encode(changes));
+        }
         Files.createDirectories(path.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "inbox-", ".tmp");
         try {
@@ -1111,6 +1165,7 @@ final class DesktopInbox {
         recentlyOpened = opened;
         recentlyDiscussed = discussed;
         itemTransfers = updatedTransfers;
+        activity = updateHistory;
         nextId = newNextId;
     }
 

@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.56", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.57", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1130,7 +1130,7 @@ public final class MainActivity extends Activity {
         LinearLayout content = dialogContent();
         if (target != null) ui.add(content, ui.text(target.title(), 15, Paper.INK, true), 0);
         else if (item != null) ui.add(content, ui.text(title(item), 15, Paper.INK, true), 0);
-        String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：这周还有哪些作业？" : DeadlineEdit.HINT;
+        String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：最近有什么变化？" : DeadlineEdit.HINT;
         EditText input = field(example, initial, 3);
         input.setSelection(input.length());
         int limit = target == null ? 1000 : 200;
@@ -1404,6 +1404,8 @@ public final class MainActivity extends Activity {
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
+        var changes = query.dateBy() == AgendaQuery.DateBy.ACTIVITY
+                ? store.agendaActivity() : java.util.Map.<Long, List<app.luohui.core.AgendaActivity>>of();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
@@ -1417,7 +1419,8 @@ public final class MainActivity extends Activity {
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo(), item.general().status() == GeneralItems.Status.SOURCE_MISSING));
+                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo(),
+                    item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes.getOrDefault(item.id(), List.of())));
         }
         var results = query.find(facts, now, zone);
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)

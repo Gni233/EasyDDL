@@ -1,5 +1,6 @@
 package app.luohui.android;
 
+import app.luohui.core.AgendaActivity;
 import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
@@ -71,7 +72,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 8);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 9);
         this.context = context.getApplicationContext();
     }
 
@@ -101,10 +102,11 @@ final class InboxStore extends SQLiteOpenHelper {
         database.execSQL("CREATE INDEX evidence_by_action ON evidence(action_key, entry_id)");
         createWorkDetails(database);
         createEntryReferences(database);
+        createActivityHistory(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 8) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 9) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -121,6 +123,17 @@ final class InboxStore extends SQLiteOpenHelper {
         if (oldVersion < 6) database.execSQL("ALTER TABLE entries ADD COLUMN reminder_override INTEGER");
         if (oldVersion < 7) database.execSQL("ALTER TABLE entries ADD COLUMN local_deadline TEXT");
         if (oldVersion < 8) createEntryReferences(database);
+        if (oldVersion < 9) createActivityHistory(database);
+    }
+
+    private static void createActivityHistory(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE agenda_activity (
+                    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL, source TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+                    PRIMARY KEY (entry_id, kind, source, occurred_at)
+                )
+                """);
     }
 
     private void createEntryReferences(SQLiteDatabase database) {
@@ -334,11 +347,17 @@ final class InboxStore extends SQLiteOpenHelper {
             if (liveHomework) {
                 var selected = HomeworkDates.revisionDecision(deadlineEvidence(evidence(result.id())), zone);
                 if (selected != null) {
-                    boolean amended = previous != null && !previous.done() && !selected.conflict()
+                    boolean amended = previous != null && !selected.conflict()
                             && (!Objects.equals(previous.due(), selected.exactTime()) || previous.due() == null && selected.date() != null
                                 && (priorRevision == null || !Objects.equals(priorRevision.date(), selected.date())));
-                    applyHomeworkRevision(database, result.id(), selected, amended);
-                    result = new Result(result.id(), result.added(), amended);
+                    boolean alert = amended && !previous.done();
+                    applyHomeworkRevision(database, result.id(), selected, alert);
+                    if (amended) recordActivity(database, result.id(),
+                            new AgendaActivity(AgendaActivity.Type.RESCHEDULED, selected.source(), selected.changedAt()));
+                    result = new Result(result.id(), result.added(), alert);
+                } else if (result.changed()) {
+                    var publisher = web ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.name());
+                    recordActivity(database, result.id(), new AgendaActivity(AgendaActivity.Type.RESCHEDULED, publisher, timestamp));
                 }
             }
             database.setTransactionSuccessful();
@@ -423,7 +442,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null && calendar && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             if (duplicate != null) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
-            var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, now);
             var item = outcome.item();
             var values = new ContentValues();
             values.put("due", item.due());
@@ -474,6 +494,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()));
+            if (!demo && feed != null) recordActivity(database, id, AgendaActivity.transition(before, item, now));
             cancelled = item.state().status() == GeneralItems.Status.CANCELLED
                     && (previous == null || previous.general().status() != GeneralItems.Status.CANCELLED);
             result = new Result(id, !knownFeed, outcome.alert());
@@ -505,8 +526,30 @@ final class InboxStore extends SQLiteOpenHelper {
         transfer.put("entry_id", to);
         String[] oldId = {Long.toString(from)};
         database.execSQL("INSERT INTO item_merges (old_id, fingerprint) SELECT entry_id, fingerprint FROM evidence WHERE entry_id = ?", oldId);
+        database.execSQL("""
+                INSERT OR IGNORE INTO agenda_activity(entry_id, kind, source, occurred_at)
+                SELECT ?, kind, source, occurred_at FROM agenda_activity WHERE entry_id = ?
+                """, new Object[]{to, from});
         database.update("evidence", transfer, "entry_id = ?", oldId);
         database.delete("entries", "id = ?", oldId);
+    }
+
+    private static void recordActivity(SQLiteDatabase database, long id, AgendaActivity event) {
+        if (event == null || event.at() <= 0) return;
+        database.execSQL("INSERT OR IGNORE INTO agenda_activity (entry_id, kind, source, occurred_at) VALUES (?, ?, ?, ?)",
+                new Object[]{id, event.type().name(), event.source().name(), event.at()});
+    }
+
+    Map<Long, List<AgendaActivity>> agendaActivity() {
+        var events = new LinkedHashMap<Long, List<AgendaActivity>>();
+        try (var rows = getReadableDatabase().rawQuery(
+                "SELECT entry_id, kind, source, occurred_at FROM agenda_activity ORDER BY entry_id, occurred_at, rowid", null)) {
+            while (rows.moveToNext()) {
+                events.computeIfAbsent(rows.getLong(0), id -> new ArrayList<>()).add(new AgendaActivity(
+                        AgendaActivity.Type.valueOf(rows.getString(1)), ItemRules.Source.valueOf(rows.getString(2)), rows.getLong(3)));
+            }
+        }
+        return events;
     }
 
     private void afterCapture(Result result, boolean demo, boolean cancelled) {
@@ -723,6 +766,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     removed.add(entry.id());
                 }
                 database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+                recordActivity(database, entry.id(), AgendaActivity.transition(previous, updated, snapshot.checkedAt()));
             }
             database.setTransactionSuccessful();
         } finally {
@@ -1243,7 +1287,13 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             for (long id : anchors) {
                 var decision = HomeworkDates.revisionDecision(deadlineEvidence(evidence(id)), zone);
-                if (decision != null) applyHomeworkRevision(database, id, decision, false);
+                if (decision != null) {
+                    var entry = find(database, "id", Long.toString(id));
+                    if (!decision.conflict() && !Objects.equals(entry.due(), decision.exactTime())) {
+                        recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.RESCHEDULED, decision.source(), decision.changedAt()));
+                    }
+                    applyHomeworkRevision(database, id, decision, false);
+                }
             }
             for (var saved : sent.entrySet()) {
                 String id = Long.toString(saved.getKey());
