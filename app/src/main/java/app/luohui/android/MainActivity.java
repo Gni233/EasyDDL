@@ -454,12 +454,7 @@ public final class MainActivity extends Activity {
 
     private HomeworkDates.Date recoverDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
         if (item.correctedDeadline() != null) return item.correctedDeadline();
-        return sourceDate(item, rules, roster);
-    }
-
-    private HomeworkDates.Date sourceDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
-        if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
-        return store.homeworkDate(item, rules.rules().isEmpty() ? Collections.emptyList() : rules.deadlineMarkers(store.itemFacts(item, roster, null)));
+        return store.recoveredDeadline(item, rules, roster);
     }
 
     private Long exactDate(InboxStore.Entry item) {
@@ -736,7 +731,7 @@ public final class MainActivity extends Activity {
             var correction = entry.correctedDeadline();
             var zone = ZoneId.systemDefault();
             ui.add(body, ui.text("截止  " + DeadlineEdit.display(correction, zone), 16, Paper.INK, true), 11);
-            var source = entry.due() == null ? sourceDate(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
+            var source = entry.due() == null ? store.recoveredDeadline(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
             String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
             ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
             addDetailReminder(body, entry);
@@ -945,7 +940,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.73", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.74", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {

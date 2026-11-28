@@ -23,15 +23,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             (QQ, WECHAT, CHAOXING, WEB, IMPORT, matching any attached source), contains (one literal phrase in
             the original title or course), timing (DATED or UNDATED, based on known item date).
             Supported actions are title (a display template with {title} and optional {course}, {source}, {date}, {kind}),
-            priority (HIGH, NORMAL, LOW, affecting list order), deadlineMarker (a literal phrase that explicitly introduces
-            the date in homework notices), and reminderMinutes (integer 0 to 10080; 0 turns off deadline reminders for matching items).
-            Include at least one action per rule. A deadlineMarker requires kind HOMEWORK without timing.
+            priority (HIGH, NORMAL, LOW, affecting list order), deadlineMarker (a literal phrase that explicitly introduces a deadline
+            in HOMEWORK, EVENT, REFERENCE, or OTHER notices), and reminderMinutes (integer 0 to 10080; 0 turns off deadline reminders for matching items).
+            Include at least one action per rule. A deadlineMarker requires an explicit supported kind, without a timing condition.
+            For non-homework items the marker starts a field or clause. The app reads the date directly after it.
             Convert hours to minutes for reminderMinutes. An omitted reminderMinutes has no effect on the reminder setting.
             Use only these fields. Later matching rules override earlier rules for the same action. Use at most 12 rules.
             For 所有标题采用学科：作业的格式 in the context of assignments use {"kind":"HOMEWORK","title":"{course}：{title}"}.
             For 把微信里的报名放前面 add {"kind":"EVENT","source":"WECHAT","priority":"HIGH"}.
             For 把有日期的报名标题加上日期 add {"kind":"EVENT","timing":"DATED","title":"{date} · {title}"}.
             For QQ 作业中「交卷最晚」后面是截止日期 add {"kind":"HOMEWORK","source":"QQ","deadlineMarker":"交卷最晚"}.
+            For 微信报名里「登记窗口关闭」后面是截止时间 add {"kind":"EVENT","source":"WECHAT","deadlineMarker":"登记窗口关闭"}.
+            For 网页里的资料领取中「领取关闭」是截止字段 add {"kind":"REFERENCE","source":"WEB","contains":"领取","deadlineMarker":"领取关闭"}.
             For QQ作业提前两小时提醒、微信报名提前半小时提醒 add {"kind":"HOMEWORK","source":"QQ","reminderMinutes":120}
             and {"kind":"EVENT","source":"WECHAT","reminderMinutes":30}. For 网页资料不用截止提醒 set WEB/REFERENCE reminderMinutes to 0.
             For 所有事项都别发截止提醒 append {"reminderMinutes":0} after any more specific rules.
@@ -112,6 +115,10 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
 
+    public boolean hasDeadlineMarker(Intake.Kind kind) {
+        return rules.stream().anyMatch(rule -> rule.kind == kind && !rule.deadlineMarker.isEmpty());
+    }
+
     public int reminderMinutes(Facts item, int fallback) {
         int minutes = fallback;
         for (var rule : rules) if (rule.reminderMinutes != null && rule.matches(item)) minutes = rule.reminderMinutes;
@@ -186,7 +193,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     public static ItemRules response(String raw) throws Exception {
         JSONObject data = ModelRules.object(raw);
-        if (data.has("unsupported")) throw new IllegalArgumentException("当前无法表达整条规则。可设置标题、排序、提醒和作业截止提示语。");
+        if (data.has("unsupported")) throw new IllegalArgumentException("当前无法表达整条规则。可设置标题、排序、提醒和截止提示语。");
         var rows = data.getJSONArray("rules");
         if (rows.length() > LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
         var rules = new ArrayList<Rule>();
@@ -213,9 +220,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                 }
                 reminder = minutes;
             }
-            if (!marker.isEmpty() && (kind != Intake.Kind.HOMEWORK || timing != null || marker.length() < 2)) {
-                throw new IllegalArgumentException("截止提示语需要属于作业，并且不依赖是否已有日期。");
-            }
+            if (!marker.isEmpty()) validateMarker(kind, timing, marker);
             if (title.isEmpty() && priority == null && marker.isEmpty() && reminder == null) throw new IllegalArgumentException("规则缺少可执行动作。");
             var rule = new Rule(kind, value(Source.class, text(row, "source", 12)),
                     text(row, "contains", 40), timing, title, priority, marker, reminder);
@@ -233,27 +238,62 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     private static final Pattern LOCAL_CLEAR = Pattern.compile("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则[。!]?");
     private static final Pattern LOCAL_TITLE = Pattern.compile("(?:(?:我想|请)?把)?(?:所有|全部)?(作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
             + "(?:学科|课程):(?:作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
+    private static final Pattern LOCAL_MARKER = Pattern.compile("^(?:请|以后|今后)?\\s*(?:所有|全部)?\\s*"
+            + "(?:(QQ|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*)?(作业|报名(?:通知|事项)?|资料(?:事项)?|其他(?:主题)?事项)\\s*(?:中|里)\\s*"
+            + "(「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")\\s*(?:后面|之后|后)\\s*(?:就是|是|为)\\s*截止(?:日期|时间|时刻)[。.!！]?$",
+            Pattern.CASE_INSENSITIVE);
 
     static boolean recognizesLocal(String instruction) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
         var title = LOCAL_TITLE.matcher(value);
-        return LOCAL_CLEAR.matcher(value).matches() || title.matches() && title.group(1) != null;
+        return LOCAL_CLEAR.matcher(value).matches() || title.matches() && title.group(1) != null
+                || LOCAL_MARKER.matcher(instruction.strip()).matches();
     }
 
     public static ItemRules local(String instruction, ItemRules current) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
         if (LOCAL_CLEAR.matcher(value).matches()) return empty();
         if (LOCAL_TITLE.matcher(value).matches()) {
-            Rule rule = new Rule(Intake.Kind.HOMEWORK, null, "", null, "{course}：{title}", null, "", null);
-            var rows = new ArrayList<>(current.rules);
-            rows.remove(rule);
-            if (rows.size() >= LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
-            rows.add(rule);
-            return new ItemRules(rows);
+            return current.append(new Rule(Intake.Kind.HOMEWORK, null, "", null, "{course}：{title}", null, "", null));
+        }
+        var marker = LOCAL_MARKER.matcher(instruction.strip());
+        if (marker.matches()) {
+            Source source = marker.group(1) == null ? null : switch (Intake.normalize(marker.group(1))) {
+                case "qq" -> Source.QQ;
+                case "微信" -> Source.WECHAT;
+                case "学习通", "国科大在线" -> Source.CHAOXING;
+                case "网页" -> Source.WEB;
+                default -> Source.IMPORT;
+            };
+            var kind = switch (marker.group(2).substring(0, 2)) {
+                case "作业" -> Intake.Kind.HOMEWORK;
+                case "报名" -> Intake.Kind.EVENT;
+                case "资料" -> Intake.Kind.REFERENCE;
+                default -> Intake.Kind.OTHER;
+            };
+            String phrase = InstructionMemory.unquote(marker.group(3)).strip();
+            validateMarker(kind, null, phrase);
+            return current.append(new Rule(kind, source, "", null, "", null, phrase, null));
         }
         throw new IllegalArgumentException("请连接模型生成这条规则。");
     }
 
+    private ItemRules append(Rule rule) {
+        var rows = new ArrayList<>(rules);
+        rows.remove(rule);
+        if (rows.size() >= LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
+        rows.add(rule);
+        return new ItemRules(rows);
+    }
+
+    private static void validateMarker(Intake.Kind kind, Timing timing, String marker) {
+        if (kind == null || kind == Intake.Kind.SCHEDULE || timing != null) {
+            throw new IllegalArgumentException("截止提示语需要指定作业、报名、资料或其他事项，且不依赖是否已有日期。");
+        }
+        if (marker.length() < 2 || marker.length() > 24 || marker.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("请输入 2 至 24 字的截止提示语。");
+        }
+    }
     private static <E extends Enum<E>> E value(Class<E> type, String text) {
         return text.isEmpty() ? null : Enum.valueOf(type, text.toUpperCase(Locale.ROOT));
     }

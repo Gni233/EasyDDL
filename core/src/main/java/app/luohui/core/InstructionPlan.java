@@ -19,7 +19,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             with a "routes" array with exactly one string per clause, in order:
             INTAKE for collecting information, changing source/group/site scope, changing the global default reminder, or stopping collection.
             ITEMS for rules about already collected or future items, such as title formatting, order, or phrases
-            that mark a homework deadline. Reminder settings for a named category, source, course, or previously mentioned subset
+            that mark a deadline in homework, registrations, references or other notices. Reminder settings for a named category, source, course, or previously mentioned subset
             belong to ITEMS. Merely mentioning a source when ordering items or changing its reminder does not request collection.
             BOTH only if a clause explicitly requests both intake and item rules.
             QUERY for asking which existing items match, opening a list of items, or counting them. It is read-only.

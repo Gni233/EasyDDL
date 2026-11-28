@@ -608,12 +608,7 @@ public final class Workbench {
 
     private HomeworkDates.Date recoverDate(Item item, ItemRules rules, CourseRoster roster) {
         if (item.correctedDeadline() != null) return item.correctedDeadline();
-        return sourceDate(item, rules, roster);
-    }
-
-    private HomeworkDates.Date sourceDate(Item item, ItemRules rules, CourseRoster roster) {
-        if (item.kind() != Kind.HOMEWORK || item.due() != null || item.sample()) return null;
-        return inbox.homeworkDate(item, rules.rules().isEmpty() ? List.of() : rules.deadlineMarkers(inbox.itemFacts(item, roster, null)));
+        return inbox.recoveredDeadline(item, rules, roster);
     }
 
     private Long exactDate(Item item) {
@@ -833,7 +828,7 @@ public final class Workbench {
             } else if (!cancelled && item.correctedDeadline() != null) {
                 var correction = item.correctedDeadline();
                 add(pane, label("截止  " + DeadlineEdit.display(correction, zone), 15, INK, true), 5);
-                var source = item.due() == null ? sourceDate(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
+                var source = item.due() == null ? inbox.recoveredDeadline(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
                 String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
                 add(pane, wrapped(basis, SURFACE), 6);
                 addDetailReminder(pane, item);

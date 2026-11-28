@@ -50,6 +50,7 @@ public final class HomeworkDates {
     public record Evidence(String body, long observedAt, ItemRules.Source source, String group) {
         public Evidence(String body, long observedAt, ItemRules.Source source) { this(body, observedAt, source, ""); }
     }
+    private record MarkerField(ItemRules.Source source, Pattern syntax) {}
 
     public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source) {
         public Long exactTime() { return date == null ? null : date.exactTime(); }
@@ -251,6 +252,32 @@ public final class HomeworkDates {
         if (match.group(2).isBlank()) return new Date(day, null, false);
         var time = Intake.deadline(text, at, zone);
         return time == null ? null : fromTime(time, false, zone);
+    }
+
+    public static Date markedDate(Collection<Evidence> originals, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers) {
+        if (markers.isEmpty()) return null;
+        var fields = new ArrayList<MarkerField>();
+        for (var marker : markers) {
+            String label = Intake.normalize(marker.text()).replaceFirst("\\s*:$", "");
+            if (label.isEmpty()) continue;
+            fields.add(new MarkerField(marker.source(), Pattern.compile("^(?:[-*•·]\\s*)?" + Pattern.quote(label)
+                    + "\\s*(?:[:=]|为|是|至|到)?\\s*(.+?)(?:以前|之前|前)?$")));
+        }
+        Date result = null;
+        for (var original : originals) {
+            var body = Intake.normalize(Intake.withoutLinks(original.body()));
+            if (GeneralItems.question(body) || HomeworkPatterns.question(body)) continue;
+            for (String clause : body.split("[。;；,，\\r\\n]+")) for (var field : fields) {
+                if (field.source() != null && field.source() != original.source()) continue;
+                var match = field.syntax().matcher(clause.strip());
+                if (!match.matches()) continue;
+                var date = timingValue(match.group(1).strip(), original.observedAt(), zone);
+                if (date == null) continue;
+                if (result != null && !compatible(result, date)) return null;
+                if (result == null || result.time() == null) result = date;
+            }
+        }
+        return result;
     }
 
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {

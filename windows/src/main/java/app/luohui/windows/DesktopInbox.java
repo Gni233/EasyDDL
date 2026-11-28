@@ -207,6 +207,16 @@ final class DesktopInbox {
                 item.updated, zone, markers, homeworkPatterns.timing());
     }
 
+    HomeworkDates.Date recoveredDeadline(Item item, ItemRules rules, CourseRoster roster) {
+        if (item.due != null || item.sample) return null;
+        if (item.kind != Kind.HOMEWORK && (!rules.hasDeadlineMarker(item.kind) || item.attention
+                || item.general.allDay() != null || item.general.status().sourceClosed())) return null;
+        var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
+                : rules.deadlineMarkers(itemFacts(item, roster, null));
+        return item.kind == Kind.HOMEWORK ? homeworkDate(item, markers)
+                : markers.isEmpty() ? null : HomeworkDates.markedDate(deadlineEvidence(item), zone, markers);
+    }
+
     private static List<HomeworkDates.Evidence> deadlineEvidence(Item item) {
         return item.evidence.stream().filter(source -> !source.approximate).map(source -> {
             var platform = ItemRules.Source.valueOf(source.channel.name());
@@ -230,10 +240,7 @@ final class DesktopInbox {
 
     private HomeworkDates.Date sourceDeadline(Item item, CourseRoster roster) {
         if (item.due != null) return HomeworkDates.fromTime(item.due, false, zone);
-        if (item.kind != Kind.HOMEWORK) return null;
-        var markers = itemRules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
-                : itemRules.deadlineMarkers(itemFacts(item, roster, null));
-        return homeworkDate(item, markers);
+        return recoveredDeadline(item, itemRules, roster);
     }
 
     private Long exactDeadline(Item item, CourseRoster roster) {

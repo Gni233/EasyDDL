@@ -811,7 +811,11 @@ final class InboxStore extends SQLiteOpenHelper {
         var candidates = new ArrayList<Entry>();
         if (includeStored) candidates.addAll(pendingReminders(now));
         String hasReminder = settings.defaultMinutes() == 0 && !settings.rules().hasReminderRules() ? " AND reminder_override > 0" : "";
-        candidates.addAll(query(REMINDER_ELIGIBLE + " AND ((attention = 0 AND kind = 'HOMEWORK' AND due IS NULL) OR "
+        var markedKinds = new StringBuilder("'HOMEWORK'");
+        for (var kind : List.of(Intake.Kind.EVENT, Intake.Kind.REFERENCE, Intake.Kind.OTHER)) {
+            if (settings.rules().hasDeadlineMarker(kind)) markedKinds.append(",'").append(kind.name()).append("'");
+        }
+        candidates.addAll(query(REMINDER_ELIGIBLE + " AND ((attention = 0 AND kind IN (" + markedKinds + ") AND due IS NULL) OR "
                 + LOCAL_DEADLINE + ")" + hasReminder, null, "id"));
         return candidates;
     }
@@ -1031,6 +1035,17 @@ final class InboxStore extends SQLiteOpenHelper {
                 item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
     }
 
+    HomeworkDates.Date recoveredDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
+        if (entry.due() != null || entry.demo()) return null;
+        if (entry.kind() != Intake.Kind.HOMEWORK && (!rules.hasDeadlineMarker(entry.kind()) || entry.attention()
+                || entry.general().allDay() != null || entry.general().status().sourceClosed())) return null;
+        var originals = evidence(entry.id());
+        var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
+                : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
+        return entry.kind() == Intake.Kind.HOMEWORK ? homeworkDate(entry, markers, originals)
+                : markers.isEmpty() ? null : HomeworkDates.markedDate(deadlineEvidence(originals), ZoneId.systemDefault(), markers);
+    }
+
     private static List<HomeworkDates.Evidence> deadlineEvidence(List<Evidence> originals) {
         return originals.stream().map(source -> {
             var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
@@ -1050,10 +1065,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private HomeworkDates.Date sourceDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
         if (entry.due() != null) return HomeworkDates.fromTime(entry.due(), false, ZoneId.systemDefault());
-        if (entry.kind() != Intake.Kind.HOMEWORK || entry.demo()) return null;
-        var originals = evidence(entry.id());
-        var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of() : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
-        return homeworkDate(entry, markers, originals);
+        return recoveredDeadline(entry, rules, roster);
     }
 
     private Long exactDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
