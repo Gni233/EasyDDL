@@ -5,6 +5,7 @@
         !/^(passport\d*|sso|cas)\./i.test(url.hostname);
     const here = new URL(location.href);
     if (!isChaoxing(here) || /login|signin|passport|captcha/i.test(here.pathname)) return null;
+    const capturedAt = Date.now();
 
     // Read the rendered list only. Some student layouts put the list in a separate frame.
     const clean = value => (value || '').replace(/\s+/g, ' ').trim();
@@ -15,7 +16,7 @@
     const submittedStatus = /^(已交|已提交|已完成|已批阅|待批阅|待互评)$/;
     const isStatus = value => openStatus.test(value) || closedStatus.test(value);
     const emptyStatus = /^(暂无作业|没有作业|暂时没有作业|暂无数据|没有符合条件的作业)[。！!~～]?$/;
-    const deadline = /(?:截止|截至|结束)(?:时间|日期)?\s*[:：]?\s*((?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}\s*[日号]?\s*(?:[T ]\s*)?\d{1,2}[:：]\d{2})/;
+    const deadline = /(?:截止|截至|结束)(?:时间|日期)?\s*(?:为|于)?\s*[:：]?\s*((?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}\s*[日号]?(?:\s*(?:T\s*)?\d{1,2}[:：]\d{2})?)(?!\d)/;
     const scheduled = /(?:作答|提交|开放)(?:时间|日期)\s*[:：]?\s*(?:\d{4}[.\/年-])?\d{1,2}[.\/月-]\d{1,2}日?[ T]+\d{1,2}[:：]\d{2}\s*(?:至|到|[~～–—])\s*((?:\d{4}[.\/年-])?\d{1,2}[.\/月-]\d{1,2}日?[ T]+\d{1,2}[:：]\d{2})/;
     const leaves = [...document.querySelectorAll('body *')].filter(node =>
         node.childElementCount === 0 && node.textContent.length < 120 && visible(node));
@@ -92,8 +93,8 @@
             }
             continue;
         }
-        const time = parsed.row.querySelector('.time');
-        const timeText = clean(time?.innerText).slice(0, 80);
+        const time = parsed.row.querySelector('.time, [data-countdown], .countdown');
+        const timeText = [clean(time?.innerText), ...lines].find(value => /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(value))?.slice(0, 80) || '';
         const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
         const date = deadline.exec(timing)?.[1] || scheduled.exec(timing)?.[1] || '';
         if (rows.length >= 300) { skipped++; continue; }
@@ -114,6 +115,6 @@
                 target.search !== here.search) targets.add(target.href);
         } catch (_) { /* Ignore navigation outside the assignment list. */ }
     }
-    return {course, page: page.href, listUrl: here.href, inspected, skipped, empty, more: more || nextLinks.length > 0,
+    return {course, page: page.href, listUrl: here.href, capturedAt, inspected, skipped, empty, more: more || nextLinks.length > 0,
         next: targets.size === 1 ? [...targets][0] : '', rows, completed};
 })()

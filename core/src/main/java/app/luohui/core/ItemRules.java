@@ -1,0 +1,243 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public record ItemRules(List<ItemRules.Rule> rules) {
+    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker");
+    private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind)\\}");
+    private static final int LIMIT = 12;
+    private static final String GUIDANCE = """
+            Translate the user's requested recurring item behavior into the app's supported rules.
+            Output one JSON object {"rules":[...]} describing the complete new rule list, keeping unrelated current rules.
+            Conditions on each rule are optional and ANDed: kind (HOMEWORK, EVENT, REFERENCE, OTHER), source
+            (QQ, WECHAT, CHAOXING, WEB, IMPORT, matching any attached source), contains (one literal phrase in
+            the original title or course), timing (DATED or UNDATED, based on known item date).
+            Supported actions are title (a display template with {title} and optional {course}, {source}, {date}, {kind}),
+            priority (HIGH, NORMAL, LOW, affecting list order), and deadlineMarker (a literal phrase that explicitly introduces
+            the date in homework notices). Include at least one action per rule. A deadlineMarker requires kind HOMEWORK without timing.
+            Use only these fields. Later matching rules override earlier rules for the same action. Use at most 12 rules.
+            For 所有标题采用学科：作业的格式 in the context of assignments use {"kind":"HOMEWORK","title":"{course}：{title}"}.
+            For 把微信里的报名放前面 add {"kind":"EVENT","source":"WECHAT","priority":"HIGH"}.
+            For 把有日期的报名标题加上日期 add {"kind":"EVENT","timing":"DATED","title":"{date} · {title}"}.
+            For QQ 作业中「交卷最晚」后面是截止日期 add {"kind":"HOMEWORK","source":"QQ","deadlineMarker":"交卷最晚"}.
+            Copy a user-supplied deadline marker literally. It identifies text to parse, with no guessed dates or times.
+            {course} comes from a known course, {date} from app evidence. Do not invent data values, source connections,
+            execution actions or template slots. If a request cannot be represented in full, return
+            {"unsupported":"在这里用简短中文说明这条要求缺少哪种能力"} without any rules.
+            Return an empty rules array only to clear all rules, or when removing the only rule. Output JSON only.
+            """;
+
+    public ItemRules { rules = Collections.unmodifiableList(new ArrayList<>(rules)); }
+
+    public static ItemRules empty() { return new ItemRules(Collections.emptyList()); }
+
+    public enum Source {
+        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), WEB("网页"), IMPORT("手动导入");
+
+        public final String label;
+        Source(String label) { this.label = label; }
+    }
+    public enum Timing { DATED, UNDATED }
+    public enum Priority {
+        HIGH("优先"), NORMAL("普通"), LOW("靠后");
+
+        public final String label;
+        Priority(String label) { this.label = label; }
+    }
+
+    public record Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date) {}
+    public record Display(String title, Priority priority) {}
+    public record DeadlineMarker(Source source, String text) {}
+
+    public record Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
+                       String deadlineMarker) {
+        boolean matches(Facts item) {
+            return (kind == null || kind == item.kind)
+                    && (source == null || item.sources.contains(source))
+                    && (timing == null || (timing == Timing.DATED) == (item.date != null))
+                    && (contains.isEmpty() || Intake.normalize(item.title + "\n" + item.course).contains(Intake.normalize(contains)));
+        }
+
+        String summary() {
+            var conditions = new ArrayList<String>();
+            if (kind != null) conditions.add(kind.label);
+            if (source != null) conditions.add(source.label);
+            if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
+            if (timing != null) conditions.add(timing == Timing.DATED ? "有日期" : "日期待确认");
+            var actions = new ArrayList<String>();
+            if (!title.isEmpty()) actions.add("标题用 " + title.replace("{course}", "学科").replace("{title}", "原始标题")
+                    .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别"));
+            if (priority != null) actions.add("排序" + priority.label);
+            if (!deadlineMarker.isEmpty()) actions.add("从「" + deadlineMarker + "」后识别截止日期");
+            return (conditions.isEmpty() ? "所有事项" : String.join(" · ", conditions)) + " → " + String.join("、", actions);
+        }
+    }
+
+    public Display apply(Facts item) {
+        String title = item.title;
+        Priority priority = Priority.NORMAL;
+        for (var rule : rules) if (rule.matches(item)) {
+            if (!rule.title.isEmpty()) {
+                var formatted = format(item, rule.title);
+                if (formatted != null) title = formatted;
+            }
+            if (rule.priority != null) priority = rule.priority;
+        }
+        return new Display(title, priority);
+    }
+
+    public List<DeadlineMarker> deadlineMarkers(Facts item) {
+        return rules.stream().filter(rule -> !rule.deadlineMarker.isEmpty() && rule.matches(item))
+                .map(rule -> new DeadlineMarker(rule.source, rule.deadlineMarker)).distinct().collect(java.util.stream.Collectors.toList());
+    }
+
+    public String summary() {
+        if (rules.isEmpty()) return "使用原始标题和默认排序";
+        return String.join("\n", rules.stream().map(Rule::summary).collect(java.util.stream.Collectors.toList()));
+    }
+
+    private static String format(Facts item, String template) {
+        String title = item.title;
+        if (template.contains("{course}") && !item.course.isEmpty() && title.startsWith(item.course)) {
+            var uncoupled = title.substring(item.course.length()).replaceFirst("^[\\s:：·\\-]+", "").trim();
+            if (!uncoupled.isEmpty()) title = uncoupled;
+        }
+        var slots = SLOT.matcher(template);
+        var result = new StringBuffer();
+        while (slots.find()) {
+            String value = switch (slots.group(1)) {
+                case "course" -> item.course;
+                case "source" -> String.join("、", item.sources.stream().sorted().map(source -> source.label)
+                        .collect(java.util.stream.Collectors.toList()));
+                case "date" -> item.date == null ? "" : item.date.toString();
+                case "kind" -> item.kind.label;
+                default -> title;
+            };
+            if (value.isBlank()) return null;
+            slots.appendReplacement(result, Matcher.quoteReplacement(value));
+        }
+        return slots.appendTail(result).toString().trim();
+    }
+
+    public JSONObject json() throws Exception {
+        var array = new JSONArray();
+        for (var rule : rules) {
+            var data = new JSONObject();
+            if (rule.kind != null) data.put("kind", rule.kind.name());
+            if (rule.source != null) data.put("source", rule.source.name());
+            if (!rule.contains.isEmpty()) data.put("contains", rule.contains);
+            if (rule.timing != null) data.put("timing", rule.timing.name());
+            if (!rule.title.isEmpty()) data.put("title", rule.title);
+            if (rule.priority != null) data.put("priority", rule.priority.name());
+            if (!rule.deadlineMarker.isEmpty()) data.put("deadlineMarker", rule.deadlineMarker);
+            array.put(data);
+        }
+        return new JSONObject().put("rules", array);
+    }
+
+    public static JSONObject request(String model, String instruction, ItemRules current) throws Exception {
+        if (instruction.isBlank() || instruction.length() > 1000) throw new IllegalArgumentException("请输入 1 至 1000 字的规则要求。");
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
+                .put(new JSONObject().put("role", "user").put("content",
+                        new JSONObject().put("instruction", instruction).put("current", current.json()).toString()));
+        return ModelRules.jsonRequest(model, messages, 1700).put("stream", false);
+    }
+
+    public static ItemRules response(String raw) throws Exception {
+        JSONObject data = ModelRules.object(raw);
+        if (data.has("unsupported")) throw new IllegalArgumentException("当前无法表达整条规则。可设置标题、事项排序和作业截止提示语。");
+        var rows = data.getJSONArray("rules");
+        if (rows.length() > LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
+        var rules = new ArrayList<Rule>();
+        for (int i = 0; i < rows.length(); i++) {
+            var row = rows.getJSONObject(i);
+            for (var key = row.keys(); key.hasNext(); ) if (!FIELDS.contains(key.next())) {
+                throw new IllegalArgumentException("规则包含当前应用无法执行的条件或动作。");
+            }
+            String title = text(row, "title", 80);
+            var priority = value(Priority.class, text(row, "priority", 12));
+            String literals = SLOT.matcher(title).replaceAll("");
+            if (!title.isEmpty() && (!title.contains("{title}") || literals.contains("{") || literals.contains("}")
+                    || literals.contains("<") || literals.contains(">"))) {
+                throw new IllegalArgumentException("标题模板需要保留原始标题，并使用可用字段。");
+            }
+            var kind = value(Intake.Kind.class, text(row, "kind", 12));
+            var timing = value(Timing.class, text(row, "timing", 12));
+            String marker = text(row, "deadlineMarker", 24);
+            if (!marker.isEmpty() && (kind != Intake.Kind.HOMEWORK || timing != null || marker.length() < 2)) {
+                throw new IllegalArgumentException("截止提示语需要属于作业，并且不依赖是否已有日期。");
+            }
+            if (title.isEmpty() && priority == null && marker.isEmpty()) throw new IllegalArgumentException("规则缺少可执行动作。");
+            var rule = new Rule(kind, value(Source.class, text(row, "source", 12)),
+                    text(row, "contains", 40), timing, title, priority, marker);
+            if (!rules.contains(rule)) rules.add(rule);
+        }
+        return new ItemRules(rules);
+    }
+
+    public static ItemRules stored(String raw) {
+        try { return raw.isEmpty() ? empty() : response(raw); }
+        catch (Exception invalid) { return empty(); }
+    }
+
+    public static ItemRules local(String instruction, ItemRules current) {
+        String value = Intake.normalize(instruction).replaceAll("\\s+", "");
+        if (value.matches("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则")) return empty();
+        if (value.matches("(?:(?:我想|请)?把)?(?:所有|全部)?(?:作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
+                + "(?:学科|课程):(?:作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$")) {
+            Rule rule = new Rule(Intake.Kind.HOMEWORK, null, "", null, "{course}：{title}", null, "");
+            var rows = new ArrayList<>(current.rules);
+            rows.remove(rule);
+            if (rows.size() >= LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
+            rows.add(rule);
+            return new ItemRules(rows);
+        }
+        throw new IllegalArgumentException("请连接模型生成这条规则。");
+    }
+
+    private static <E extends Enum<E>> E value(Class<E> type, String text) {
+        return text.isEmpty() ? null : Enum.valueOf(type, text.toUpperCase(Locale.ROOT));
+    }
+
+    private static String text(JSONObject row, String field, int limit) throws Exception {
+        if (!row.has(field)) return "";
+        Object raw = row.get(field);
+        if (!(raw instanceof String value) || value.isBlank() || value.length() > limit
+                || value.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("规则字段格式无效。");
+        return value.trim();
+    }
+
+    public static String course(String origin) {
+        if (origin == null) return "";
+        String name = origin.trim();
+        return name.length() > 80 || name.matches("学习通(?:作业页)?|国科大在线|课程\\s*[\\d·\\s]+")
+                || name.codePoints().anyMatch(Character::isISOControl) ? "" : name;
+    }
+
+    public String preview(ItemRules previous, List<Facts> items, List<Facts> projected) {
+        var changes = new ArrayList<String>();
+        for (int i = 0; i < items.size(); i++) {
+            var original = items.get(i);
+            var next = projected.get(i);
+            var before = previous.apply(original);
+            var after = apply(next);
+            boolean moved = !java.util.Objects.equals(original.date, next.date);
+            if (before.equals(after) && !moved) continue;
+            String title = before.title.equals(after.title) ? after.title : before.title + " → " + after.title;
+            changes.add(title + (before.priority == after.priority ? "" : " · " + after.priority.label)
+                    + (moved ? " · " + (next.date == null ? "日期待确认" : next.date) : ""));
+            if (changes.size() == 4) break;
+        }
+        return summary() + "\n\n" + (changes.isEmpty() ? "现有待办中暂无显示变化。" : "待办示例\n" + String.join("\n", changes));
+    }
+}

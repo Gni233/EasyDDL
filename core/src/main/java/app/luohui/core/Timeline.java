@@ -16,18 +16,23 @@ public final class Timeline {
 
     private Timeline() {}
 
-    public record Point(LocalDate day, boolean deadline, String time) {
+    public record Point(LocalDate day, boolean deadline, String time, boolean approximate) {
+        public Point(LocalDate day, boolean deadline, String time) { this(day, deadline, time, false); }
+
         public String label(LocalDate today) { return Timeline.label(day, today); }
         public String basis() { return deadline ? "截止" : "收录"; }
         public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
 
         public String axisTime(Intake.Kind kind) {
-            return time + (deadline && kind == Intake.Kind.OTHER ? "" : " " + basis());
+            if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
+            if (time.isEmpty()) return "截止时刻待确认";
+            return (approximate ? "约 " : "") + time + (deadline && kind == Intake.Kind.OTHER ? "" : " " + basis());
         }
 
         public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
+            if (!deadline && kind == Intake.Kind.HOMEWORK) return axisTime(kind);
             if (!deadline) return label(today) + "收录";
-            return (showDay ? label(today) + " " : "") + time + (kind == Intake.Kind.OTHER ? "" : " 截止");
+            return (showDay ? label(today) + " " : "") + axisTime(kind);
         }
     }
 

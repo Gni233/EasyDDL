@@ -1,5 +1,7 @@
 package app.luohui.windows;
 
+import app.luohui.core.ItemRules;
+
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
@@ -122,6 +124,10 @@ final class DesktopModel {
 
     HomeworkPatterns.Rules learnHomework(Configuration config, HomeworkPatterns.Corpus corpus) throws Exception {
         return HomeworkPatterns.response(complete(config, HomeworkPatterns.request(config.model(), corpus)), corpus);
+    }
+
+    ItemRules itemRules(Configuration config, String instruction, ItemRules current) throws Exception {
+        return ItemRules.response(complete(config, ItemRules.request(config.model(), instruction, current)));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

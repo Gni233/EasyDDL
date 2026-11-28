@@ -15,6 +15,8 @@ import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkDates;
+import app.luohui.core.ItemRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
@@ -136,6 +138,11 @@ public final class Workbench {
     private JScrollPane dateScroll;
     private JPanel dateTail;
     private Timeline.Layout dateLayout;
+    private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
+    private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
+    private ItemRules previousItemRules = ItemRules.empty();
+    private CourseRoster itemRoster;
+    private boolean generatingItemRules;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = List.of();
     private java.util.Map<LocalDate, List<Item>> previousBranches = java.util.Map.of();
@@ -351,6 +358,9 @@ public final class Workbench {
         intakeActions.add(stopChatButton);
         add(rules, intakeActions, 0);
         add(setup, rules, 9);
+        var itemRules = settingsCard("事项规则");
+        add(itemRules, button("用一句话设置", false, event -> itemRuleDialog()), 6);
+        add(setup, itemRules, 9);
 
         var toolsCard = settingsCard("模型与数据");
         updateLearnedStatus();
@@ -361,7 +371,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.30", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.31", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -514,13 +524,18 @@ public final class Workbench {
 
     private void render(long preferred) {
         rendering = true;
+        dates.clear();
+        displays.clear();
+        itemRoster = inbox.itemRules().rules().isEmpty() ? null : CourseRoster.read(inbox.directory(), System.currentTimeMillis());
         String query = Intake.normalize(search.getText());
         List<Item> filtered = inbox.items().stream().filter(item -> (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))
-                && (query.isEmpty() || Intake.normalize(item.title()).contains(query) || item.evidence().stream().anyMatch(source ->
+                && (query.isEmpty() || Intake.normalize(title(item)).contains(query) || Intake.normalize(item.title()).contains(query) || item.evidence().stream().anyMatch(source ->
                         !source.approximate() && Intake.normalize(source.origin()).contains(query)))).toList();
         long now = System.currentTimeMillis();
         List<Item> pending = filtered.stream().filter(item -> !item.done())
-                .sorted(java.util.Comparator.comparingInt(item -> Timeline.scanOrder(item.due(), now))).toList();
+                .sorted(java.util.Comparator.comparing((Item item) -> display(item).priority())
+                        .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
+                        .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))).toList();
         renderDates(pending, filtered.stream().filter(Item::done).toList());
         List<Item> visible = dayFilter == null ? pending : pending.stream().filter(item -> point(item).day().equals(dayFilter)).toList();
         rows.clear();
@@ -545,7 +560,52 @@ public final class Workbench {
         detail();
     }
 
-    private Timeline.Point point(Item item) { return Timeline.point(item.due(), item.updated(), zone); }
+    private HomeworkDates.Date recoveredDate(Item item) {
+        return dates.computeIfAbsent(item.id(), id -> java.util.Optional.ofNullable(recoverDate(item, inbox.itemRules(), itemRoster))).orElse(null);
+    }
+
+    private HomeworkDates.Date recoverDate(Item item, ItemRules rules, CourseRoster roster) {
+        if (item.kind() != Kind.HOMEWORK || item.due() != null || item.sample()) return null;
+        return inbox.homeworkDate(item, rules.rules().isEmpty() ? List.of() : rules.deadlineMarkers(itemFacts(item, roster, null)));
+    }
+
+    private Timeline.Point point(Item item) {
+        var date = recoveredDate(item);
+        return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
+    }
+
+    private Long axisOrder(Item item) {
+        var date = recoveredDate(item);
+        return date == null ? item.due() : Long.valueOf(date.order(zone));
+    }
+
+    private ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        String course = "";
+        String rosterCourse = "";
+        for (var source : item.evidence()) {
+            if (source.approximate()) continue;
+            sources.add(ItemRules.Source.valueOf(source.channel().name()));
+            if (source.channel() == Channel.CHAOXING && course.isEmpty()) course = ItemRules.course(source.origin());
+            if (roster != null && source.channel() == Channel.QQ && rosterCourse.isEmpty()) {
+                String match = roster.courseForGroup(source.origin());
+                if (match != null) rosterCourse = match;
+            }
+        }
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
+    }
+
+    private ItemRules.Facts itemFacts(Item item, CourseRoster roster) {
+        var point = point(item);
+        return itemFacts(item, roster, point.deadline() ? point.day() : null);
+    }
+
+    private ItemRules.Display display(Item item) {
+        return displays.computeIfAbsent(item.id(), id -> inbox.itemRules().rules().isEmpty()
+                ? new ItemRules.Display(item.title(), ItemRules.Priority.NORMAL) : inbox.itemRules().apply(itemFacts(item, itemRoster)));
+    }
+
+    private String title(Item item) { return display(item).title(); }
 
     private void clearDate() {
         dayFilter = null;
@@ -567,7 +627,9 @@ public final class Workbench {
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         allDates.setVisible(dayFilter != null);
         boolean positionChanged = !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
-        boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted);
+        boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted)
+                || !inbox.itemRules().equals(previousItemRules);
+        previousItemRules = inbox.itemRules();
         previousDays = days;
         previousBranches = branches;
         previousCompleted = completed;
@@ -658,7 +720,7 @@ public final class Workbench {
             render(items.getFirst().id());
             return;
         }
-        JList<String> titles = new JList<>(items.stream().map(Item::title).toArray(String[]::new));
+        JList<String> titles = new JList<>(items.stream().map(this::title).toArray(String[]::new));
         titles.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         titles.setSelectedIndex(0);
         titles.setVisibleRowCount(Math.min(items.size(), 9));
@@ -685,7 +747,7 @@ public final class Workbench {
         meta.setOpaque(false);
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = item.attention() ? "待确认" : change;
-        add(meta, label(item.title(), 15, INK, true), 3);
+        add(meta, label(title(item), 15, INK, true), 3);
         String date = marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
         boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
@@ -706,12 +768,14 @@ public final class Workbench {
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
             String completion = ItemActions.state(item.done(), item.submitted(), item.general().status());
-            add(pane, detailTitle(item.title()), 5);
+            add(pane, detailTitle(title(item)), 5);
             add(pane, label(item.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (item.sample() ? " · 示例" : ""),
                     12, MUTED, false), 13);
             var course = item.evidence().reversed().stream().filter(source -> source.channel() == Channel.CHAOXING
                     && !source.origin().isBlank()).findFirst().orElse(null);
-            if (item.kind() == Kind.HOMEWORK && course != null) add(pane, label(course.origin(), 13, MUTED, false), 8);
+            if (item.kind() == Kind.HOMEWORK && course != null && !title(item).startsWith(course.origin() + "：")) {
+                add(pane, label(course.origin(), 13, MUTED, false), 8);
+            }
             if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
                 add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
@@ -720,6 +784,12 @@ public final class Workbench {
                 if (hours > 0 && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
                 }
+            } else if (!cancelled && recoveredDate(item) != null) {
+                var found = recoveredDate(item);
+                String when = found.day().toString() + " " + found.point(zone).axisTime(item.kind());
+                add(pane, label(when, 15, INK, true), 5);
+                String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
+                add(pane, label(basis, 12, MUTED, false), 6);
             } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
@@ -943,6 +1013,62 @@ public final class Workbench {
         } catch (Exception unavailable) {
             return "";
         }
+    }
+
+    private void itemRuleDialog() {
+        if (generatingItemRules) return;
+        DesktopModel.Configuration config;
+        try { config = model.configuration(); }
+        catch (IOException failure) { error("无法读取模型设置。"); return; }
+        var current = inbox.itemRules();
+        var form = column(SURFACE);
+        var input = area("", 4);
+        add(form, label("例如：所有作业标题采用「学科：作业」的格式", 13, INK, false), 8);
+        add(form, scroll(input), 8);
+        add(form, wrapped(current.summary(), SURFACE), 0);
+        var options = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
+        int choice = JOptionPane.showOptionDialog(frame, form, "事项规则", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        if (choice < 0 || choice == options.length - 1) return;
+        String instruction = input.getText().strip();
+        if (instruction.isEmpty() || instruction.length() > 1000) { error("请输入 1 至 1000 字的规则要求。"); return; }
+        if (!config.configured() || choice == 1) {
+            try { confirmItemRules(current, ItemRules.local(instruction, current)); }
+            catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
+            return;
+        }
+        generatingItemRules = true;
+        status.setText("正在生成事项规则…");
+        new SwingWorker<ItemRules, Void>() {
+            @Override protected ItemRules doInBackground() throws Exception { return model.itemRules(config, instruction, current); }
+            @Override protected void done() {
+                generatingItemRules = false;
+                status.setText("");
+                try { confirmItemRules(current, get()); }
+                catch (Exception failure) {
+                    var cause = failure.getCause();
+                    error(cause instanceof IllegalArgumentException ? cause.getMessage() : "无法读取模型生成的事项规则。");
+                }
+            }
+        }.execute();
+    }
+
+    private void confirmItemRules(ItemRules current, ItemRules draft) {
+        if (current.equals(draft)) { status.setText("事项规则已是此设置。"); return; }
+        var roster = CourseRoster.read(inbox.directory(), System.currentTimeMillis());
+        var pending = inbox.items().stream().filter(item -> !item.done()).toList();
+        var samples = pending.stream().map(item -> itemFacts(item, roster)).toList();
+        var after = new ArrayList<ItemRules.Facts>();
+        for (Item item : pending) {
+            var date = recoverDate(item, draft, roster);
+            after.add(itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
+        }
+        if (!ask("应用事项规则", wrapped(draft.preview(current, samples, after), SURFACE), "应用")) return;
+        try {
+            inbox.saveItemRules(current, draft);
+            render(selected);
+            status.setText("事项规则已应用。");
+        } catch (Exception unavailable) { error("无法保存事项规则，请重试。"); }
     }
 
     private void draft() {
@@ -1751,7 +1877,9 @@ public final class Workbench {
         Item after = inbox.item(selected);
         boolean justCompleted = before != null && !before.done() && after != null && after.done();
         if (justCompleted) dayFilter = null;
-        if (added > 0 || completed) render(justCompleted ? -1 : selected);
+        if (added > 0 || completed || results.stream().anyMatch(DesktopInbox.Result::evidenceChanged)) {
+            render(justCompleted ? -1 : selected);
+        }
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
         if (!background || added > 0) status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
                 + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
@@ -2174,7 +2302,7 @@ public final class Workbench {
             add(node);
             if (!completed.isEmpty()) {
                 String text = completed.size() == 1 ? ItemActions.state(true, completed.getFirst().submitted(),
-                        completed.getFirst().general().status()) + " · " + completed.getFirst().title() : "已处理 " + completed.size();
+                        completed.getFirst().general().status()) + " · " + title(completed.getFirst()) : "已处理 " + completed.size();
                 JButton trace = new JButton(text);
                 trace.putClientProperty("html.disable", true);
                 trace.setForeground(HISTORY_TEXT);
@@ -2225,10 +2353,10 @@ public final class Workbench {
                 BorderFactory.createEmptyBorder(1, 0, 4, 0)));
         preview.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
         preview.setLayout(new java.awt.GridLayout(2, 1));
-        preview.add(label(item.title(), 13, INK, true));
+        preview.add(label(title(item), 13, INK, true));
         preview.add(label(timing, 11, important ? MAROON : MUTED, false));
-        preview.getAccessibleContext().setAccessibleName("打开事项 " + item.title() + "，" + timing);
-        preview.setToolTipText(item.title() + " · " + timing);
+        preview.getAccessibleContext().setAccessibleName("打开事项 " + title(item) + "，" + timing);
+        preview.setToolTipText(title(item) + " · " + timing);
         preview.addActionListener(event -> openAxisItem(item));
         return preview;
     }

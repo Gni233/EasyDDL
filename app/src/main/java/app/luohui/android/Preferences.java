@@ -6,6 +6,7 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.IntakeConnections;
+import app.luohui.core.ItemRules;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -39,6 +40,17 @@ final class Preferences {
     }
 
     int reminderHours() { return store.getInt("reminderHours", 24); }
+
+    ItemRules itemRules() { return ItemRules.stored(store.getString("itemRules", "")); }
+
+    void saveItemRules(ItemRules before, ItemRules after) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            if (!itemRules().equals(before)) throw new IllegalStateException("事项规则已变化，请重新生成。");
+            if (!store.edit().putString("itemRules", after.json().toString()).commit()) {
+                throw new IllegalStateException("无法保存事项规则，请重试。");
+            }
+        }
+    }
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 

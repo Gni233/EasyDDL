@@ -708,27 +708,10 @@ public final class Intake {
     }
 
     static Long deadline(String text, long reference, ZoneId zone) {
-        LocalDate today = Instant.ofEpochMilli(reference).atZone(zone).toLocalDate();
-        Matcher calendar = DATE.matcher(text);
         Matcher hours = TIME.matcher(text);
         try {
-            LocalDate date;
-            if (calendar.find()) {
-                int year = calendar.group(1) == null ? today.getYear() : Integer.parseInt(calendar.group(1));
-                date = LocalDate.of(year, Integer.parseInt(calendar.group(2)), Integer.parseInt(calendar.group(3)));
-                if (calendar.group(1) == null && date.isBefore(today.minusDays(180))) date = date.plusYears(1);
-                if (calendar.find()) return null;
-            } else if (text.contains("后天")) date = today.plusDays(2);
-            else if (text.contains("明天") || text.contains("明晚")) date = today.plusDays(1);
-            else if (text.contains("今天") || text.contains("今晚")) date = today;
-            else {
-                Matcher week = WEEKDAY.matcher(text);
-                if (!week.find()) return null;
-                int day = "一二三四五六日天".indexOf(week.group(2)) + 1;
-                DayOfWeek weekday = DayOfWeek.of(Math.min(day, 7));
-                date = week.group(1) == null ? today.with(TemporalAdjusters.nextOrSame(weekday)) :
-                        today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(1).with(weekday);
-            }
+            LocalDate date = deadlineDay(text, reference, zone);
+            if (date == null) return null;
             if (!hours.find()) return null;
             String period = hours.group(1);
             int hour = Integer.parseInt(hours.group(2));
@@ -742,6 +725,30 @@ public final class Intake {
         } catch (DateTimeException | NumberFormatException ignored) {
             return null;
         }
+    }
+
+    static LocalDate deadlineDay(String text, long reference, ZoneId zone) {
+        LocalDate today = Instant.ofEpochMilli(reference).atZone(zone).toLocalDate();
+        Matcher calendar = DATE.matcher(text);
+        try {
+            if (calendar.find()) {
+                int year = calendar.group(1) == null ? today.getYear() : Integer.parseInt(calendar.group(1));
+                var date = LocalDate.of(year, Integer.parseInt(calendar.group(2)), Integer.parseInt(calendar.group(3)));
+                if (calendar.group(1) == null && date.isBefore(today.minusDays(180))) date = date.plusYears(1);
+                return calendar.find() ? null : date;
+            }
+        } catch (DateTimeException | NumberFormatException invalid) { return null; }
+        if (text.contains("后天")) return today.plusDays(2);
+        if (text.contains("明天") || text.contains("明晚")) return today.plusDays(1);
+        if (text.contains("今天") || text.contains("今晚")) return today;
+        Matcher week = WEEKDAY.matcher(text);
+        if (!week.find()) return null;
+        boolean next = week.group(1) != null;
+        int day = "一二三四五六日天".indexOf(week.group(2)) + 1;
+        if (week.find()) return null;
+        DayOfWeek weekday = DayOfWeek.of(Math.min(day, 7));
+        return next ? today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(1).with(weekday)
+                : today.with(TemporalAdjusters.nextOrSame(weekday));
     }
 
     private static int number(String input) {

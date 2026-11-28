@@ -13,6 +13,9 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkDates;
+import app.luohui.core.ItemRules;
+import app.luohui.core.CourseRoster;
 
 import android.Manifest;
 import android.app.Activity;
@@ -91,6 +94,11 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
+    private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
+    private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
+    private ItemRules itemRules = ItemRules.empty();
+    private CourseRoster itemRoster;
+    private boolean generatingItemRules;
     private Button allDates;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
@@ -226,6 +234,10 @@ public final class MainActivity extends Activity {
     }
 
     private void render(boolean keepScroll) {
+        dates.clear();
+        displays.clear();
+        itemRules = preferences.itemRules();
+        itemRoster = itemRules.rules().isEmpty() ? null : QqCourseGroups.roster(this);
         boolean home = !settingsOpen && openedId < 0;
         int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         root.removeAllViews();
@@ -350,6 +362,8 @@ public final class MainActivity extends Activity {
 
     private void renderTimeline() {
         if (timeline == null) return;
+        dates.clear();
+        displays.clear();
         timeline.removeAllViews();
         String needle = Intake.normalize(query);
         List<InboxStore.Entry> items = store.all();
@@ -357,7 +371,7 @@ public final class MainActivity extends Activity {
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
         for (InboxStore.Entry item : items) {
-            if ((needle.isEmpty() || Intake.normalize(item.title()).contains(needle))
+            if ((needle.isEmpty() || Intake.normalize(title(item)).contains(needle) || Intake.normalize(item.title()).contains(needle))
                     && (source == null || store.evidence(item.id()).stream().anyMatch(record -> record.source() == source))) filtered.add(item);
         }
         List<Timeline.Point> points = new ArrayList<>();
@@ -369,13 +383,13 @@ public final class MainActivity extends Activity {
                 completed.computeIfAbsent(day, ignored -> new ArrayList<>()).add(item);
                 continue;
             }
-            var point = Timeline.point(item.due(), item.updated(), zone);
+            var point = point(item);
             points.add(point);
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
-        filtered.removeIf(item -> item.done() || dayFilter != null && !Timeline.point(item.due(), item.updated(), zone).day().equals(dayFilter));
+        filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
             LinearLayout empty = ui.panel(Paper.SURFACE);
             String message = source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
@@ -384,11 +398,13 @@ public final class MainActivity extends Activity {
             return;
         }
         long now = System.currentTimeMillis();
-        filtered.sort(java.util.Comparator.comparingInt(item -> Timeline.scanOrder(item.due(), now)));
+        filtered.sort(java.util.Comparator.comparing((InboxStore.Entry item) -> display(item).priority())
+                .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
+                .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
         int shown = Math.min(itemLimit, filtered.size());
         for (int i = 0; i < shown; i++) {
             var item = filtered.get(i);
-            var point = Timeline.point(item.due(), item.updated(), zone);
+            var point = point(item);
             ui.add(timeline, inboxItem(item, point, today), i == 0 ? 0 : 8);
         }
         if (shown < filtered.size()) {
@@ -398,6 +414,53 @@ public final class MainActivity extends Activity {
             }), 8);
         }
     }
+
+    private HomeworkDates.Date recoveredDate(InboxStore.Entry item) {
+        return dates.computeIfAbsent(item.id(), id -> java.util.Optional.ofNullable(recoverDate(item, itemRules, itemRoster))).orElse(null);
+    }
+
+    private HomeworkDates.Date recoverDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
+        if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
+        return store.homeworkDate(item, rules.rules().isEmpty() ? Collections.emptyList() : rules.deadlineMarkers(itemFacts(item, roster, null)));
+    }
+
+    private Timeline.Point point(InboxStore.Entry item) {
+        var zone = ZoneId.systemDefault();
+        var date = recoveredDate(item);
+        return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
+    }
+
+    private Long axisOrder(InboxStore.Entry item) {
+        var date = recoveredDate(item);
+        return date == null ? item.due() : Long.valueOf(date.order(ZoneId.systemDefault()));
+    }
+
+    private ItemRules.Facts itemFacts(InboxStore.Entry item, CourseRoster roster, LocalDate date) {
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        String course = "";
+        String rosterCourse = "";
+        for (var evidence : store.evidence(item.id())) {
+            sources.add(evidence.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(evidence.source().name()));
+            if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
+            if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {
+                String match = roster.courseForGroup(evidence.context());
+                if (match != null) rosterCourse = match;
+            }
+        }
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
+    }
+
+    private ItemRules.Facts itemFacts(InboxStore.Entry item, CourseRoster roster) {
+        var point = point(item);
+        return itemFacts(item, roster, point.deadline() ? point.day() : null);
+    }
+
+    private ItemRules.Display display(InboxStore.Entry item) {
+        return displays.computeIfAbsent(item.id(), id -> itemRules.rules().isEmpty()
+                ? new ItemRules.Display(item.title(), ItemRules.Priority.NORMAL) : itemRules.apply(itemFacts(item, itemRoster)));
+    }
+
+    private String title(InboxStore.Entry item) { return display(item).title(); }
 
     private void renderDateStrip(List<Timeline.Day> days, java.util.Map<LocalDate, List<InboxStore.Entry>> branches,
                                  java.util.Map<LocalDate, List<InboxStore.Entry>> completed, LocalDate today) {
@@ -488,7 +551,7 @@ public final class MainActivity extends Activity {
         cell.addView(dateNode(day, today, completed), date);
         if (!completed.isEmpty()) {
             String text = completed.size() == 1 ? ItemActions.state(true, completed.get(0).submitted(),
-                    completed.get(0).general().status()) + " · " + completed.get(0).title() : "已处理 " + completed.size();
+                    completed.get(0).general().status()) + " · " + title(completed.get(0)) : "已处理 " + completed.size();
             TextView trace = ui.text(text, 10, Paper.HISTORY_TEXT, false);
             trace.setGravity(Gravity.CENTER_VERTICAL);
             trace.setSingleLine(true);
@@ -516,7 +579,7 @@ public final class MainActivity extends Activity {
             render(false);
             return;
         }
-        String[] titles = items.stream().map(InboxStore.Entry::title).toArray(String[]::new);
+        String[] titles = items.stream().map(this::title).toArray(String[]::new);
         new AlertDialog.Builder(this).setTitle(Timeline.label(date, today) + " · 已处理")
                 .setItems(titles, (dialog, position) -> {
                     openedId = items.get(position).id();
@@ -526,12 +589,12 @@ public final class MainActivity extends Activity {
 
     private void addAxisItem(int left, InboxStore.Entry item, int y, int dayWidth, int rowHeight) {
         var block = ui.column();
-        var text = ui.text(item.title(), 13, Paper.INK, true);
+        var text = ui.text(title(item), 13, Paper.INK, true);
         text.setMaxLines(2);
         text.setIncludeFontPadding(false);
         text.setLineSpacing(0, 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
-        var point = Timeline.point(item.due(), item.updated(), ZoneId.systemDefault());
+        var point = point(item);
         String timing = (item.attention() ? "待确认 · " : "") + point.axisTime(item.kind());
         boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
         var caption = ui.text(timing, 10, important ? Paper.MAROON : Paper.MUTED, false);
@@ -543,8 +606,8 @@ public final class MainActivity extends Activity {
         ui.line(block, 3);
         block.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b), null,
                 new android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)));
-        block.setContentDescription("打开事项 " + item.title() + "，" + timing);
-        block.setTooltipText(item.title());
+        block.setContentDescription("打开事项 " + title(item) + "，" + timing);
+        block.setTooltipText(title(item));
         block.setFocusable(true);
         block.setOnClickListener(view -> {
             dayFilter = point.day();
@@ -620,7 +683,7 @@ public final class MainActivity extends Activity {
         container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
                 ui.shape(Paper.SURFACE, Paper.BORDER, 13), null));
         String status = item.attention() ? "待确认" : change;
-        TextView title = ui.text(item.title(), 16, Paper.INK, true);
+        TextView title = ui.text(title(item), 16, Paper.INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
@@ -640,7 +703,7 @@ public final class MainActivity extends Activity {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.done(), entry.submitted(), entry.general().status());
-        ui.add(body, ui.text(entry.title(), 24, Paper.INK, true), 0);
+        ui.add(body, ui.text(title(entry), 24, Paper.INK, true), 0);
         ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
                 13, Paper.MUTED, false), 4);
         if (!cancelled && entry.due() != null) {
@@ -652,6 +715,12 @@ public final class MainActivity extends Activity {
                 String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
                 ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
             }
+        } else if (!cancelled && recoveredDate(entry) != null) {
+            var found = recoveredDate(entry);
+            String when = found.day().toString() + " " + found.point(ZoneId.systemDefault()).axisTime(entry.kind());
+            ui.add(body, ui.text(when, 16, Paper.INK, true), 11);
+            String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
+            ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
         } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
@@ -818,6 +887,12 @@ public final class MainActivity extends Activity {
         ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
         ui.add(body, rules, 10);
 
+        var itemSettings = ui.panel(Paper.SURFACE);
+        ui.add(itemSettings, ui.text("事项规则", 17, Paper.MAROON, true), 0);
+        ui.add(itemSettings, ui.text(itemRules.summary(), 13, Paper.MUTED, false), 5);
+        ui.add(itemSettings, ui.button("用一句话设置", false, this::itemRuleDialog), 7);
+        ui.add(body, itemSettings, 10);
+
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
         ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
@@ -836,7 +911,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.30", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.31", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -993,6 +1068,80 @@ public final class MainActivity extends Activity {
 
     private void openLink(String link) {
         if (!LinkRouter.open(this, link)) toast("这台设备没有可打开该链接的应用。");
+    }
+
+    private void itemRuleDialog() {
+        if (generatingItemRules) return;
+        var current = preferences.itemRules();
+        var body = ui.column();
+        body.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(5));
+        var input = field("例如：所有作业标题采用「学科：作业」的格式", "", 3);
+        ui.add(body, input, 0);
+        boolean configured = !model.configuration().url().isEmpty();
+        var dialog = new AlertDialog.Builder(this).setTitle("事项规则").setView(body)
+                .setNegativeButton("取消", null).setPositiveButton(configured ? "用模型生成" : "本地生成", null);
+        if (configured) dialog.setNeutralButton("本地生成", null);
+        var opened = dialog.show();
+        opened.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> draftItemRules(opened, input, current, configured));
+        if (configured) opened.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> draftItemRules(opened, input, current, false));
+    }
+
+    private void draftItemRules(AlertDialog dialog, EditText input, ItemRules current, boolean remote) {
+        String instruction = input.getText().toString().trim();
+        if (instruction.isEmpty() || instruction.length() > 1000) { input.setError("请输入 1 至 1000 字的规则要求。"); return; }
+        if (!remote) {
+            try {
+                var draft = ItemRules.local(instruction, current);
+                dialog.dismiss();
+                confirmItemRules(current, draft);
+            } catch (IllegalArgumentException invalid) { input.setError(invalid.getMessage()); }
+            return;
+        }
+        generatingItemRules = true;
+        var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        button.setEnabled(false);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+        button.setText("生成中…");
+        executor.execute(() -> {
+            try {
+                var draft = model.itemRules(instruction, current);
+                main.post(() -> {
+                    generatingItemRules = false;
+                    if (isDestroyed() || !dialog.isShowing()) return;
+                    dialog.dismiss();
+                    confirmItemRules(current, draft);
+                });
+            } catch (Exception unavailable) {
+                main.post(() -> {
+                    generatingItemRules = false;
+                    if (isDestroyed() || !dialog.isShowing()) return;
+                    input.setError(unavailable instanceof IllegalArgumentException ? unavailable.getMessage() : "无法读取模型生成的事项规则。");
+                    button.setText("用模型生成");
+                    button.setEnabled(true);
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                });
+            }
+        });
+    }
+
+    private void confirmItemRules(ItemRules current, ItemRules draft) {
+        if (current.equals(draft)) { toast("事项规则已是此设置。"); return; }
+        var facts = new ArrayList<ItemRules.Facts>();
+        var after = new ArrayList<ItemRules.Facts>();
+        var roster = QqCourseGroups.roster(this);
+        for (var item : store.all()) if (!item.done()) {
+            facts.add(itemFacts(item, roster));
+            var date = recoverDate(item, draft, roster);
+            after.add(itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
+        }
+        new AlertDialog.Builder(this).setTitle("应用事项规则").setMessage(draft.preview(current, facts, after))
+                .setNegativeButton("取消", null).setPositiveButton("应用", (dialog, choice) -> {
+                    try {
+                        preferences.saveItemRules(current, draft);
+                        render(true);
+                        toast("事项规则已应用。");
+                    } catch (Exception unavailable) { toast("无法保存事项规则，请重试。"); }
+                }).show();
     }
 
     private void instructionDialog() {

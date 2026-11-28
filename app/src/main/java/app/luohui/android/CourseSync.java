@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake;
 
 import android.content.Context;
@@ -215,6 +216,7 @@ final class CourseSync {
         String list = page.optString("listUrl");
         if (!CourseLinks.sameAssignmentList(page.optString("page"), list)) list = null;
         long now = System.currentTimeMillis();
+        long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
         int added = 0;
         boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();
         var targets = new LinkedHashMap<String, CourseTargetStore.Target>();
@@ -243,10 +245,12 @@ final class CourseSync {
                 String body = (course.isEmpty() ? "" : "【" + course + "】") + title + '\n' + status
                         + (deadline.isEmpty() ? "" : "\n截止时间 " + deadline) + (key == null ? "" : "\n" + address);
                 if (respectRule && !rule.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, course, body)) continue;
-                var candidate = Intake.parse(Intake.Source.CHAOXING, course, body, now, ZoneId.systemDefault(), Intake.Kind.HOMEWORK);
-                if (candidate == null || candidate.due() != null && candidate.due() <= now
+                Long due = HomeworkDates.listTime(body, observed, ZoneId.systemDefault());
+                if (due != null && due <= now
                         && !status.equals("可补交") && !status.equals("待重做")) continue;
-                if (inbox.captureCourse(course, body, now).added()) added++;
+                String clock = row.optString("timeText").trim();
+                String evidence = HomeworkDates.hasCountdown(clock) ? body + "\n" + clock + "（抓取时）" : body;
+                if (inbox.captureCourse(course, evidence, observed).added()) added++;
             }
             completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
             if (reconcile) inbox.reconcileCourse(completed, reopened);

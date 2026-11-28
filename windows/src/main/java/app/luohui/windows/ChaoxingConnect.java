@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.CourseWork;
@@ -241,6 +242,7 @@ final class ChaoxingConnect {
         int inspected = 0;
         int skipped = 0;
         for (JSONObject page : pages) {
+            long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
             Route list = route(page.optString("page"), false);
             if (list == null) { partial = true; continue; }
             String course = field(page, "course", 160);
@@ -275,9 +277,10 @@ final class ChaoxingConnect {
                 String body = (course.isEmpty() ? "" : "【" + course + "】") + title + '\n' + state
                         + (date.isEmpty() ? "" : "\n截止时间 " + date) + (work == null ? "" : "\n" + work.href);
                 var detail = new CourseWork(identity, oldIdentity, title, state, date, work == null ? null : work.href);
-                String evidence = timeText.isEmpty() || !date.isEmpty() ? body : body + "\n" + timeText + "（抓取时）";
-                inputs.put(identity, new Input(Channel.CHAOXING, origin, evidence, now, Kind.HOMEWORK, false,
-                        identity + '\n' + body, detail));
+                boolean countdown = HomeworkDates.hasCountdown(timeText);
+                String evidence = countdown ? body + "\n" + timeText + "（抓取时）" : body;
+                inputs.put(identity, new Input(Channel.CHAOXING, origin, evidence, observed, Kind.HOMEWORK, false,
+                        identity + '\n' + body + (countdown ? "\n倒计时" : ""), detail));
             }
         }
         var pending = inputs.values().stream().map(input -> CourseLinks.assignmentKey(input.courseWork().link())).filter(java.util.Objects::nonNull).toList();

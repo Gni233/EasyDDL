@@ -6,6 +6,8 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkDates;
+import app.luohui.core.ItemRules;
 
 import android.content.ContentValues;
 import android.content.Context;
@@ -151,6 +153,10 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean topicArticle = GeneralItems.topicArticle(feed);
         Intake.Candidate candidate = feed != null && feed.article() != null ? feed.article().candidate()
                 : Intake.parse(source, sender, text, timestamp, zone, chosen);
+        if (platform && candidate != null) {
+            candidate = new Intake.Candidate(candidate.kind(), candidate.title(), candidate.key(), candidate.link(),
+                    HomeworkDates.listTime(text, timestamp, zone), false);
+        }
         Preferences preferences = new Preferences(context);
         var rule = preferences.rule();
         if (webAddress != null) rule = rule.forWeb(webAddress);
@@ -184,7 +190,8 @@ final class InboxStore extends SQLiteOpenHelper {
         String scope = demo ? "demo:" : "live:";
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String period = platform ? "" : date + '\n';
-        String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + text);
+        String keyText = platform ? HomeworkDates.deduplicationText(text) : text;
+        String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
@@ -194,11 +201,15 @@ final class InboxStore extends SQLiteOpenHelper {
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule);
         }
         Result result;
+        boolean refreshedCountdown = false;
         database.beginTransaction();
         try {
             Long known = null;
-            try (Cursor existing = database.rawQuery("SELECT entry_id FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
-                if (existing.moveToFirst()) known = existing.getLong(0);
+            try (Cursor existing = database.rawQuery("SELECT entry_id,body,timestamp FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
+                if (existing.moveToFirst()) {
+                    known = existing.getLong(0);
+                    refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
+                }
             }
             if (known != null && !platform) return new Result(known, false, false);
             Entry keyed = group == null ? null : find(database, "item_key", group);
@@ -228,7 +239,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 boolean isNewer = timestamp >= previous.updated();
                 boolean differentDue = candidate.due() != null && !Objects.equals(previous.due(), candidate.due());
                 boolean canUpdateDue = differentDue && isNewer && (candidate.isChange() || platform && previous.due() != null);
-                if (known != null && !canUpdateDue && !previous.attention() && Objects.equals(candidate.link(), previous.link())) {
+                if (known != null && !differentDue && !refreshedCountdown && !previous.attention()
+                        && Objects.equals(candidate.link(), previous.link())) {
                     return new Result(previous.id(), false, false);
                 }
                 values.put("updated", Math.max(timestamp, previous.updated()));
@@ -248,6 +260,12 @@ final class InboxStore extends SQLiteOpenHelper {
                 result = new Result(previous.id(), known == null, canUpdateDue);
             }
             if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null);
+            else if (refreshedCountdown) {
+                var clock = new ContentValues();
+                clock.put("body", text);
+                clock.put("timestamp", timestamp);
+                database.update("evidence", clock, "fingerprint = ?", new String[]{fingerprint});
+            }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
@@ -581,6 +599,15 @@ final class InboxStore extends SQLiteOpenHelper {
         return records;
     }
 
+    HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers) {
+        if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
+        var proof = evidence(item.id()).stream().map(source -> new HomeworkDates.Evidence(source.body(),
+                source.timestamp(), source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name())))
+                .collect(java.util.stream.Collectors.toList());
+        var detail = workDetail(item);
+        return HomeworkDates.resolve(proof, detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
+    }
+
     boolean markReminded(long id, long due) {
         ContentValues values = new ContentValues();
         values.put("remind_sent_due", due);
@@ -632,21 +659,33 @@ final class InboxStore extends SQLiteOpenHelper {
                 var detail = new WorkDetail(summary.isEmpty() && old != null ? old.overview() : summary,
                         questions.isEmpty() && old != null ? old.prompts() : questions,
                         files.isEmpty() && old != null ? old.attachments() : files);
-                if (detail.equals(old)) continue;
-                var values = new ContentValues();
-                values.put("entry_id", entry.id());
-                values.put("assignment_key", entryKey);
-                values.put("overview", detail.overview());
-                values.put("prompts", detail.prompts());
-                values.put("attachments", detail.attachments());
-                database.replaceOrThrow("work_details", null, values);
-                updated = true;
+                if (!detail.equals(old)) {
+                    var values = new ContentValues();
+                    values.put("entry_id", entry.id());
+                    values.put("assignment_key", entryKey);
+                    values.put("overview", detail.overview());
+                    values.put("prompts", detail.prompts());
+                    values.put("attachments", detail.attachments());
+                    database.replaceOrThrow("work_details", null, values);
+                    updated = true;
+                }
+                Long due = HomeworkDates.detailTime(summary, System.currentTimeMillis(), ZoneId.systemDefault());
+                if (due != null && (!due.equals(entry.due()) || entry.attention())) {
+                    var values = new ContentValues();
+                    values.put("due", due);
+                    values.put("attention", 0);
+                    database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+                    updated = true;
+                }
             }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
         }
-        if (updated) changed();
+        if (updated) {
+            changed();
+            Reminders.schedule(context);
+        }
     }
 
     void reconcileCourse(Set<String> completed, Set<String> reopened) {

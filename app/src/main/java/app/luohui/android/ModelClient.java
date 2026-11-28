@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.ItemRules;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -77,6 +78,12 @@ final class ModelClient {
         Configuration settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return HomeworkPatterns.response(complete(settings, HomeworkPatterns.request(settings.model(), corpus).toString()), corpus);
+    }
+
+    ItemRules itemRules(String instruction, ItemRules current) throws Exception {
+        Configuration settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return ItemRules.response(complete(settings, ItemRules.request(settings.model(), instruction, current).toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {
