@@ -1,0 +1,97 @@
+package app.luohui.core;
+
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.LongFunction;
+
+public final class NotificationReplay {
+    public static final List<Intake.Source> SOURCES = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
+
+    public enum Outcome { CHECKED, PARTIAL, UNAVAILABLE }
+
+    public record Count(int readable, int added) {
+        public static final Count NONE = new Count(0, 0);
+        public Count {
+            if (readable < 0 || added < 0 || added > readable) throw new IllegalArgumentException("通知补查统计无效。");
+        }
+    }
+
+    public record Check(String scope, long at, Outcome outcome, Count count) {
+        public String describe(LongFunction<String> date) {
+            return switch (outcome) {
+                case CHECKED -> "重读系统保留通知 · " + date.apply(at) + " · 有正文 " + count.readable + " 条 · 新增来源 " + count.added + " 条";
+                case PARTIAL -> "已重读部分系统通知 · " + date.apply(at) + " · 有正文 " + count.readable + " 条 · 新增来源 " + count.added + " 条";
+                case UNAVAILABLE -> "上次暂未能读取系统保留的通知 · " + date.apply(at);
+            };
+        }
+    }
+
+    private NotificationReplay() {}
+
+    public static Map<Intake.Source, String> changed(Intake.Rule before, Intake.Rule after) {
+        var selected = new EnumMap<Intake.Source, String>(Intake.Source.class);
+        for (var source : SOURCES) {
+            String current = scope(after, source);
+            if (!current.isEmpty() && !current.equals(scope(before, source))) selected.put(source, current);
+        }
+        return selected;
+    }
+
+    public static String scope(Intake.Rule rule, Intake.Source source) {
+        if (!rule.usesSource(source)) return "";
+        var text = new StringBuilder(source.name());
+        append(text, rule.forSource(source), source);
+        for (var addition : rule.chatAdditions()) {
+            if (addition.source() != source) continue;
+            text.append('\n').append(addition.exclusive()).append('\n').append(String.join("\t", addition.groups())).append('\n')
+                    .append(addition.scope().kinds()).append('\n').append(String.join("\t", addition.scope().keywords())).append('\n')
+                    .append(String.join("\t", addition.scope().excludedKeywords())).append('\n')
+                    .append(String.join("\t", addition.scope().topicKeywords()));
+        }
+        text.append('\n').append(String.join("\t", rule.excludedKeywords()));
+        return CourseProgress.hash(text.toString());
+    }
+
+    private static void append(StringBuilder text, Intake.Rule rule, Intake.Source source) {
+        text.append('\n').append(rule.sources()).append('\n').append(rule.kinds()).append('\n')
+                .append(String.join("\t", rule.keywords())).append('\n').append(String.join("\t", rule.excludedKeywords())).append('\n')
+                .append(String.join("\t", rule.topicKeywords())).append('\n').append(String.join("\t", rule.groups(source))).append('\n')
+                .append(rule.currentQqCourses());
+    }
+
+    public static Check checked(Path directory, Intake.Rule rule, Intake.Source source) {
+        String current = scope(rule, source);
+        if (current.isEmpty()) return null;
+        try (var input = Files.newBufferedReader(file(directory, source))) {
+            String line = input.readLine();
+            if (line == null) return null;
+            var parts = line.split("\t", -1);
+            if (parts.length != 5 || !current.equals(parts[0])) return null;
+            long at = Long.parseLong(parts[1]);
+            return at <= 0 ? null : new Check(current, at, Outcome.valueOf(parts[2]),
+                    new Count(Integer.parseInt(parts[3]), Integer.parseInt(parts[4])));
+        } catch (IOException | IllegalArgumentException invalid) { return null; }
+    }
+
+    public static void remember(Path directory, Intake.Source source, Check check) throws IOException {
+        var temporary = Files.createTempFile(directory, "notification-replay-", ".tmp");
+        try {
+            try (var output = Files.newBufferedWriter(temporary)) {
+                output.write(check.scope + "\t" + check.at + "\t" + check.outcome.name() + "\t" + check.count.readable + "\t" + check.count.added);
+            }
+            var destination = file(directory, source);
+            try { Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(temporary); }
+    }
+
+    private static Path file(Path directory, Intake.Source source) {
+        return directory.resolve("notification-replay-" + source.name().toLowerCase(java.util.Locale.ROOT) + ".txt");
+    }
+}

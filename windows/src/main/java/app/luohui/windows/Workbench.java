@@ -12,6 +12,7 @@ import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
+import app.luohui.core.NotificationReplay;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
@@ -140,6 +141,7 @@ public final class Workbench {
     private final JTextArea summary = wrapped("", SURFACE);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
+    private final JTextArea notificationReplayState = wrapped("", SURFACE);
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
@@ -193,6 +195,9 @@ public final class Workbench {
     private long courseRetryAfter;
     private int nextChat;
     private int notificationAttempt;
+    private boolean notificationAllowed;
+    private final EnumMap<Source, String> waitingNotificationReplay = new EnumMap<>(Source.class);
+    private Map<Source, String> runningNotificationReplay = Map.of();
     private TrayIcon tray;
     private JDialog settingsWindow;
     private JDialog connectionsWindow;
@@ -337,6 +342,7 @@ public final class Workbench {
         add(setup, label("汇入状态", 18, INK, true), 12);
         var notice = settingsCard("系统通知");
         add(notice, notificationState, 7);
+        add(notice, notificationReplayState, 7);
         add(notice, notificationButton, 0);
         add(setup, notice, 9);
 
@@ -405,6 +411,7 @@ public final class Workbench {
         settingsWindow.setSize(Math.min(655, screen.width - 50), Math.min(695, screen.height - 80));
         settingsWindow.setLocationRelativeTo(frame);
         settingsWindow.setVisible(true);
+        updateNotificationReplayStatus();
         updateChatStatuses();
         updateCourseStatus();
         updateWebStatus();
@@ -1220,7 +1227,9 @@ public final class Workbench {
         var rule = inbox.rule();
         if (query.diagnosing()) add(body, wrapped(SourceCoverage.LIMIT, PAPER), 9);
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
-            addCoverage(body, "系统通知", notificationState.getText(), "查看通知设置", this::openSettings);
+            String checks = notificationReplayDetails(rule);
+            addCoverage(body, "系统通知", notificationState.getText() + (checks.isEmpty() ? "" : "\n" + checks),
+                    "查看通知设置", this::openSettings);
         }
         for (var chat : CHAT_SOURCES) {
             var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
@@ -1237,6 +1246,8 @@ public final class Workbench {
             } else if (chat == Channel.QQ && rule.currentQqCourses()) {
                 lines.add(notification + " · 本学期课程群作业由群聊补查");
             } else lines.add(notification + " · 仅覆盖系统提供的通知正文");
+            String replay = notificationReplayDetail(rule, chat.source);
+            if (!replay.isEmpty()) lines.add(replay);
             var base = rule.forSource(chat.source);
             for (var route : routes) {
                 lines.add(SourceCoverage.chatRange(route, chat.source));
@@ -1887,6 +1898,8 @@ public final class Workbench {
     private void toggleNotifications() {
         if (notifications.running()) {
             notificationAttempt++;
+            notificationAllowed = false;
+            waitingNotificationReplay.clear();
             notifications.stop();
             apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
             setNotificationStatus("采集暂停", false);
@@ -1898,16 +1911,20 @@ public final class Workbench {
     private void startNotifications(boolean ask) {
         if (notifications.running()) return;
         int attempt = ++notificationAttempt;
+        notificationAllowed = false;
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
             notifications.start(ask, state -> SwingUtilities.invokeLater(() -> {
                 if (attempt != notificationAttempt || !frame.isDisplayable()) return;
+                notificationAllowed = state.code().equals("ALLOWED") && notifications.running();
+                if (!notificationAllowed) waitingNotificationReplay.clear();
                 switch (state.code()) {
                     case "ALLOWED" -> {
                         if (!notifications.running()) return;
                         setNotificationStatus("采集中 · 等待 Windows 通知", true);
                         apply(() -> Files.writeString(inbox.directory().resolve("notifications.enabled"), "true"));
+                        startNotificationReplay();
                     }
                     case "NEEDS_PACKAGE" -> setNotificationStatus("需从开始菜单打开通知版", false);
                     case "DENIED", "NEEDS_PERMISSION" -> {
@@ -1939,21 +1956,7 @@ public final class Workbench {
     }
 
     private void receiveNotification(DesktopInbox.Input message) {
-        if (!frame.isDisplayable()) return;
-        // A Windows toast has a display label but no group identity. Scoped captures use the chat reader.
-        if (!inbox.rule().groups(message.channel().source).isEmpty()
-                || inbox.rule().hasExclusiveChatScope(message.channel().source)) return;
-        if (ChatGroups.supports(message.channel().source)) {
-            var candidate = Intake.parse(message.channel().source, message.origin(), message.body(), message.time(), zone, null);
-            boolean learned = !HomeworkPatterns.question(message.body()) && inbox.homeworkPatterns().recognizes(message.body());
-            boolean homework = candidate != null && candidate.kind() == Kind.HOMEWORK
-                    || learned && (candidate == null || candidate.kind() == Kind.OTHER);
-            if (homework && message.channel() == Channel.QQ && inbox.rule().currentQqCourses()) return;
-            String course = chatSettings.get(Channel.QQ).course(inbox.rule());
-            if (homework && ((!HomeworkPatterns.announcement(message.body()) && !learned)
-                    || Instant.ofEpochMilli(message.time()).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))
-                    || !ChatHistory.groupMatchesCourse(message.channel(), message.origin(), course))) return;
-        }
+        if (!frame.isDisplayable() || !passesToastContext(message)) return;
         apply(() -> {
             var result = inbox.capture(message);
             if (!result.added()) return;
@@ -1962,6 +1965,106 @@ public final class Workbench {
             if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
             reminders();
         });
+    }
+
+    private boolean passesToastContext(DesktopInbox.Input message) {
+        // A Windows toast has a display label but no group identity. Scoped captures use the chat reader.
+        if (!toastScope(inbox.rule(), message.channel().source)) return false;
+        if (ChatGroups.supports(message.channel().source)) {
+            var candidate = Intake.parse(message.channel().source, message.origin(), message.body(), message.time(), zone, null);
+            boolean learned = !HomeworkPatterns.question(message.body()) && inbox.homeworkPatterns().recognizes(message.body());
+            boolean homework = candidate != null && candidate.kind() == Kind.HOMEWORK
+                    || learned && (candidate == null || candidate.kind() == Kind.OTHER);
+            if (homework && message.channel() == Channel.QQ && inbox.rule().currentQqCourses()) return false;
+            String course = chatSettings.get(Channel.QQ).course(inbox.rule());
+            if (homework && ((!HomeworkPatterns.announcement(message.body()) && !learned)
+                    || Instant.ofEpochMilli(message.time()).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))
+                    || !ChatHistory.groupMatchesCourse(message.channel(), message.origin(), course))) return false;
+        }
+        return true;
+    }
+
+    static boolean toastScope(Rule rule, Source source) {
+        var range = rule.forSource(source);
+        return range.sources().contains(source) && !range.kinds().isEmpty() && rule.groups(source).isEmpty()
+                && !rule.hasExclusiveChatScope(source)
+                && !(source == Source.QQ && rule.currentQqCourses() && range.kinds().equals(EnumSet.of(Kind.HOMEWORK)));
+    }
+
+    private void queueNotificationReplay(Map<Source, String> changed, Rule proposed) {
+        if (!notificationAllowed && !notifications.running()) return;
+        changed.forEach((source, scope) -> {
+            if (toastScope(proposed, source)) waitingNotificationReplay.put(source, scope);
+        });
+        startNotificationReplay();
+    }
+
+    private void startNotificationReplay() {
+        if (!notificationAllowed || !runningNotificationReplay.isEmpty()) return;
+        Rule current = inbox.rule();
+        waitingNotificationReplay.entrySet().removeIf(entry -> !toastScope(current, entry.getKey())
+                || !entry.getValue().equals(NotificationReplay.scope(current, entry.getKey())));
+        if (waitingNotificationReplay.isEmpty()) return;
+        var requested = Map.copyOf(waitingNotificationReplay);
+        waitingNotificationReplay.clear();
+        runningNotificationReplay = requested;
+        int attempt = notificationAttempt;
+        updateNotificationReplayStatus();
+        new SwingWorker<WindowsNotifications.Snapshot, Void>() {
+            @Override protected WindowsNotifications.Snapshot doInBackground() throws Exception {
+                return WindowsNotifications.snapshot(requested.keySet());
+            }
+
+            @Override protected void done() {
+                runningNotificationReplay = Map.of();
+                if (!frame.isDisplayable()) return;
+                try {
+                    if (attempt != notificationAttempt || !notificationAllowed) return;
+                    WindowsNotifications.Snapshot snapshot;
+                    try { snapshot = get(); }
+                    catch (ExecutionException unavailable) { snapshot = WindowsNotifications.Snapshot.UNAVAILABLE; }
+                    settleNotificationReplay(requested, snapshot);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                } catch (IOException unavailable) {
+                    status.setText("暂时无法保存通知补查结果。");
+                } finally {
+                    updateNotificationReplayStatus();
+                    startNotificationReplay();
+                }
+            }
+        }.execute();
+    }
+
+    void settleNotificationReplay(Map<Source, String> requested, WindowsNotifications.Snapshot snapshot) throws IOException {
+        var live = new EnumMap<Source, String>(Source.class);
+        var rule = inbox.rule();
+        requested.forEach((source, scope) -> {
+            if (toastScope(rule, source) && scope.equals(NotificationReplay.scope(rule, source))) live.put(source, scope);
+        });
+        if (live.isEmpty()) return;
+        var messages = snapshot.available() ? snapshot.messages().stream().filter(message -> live.containsKey(message.channel().source)).toList()
+                : List.<DesktopInbox.Input>of();
+        var accepted = messages.stream().filter(this::passesToastContext)
+                .sorted(java.util.Comparator.comparingLong(DesktopInbox.Input::time)).toList();
+        var saved = inbox.capture(accepted);
+        var added = new EnumMap<Source, Integer>(Source.class);
+        for (int index = 0; index < saved.size(); index++) if (saved.get(index).added()) {
+            added.merge(accepted.get(index).channel().source, 1, Integer::sum);
+        }
+        long now = System.currentTimeMillis();
+        for (var entry : live.entrySet()) {
+            var source = entry.getKey();
+            int readable = (int) messages.stream().filter(message -> message.channel().source == source).count();
+            var outcome = !snapshot.available() ? NotificationReplay.Outcome.UNAVAILABLE
+                    : snapshot.partial().contains(source) ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
+            NotificationReplay.remember(inbox.directory(), source, new NotificationReplay.Check(entry.getValue(), now, outcome,
+                    new NotificationReplay.Count(readable, added.getOrDefault(source, 0))));
+        }
+        if (saved.stream().anyMatch(result -> result.added() || result.changed())) {
+            render(selected);
+            reminders();
+        }
     }
 
     private void learnHomework() {
@@ -2280,6 +2383,32 @@ public final class Workbench {
         notificationState.setText(text);
         notificationState.setForeground(active ? GREEN.darker() : MUTED);
         notificationButton.setText(active ? "暂停系统通知" : "开启系统通知");
+        updateNotificationReplayStatus();
+    }
+
+    private String notificationReplayDetail(Rule rule, Source source) {
+        String scope = NotificationReplay.scope(rule, source);
+        if (notificationAllowed && (scope.equals(waitingNotificationReplay.get(source)) || scope.equals(runningNotificationReplay.get(source)))) {
+            return "正在按新范围重读系统保留的通知";
+        }
+        var previous = NotificationReplay.checked(inbox.directory(), rule, source);
+        return previous == null ? "" : previous.describe(this::date);
+    }
+
+    private String notificationReplayDetails(Rule rule) {
+        var details = new ArrayList<String>();
+        for (var source : NotificationReplay.SOURCES) {
+            String detail = notificationReplayDetail(rule, source);
+            if (!detail.isEmpty()) details.add(source.label + " · " + detail);
+        }
+        return String.join("\n", details);
+    }
+
+    private void updateNotificationReplayStatus() {
+        if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
+        String text = notificationReplayDetails(inbox.rule());
+        notificationReplayState.setText(text);
+        notificationReplayState.setVisible(!text.isEmpty());
     }
 
     private void openChaoxing() {
@@ -2642,6 +2771,12 @@ public final class Workbench {
         if (!stopping) checkPendingWebsite();
         reminders();
         if (connected != null) connected.run();
+        if (!stopping) {
+            var changed = NotificationReplay.changed(previous, proposal);
+            if (changed.containsKey(Source.WECHAT) != changed.containsKey(Source.QQ)) nextChat = changed.containsKey(Source.WECHAT) ? 0 : 1;
+            queueNotificationReplay(changed, proposal);
+        }
+        updateNotificationReplayStatus();
         if (courseScopeChanged) refreshCourses(false);
     }
 

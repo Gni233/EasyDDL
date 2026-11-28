@@ -25,6 +25,7 @@ import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
+import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
@@ -940,7 +941,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.61", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.63", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -956,6 +957,8 @@ public final class MainActivity extends Activity {
         String coverage = received == 0 ? "未记录到匹配通知" : "最近收录 " + Reminders.date(received);
         if (rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
         if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
+        var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);
+        if (replay != null) coverage += "\n" + replay.describe(Reminders::date);
         return coverage;
     }
 
@@ -1085,6 +1088,17 @@ public final class MainActivity extends Activity {
             try { NotificationListenerService.requestRebind(new ComponentName(this, NotificationCapture.class)); }
             catch (SecurityException revoked) { /* The next render shows the revoked permission. */ }
         }
+    }
+
+    private void replayNotificationsAfterRules(Intake.Rule previous, Intake.Rule proposed) {
+        if (!preferences.capturing() || !listenerGranted()) return;
+        var changed = NotificationReplay.changed(previous, proposed);
+        if (changed.isEmpty()) {
+            if (previous.equals(proposed)) refreshNotificationConnection();
+            return;
+        }
+        NotificationCapture.replayChanges(changed);
+        if (!NotificationCapture.isConnected()) refreshNotificationConnection();
     }
 
     private void openCaptureSettings() {
@@ -1881,7 +1895,7 @@ public final class MainActivity extends Activity {
             main.removeCallbacks(courseTick);
             main.post(courseTick);
         }
-        refreshNotificationConnection();
+        replayNotificationsAfterRules(previous, proposal);
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
         render(true);

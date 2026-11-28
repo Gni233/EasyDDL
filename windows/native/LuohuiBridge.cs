@@ -34,6 +34,8 @@ internal static class LuohuiBridge
                 return WriteKey(args[1]);
             if (args.Length == 3 && args[0] == "watch")
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask");
+            if (args.Length == 2 && args[0] == "notification-snapshot")
+                return Snapshot(args[1]);
             if ((args.Length == 5 || args.Length == 6) && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
                     args.Length == 6 ? args[5] : "");
@@ -58,7 +60,7 @@ internal static class LuohuiBridge
         }
         catch (Exception error)
         {
-            if (args.Length > 0 && args[0] == "watch")
+            if (args.Length > 0 && (args[0] == "watch" || args[0] == "notification-snapshot"))
                 Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
             if (args.Length > 0 && args[0] == "chaoxing") Console.WriteLine("CHAO_ERROR");
             if (args.Length > 0 && args[0] == "assignment") Console.WriteLine("WORK_ERROR");
@@ -120,9 +122,7 @@ internal static class LuohuiBridge
 
     private static int Watch(int parentId, bool ask)
     {
-        uint nameLength = 0;
-        int state = GetCurrentPackageFullName(ref nameLength, null);
-        if (state == NoPackage)
+        if (!HasPackage())
         {
             Status("NEEDS_PACKAGE", "");
             return 0;
@@ -167,6 +167,75 @@ internal static class LuohuiBridge
         return 0;
     }
 
+    private static bool HasPackage()
+    {
+        uint nameLength = 0;
+        return GetCurrentPackageFullName(ref nameLength, null) != NoPackage;
+    }
+
+    private static int Snapshot(string requested)
+    {
+        var sources = new HashSet<string>(requested.Split(','), StringComparer.Ordinal);
+        if (sources.Any(source => source != "QQ" && source != "WECHAT" && source != "CHAOXING"))
+            return 2;
+        if (!HasPackage())
+        {
+            Status("NEEDS_PACKAGE", "");
+            return 0;
+        }
+        using (Form dispatcher = new Form { ShowInTaskbar = false, Opacity = 0 })
+        {
+            int exit = 1;
+            dispatcher.Shown += async delegate
+            {
+                dispatcher.Hide();
+                try { exit = await ReadSnapshot(sources); }
+                catch (Exception error)
+                {
+                    Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
+                }
+                finally { dispatcher.Close(); }
+            };
+            Application.Run(dispatcher);
+            return exit;
+        }
+    }
+
+    private static async Task<int> ReadSnapshot(HashSet<string> sources)
+    {
+        const int maxPerSource = 100;
+        var listener = UserNotificationListener.Current;
+        var permission = listener.GetAccessStatus();
+        if (permission != UserNotificationListenerAccessStatus.Allowed)
+        {
+            Status(permission == UserNotificationListenerAccessStatus.Denied ? "DENIED" : "NEEDS_PERMISSION", "");
+            return 0;
+        }
+        Status("ALLOWED", "");
+        var notifications = await listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask();
+        var emitted = sources.ToDictionary(source => source, source => 0, StringComparer.Ordinal);
+        var partial = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in notifications.OrderByDescending(item => item.CreationTime))
+        {
+            var toast = ReadToast(item, sources);
+            if (toast == null) continue;
+            if (emitted[toast.Source] >= maxPerSource)
+            {
+                partial.Add(toast.Source);
+                continue;
+            }
+            WriteToast(toast);
+            emitted[toast.Source]++;
+        }
+        if (listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed)
+        {
+            Status("DENIED", "");
+            return 0;
+        }
+        Status("DONE", String.Join(",", partial.OrderBy(source => source, StringComparer.Ordinal)));
+        return 0;
+    }
+
     private static async Task Receive(Process parent, Form consent, bool ask)
     {
         UserNotificationListener listener = UserNotificationListener.Current;
@@ -192,41 +261,58 @@ internal static class LuohuiBridge
             var upcoming = new HashSet<string>(StringComparer.Ordinal);
             foreach (UserNotification item in notifications)
             {
-                string appId;
-                string name;
-                try
-                {
-                    appId = item.AppInfo.AppUserModelId ?? "";
-                    name = item.AppInfo.DisplayInfo.DisplayName ?? "";
-                }
-                catch (COMException)
-                {
-                    continue;
-                }
-                string source = Source(appId, name);
-                if (source == null)
-                    continue;
-                NotificationBinding binding = item.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
-                if (binding == null)
-                    continue;
-                List<string> texts = binding.GetTextElements().Select(text => text.Text ?? "")
-                    .Where(text => !String.IsNullOrWhiteSpace(text)).ToList();
-                if (texts.Count == 0)
-                    continue;
-                string title = texts.Count > 1 ? texts[0] : name;
-                string body = String.Join("\n", texts.Skip(texts.Count > 1 ? 1 : 0));
-                long stamp = item.CreationTime.ToUnixTimeMilliseconds();
-                string key = appId + ":" + item.Id + ":" + stamp.ToString(CultureInfo.InvariantCulture) + ":" + body;
-                upcoming.Add(key);
-                if (current.Contains(key))
-                    continue;
-                Console.WriteLine("TOAST\t{0}\t{1}\t{2}\t{3}\t{4}", source, stamp.ToString(CultureInfo.InvariantCulture),
-                    Encode(title, 240), Encode(body, 12000), Encode(key, 12500));
-                Console.Out.Flush();
+                var toast = ReadToast(item, null);
+                if (toast == null) continue;
+                upcoming.Add(toast.Key);
+                if (!current.Contains(toast.Key)) WriteToast(toast);
             }
             current = upcoming;
             await Task.Delay(5500);
         }
+    }
+
+    private sealed class Toast
+    {
+        public string Source;
+        public long Stamp;
+        public string Title;
+        public string Body;
+        public string Key;
+    }
+
+    private static Toast ReadToast(UserNotification item, HashSet<string> allowed)
+    {
+        string appId;
+        string name;
+        try
+        {
+            appId = item.AppInfo.AppUserModelId ?? "";
+            name = item.AppInfo.DisplayInfo.DisplayName ?? "";
+        }
+        catch (COMException) { return null; }
+        string source = Source(appId, name);
+        if (source == null || allowed != null && !allowed.Contains(source)) return null;
+        NotificationBinding binding = item.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
+        if (binding == null) return null;
+        var texts = binding.GetTextElements().Select(text => text.Text ?? "").Where(text => !String.IsNullOrWhiteSpace(text)).ToList();
+        if (texts.Count == 0) return null;
+        string body = String.Join("\n", texts.Skip(texts.Count > 1 ? 1 : 0));
+        long stamp = item.CreationTime.ToUnixTimeMilliseconds();
+        return new Toast
+        {
+            Source = source,
+            Stamp = stamp,
+            Title = texts.Count > 1 ? texts[0] : name,
+            Body = body,
+            Key = appId + ":" + item.Id + ":" + stamp.ToString(CultureInfo.InvariantCulture) + ":" + body
+        };
+    }
+
+    private static void WriteToast(Toast toast)
+    {
+        Console.WriteLine("TOAST\t{0}\t{1}\t{2}\t{3}\t{4}", toast.Source, toast.Stamp.ToString(CultureInfo.InvariantCulture),
+            Encode(toast.Title, 240), Encode(toast.Body, 12000), Encode(toast.Key, 12500));
+        Console.Out.Flush();
     }
 
     private static string Source(string appId, string title)

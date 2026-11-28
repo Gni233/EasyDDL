@@ -201,7 +201,15 @@ final class Preferences {
     }
 
     void setCapturing(boolean enabled) {
-        store.edit().putBoolean("captureEnabled", enabled).apply();
+        synchronized (WEB_SETTINGS) { store.edit().putBoolean("captureEnabled", enabled).apply(); }
+    }
+
+    boolean withNotificationScope(Intake.Source source, String scope, Runnable effect) {
+        synchronized (WEB_SETTINGS) {
+            if (!capturing() || !scope.equals(app.luohui.core.NotificationReplay.scope(rule(), source))) return false;
+            effect.run();
+            return true;
+        }
     }
 
     long lastNotification(Intake.Source source) {
