@@ -37,7 +37,10 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -452,12 +455,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             if (duplicate != null) {
                 absorbed = duplicate.id();
-                var transfer = new ContentValues();
-                transfer.put("entry_id", id);
-                String[] oldId = {Long.toString(absorbed)};
-                database.execSQL("INSERT INTO item_merges (old_id, fingerprint) SELECT entry_id, fingerprint FROM evidence WHERE entry_id = ?", oldId);
-                database.update("evidence", transfer, "entry_id = ?", oldId);
-                database.delete("entries", "id = ?", oldId);
+                absorbEvidence(database, absorbed, id);
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()));
@@ -487,6 +485,15 @@ final class InboxStore extends SQLiteOpenHelper {
         database.insertOrThrow("evidence", null, evidence);
     }
 
+    private static void absorbEvidence(SQLiteDatabase database, long from, long to) {
+        var transfer = new ContentValues();
+        transfer.put("entry_id", to);
+        String[] oldId = {Long.toString(from)};
+        database.execSQL("INSERT INTO item_merges (old_id, fingerprint) SELECT entry_id, fingerprint FROM evidence WHERE entry_id = ?", oldId);
+        database.update("evidence", transfer, "entry_id = ?", oldId);
+        database.delete("entries", "id = ?", oldId);
+    }
+
     private void afterCapture(Result result, boolean demo, boolean cancelled) {
         var preferences = new Preferences(context);
         changed();
@@ -504,21 +511,35 @@ final class InboxStore extends SQLiteOpenHelper {
                 List.of(new HomeworkMatch.Original(context, body, incoming.link(), platform, false)), learned);
         if (wanted.links().size() > 1 || wanted.links().isEmpty() && wanted.courses().isEmpty()) return null;
 
+        var candidates = homeworkProofs(db, learned, now - HomeworkMatch.TERM_WINDOW, 501);
+        if (candidates.size() > 500) return null;
         long matched = -1;
         int strongest = 0;
-        int examined = 0;
+        for (var candidate : candidates) {
+            int score = HomeworkMatch.score(wanted, candidate.proof());
+            if (score > strongest) {
+                matched = candidate.id();
+                strongest = score;
+            } else if (score > 0 && score == strongest) matched = -1;
+        }
+        return matched < 0 ? null : find(db, "id", Long.toString(matched));
+    }
+
+    private record StoredHomework(long id, HomeworkMatch.Proof proof) {}
+
+    private static List<StoredHomework> homeworkProofs(SQLiteDatabase db, HomeworkPatterns.Rules learned, long since, int limit) {
+        var candidates = new ArrayList<StoredHomework>();
         try (var rows = db.rawQuery("""
                 SELECT item.id, item.title, item.link, item.updated, original.context, original.body, original.link, original.source
                 FROM (
                     SELECT id, title, link, updated FROM entries
                     WHERE kind = 'HOMEWORK' AND demo = 0 AND updated >= ?
-                    ORDER BY updated DESC LIMIT 501
+                    ORDER BY updated DESC LIMIT ?
                 ) AS item JOIN evidence AS original ON original.entry_id = item.id
                 ORDER BY item.id, original.id
-                """, new String[]{Long.toString(now - HomeworkMatch.TERM_WINDOW)})) {
+                """, new String[]{Long.toString(since), Integer.toString(limit)})) {
             boolean more = rows.moveToFirst();
             while (more) {
-                if (++examined > 500) return null;
                 long id = rows.getLong(0);
                 String title = rows.getString(1);
                 String link = rows.getString(2);
@@ -526,19 +547,19 @@ final class InboxStore extends SQLiteOpenHelper {
                 var originals = new ArrayList<HomeworkMatch.Original>();
                 do {
                     var original = rows.getString(5);
-                    var lines = original.split("\\r?\\n", 3);
-                    boolean course = "CHAOXING".equals(rows.getString(7)) && lines.length > 1 && CourseSync.openStatus(lines[1].strip());
+                    boolean course = "CHAOXING".equals(rows.getString(7)) && courseOriginal(original);
                     originals.add(new HomeworkMatch.Original(rows.getString(4), original, rows.getString(6), course, false));
                     more = rows.moveToNext();
                 } while (more && rows.getLong(0) == id);
-                int score = HomeworkMatch.score(wanted, HomeworkMatch.describe(title, link, updated, originals, learned));
-                if (score > strongest) {
-                    matched = id;
-                    strongest = score;
-                } else if (score > 0 && score == strongest) matched = -1;
+                candidates.add(new StoredHomework(id, HomeworkMatch.describe(title, link, updated, originals, learned)));
             }
         }
-        return matched < 0 ? null : find(db, "id", Long.toString(matched));
+        return candidates;
+    }
+
+    private static boolean courseOriginal(String body) {
+        var lines = body.split("\\r?\\n", 3);
+        return lines.length > 1 && CourseSync.openStatus(lines[1].strip());
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
@@ -1080,13 +1101,7 @@ final class InboxStore extends SQLiteOpenHelper {
                         questions.isEmpty() && old != null ? old.prompts() : questions,
                         files.isEmpty() && old != null ? old.attachments() : files);
                 if (!detail.equals(old)) {
-                    var values = new ContentValues();
-                    values.put("entry_id", entry.id());
-                    values.put("assignment_key", entryKey);
-                    values.put("overview", detail.overview());
-                    values.put("prompts", detail.prompts());
-                    values.put("attachments", detail.attachments());
-                    database.replaceOrThrow("work_details", null, values);
+                    writeWorkDetail(database, entry.id(), entryKey, detail);
                     updated = true;
                 }
                 Long due = HomeworkDates.detailTime(summary, System.currentTimeMillis(), ZoneId.systemDefault());
@@ -1106,6 +1121,16 @@ final class InboxStore extends SQLiteOpenHelper {
             changed();
             Reminders.schedule(context);
         }
+    }
+
+    private static void writeWorkDetail(SQLiteDatabase database, long id, String key, WorkDetail detail) {
+        var values = new ContentValues();
+        values.put("entry_id", id);
+        values.put("assignment_key", key);
+        values.put("overview", detail.overview());
+        values.put("prompts", detail.prompts());
+        values.put("attachments", detail.attachments());
+        database.replaceOrThrow("work_details", null, values);
     }
 
     void reconcileCourse(Set<String> completed, Set<String> reopened) {
@@ -1140,6 +1165,116 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (updated) { changed(); Reminders.schedule(context); }
+    }
+
+    int reconcileHomework(String scope, Map<Long, String> verified, long now) {
+        if (verified.isEmpty()) return 0;
+        var preferences = new Preferences(context);
+        var dismissed = new LinkedHashSet<Long>();
+        int merged = preferences.withCurrentCourseScope(scope, () -> mergeVerifiedHomework(preferences, verified, now, dismissed));
+        for (long id : dismissed) Reminders.dismiss(context, id);
+        if (merged > 0) { changed(); Reminders.schedule(context); }
+        return merged;
+    }
+
+    private int mergeVerifiedHomework(Preferences preferences, Map<Long, String> verified, long now, Set<Long> dismissed) {
+        var learned = preferences.homeworkPatterns();
+        var rules = preferences.itemRules();
+        var intake = preferences.rule();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var zone = ZoneId.systemDefault();
+        long since = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
+        var database = getWritableDatabase();
+        int merged = 0;
+        database.beginTransaction();
+        try {
+            var recent = homeworkProofs(database, learned, since, -1);
+            var courses = recent.stream().filter(candidate -> candidate.proof().course()).collect(java.util.stream.Collectors.toList());
+            var sent = new LinkedHashMap<Long, Set<Long>>();
+            for (var candidate : recent) {
+                if (candidate.proof().course()) continue;
+                var choice = homeworkAnchor(candidate.proof(), courses);
+                if (choice == null) continue;
+                String expected = verified.get(choice.id());
+                if (expected == null) continue;
+                var anchor = find(database, "id", Long.toString(choice.id()));
+                var notice = find(database, "id", Long.toString(candidate.id()));
+                if (anchor == null || notice == null || !expected.equals(CourseLinks.assignmentKey(anchor.link()))) continue;
+                if (evidence(anchor.id()).stream().noneMatch(original -> original.source() == Intake.Source.CHAOXING
+                        && expected.equals(CourseLinks.assignmentKey(original.link())) && courseOriginal(original.body())
+                        && intake.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, original.context(), original.body()))) continue;
+                if (mergeHomework(database, anchor, notice, expected)) dismissed.add(anchor.id());
+                if (notice.reminderSentFor() != null) {
+                    sent.computeIfAbsent(anchor.id(), id -> new HashSet<>()).add(notice.reminderSentFor());
+                }
+                dismissed.add(notice.id());
+                merged++;
+            }
+            for (var saved : sent.entrySet()) {
+                String id = Long.toString(saved.getKey());
+                var entry = find(database, "id", id);
+                Long deadline = exactDeadline(entry, rules, roster);
+                if (deadline == null || deadline.equals(entry.reminderSentFor()) || !saved.getValue().contains(deadline)) continue;
+                var values = new ContentValues();
+                values.put("remind_sent_due", deadline);
+                database.update("entries", values, "id = ?", new String[]{id});
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        return merged;
+    }
+
+    private static StoredHomework homeworkAnchor(HomeworkMatch.Proof notice, List<StoredHomework> courses) {
+        StoredHomework direct = null;
+        StoredHomework matching = null;
+        int directCount = 0;
+        int matches = 0;
+        for (var course : courses) {
+            int score = HomeworkMatch.score(notice, course.proof());
+            if (score == 0) continue;
+            if (!notice.links().isEmpty() && !course.proof().links().isEmpty()) {
+                direct = course;
+                directCount++;
+            } else {
+                matching = course;
+                matches++;
+            }
+        }
+        if (directCount != 0) return directCount == 1 ? direct : null;
+        return matches == 1 ? matching : null;
+    }
+
+    private static boolean mergeHomework(SQLiteDatabase database, Entry anchor, Entry notice, String key) {
+        String target = Long.toString(anchor.id());
+        var local = DeadlineEdit.Saved.newer(anchor.localDeadline(), notice.localDeadline());
+        boolean manuallyHandled = notice.done() && !notice.submitted();
+        boolean done = anchor.done() || manuallyHandled;
+        Long completedAt = anchor.completedAt();
+        if (manuallyHandled && notice.completedAt() != null) {
+            completedAt = completedAt == null ? notice.completedAt() : Math.min(completedAt, notice.completedAt());
+        }
+        var values = new ContentValues();
+        values.put("done", done ? 1 : 0);
+        values.put("completed_at", completedAt);
+        values.put("updated", Math.max(anchor.updated(), notice.updated()));
+        if (local != null) values.put("local_deadline", local.encode());
+        if (anchor.reminderOverride() == null && notice.reminderOverride() != null) {
+            values.put("reminder_override", notice.reminderOverride());
+        }
+        var detail = workDetail(database, notice.id(), key);
+        if (detail != null) {
+            var current = workDetail(database, anchor.id(), key);
+            var combined = current == null ? detail : new WorkDetail(
+                    current.overview().isEmpty() ? detail.overview() : current.overview(),
+                    current.prompts().isEmpty() ? detail.prompts() : current.prompts(),
+                    current.attachments().isEmpty() ? detail.attachments() : current.attachments());
+            if (!combined.equals(current)) writeWorkDetail(database, anchor.id(), key, combined);
+        }
+        absorbEvidence(database, notice.id(), anchor.id());
+        database.update("entries", values, "id = ?", new String[]{target});
+        return done;
     }
 
     void delete(long id) {

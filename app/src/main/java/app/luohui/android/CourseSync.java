@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
@@ -162,7 +163,8 @@ final class CourseSync {
     }
 
     record Preview(long id, CoursePreviews.Candidate candidate) {}
-    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened, List<Preview> previews) {}
+    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened,
+                    List<Preview> previews, Map<Long, String> verified) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
@@ -186,6 +188,18 @@ final class CourseSync {
             catch (RuntimeException unavailable) { saved = false; }
             boolean result = saved;
             main.post(() -> done.accept(result));
+        });
+    }
+
+    static void reconcileHomework(Context context, Report report, String scope, Map<Long, String> verified) {
+        if (report.state() != State.READY || report.total() == 0 || report.checked() != report.total() || verified.isEmpty()) return;
+        var application = context.getApplicationContext();
+        WRITER.execute(() -> {
+            try (var inbox = new InboxStore(application)) {
+                inbox.reconcileHomework(scope, verified, System.currentTimeMillis());
+            } catch (RuntimeException unavailable) {
+                System.err.println("Course merge unavailable: " + unavailable.getClass().getSimpleName());
+            }
         });
     }
 
@@ -230,7 +244,7 @@ final class CourseSync {
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                       boolean includeOpen, boolean respectRule, boolean reconcile) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
-            return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of());
+            return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of(), Map.of());
         }
         String course = page.optString("course").trim();
         if (course.isEmpty()) course = courseName;
@@ -238,6 +252,7 @@ final class CourseSync {
         final var pending = new HashSet<String>();
         final var reopened = new HashSet<String>();
         final var previews = new ArrayList<Preview>();
+        final var verified = new LinkedHashMap<Long, String>();
         var positives = page.optJSONArray("completed");
         if (positives != null) for (int i = 0; i < Math.min(300, positives.length()); i++) {
             String address = positives.optString(i);
@@ -250,7 +265,8 @@ final class CourseSync {
         long now = System.currentTimeMillis();
         long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
         int added = 0;
-        boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();
+        boolean partial = rows.length() > 300 || page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty()
+                || positives != null && positives.length() > 300;
         var targets = new LinkedHashMap<String, CourseTargetStore.Target>();
         try (var inbox = new InboxStore(context)) {
             var rule = new Preferences(context).rule();
@@ -284,6 +300,7 @@ final class CourseSync {
                 String evidence = HomeworkDates.hasCountdown(clock) ? body + "\n" + clock + "（抓取时）" : body;
                 var captured = inbox.captureCourse(course, evidence, observed);
                 if (captured.added()) added++;
+                if (key != null && captured.id() > 0) verified.put(captured.id(), key);
                 var preview = CoursePreviews.candidate(address, row.optString("previewUrl"));
                 if (preview != null && captured.id() >= 0 && inbox.needsWorkPreview(captured.id(), key)) {
                     previews.add(new Preview(captured.id(), preview));
@@ -293,6 +310,6 @@ final class CourseSync {
             if (reconcile) inbox.reconcileCourse(completed, reopened);
         }
         CourseTargetStore.remember(context, provider, targets, now);
-        return new Imported(added, partial, completed, pending, reopened, List.copyOf(previews));
+        return new Imported(added, partial, completed, pending, reopened, List.copyOf(previews), Map.copyOf(verified));
     }
 }

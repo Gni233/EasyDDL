@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Collections;
 import java.util.function.Consumer;
 
@@ -57,6 +58,7 @@ final class CourseDiscovery {
     private final HashSet<String> submitted = new HashSet<>();
     private final HashSet<String> pending = new HashSet<>();
     private final HashSet<String> reopened = new HashSet<>();
+    private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
     private List<Course> courses = new ArrayList<>();
@@ -220,7 +222,8 @@ final class CourseDiscovery {
         partial |= data.optBoolean("partial");
         if (term.isEmpty()) term = data.optString("term");
         currentTerm &= data.optBoolean("currentTerm") && term.equals(data.optString("term"));
-        for (int i = 0; i < rows.length() && found.size() < 120; i++) {
+        int i = 0;
+        for (; i < rows.length() && found.size() < 120; i++) {
             var row = rows.optJSONObject(i);
             if (row == null) { partial = true; continue; }
             String url = row.optString("url");
@@ -231,6 +234,7 @@ final class CourseDiscovery {
             }
             else partial = true;
         }
+        if (i < rows.length()) partial = true;
         String next = data.optString("next");
         if (!next.isEmpty()) {
             if (catalogPages.size() < 10 && found.size() < 120 && provider.accepts(next) && catalogPages.add(next)) {
@@ -313,6 +317,7 @@ final class CourseDiscovery {
             submitted.addAll(imported.completed());
             pending.addAll(imported.pending());
             reopened.addAll(imported.reopened());
+            verifiedAssignments.putAll(imported.verified());
             String next = data.optString("next");
             if (targeted) finishAssignmentPage(next);
             else collectPreviews(imported.previews(), () -> finishAssignmentPage(next));
@@ -442,6 +447,7 @@ final class CourseDiscovery {
         if ((!rosterOnly && state == State.READY) || state == State.LOGIN) clearJournal();
         close();
         new CourseSync(owner).record(provider, report, scope);
+        if (!rosterOnly) CourseSync.reconcileHomework(owner, report, scope, Map.copyOf(verifiedAssignments));
         result.accept(report);
     }
 

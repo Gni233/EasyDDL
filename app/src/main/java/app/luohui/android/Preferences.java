@@ -152,6 +152,14 @@ final class Preferences {
         }
     }
 
+    int withCurrentCourseScope(String expected, java.util.function.IntSupplier action) {
+        synchronized (WEB_SETTINGS) {
+            var current = rule();
+            return CourseSync.enabled(current) && expected.equals(app.luohui.core.CourseProgress.scope(current))
+                    ? action.getAsInt() : 0;
+        }
+    }
+
     List<PendingWebsites.Pending> pendingWebsites() { return PendingWebsites.decode(store.getString("pendingWebsites", "")); }
 
     RuleEdit editCommon(EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds, int hours, boolean changes,
