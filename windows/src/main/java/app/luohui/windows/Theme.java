@@ -23,8 +23,10 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.UIManager;
@@ -117,6 +119,19 @@ final class Theme {
         return button;
     }
 
+    static JButton moreButton(ActionListener action) {
+        JButton button = button("", false, action);
+        button.setIcon(new Icon() {
+            @Override public int getIconWidth() { return 12; }
+            @Override public int getIconHeight() { return 12; }
+            @Override public void paintIcon(Component owner, Graphics canvas, int x, int y) {
+                canvas.setColor(owner.getForeground());
+                for (int offset = 1; offset < 10; offset += 4) canvas.fillOval(x + offset, y + 5, 2, 2);
+            }
+        });
+        return button;
+    }
+
     static JPanel panel(Color color) {
         JPanel panel = new JPanel(new BorderLayout());
         panel.setBackground(color);
@@ -140,7 +155,14 @@ final class Theme {
     }
 
     static void styleScrollPane(JScrollPane pane) {
-        pane.getVerticalScrollBar().setUI(new BasicScrollBarUI() {
+        pane.getVerticalScrollBar().setUI(scrollBar());
+        pane.getVerticalScrollBar().setPreferredSize(new Dimension(10, 0));
+        pane.getHorizontalScrollBar().setUI(scrollBar());
+        pane.getHorizontalScrollBar().setPreferredSize(new Dimension(0, 10));
+    }
+
+    private static BasicScrollBarUI scrollBar() {
+        return new BasicScrollBarUI() {
             @Override protected JButton createDecreaseButton(int orientation) { return arrow(); }
             @Override protected JButton createIncreaseButton(int orientation) { return arrow(); }
             @Override protected void paintTrack(Graphics g, javax.swing.JComponent c, Rectangle bounds) {
@@ -152,7 +174,11 @@ final class Theme {
                 var g = (Graphics2D) canvas.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 g.setColor(isThumbRollover() ? MUTED : EDGE);
-                g.fillRoundRect(bounds.x + 2, bounds.y, Math.max(3, bounds.width - 4), bounds.height, 6, 6);
+                boolean horizontal = scrollbar.getOrientation() == JScrollBar.HORIZONTAL;
+                int xInset = horizontal ? 0 : 2;
+                int yInset = horizontal ? 2 : 0;
+                g.fillRoundRect(bounds.x + xInset, bounds.y + yInset,
+                        Math.max(3, bounds.width - 2 * xInset), Math.max(3, bounds.height - 2 * yInset), 6, 6);
                 g.dispose();
             }
             private JButton arrow() {
@@ -161,8 +187,7 @@ final class Theme {
                 button.setFocusable(false);
                 return button;
             }
-        });
-        pane.getVerticalScrollBar().setPreferredSize(new Dimension(10, 0));
+        };
     }
 
     static JPanel column(Color color) {

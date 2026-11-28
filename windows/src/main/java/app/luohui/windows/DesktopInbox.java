@@ -609,7 +609,7 @@ final class DesktopInbox {
             items = List.copyOf(saved);
             nextId = number(values, "next");
         } catch (RuntimeException invalid) {
-            throw new IOException("无法读取本机收件箱。原文件已保留。", invalid);
+            throw new IOException("无法读取本机事项。原文件已保留。", invalid);
         }
     }
 

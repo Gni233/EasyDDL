@@ -20,6 +20,11 @@ public final class Timeline {
         public String label(LocalDate today) { return Timeline.label(day, today); }
         public String basis() { return deadline ? "截止" : "收录"; }
         public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
+
+        public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
+            if (!deadline) return label(today) + "收录";
+            return (showDay ? label(today) + " " : "") + time + (kind == Intake.Kind.OTHER ? "" : " 截止");
+        }
     }
 
     public record Day(LocalDate date, int count) {}
@@ -31,7 +36,7 @@ public final class Timeline {
         }
 
         public int tail(int viewport) {
-            return recentStart == 0 ? 0 : Math.max(0, recentStart + viewport - width);
+            return Math.max(0, recentStart + viewport - width);
         }
     }
 
@@ -47,6 +52,15 @@ public final class Timeline {
         return DAY.format(date);
     }
 
+    public static int scanOrder(Long time, long now) {
+        if (time == null) return 2;
+        return time >= now ? 0 : 1;
+    }
+
+    public static boolean upcomingSoon(Long time, long now) {
+        return time != null && time >= now && time - now <= 24L * 60 * 60_000;
+    }
+
     public static LocalDate processedDay(Long completedAt, Long due, long received, LocalDate today, ZoneId zone) {
         long time = completedAt != null ? completedAt : due == null ? received : Math.min(due, received);
         LocalDate day = point(null, time, zone).day();
@@ -57,7 +71,7 @@ public final class Timeline {
         var counts = new TreeMap<LocalDate, Integer>();
         for (Point point : points) counts.merge(point.day(), 1, Integer::sum);
         for (LocalDate date : processedDates) counts.putIfAbsent(date, 0);
-        if (!counts.isEmpty() && counts.firstKey().isBefore(today)) counts.putIfAbsent(today, 0);
+        if (!counts.isEmpty()) counts.putIfAbsent(today, 0);
         var days = new ArrayList<Day>(counts.size());
         counts.forEach((date, count) -> days.add(new Day(date, count)));
         return days;

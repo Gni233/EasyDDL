@@ -48,6 +48,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -241,7 +242,10 @@ public final class MainActivity extends Activity {
         if (openedId >= 0) ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
         else if (!settingsOpen) {
             ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
-            ui.marginButton(masthead, ui.button("导入", false, () -> importDialog("", "")));
+            ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
+                menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
+                menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
+            }));
         }
         ui.add(root, masthead, 0);
         ui.line(root, 0);
@@ -265,8 +269,8 @@ public final class MainActivity extends Activity {
             ui.line(root, 0);
             LinearLayout navigation = ui.row();
             navigation.setPadding(ui.dp(19), ui.dp(7), ui.dp(19), ui.dp(8));
-            ui.weight(navigation, ui.button("收件箱", !settingsOpen, () -> { settingsOpen = false; render(false); }));
-            var preferencesButton = ui.button("设置", settingsOpen, () -> { settingsOpen = true; render(false); });
+            ui.weight(navigation, ui.tab("事项", !settingsOpen, () -> { settingsOpen = false; render(false); }));
+            var preferencesButton = ui.tab("设置", settingsOpen, () -> { settingsOpen = true; render(false); });
             var settingsLayout = new LinearLayout.LayoutParams(0, -2, 1);
             settingsLayout.leftMargin = ui.dp(8);
             navigation.addView(preferencesButton, settingsLayout);
@@ -274,6 +278,16 @@ public final class MainActivity extends Activity {
         }
         ScrollView target = scroll;
         if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
+    }
+
+    private Button moreButton(String description, java.util.function.Consumer<PopupMenu> actions) {
+        var button = ui.button("…", false, view -> {
+            var menu = new PopupMenu(this, view, Gravity.END);
+            actions.accept(menu);
+            menu.show();
+        });
+        button.setContentDescription(description);
+        return button;
     }
 
     private void inbox(LinearLayout body) {
@@ -291,10 +305,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        LinearLayout searchRow = ui.row();
-        ui.weight(searchRow, search);
-        ui.marginButton(searchRow, ui.button("来源", source != null, this::showSourceFilter));
-        ui.add(body, searchRow, 0);
+        ui.add(body, search, 0);
         LinearLayout axis = ui.row();
         axis.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 13));
         axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
@@ -364,17 +375,14 @@ public final class MainActivity extends Activity {
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
         filtered.removeIf(item -> item.done() || dayFilter != null && !Timeline.point(item.due(), item.updated(), zone).day().equals(dayFilter));
         if (filtered.isEmpty()) {
-            LinearLayout empty = ui.panel(Paper.SIDEBAR);
-            ui.add(empty, ui.text(items.isEmpty() ? "还没有收录的事项" : "暂无待处理事项", 17, Paper.MAROON, true), 0);
-            if (items.isEmpty()) {
-                ui.add(empty, ui.text("开启系统通知采集，或从其他应用分享文字和链接到轻松汇。", 13, Paper.MUTED, false), 4);
-                LinearLayout controls = ui.row();
-                controls.addView(ui.button("体验示例", false, this::loadDemo));
-                ui.add(empty, controls, 8);
-            }
+            LinearLayout empty = ui.panel(Paper.SURFACE);
+            String message = source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
+            ui.add(empty, ui.text(message, 15, Paper.MUTED, false), 0);
             ui.add(timeline, empty, 8);
             return;
         }
+        long now = System.currentTimeMillis();
+        filtered.sort(java.util.Comparator.comparingInt(item -> Timeline.scanOrder(item.due(), now)));
         int shown = Math.min(itemLimit, filtered.size());
         for (int i = 0; i < shown; i++) {
             var item = filtered.get(i);
@@ -392,7 +400,7 @@ public final class MainActivity extends Activity {
     private void renderDateStrip(List<Timeline.Day> days, java.util.Map<LocalDate, List<InboxStore.Entry>> branches,
                                  java.util.Map<LocalDate, List<InboxStore.Entry>> completed, LocalDate today) {
         if (dateScroll == null) return;
-        allDates.setBackground(ui.shape(dayFilter == null ? Paper.SELECTED : Paper.SURFACE, Paper.BORDER, 11));
+        allDates.setVisibility(dayFilter == null ? View.GONE : View.VISIBLE);
         boolean newStrip = dateStrip.getChildCount() == 0;
         int oldX = newStrip ? axisScroll : dateScroll.getScrollX();
         boolean recenter = oldX < 0 || !newStrip && !days.equals(previousDays);
@@ -424,10 +432,8 @@ public final class MainActivity extends Activity {
             end = slot.left() + width;
         }
         dateLayout = layout;
-        if (layout.recentStart() > 0) {
-            dateTail = new View(this);
-            dateStrip.addView(dateTail, new LinearLayout.LayoutParams(0, 1));
-        }
+        dateTail = new AxisGap(this, 0, axisY);
+        dateStrip.addView(dateTail, new LinearLayout.LayoutParams(0, height));
         HorizontalScrollView view = dateScroll;
         view.post(() -> {
             if (dateScroll == view && dateLayout == layout) {
@@ -491,7 +497,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addAxisItem(FrameLayout cell, InboxStore.Entry item, int y) {
-        var text = ui.text(item.title(), 12, Paper.category(item.kind()), true);
+        var text = ui.text(item.title(), 12, Paper.INK, false);
         text.setGravity(Gravity.CENTER_VERTICAL);
         text.setSingleLine(true);
         text.setEllipsize(TextUtils.TruncateAt.END);
@@ -523,7 +529,7 @@ public final class MainActivity extends Activity {
             paint.setStrokeWidth(ui.dp(1));
             int y = ui.dp(axisY);
             canvas.drawLine(0, y, getWidth(), y, paint);
-            if (!canvas.getClipBounds(clip)) return;
+            if (width == 0 || !canvas.getClipBounds(clip)) return;
             int week = 7 * width;
             for (int x = clip.left / week * week + ui.dp(AXIS_DOT); x < clip.right; x += week) {
                 if (x >= clip.left) canvas.drawLine(x, y - ui.dp(3), x, y + ui.dp(3), paint);
@@ -545,16 +551,13 @@ public final class MainActivity extends Activity {
                 paint.setColor(Paper.BORDER);
                 paint.setStrokeWidth(ui.dp(1));
                 canvas.drawLine(0, ui.dp(22), getWidth(), ui.dp(22), paint);
-                paint.setColor(day.count() > 0 || day.date().equals(today) ? Paper.PEACH : Paper.MUTED);
-                canvas.drawCircle(x, ui.dp(22), ui.dp(selected ? 5 : 3), paint);
+                boolean current = day.date().equals(today);
+                paint.setColor(current || selected ? Paper.PEACH : Paper.MUTED);
+                canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 4 : 3), paint);
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
-                paint.setColor(day.count() > 0 || day.date().equals(today) ? Paper.INK : Paper.MUTED);
+                paint.setColor(current ? Paper.MAROON : day.count() > 0 ? Paper.INK : Paper.MUTED);
                 canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
-                paint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
-                paint.setColor(Paper.MUTED);
-                paint.setTextAlign(Paint.Align.RIGHT);
-                if (day.count() > 0) canvas.drawText(day.count() + " 项", getWidth() - ui.dp(7), ui.dp(36), paint);
             }
         };
         marker.setContentDescription(date + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
@@ -575,24 +578,20 @@ public final class MainActivity extends Activity {
 
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
         String change = item.changed() ? "已改期" : item.general().status().label;
-        LinearLayout container = ui.row();
+        LinearLayout container = ui.column();
         container.setPadding(ui.dp(13), ui.dp(11), ui.dp(13), ui.dp(11));
-        container.setMinimumHeight(ui.dp(74));
+        container.setMinimumHeight(ui.dp(68));
         container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
-                ui.shape(change.isEmpty() ? Paper.SURFACE : Paper.SELECTED, Paper.BORDER, 13), null));
-        LinearLayout labels = ui.column();
-        String status = item.attention() ? " · 待确认" : change.isEmpty() ? "" : " · " + change;
-        ui.add(labels, ui.text(item.kind().label + (item.demo() ? " · 示例" : "") + status, 12, Paper.category(item.kind()), true), 0);
+                ui.shape(Paper.SURFACE, Paper.BORDER, 13), null));
+        String status = item.attention() ? "待确认" : change;
         TextView title = ui.text(item.title(), 16, Paper.INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        ui.add(labels, title, 3);
-        ui.weight(container, labels);
-        String time = (dayFilter == null ? point.label(today) + "\n" : "") + point.basis(item.kind()) + " " + point.time();
-        TextView date = ui.text(time, 12, point.deadline() ? Paper.MAROON : Paper.MUTED, true);
-        date.setGravity(Gravity.END);
-        date.setPadding(ui.dp(9), 0, 0, 0);
-        container.addView(date, new LinearLayout.LayoutParams(ui.dp(80), -2));
+        ui.add(container, title, 0);
+        String time = point.scanTime(item.kind(), today, dayFilter == null);
+        String caption = time + (status.isEmpty() ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
+        boolean important = item.attention() || Timeline.upcomingSoon(item.due(), System.currentTimeMillis());
+        ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
         container.setFocusable(true);
         container.setOnClickListener(view -> {
             openedId = item.id();
@@ -605,19 +604,17 @@ public final class MainActivity extends Activity {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.done(), entry.submitted(), entry.general().status());
+        ui.add(body, ui.text(entry.title(), 24, Paper.INK, true), 0);
         ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
-                13, entry.done() ? Paper.MUTED : Paper.category(entry.kind()), true), 0);
-        ui.add(body, ui.text(entry.title(), 24, Paper.MAROON, true), 4);
+                13, Paper.MUTED, false), 4);
         if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.OTHER ? "事项时间  " : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
             int hours = preferences.rule().reminderHours();
-            if (hours > 0 && !entry.attention() && !entry.done()) {
-                long reminderAt = entry.due() - hours * InboxStore.HOUR;
+            long reminderAt = entry.due() - hours * InboxStore.HOUR;
+            if (hours > 0 && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
                 String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
-                String time = Reminders.date(reminderAt);
-                if (!entry.demo() && reminderAt <= System.currentTimeMillis()) time += " · 已到提醒窗口";
-                ui.add(body, ui.text(label + time, 12, Paper.MUTED, false), 4);
+                ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
             }
         } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
@@ -653,13 +650,16 @@ public final class MainActivity extends Activity {
             }
             render(entry.done());
         }));
-        ui.marginButton(actions, ui.button("删除", false, () -> new AlertDialog.Builder(this).setTitle("删除这项信息？")
-                .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
-                .setPositiveButton("删除", (dialog, which) -> {
-                    store.delete(entry.id());
-                    openedId = -1;
-                    render(false);
-                }).show()));
+        ui.marginButton(actions, moreButton("更多事项操作", menu -> menu.getMenu().add("删除事项").setOnMenuItemClickListener(item -> {
+            new AlertDialog.Builder(this).setTitle("删除这项信息？")
+                    .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
+                    .setPositiveButton("删除", (dialog, which) -> {
+                        store.delete(entry.id());
+                        openedId = -1;
+                        render(false);
+                    }).show();
+            return true;
+        })));
         ui.add(body, actions, 14);
         addOriginals(body, entry);
     }
@@ -800,7 +800,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.23", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.24", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {

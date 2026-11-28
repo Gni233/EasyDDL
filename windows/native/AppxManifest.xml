@@ -6,7 +6,7 @@
     IgnorableNamespaces="uap uap3 rescap">
     <Identity Name="Luohui.Workbench"
         Publisher="CN=Luohui Development"
-        Version="0.4.23.0" ProcessorArchitecture="x64" />
+        Version="0.4.24.0" ProcessorArchitecture="x64" />
     <Properties>
         <DisplayName>轻松汇</DisplayName>
         <PublisherDisplayName>Luohui</PublisherDisplayName>

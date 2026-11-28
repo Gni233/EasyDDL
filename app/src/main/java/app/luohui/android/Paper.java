@@ -63,6 +63,10 @@ final class Paper {
     }
 
     Button button(String label, boolean primary, Runnable click) {
+        return button(label, primary, view -> click.run());
+    }
+
+    Button button(String label, boolean primary, View.OnClickListener click) {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
@@ -77,8 +81,17 @@ final class Paper {
         button.setStateListAnimator(null);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x25ffffff : 0x2096442b),
                 shape(primary ? PEACH : SIDEBAR, primary ? PEACH : BORDER, 11), null));
-        button.setOnClickListener(value -> click.run());
+        button.setOnClickListener(click);
         return button;
+    }
+
+    Button tab(String label, boolean active, Runnable click) {
+        Button tab = button(label, false, click);
+        tab.setSelected(active);
+        tab.setTextColor(active ? MAROON : MUTED);
+        tab.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
+                shape(active ? SURFACE : BACKGROUND, active ? BORDER : BACKGROUND, 12), null));
+        return tab;
     }
 
     LinearLayout panel(int color) {
