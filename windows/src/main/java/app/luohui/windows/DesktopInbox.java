@@ -27,6 +27,7 @@ import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SignupMatch;
+import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
@@ -632,6 +633,22 @@ final class DesktopInbox {
             }
         }
 
+        if (linkedIndex < 0 && !input.sample) {
+            var copy = NoticeCopies.incoming(candidate, ItemRules.Source.valueOf(input.channel.name()), body, input.time, input.feed);
+            int matching = noticeCopy(working, candidate, copy);
+            if (matching >= 0) {
+                if (copy.page() == null) {
+                    var old = working.get(matching);
+                    if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, old.title)) return Result.skipped();
+                    var sources = new ArrayList<>(old.evidence);
+                    sources.add(source);
+                    working.set(matching, withEvidence(old, sources));
+                    return new Result(old.id, true, false);
+                }
+                linkedIndex = matching;
+            }
+        }
+
         if (general) {
             if (linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
@@ -700,6 +717,22 @@ final class DesktopInbox {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
                 item.attention, item.sample, item.amended, item.remindedFor, List.copyOf(sources), item.workDetail,
                 item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+    }
+
+    private int noticeCopy(List<Item> working, Intake.Candidate candidate, NoticeCopies.Proof copy) {
+        if (copy == null) return -1;
+        int found = -1;
+        for (int i = 0; i < working.size(); i++) {
+            var item = working.get(i);
+            if (item.sample || item.kind != candidate.kind() || !item.title.equals(candidate.title())) continue;
+            var originals = item.evidence.stream().filter(source -> !source.approximate).map(source -> new NoticeCopies.Original(
+                    ItemRules.Source.valueOf(source.channel.name()), source.body, source.link, source.time, source.channel == Channel.WEB
+                    && NoticeCopies.verifiedPage(item.general, source.origin, source.link))).toList();
+            if (!NoticeCopies.matches(copy, generalItem(item), originals, zone)) continue;
+            if (found >= 0) return -1;
+            found = i;
+        }
+        return found;
     }
 
     private Item refreshCountdown(Item item, Evidence incoming) {

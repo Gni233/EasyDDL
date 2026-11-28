@@ -9,6 +9,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.SignupMatch;
+import app.luohui.core.NoticeCopies;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
@@ -315,6 +316,12 @@ final class InboxStore extends SQLiteOpenHelper {
                     && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
                 previous = findByLink(database, candidate.kind(), demo, candidate.link());
             }
+            boolean copied = false;
+            if (previous == null && !demo && !web && candidate.kind() == Intake.Kind.OTHER) {
+                var copy = NoticeCopies.incoming(candidate, ItemRules.Source.valueOf(source.name()), text, timestamp, null);
+                previous = findNoticeCopy(database, candidate, copy, zone);
+                copied = previous != null;
+            }
             var priorEvidence = liveHomework && previous != null ? deadlineEvidence(evidence(previous.id())) : List.<HomeworkDates.Evidence>of();
             var priorRevision = HomeworkDates.revisionDecision(priorEvidence, zone);
             boolean reobservedCourse = known != null && platform && HomeworkDates.reobservedCourseChange(priorEvidence, text, timestamp, zone);
@@ -330,6 +337,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("link", candidate.link());
                 long id = insertEntry(database, values);
                 result = new Result(id, true, false);
+            } else if (copied) {
+                result = new Result(previous.id(), true, false);
             } else {
                 boolean isNewer = reobservedCourse || timestamp >= previous.updated();
                 boolean differentDue = candidate.due() != null && !Objects.equals(previous.due(), candidate.due());
@@ -515,6 +524,11 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
             if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
+            if (previous == null && !demo) {
+                var copy = NoticeCopies.incoming(candidate, web ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.name()),
+                        text, timestamp, feed);
+                previous = findNoticeCopy(database, candidate, copy, zone);
+            }
             var peers = signupPeers(database, published == null ? forwarded : published.key());
             if (previous == null && forwarded != null) previous = uniquePublication(peers, forwarded, zone);
             if (!knownFeed && feed != null && previous != null && previous.general().equals(GeneralItems.State.EMPTY)) {
@@ -881,6 +895,31 @@ final class InboxStore extends SQLiteOpenHelper {
         Entry match = uniqueAction(database, Intake.Kind.EVENT, demo ? "1" : "0", signup, parent == null ? -1 : parent.id());
         Long due = candidate.due() != null || parent == null ? candidate.due() : parent.due();
         return match != null && GeneralItems.canJoinSignup(generalItem(match), due) ? match : null;
+    }
+
+    private Entry findNoticeCopy(SQLiteDatabase database, Intake.Candidate candidate, NoticeCopies.Proof copy, ZoneId zone) {
+        if (copy == null) return null;
+        try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
+                + " FROM entries WHERE demo = 0 AND kind = ? AND title = ? AND EXISTS "
+                + "(SELECT 1 FROM evidence WHERE entry_id = entries.id AND timestamp BETWEEN ? AND ?) LIMIT " + (NoticeCopies.MAX_PEERS + 1),
+                new String[]{candidate.kind().name(), candidate.title(), Long.toString(copy.observedAt() - NoticeCopies.WINDOW),
+                        Long.toString(copy.observedAt() + NoticeCopies.WINDOW)})) {
+            if (rows.getCount() > NoticeCopies.MAX_PEERS) return null;
+            Entry found = null;
+            while (rows.moveToNext()) {
+                var item = entry(rows);
+                var originals = new ArrayList<NoticeCopies.Original>();
+                for (var source : evidence(item.id())) {
+                    var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
+                    originals.add(new NoticeCopies.Original(platform, source.body(), source.link(), source.timestamp(),
+                            source.web() && NoticeCopies.verifiedPage(item.general(), source.context(), source.link())));
+                }
+                if (!NoticeCopies.matches(copy, generalItem(item), originals, zone)) continue;
+                if (found != null) return null;
+                found = item;
+            }
+            return found;
+        }
     }
 
     private static GeneralItems.Item generalItem(Entry entry) {
