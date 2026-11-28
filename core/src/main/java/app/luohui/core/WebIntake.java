@@ -17,10 +17,11 @@ final class WebIntake {
     private WebIntake() {}
 
     static Rule bind(Rule current, Rule proposed, String instruction, Map<Integer, Scope> supplied) {
-        proposed = proposed.withVerifiedWebsites(current.verifiedWebsites());
+        proposed = proposed.withWebsiteVerification(current.verifiedWebsites(), current.websiteNames());
         var web = new LinkedHashMap<>(current.webScopes());
-        if (!proposed.sources().contains(Source.IMPORT)) return proposed.withWebScopes(web);
-        var targets = PublicSources.requested(instruction);
+        var targets = PublicSources.requested(instruction, current.websiteNames());
+        boolean namedOnly = PublicSources.onlyRemembered(instruction, targets, current.websiteNames());
+        if (!proposed.sources().contains(Source.IMPORT) && !namedOnly) return proposed.withWebScopes(web);
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         var priorDefault = current.forSource(Source.IMPORT);
         boolean allWebsites = ALL_WEBSITES.matcher(text).find();
@@ -54,6 +55,7 @@ final class WebIntake {
             }
             web.put(target.address(), selected);
         }
+        if (namedOnly) return current.withWebScopes(web);
         var bound = proposed.withWebScopes(web);
         return targets.isEmpty() ? bound : withDefaultFilters(bound, priorDefault.keywords(), websiteExclusions(allWebsites ? proposed : current),
                 (allWebsites ? proposed.forSource(Source.IMPORT) : priorDefault).topicKeywords());
@@ -71,6 +73,7 @@ final class WebIntake {
         scopes.putAll(rule.scopes());
         scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words, excluded, topics));
         return new Rule(rule.sources(), rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(),
-                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(), rule.topicKeywords(), rule.chatAdditions());
+                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(),
+                rule.topicKeywords(), rule.chatAdditions(), rule.websiteNames());
     }
 }

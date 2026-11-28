@@ -33,7 +33,8 @@ final class Preferences {
                     ModelRules.decodeWebScopes(store.getString("webScopes", "")),
                     new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))),
                     store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")),
-                    Intake.keywords(store.getString("topicKeywords", "")), ModelRules.decodeChatAdditions(store.getString("chatAdditions", "")));
+                    Intake.keywords(store.getString("topicKeywords", "")), ModelRules.decodeChatAdditions(store.getString("chatAdditions", "")),
+                    ModelRules.decodeWebsiteNames(store.getString("websiteNames", "")));
         }
     }
 
@@ -41,7 +42,7 @@ final class Preferences {
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
-    private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting) {
+    private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean durable) {
         rule = rule.keepWebScopes(feeds);
         var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
@@ -54,10 +55,12 @@ final class Preferences {
                 .putBoolean("currentQqCourses", rule.currentQqCourses())
                 .putString("webScopes", ModelRules.encodeWebScopes(rule))
                 .putString("verifiedWebsites", String.join("\n", rule.verifiedWebsites()))
+                .putString("websiteNames", ModelRules.encodeWebsiteNames(rule))
                 .putString("webFeeds", String.join("\n", feeds))
                 .putString("pendingWebsites", PendingWebsites.encode(waiting));
         if (startCapture) edit.putBoolean("captureEnabled", true);
-        edit.apply();
+        if (!durable) edit.apply();
+        else if (!edit.commit()) throw new IllegalStateException("无法保存汇入设置，请重试。");
     }
 
     List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
@@ -68,7 +71,7 @@ final class Preferences {
         synchronized (WEB_SETTINGS) {
             if (!previous.equals(rule()) || !existing.equals(webFeeds())) return null;
             var setup = IntakeConnections.prepare(previous, draft, existing, pendingWebsites(), instruction);
-            saveRule(setup.rule(), setup.connections().notifications(), setup.feeds(), setup.pending());
+            saveRule(setup.rule(), setup.connections().notifications(), setup.feeds(), setup.pending(), true);
             return setup;
         }
     }
@@ -79,7 +82,7 @@ final class Preferences {
             var previous = rule();
             var edited = previous.editCommon(sources, kinds, hours, changes, words, excluded);
             if (clearAdditions) edited = edited.withChatAdditions(List.of());
-            saveRule(edited, false, webFeeds(), pendingWebsites());
+            saveRule(edited, false, webFeeds(), pendingWebsites(), false);
             return new RuleEdit(previous, edited);
         }
     }
@@ -87,7 +90,7 @@ final class Preferences {
     void saveWebFeeds(List<String> feeds) {
         synchronized (WEB_SETTINGS) {
             var waiting = PendingWebsites.approve(pendingWebsites(), java.util.Collections.emptyList(), feeds, feeds);
-            saveRule(rule(), false, feeds, waiting);
+            saveRule(rule(), false, feeds, waiting, true);
         }
     }
 
@@ -102,7 +105,7 @@ final class Preferences {
         synchronized (WEB_SETTINGS) {
             var update = PendingWebsites.complete(rule(), webFeeds(), pendingWebsites(), result, now);
             if (update == null) return false;
-            saveRule(update.rule(), false, update.feeds(), update.pending());
+            saveRule(update.rule(), false, update.feeds(), update.pending(), true);
             return update.connected();
         }
     }

@@ -129,7 +129,7 @@ public final class ModelRules {
         base.put("currentQqCourses", current.currentQqCourses());
         JSONArray messages = new JSONArray();
         var addresses = FeedReader.mentionedAddresses(instruction);
-        var targets = PublicSources.requested(instruction);
+        var targets = PublicSources.requested(instruction, current.websiteNames());
         var web = new JSONObject();
         for (int i = 0; i < targets.size(); i++) {
             var target = targets.get(i);
@@ -184,6 +184,8 @@ public final class ModelRules {
             return new Draft(current.appendChat(additions), List.of());
         }
         JSONObject values = draftObject(content);
+        var targets = PublicSources.requested(instruction, current.websiteNames());
+        boolean namedOnly = PublicSources.onlyRemembered(instruction, targets, current.websiteNames());
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
         EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
         Object offset = values.get("reminderHours");
@@ -191,6 +193,7 @@ public final class ModelRules {
         if (!(offset instanceof Integer) || !(change instanceof Boolean) || sources.isEmpty() || kinds.isEmpty()) {
             throw new IllegalArgumentException("模型未返回可用的汇入规则。");
         }
+        if (namedOnly) sources.add(Intake.Source.IMPORT);
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
         var words = keywords(values.getJSONArray("keywords"));
@@ -231,13 +234,12 @@ public final class ModelRules {
         var web = new LinkedHashMap<Integer, Intake.Scope>();
         if (values.has("webScopes")) {
             var selected = values.getJSONObject("webScopes");
-            var targets = sources.contains(Intake.Source.IMPORT) ? PublicSources.requested(instruction) : Collections.<PublicSources.Target>emptyList();
             for (var keys = selected.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 int index;
                 try { index = Integer.parseInt(key); }
                 catch (NumberFormatException invalid) { throw new IllegalArgumentException("模型返回了未知网页来源。"); }
-                if (index < 1 || index > targets.size() || !key.equals(Integer.toString(index))) {
+                if (index < 1 || index > targets.size() || !key.equals(Integer.toString(index)) || !sources.contains(Intake.Source.IMPORT)) {
                     throw new IllegalArgumentException("模型返回了未知网页来源。");
                 }
                 var target = targets.get(index - 1);
@@ -245,7 +247,7 @@ public final class ModelRules {
             }
         }
         var suggestions = new ArrayList<PublicWebSuggestions.Candidate>();
-        if (values.has("webSuggestions")) {
+        if (values.has("webSuggestions") && !namedOnly) {
             var suggested = values.getJSONArray("webSuggestions");
             if (suggested.length() > 3 || suggested.length() > 0 && !sources.contains(Intake.Source.IMPORT)) {
                 throw new IllegalArgumentException("模型建议超出了网页汇入范围。");
@@ -253,7 +255,9 @@ public final class ModelRules {
             var distinct = new LinkedHashSet<String>();
             for (int i = 0; i < suggested.length(); i++) {
                 var entry = suggested.getJSONObject(i);
-                var candidate = PublicWebSuggestions.candidate(entry.getString("publisher"), entry.getString("address"), draftScope(entry, null, instruction, null, null), instruction);
+                var candidate = PublicWebSuggestions.candidate(entry.getString("publisher"), entry.getString("address"),
+                        draftScope(entry, null, instruction, null, null), instruction, targets);
+                if (candidate == null) continue;
                 if (!distinct.add(candidate.address())) throw new IllegalArgumentException("模型返回了重复的候选地址。");
                 suggestions.add(candidate);
             }
@@ -413,7 +417,8 @@ public final class ModelRules {
     private static boolean canReplaceExclusions(String instruction, Intake.Source source, PublicSources.Target target) {
         for (String clause : PublicSources.clauses(instruction)) {
             if (!REPLACE_EXCLUSIONS.matcher(clause).find()) continue;
-            var websites = PublicSources.requested(clause);
+            var websites = target != null && target.remembered() ? PublicSources.requested(clause, Map.of(target.address(), target.websiteName()))
+                    : PublicSources.requested(clause);
             boolean web = !websites.isEmpty() || clause.contains("网页") || clause.contains("网站");
             if (target != null && (clause.contains(Intake.normalize(target.address()))
                     || websites.stream().anyMatch(site -> site.address().equals(target.address())))) return true;
@@ -460,6 +465,35 @@ public final class ModelRules {
             }
             return scopes;
         } catch (Exception invalid) { throw new IllegalArgumentException("无法读取网页范围。", invalid); }
+    }
+
+    public static String encodeWebsiteNames(Intake.Rule rule) {
+        if (rule.websiteNames().isEmpty()) return "";
+        try {
+            var sites = new JSONObject();
+            for (var entry : rule.websiteNames().entrySet()) {
+                var name = entry.getValue();
+                sites.put(entry.getKey(), new JSONObject().put("publisher", name.publisher()).put("section", name.section().name()));
+            }
+            return sites.toString();
+        } catch (org.json.JSONException invalid) { throw new IllegalArgumentException("无法保存网页发布方。", invalid); }
+    }
+
+    public static Map<String, PublicWebSuggestions.WebsiteName> decodeWebsiteNames(String stored) {
+        var names = new LinkedHashMap<String, PublicWebSuggestions.WebsiteName>();
+        if (stored.isEmpty()) return names;
+        try {
+            var sites = new JSONObject(stored);
+            for (var keys = sites.keys(); keys.hasNext(); ) {
+                String address = keys.next();
+                try {
+                    var name = sites.getJSONObject(address);
+                    names.put(FeedReader.address(address).toString(), new PublicWebSuggestions.WebsiteName(name.getString("publisher"),
+                            PublicWebSuggestions.Section.valueOf(name.getString("section"))));
+                } catch (org.json.JSONException | IllegalArgumentException invalidEntry) { }
+            }
+        } catch (org.json.JSONException invalidOptionalNames) { }
+        return names;
     }
 
     private static List<String> keywords(JSONArray tokens) throws Exception {

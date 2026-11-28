@@ -359,7 +359,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.28", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.29", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1020,8 +1020,8 @@ public final class Workbench {
         boolean stopping = draft.stop() != null;
         String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true)
-                + (plan.feedAddresses().isEmpty() ? "" :
-                "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
+                + (plan.feedPreview().isEmpty() ? "" :
+                "\n\n网页汇入 · " + (plan.web() ? "确认后读取\n" : "确认后保存范围\n") + plan.feedPreview());
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
                     draft.suggestions().stream().map(PublicWebSuggestions.Candidate::preview).toList());
@@ -1057,7 +1057,8 @@ public final class Workbench {
             else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
         }
         var savedCourse = courseSync.snapshot();
-        boolean needsQqCatalog = inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null;
+        boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
+                && inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null;
         Provider course = switch (plan.course()) {
             case UCAS -> Provider.UCAS;
             case CHAOXING -> Provider.CHAOXING;

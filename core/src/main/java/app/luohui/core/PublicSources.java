@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 final class PublicSources {
@@ -18,6 +19,9 @@ final class PublicSources {
             "(?:不|别|不要|不用|无需)(?:收(?!费)|跟进|汇入|关注)|(?:取消|关闭|停止)(?:跟进|汇入|关注)|排除");
     private static final Pattern NATIVE_SOURCE = Pattern.compile(NATIVE);
     private static final Pattern QUALIFIER = Pattern.compile("^\\s*(?:(?:只|仅)(?:收|汇入|跟进)|关键词|包含|不限关键词|清除关键词)");
+    private static final Pattern WEB_FILTER = Pattern.compile("(?:只|仅)(?:收|汇入|看|关注)|关键词|不限关键词|清除关键词");
+    private static final Pattern FILTER_CLAUSE = Pattern.compile("^\\s*(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
+    private static final Pattern ALL_SOURCES = Pattern.compile("全部来源|所有来源|所有网页|全部网页|各个网页|每个网页");
     private static final Pattern NOTICE = Pattern.compile("公告|公示|通知|报名");
     private static final Pattern RELEASE = Pattern.compile("发布|新版本|版本更新|release");
     private static final Pattern GITHUB = Pattern.compile("(?<![a-z0-9_./-])github(?![a-z0-9_./-])");
@@ -38,7 +42,9 @@ final class PublicSources {
             new Publisher(UCAS, "(?:官网|官方)?\\s*(?:通知|公告|公示)", "中国科学院大学通知公告", UCAS_NOTICES)
     };
 
-    record Target(String label, String address, boolean release, String clause) {
+    record Target(String label, String address, boolean release, String clause, PublicWebSuggestions.WebsiteName websiteName) {
+        Target(String label, String address, boolean release, String clause) { this(label, address, release, clause, null); }
+        boolean remembered() { return websiteName != null; }
         EnumSet<Intake.Kind> defaultKinds() {
             return release ? EnumSet.of(Intake.Kind.REFERENCE) : EnumSet.allOf(Intake.Kind.class);
         }
@@ -76,6 +82,10 @@ final class PublicSources {
     }
 
     static List<Target> requested(String instruction) {
+        return requested(instruction, Map.of());
+    }
+
+    static List<Target> requested(String instruction, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
         var addresses = FeedReader.mentionedAddresses(instruction);
         String masked = maskAddresses(instruction, addresses);
         var targets = new LinkedHashMap<String, Target>();
@@ -91,11 +101,44 @@ final class PublicSources {
         }
         for (int i = 0; i < clauses.length; i++) {
             if (clauses[i].contains("「网页源 ")) continue;
-            for (Target target : namedClause(clauses[i])) {
+            var named = namedClause(clauses[i]);
+            for (Target target : named) {
                 targets.putIfAbsent(target.address, new Target(target.label, target.address, target.release, qualified(clauses, i)));
             }
+            if (!named.isEmpty()) continue;
+            var match = rememberedClause(clauses[i], remembered);
+            if (match != null) targets.putIfAbsent(match.address, new Target(match.label, match.address, match.release,
+                    qualified(clauses, i), match.websiteName));
         }
         return new ArrayList<>(targets.values());
+    }
+
+    private static Target rememberedClause(String clause, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
+        String source = websitePart(clause);
+        if (remembered.isEmpty() || FILTER_CLAUSE.matcher(clause).find() || !PublicWebSuggestions.webRequest(source)
+                || mentionsChatOrCourse(source) || PRIVATE.matcher(source).find()) return null;
+        var section = FeedDiscovery.requestedSection(source);
+        Target matched = null;
+        for (var entry : remembered.entrySet()) {
+            var name = entry.getValue();
+            if (section != PublicWebSuggestions.Section.ANY && section != name.section()
+                    || !PublicWebSuggestions.namesPublisher(source, name.publisher())) continue;
+            if (matched != null) throw new IllegalArgumentException("找到多个匹配的网页源。请写明发布方和栏目，或附上具体地址。");
+            matched = new Target(name.label(), entry.getKey(), name.section() == PublicWebSuggestions.Section.RELEASES, clause, name);
+        }
+        return matched;
+    }
+
+    static boolean onlyRemembered(String instruction, List<Target> targets, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
+        if (targets.isEmpty() || targets.stream().anyMatch(target -> !target.remembered())) return false;
+        String text = Intake.normalize(FeedReader.withoutLinks(instruction));
+        for (String clause : clauses(text)) {
+            if (FILTER_CLAUSE.matcher(clause).find()) continue;
+            String source = websitePart(clause);
+            if (mentionsChatOrCourse(source) || ALL_SOURCES.matcher(source).find()) return false;
+            if (PublicWebSuggestions.webRequest(source) && rememberedClause(clause, remembered) == null) return false;
+        }
+        return true;
     }
 
     static String sourcePart(String clause) {
@@ -106,11 +149,21 @@ final class PublicSources {
         return clause.substring(0, exclusion.start());
     }
 
+    static String websitePart(String clause) {
+        String source = sourcePart(clause);
+        var filter = WEB_FILTER.matcher(source);
+        while (filter.find()) {
+            String start = source.substring(0, filter.start());
+            if (PublicWebSuggestions.webRequest(start)) return start;
+        }
+        return source;
+    }
+
     private static String qualified(String[] clauses, int index) {
         var phrase = new StringBuilder(clauses[index]);
         for (int i = index + 1; i < clauses.length; i++) {
             String next = clauses[i];
-            if (!QUALIFIER.matcher(next).find() || next.contains("「网页源 ") || mentionsChatOrCourse(next)
+            if (!QUALIFIER.matcher(next).find() || next.contains("「网页源 ") || mentionsChatOrCourse(next) && !FILTER_CLAUSE.matcher(next).find()
                     || !namedClause(next).isEmpty()) break;
             phrase.append('，').append(next);
         }

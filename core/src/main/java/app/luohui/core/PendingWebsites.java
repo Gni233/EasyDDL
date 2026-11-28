@@ -85,8 +85,11 @@ public final class PendingWebsites {
                 else scopes.putIfAbsent(address, result.verified.scope());
                 var checked = new LinkedHashSet<>(rule.verifiedWebsites());
                 checked.add(address);
+                var names = new LinkedHashMap<>(rule.websiteNames());
+                var candidate = result.pending.candidate;
+                names.putIfAbsent(address, new PublicWebSuggestions.WebsiteName(candidate.publisher(), candidate.section()));
                 next.remove(index);
-                return new Completion(rule.withWebScopes(scopes).withVerifiedWebsites(checked), sources,
+                return new Completion(rule.withWebScopes(scopes).withWebsiteVerification(checked, names), sources,
                         Collections.unmodifiableList(next), true);
             } catch (IllegalArgumentException limit) {
                 result = new Attempt(result.pending, null, limit.getMessage(), false);

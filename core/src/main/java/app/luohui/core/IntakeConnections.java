@@ -23,7 +23,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
 
     public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction, List<PublicWebSuggestions.Candidate> suggestions) {
-        draft = draft.withVerifiedWebsites(previous.verifiedWebsites());
+        draft = draft.withWebsiteVerification(previous.verifiedWebsites(), previous.websiteNames());
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
             var defaults = previous.forSource(Source.IMPORT);
@@ -37,12 +37,14 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
 
     public static IntakeConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
+        var requestedFeeds = PublicSources.requested(instruction, previous.websiteNames());
+        boolean namedOnly = PublicSources.onlyRemembered(instruction, requestedFeeds, previous.websiteNames());
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes())
                 || !previous.excludedKeywords().equals(applied.excludedKeywords()) || !previous.topicKeywords().equals(applied.topicKeywords());
         boolean campusNamed = false;
         for (String clause : PublicSources.clauses(text)) {
-            if ((clause.contains("国科大") || clause.contains("ucas")) && PublicSources.namedClause(clause).isEmpty()) {
+            if ((clause.contains("国科大") || clause.contains("ucas")) && PublicSources.requested(clause, previous.websiteNames()).isEmpty()) {
                 campusNamed = true;
                 break;
             }
@@ -50,14 +52,13 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         boolean chaoxingNamed = text.contains("学习通") || text.contains("超星");
         boolean courseNamed = campusNamed || chaoxingNamed || text.contains("课程平台");
         boolean chatNamed = Intake.QQ_SOURCE.matcher(text).find() || text.contains("微信");
-        var requestedFeeds = PublicSources.requested(instruction);
         boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("官网") || text.contains("博客")
                 || text.contains("rss") || text.contains("atom")
                 || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
         boolean usesNotifications = applied.usesSource(Source.QQ) || applied.usesSource(Source.WECHAT) || applied.usesSource(Source.CHAOXING);
-        boolean notifications = usesNotifications && (scopeChanged || chatNamed || courseNamed || allSourcesNamed
+        boolean notifications = !namedOnly && usesNotifications && (scopeChanged || chatNamed || courseNamed || allSourcesNamed
                 || !previous.chatAdditions().equals(applied.chatAdditions()));
 
         Course course = Course.NONE;
@@ -65,7 +66,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         Rule oldCourse = previous.forSource(Source.CHAOXING);
         boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords())
                 || !newCourse.excludedKeywords().equals(oldCourse.excludedKeywords());
-        if (newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
+        if (!namedOnly && newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
             if (campusNamed) course = Course.UCAS;
             else if (chaoxingNamed) course = Course.CHAOXING;
             else course = Course.CHOOSE;
@@ -76,12 +77,13 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         boolean needsAddress = web && (webNamed || allSourcesNamed || !previous.sources().contains(Source.IMPORT));
         var addresses = new ArrayList<String>();
         var previews = new ArrayList<String>();
-        if (web) {
+        if (web || namedOnly) {
             for (var target : requestedFeeds) {
-                addresses.add(target.address());
+                if (web) addresses.add(target.address());
                 String name = target.label().isEmpty() ? target.address() : target.label();
                 String address = target.label().isEmpty() ? "" : "\n" + target.address();
-                previews.add(name + " · " + applied.webSummary(target.address()) + address);
+                var scope = applied.webScopes().get(target.address());
+                previews.add(name + " · " + (web || scope == null ? applied.webSummary(target.address()) : scope.summary() + " · 汇入已暂停") + address);
             }
         }
         return new IntakeConnections(notifications, course, web, needsAddress && addresses.isEmpty(),

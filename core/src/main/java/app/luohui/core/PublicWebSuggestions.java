@@ -2,19 +2,36 @@ package app.luohui.core;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 public final class PublicWebSuggestions {
     private static final Pattern WEB_REQUEST = Pattern.compile(
-            "官网|官方网站|官方网页|官方博客|公开网页|公开公告|网页|网站|博客|版本发布|版本更新|新版本|rss|atom|blog|releases|changelog");
+            "官网|官方网站|官方网页|官方博客|官方公告|公开网页|公开公告|网页|网站|博客|版本发布|版本更新|新版本|rss|atom|blog|releases|changelog");
     private static final Pattern LABEL = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N} .+&_-]{1,47}");
     private static final Pattern DOMAIN = Pattern.compile(
             "(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})");
     private static final Pattern LOCAL_SUFFIX = Pattern.compile("(?i)\\.(?:localhost|local|internal|lan|home|corp|invalid|test|example|onion)$");
 
     public enum Section { ANY, BLOG, NEWS, RELEASES }
+    public record WebsiteName(String publisher, Section section) {
+        public WebsiteName {
+            if (publisher == null || !LABEL.matcher(publisher).matches() || WEB_REQUEST.matcher(publisher).matches() || section == null) {
+                throw new IllegalArgumentException("需要明确的网页发布方和栏目。");
+            }
+        }
+
+        String label() {
+            return publisher + switch (section) {
+                case ANY -> " 官方网页";
+                case BLOG -> " 官方博客";
+                case NEWS -> " 公开公告";
+                case RELEASES -> " 版本发布";
+            };
+        }
+    }
 
     public record Candidate(String publisher, String address, Intake.Scope scope, Section section) {
         public Candidate {
@@ -33,17 +50,32 @@ public final class PublicWebSuggestions {
 
     private PublicWebSuggestions() {}
 
+    static boolean webRequest(String text) { return WEB_REQUEST.matcher(text).find(); }
+
     static Candidate candidate(String publisher, String address, Intake.Scope scope, String instruction) {
+        return candidate(publisher, address, scope, instruction, List.of());
+    }
+
+    static Candidate candidate(String publisher, String address, Intake.Scope scope, String instruction, List<PublicSources.Target> targets) {
         String name = publisher.trim();
         var pasted = FeedReader.mentionedAddresses(instruction);
         String text = Intake.normalize(FeedReader.withoutLinks(PublicSources.maskAddresses(instruction, pasted)));
+        boolean alreadyKnown = false;
         for (String clause : PublicSources.clauses(text)) {
-            String source = PublicSources.sourcePart(clause);
+            String source = PublicSources.websitePart(clause);
             if (WEB_REQUEST.matcher(source).find() && namesPublisher(source, name) && !source.contains("「网页源 ")
                     && !PublicSources.mentionsChatOrCourse(source) && PublicSources.canSuggest(source)) {
-                return new Candidate(name, address, scope, FeedDiscovery.requestedSection(source));
+                var section = FeedDiscovery.requestedSection(source);
+                if (targets.stream().anyMatch(target -> target.remembered()
+                        && Intake.normalize(target.websiteName().publisher()).equals(Intake.normalize(name))
+                        && FeedDiscovery.requestedSection(PublicSources.websitePart(target.clause())) == section)) {
+                    alreadyKnown = true;
+                    continue;
+                }
+                return new Candidate(name, address, scope, section);
             }
         }
+        if (alreadyKnown) return null;
         throw new IllegalArgumentException("模型建议超出了这次要求的公开网页范围。");
     }
 

@@ -803,7 +803,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.28", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.29", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1050,20 +1050,22 @@ public final class MainActivity extends Activity {
         String summary = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
                 + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
-                + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
+                + (plan.feedPreview().isEmpty() ? "" : "\n\n网页汇入 · " + (plan.web() ? "确认后读取\n" : "确认后保存范围\n") + plan.feedPreview())
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle(stopping ? "确认停止汇入" : "确认汇入范围").setMessage(summary)
-                .setNegativeButton("取消", null).setPositiveButton(stopping ? "停止汇入" : "开始汇入", (dialog, which) -> {
+                .setNegativeButton("取消", null).setPositiveButton(stopping ? "停止汇入" : "开始汇入", (dialog, which) -> executor.execute(() -> {
                     try {
                         var applied = preferences.confirm(previous, existing, draft, instruction);
-                        if (applied == null) {
-                            main.post(() -> confirmRule(draft, instruction));
-                            return;
-                        }
-                        ruleChanged(previous, applied.rule());
-                        if (!stopping) connectIntakeSources(applied.connections());
-                    } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
-                }).show();
+                        main.post(() -> {
+                            if (isDestroyed() || isFinishing()) return;
+                            if (applied == null) { confirmRule(draft, instruction); return; }
+                            ruleChanged(previous, applied.rule());
+                            if (!stopping) connectIntakeSources(applied.connections());
+                        });
+                    } catch (IllegalArgumentException | IllegalStateException invalid) {
+                        main.post(() -> { if (!isDestroyed() && !isFinishing()) toast(invalid.getMessage()); });
+                    }
+                })).show();
     }
 
     private void ruleChanged(Intake.Rule previous, Intake.Rule proposal) {
@@ -1094,7 +1096,8 @@ public final class MainActivity extends Activity {
             case UCAS -> Provider.UCAS;
             case CHOOSE, NONE -> null;
         };
-        boolean needsQqCatalog = preferences.rule().currentQqCourses() && QqCourseGroups.roster(this) == null
+        boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
+                && preferences.rule().currentQqCourses() && QqCourseGroups.roster(this) == null
                 && !courses.hasSession(Provider.UCAS);
         if (needsQqCatalog && requested != Provider.UCAS) {
             ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);
@@ -1128,11 +1131,25 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 var feeds = FeedReader.addresses(input.getText().toString());
-                preferences.saveWebFeeds(feeds);
-                dialog.dismiss();
-                if (feeds.isEmpty()) WebFeedJob.schedule(this, false);
-                else requestFeedUpdate();
-                render(true);
+                view.setEnabled(false);
+                executor.execute(() -> {
+                    try {
+                        preferences.saveWebFeeds(feeds);
+                        main.post(() -> {
+                            if (isDestroyed() || isFinishing()) return;
+                            dialog.dismiss();
+                            if (feeds.isEmpty()) WebFeedJob.schedule(this, false);
+                            else requestFeedUpdate();
+                            render(true);
+                        });
+                    } catch (IllegalArgumentException | IllegalStateException invalid) {
+                        main.post(() -> {
+                            if (!dialog.isShowing()) return;
+                            view.setEnabled(true);
+                            input.setError(invalid.getMessage());
+                        });
+                    }
+                });
             } catch (IllegalArgumentException invalid) { input.setError(invalid.getMessage()); }
         });
     }
