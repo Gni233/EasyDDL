@@ -1401,6 +1401,7 @@ public final class Workbench {
                     query.dateBy() == AgendaQuery.DateBy.ACTIVITY ? inbox.activity(item.id()) : List.of()));
         }
         var results = query.find(facts, now, zone);
+        for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
         try { inbox.rememberAgenda(query.anchor(today), selection); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }

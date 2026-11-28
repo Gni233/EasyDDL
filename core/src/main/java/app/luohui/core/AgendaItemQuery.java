@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     private static final Pattern QUESTION = Pattern.compile("^(?:请\\s*)?(?:请问|问一下|我想知道|帮我(?:查|看)(?:一下)?|查一下|看一下|看看|查看|告诉我)?\\s*("
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
-    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态|附件|作业|题目))");
+    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态|附件|作业|题目|改了|变更))");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
             + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
     private static final int MAX_ORIGINS = 5;
@@ -48,7 +48,9 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         REQUIREMENTS("(?:(?:具体|作业|任务)?要求(?:呢|是什么|有哪些|是啥)?|(?:需要|要|得)做(?:些什么|什么|哪些|啥)"
                 + "|(?:要|需要)交(?:什么|哪些|啥)(?:材料)?|(?:作业说明|作业内容|提交格式|提交材料)(?:呢|是什么|有哪些)?)"),
         PROMPTS("(?:作业)?(?:题目|题干|题目内容)(?:呢|有哪些|是什么|是啥)?|(?:有|做)哪些题(?:目)?|(?:要做|做)哪几道题"),
-        ATTACHMENTS("(?:作业)?(?:附件(?:名称|文件)?(?:呢|有哪些|是什么|是什么文件)?|(?:有|有没有)附件(?:吗|呢)?|还?有哪些附件|附了什么文件)");
+        ATTACHMENTS("(?:作业)?(?:附件(?:名称|文件)?(?:呢|有哪些|是什么|是什么文件)?|(?:有|有没有)附件(?:吗|呢)?|还?有哪些附件|附了什么文件)"),
+        CHANGE("(?:最近|刚才)?(?:改了(?:些什么|什么|哪儿|哪里|哪些)|怎么改的|(?:有)?(?:什么|哪些)(?:变化|变更)|(?:改期|变更|变化)(?:呢|记录|详情)?"
+                + "|(?:改期|取消|恢复)(?:了吗|了没)|(?:原来|之前)是什么时候|(?:改到|延期到)什么时候|为什么(?:有变化|改期|取消|恢复))");
 
         private final Pattern text;
         Field(String pattern) { text = Pattern.compile("^(?:" + pattern + ")$"); }
@@ -64,7 +66,13 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     public record Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
                         boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
-                        String link, List<Origin> origins, WorkBrief work) implements AgendaReference.Item {}
+                        String link, List<Origin> origins, WorkBrief work, AgendaActivity activity) implements AgendaReference.Item {
+        public Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
+                     boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
+                     String link, List<Origin> origins, WorkBrief work) {
+            this(ref, title, kind, time, allDay, corrected, recovered, attention, done, submitted, status, link, origins, work, null);
+        }
+    }
 
     public record Answer(String text, WorkBrief.Section section) {
         Answer(String text) { this(text, null); }
@@ -108,7 +116,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 Return only {"fields":["TIME"]} or a list of these distinct fields in the requested order:
                 TIME deadline or start, ORIGIN source, STATUS local review status or cancellation,
                 SUBMISSION official homework submission status, ENTRY where to submit or register,
-                REQUIREMENTS homework requirements or what to do, PROMPTS homework questions, ATTACHMENTS recorded attachment names.
+                REQUIREMENTS homework requirements or what to do, PROMPTS homework questions, ATTACHMENTS recorded attachment names,
+                CHANGE what changed for the record, confirmed reschedule, cancellation or reopening and before/after times if available.
                 Return {"fields":[]} for another record, a mutation, an ambiguous request, an unsupported field, or mixed requests.
                 Never invent properties or values. You have only the user's question.
                 """;
@@ -160,9 +169,21 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 case REQUIREMENTS -> work(facts, WorkBrief.Section.OVERVIEW, WorkBrief.Section.PROMPTS);
                 case PROMPTS -> work(facts, WorkBrief.Section.PROMPTS);
                 case ATTACHMENTS -> work(facts, WorkBrief.Section.ATTACHMENTS);
+                case CHANGE -> List.of(new Answer(change(facts, zone)));
             });
         }
         return List.copyOf(answers);
+    }
+
+    private static String change(Facts facts, ZoneId zone) {
+        var event = facts.activity;
+        if (event == null) return facts.ref.activity() == null ? "暂无已确认的来源变化。" : "这次变化的记录已无法核对。";
+        String description = event.description(zone);
+        if (event.type() == AgendaActivity.Type.RESCHEDULED && event.after() == null) description += "\n当时未保存改期前后的时间。";
+        if (event.after() != null && facts.corrected) {
+            description += "\n当前使用本机校正时间 " + DeadlineEdit.display(facts.time, zone);
+        }
+        return description;
     }
 
     private static List<Answer> work(Facts facts, WorkBrief.Section... sections) {

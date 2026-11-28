@@ -18,8 +18,10 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
     public static final String MISSING = "请先查出要操作的事项，再点「继续问」。";
     public static final String STALE = "预览中的事项已变化，请重新查询后再操作。";
 
-    public record Ref(long id, String evidenceKey) {
-        public Ref at(long currentId) { return id == currentId ? this : new Ref(currentId, evidenceKey); }
+    public record Ref(long id, String evidenceKey, AgendaActivity.Key activity) {
+        public Ref(long id, String evidenceKey) { this(id, evidenceKey, null); }
+        public Ref at(long currentId) { return id == currentId ? this : new Ref(currentId, evidenceKey, activity); }
+        public Ref withActivity(AgendaActivity.Key event) { return event == null ? this : new Ref(id, evidenceKey, event); }
     }
 
     public record Opened(Ref ref, long at) {
@@ -29,15 +31,19 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
 
         public boolean repeated(Ref next, long now) { return ref.equals(next) && now >= at && now - at < 60_000L; }
 
-        public String encode() { return ref.id + "\t" + ref.evidenceKey + "\t" + at; }
+        public String encode() {
+            return ref.id + "\t" + ref.evidenceKey + "\t" + at + (ref.activity == null ? "" : "\t" + ref.activity.encode());
+        }
 
         public static Opened stored(String value) {
             var parts = value.split("\t", -1);
-            if (parts.length != 3 || !EVIDENCE_KEY.matcher(parts[1]).matches()) return null;
+            if ((parts.length != 3 && parts.length != 4) || !EVIDENCE_KEY.matcher(parts[1]).matches()) return null;
             try {
                 long id = Long.parseLong(parts[0]);
                 long at = Long.parseLong(parts[2]);
-                return id > 0 && at > 0 ? new Opened(new Ref(id, parts[1]), at) : null;
+                var activity = parts.length == 4 ? AgendaActivity.Key.stored(parts[3]) : null;
+                if (parts.length == 4 && activity == null) return null;
+                return id > 0 && at > 0 ? new Opened(new Ref(id, parts[1], activity), at) : null;
             } catch (NumberFormatException invalid) { return null; }
         }
     }
@@ -71,7 +77,11 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
 
     public JSONArray json() throws Exception {
         var output = new JSONArray();
-        for (var ref : refs) output.put(new JSONArray().put(ref.id).put(ref.evidenceKey));
+        for (var ref : refs) {
+            var value = new JSONArray().put(ref.id).put(ref.evidenceKey);
+            if (ref.activity != null) value.put(ref.activity.encode());
+            output.put(value);
+        }
         return output;
     }
 
@@ -85,8 +95,10 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs) {
                 var ref = json.getJSONArray(i);
                 var id = ref.getLong(0);
                 var key = ref.getString(1);
-                if (ref.length() != 2 || id <= 0 || !EVIDENCE_KEY.matcher(key).matches() || !ids.add(id)) return null;
-                refs.add(new Ref(id, key));
+                if ((ref.length() != 2 && ref.length() != 3) || id <= 0 || !EVIDENCE_KEY.matcher(key).matches() || !ids.add(id)) return null;
+                var activity = ref.length() == 3 ? AgendaActivity.Key.stored(ref.getString(2)) : null;
+                if (ref.length() == 3 && activity == null) return null;
+                refs.add(new Ref(id, key, activity));
             }
             return new AgendaSelection(refs);
         } catch (Exception invalid) { return null; }

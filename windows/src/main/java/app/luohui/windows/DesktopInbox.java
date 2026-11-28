@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -421,9 +422,14 @@ final class DesktopInbox {
                 boolean amended = decision == null ? result.changed : old != null && !decision.conflict()
                         && revisedSince(old, decision) && announced.add(target);
                 if (amended && old != null && old.kind == Kind.HOMEWORK && !old.sample) {
-                    recordActivity(events, target, new AgendaActivity(AgendaActivity.Type.RESCHEDULED,
+                    var prior = AgendaActivity.Moment.known(old.due, old.due == null && !old.attention ? homeworkDate(old, List.of()) : null);
+                    var current = decision == null
+                            ? working.stream().filter(item -> item.id == target).findFirst()
+                                    .map(item -> AgendaActivity.Moment.known(item.due, null)).orElse(null)
+                            : AgendaActivity.Moment.known(decision.exactTime(), decision.date());
+                    if (current != null) recordActivity(events, target, new AgendaActivity(AgendaActivity.Type.RESCHEDULED,
                             decision == null ? ItemRules.Source.valueOf(input.channel.name()) : decision.source(),
-                            decision == null ? input.time : decision.changedAt()));
+                            decision == null ? input.time : decision.changedAt(), prior, current));
                 }
                 results.set(index, new Result(target, result.added, amended && (decision == null || !old.done), result.evidenceChanged));
             }
@@ -814,8 +820,9 @@ final class DesktopInbox {
                 : List.<AgendaItemQuery.Origin>of();
         var work = question.asksWork() && item.kind == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link) ? item.workDetail : null;
         var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview, work.prompts, work.attachments);
+        var change = question.asks(AgendaItemQuery.Field.CHANGE) ? AgendaActivity.answer(ref.activity(), activity(item.id)) : null;
         return new AgendaItemQuery.Facts(ref.at(item.id), item.title, item.kind, time, item.general.allDay(), correction != null,
-                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents);
+                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents, change);
     }
 
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {
@@ -1060,13 +1067,15 @@ final class DesktopInbox {
     private Map<Long, List<AgendaActivity>> mergedActivity(List<Item> updated, Map<Long, Long> transfers,
                                                            Map<Long, List<AgendaActivity>> events) {
         if (activity.isEmpty() && events.isEmpty()) return Map.of();
-        var combined = new HashMap<Long, java.util.LinkedHashSet<AgendaActivity>>();
-        activity.forEach((id, changes) -> combined.computeIfAbsent(transferredId(id, transfers), key -> new java.util.LinkedHashSet<>()).addAll(changes));
-        events.forEach((id, changes) -> combined.computeIfAbsent(transferredId(id, transfers), key -> new java.util.LinkedHashSet<>()).addAll(changes));
+        var combined = new HashMap<Long, LinkedHashMap<AgendaActivity.Key, AgendaActivity>>();
+        for (var batch : List.of(activity, events)) batch.forEach((id, changes) -> {
+            var history = combined.computeIfAbsent(transferredId(id, transfers), key -> new LinkedHashMap<>());
+            for (var change : changes) history.putIfAbsent(change.key(), change);
+        });
         var retained = new HashMap<Long, List<AgendaActivity>>();
         for (var item : updated) {
             var changes = combined.get(item.id);
-            if (changes != null) retained.put(item.id, List.copyOf(changes));
+            if (changes != null) retained.put(item.id, List.copyOf(changes.values()));
         }
         return Map.copyOf(retained);
     }

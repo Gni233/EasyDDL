@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.57", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.58", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1423,6 +1423,7 @@ public final class MainActivity extends Activity {
                     item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes.getOrDefault(item.id(), List.of())));
         }
         var results = query.find(facts, now, zone);
+        for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
         var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)
                 .collect(java.util.stream.Collectors.toList()));
         try { preferences.rememberAgenda(query.anchor(today), selection); }

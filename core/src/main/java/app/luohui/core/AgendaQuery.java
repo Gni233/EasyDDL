@@ -18,19 +18,22 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords,
-                          Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through) {
-    private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through");
+                          Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through,
+                          Set<AgendaActivity.Type> activityTypes) {
+    private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through", "activityTypes");
     private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有啥|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)|发生了什么");
     private static final Pattern ACTIVITY = Pattern.compile("变化|变动|动态|发生了什么");
+    private static final Pattern TYPES = Pattern.compile("改期|延期|推迟|(?<!已)取消|重新开放|恢复报名|恢复日程|恢复(?=了|的|[？?。！!]*$)|日历缺席|从日历移除");
     private static final Pattern RECENT = Pattern.compile("最近(?:[七7]天)?|过去[七7]天|近[七7]天");
     private static final Pattern SEARCH = Pattern.compile("^\\s*(?:请|帮我|我想|现在)?\\s*(?:查(?:一下|一查|查|看)|看看|列出|给我看|查看)");
     private static final Pattern MUTATION = Pattern.compile("^\\s*(?:(?:请|帮我|我想)\\s*)?(?:把|将|汇入|收录|只收|停止|暂停|开启|关闭|设置|修改|调整|删除)");
     private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(那就|那么|那|换成|改查|只看|再看)?\\s*"
-            + "(今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天|qq|微信|学习通|国科大在线|网页|手动导入)(的)?\\s*(呢)?[？?。！!]*$");
+            + "(今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天|qq|微信|学习通|国科大在线|网页|手动导入|改期|延期|取消|恢复|日历缺席)(的)?\\s*(呢)?[？?。！!]*$");
     private static final String GUIDANCE = """
             Convert the current request into filters for a read-only list or count of locally collected items.
-            No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy.
+            No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy,
+            plus the optional fields described below.
             kinds is an array drawn from HOMEWORK, EVENT (registrations), REFERENCE, OTHER, SCHEDULE (日程). Empty means all.
             sources is an array drawn from QQ, WECHAT, CHAOXING (includes 国科大在线), WEB, IMPORT. Empty means all.
             keywords is an array of up to eight literal phrases to match in titles, course names, or source display names.
@@ -41,6 +44,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             dateBy is DEADLINE (default), COMPLETED (for when items were handled or submitted), RECEIVED (for items received during a period),
             or ACTIVITY (recent new items and confirmed changes from sources, such as reschedules, cancellations or reopening).
             For ACTIVITY, default status to ALL and period to LAST_7_DAYS unless the user specifies them.
+            For ACTIVITY you may return an optional activityTypes array of RECEIVED, RESCHEDULED, CANCELLED, REOPENED,
+            or SOURCE_MISSING. Empty means all. If the user asks which events happened (for example 最近哪些日程取消了),
+            filter activityTypes and use status ALL, including items that later recovered.
             For a custom RANGE return both from and through as inclusive local YYYY-MM-DD dates, using today to resolve missing years.
             OVERDUE uses DEADLINE and OPEN. NO_DATE means items lacking the requested date.
             Examples: 这周还有哪些作业 => HOMEWORK, OPEN, THIS_WEEK, DEADLINE.
@@ -58,6 +64,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     public enum Status { OPEN, DONE, SUBMITTED, CANCELLED, SOURCE_MISSING, ALL }
     public enum Period { ANY, TODAY, YESTERDAY, TOMORROW, THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS, LAST_7_DAYS, OVERDUE, NO_DATE, RANGE }
     public enum DateBy { DEADLINE, COMPLETED, RECEIVED, ACTIVITY }
+
+    public AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords, Status status,
+                       Period period, DateBy dateBy, LocalDate from, LocalDate through) {
+        this(kinds, sources, keywords, status, period, dateBy, from, through, Set.of());
+    }
 
     public record Origin(ItemRules.Source source, String name, long receivedAt) {}
     public record Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins,
@@ -77,11 +88,14 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         kinds = Collections.unmodifiableSet(kinds.isEmpty() ? EnumSet.noneOf(Intake.Kind.class) : EnumSet.copyOf(kinds));
         sources = Collections.unmodifiableSet(sources.isEmpty() ? EnumSet.noneOf(ItemRules.Source.class) : EnumSet.copyOf(sources));
         keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
+        activityTypes = activityTypes.isEmpty() ? Set.of() : Collections.unmodifiableSet(EnumSet.copyOf(activityTypes));
+        if (!activityTypes.isEmpty() && dateBy != DateBy.ACTIVITY) throw new IllegalArgumentException("变化类型需要按变化日查询。");
     }
 
     static boolean reads(String text) {
         String plain = QUOTED.matcher(text).replaceAll(" ");
-        return !MUTATION.matcher(plain).find() && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find());
+        return !MUTATION.matcher(plain).find() && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find()
+                || plain.contains("哪些") && TYPES.matcher(plain).find());
     }
 
     static AgendaQuery followUp(String text, AgendaQuery previous) {
@@ -100,7 +114,13 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             default -> null;
         };
         if (period != null) return new AgendaQuery(previous.kinds, previous.sources, previous.keywords,
-                previous.status, period, previous.dateBy, null, null);
+                previous.status, period, previous.dateBy, null, null, previous.activityTypes);
+        var events = types(value);
+        if (!events.isEmpty()) {
+            if (previous.dateBy != DateBy.ACTIVITY) throw new IllegalArgumentException("请先问「最近有什么变化」，再按变化类型追问。");
+            return new AgendaQuery(previous.kinds, previous.sources, previous.keywords, previous.status,
+                    previous.period, previous.dateBy, previous.from, previous.through, events);
+        }
         ItemRules.Source source = switch (value) {
             case "qq" -> ItemRules.Source.QQ;
             case "微信" -> ItemRules.Source.WECHAT;
@@ -110,7 +130,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             default -> throw new IllegalArgumentException("无法识别查询来源。");
         };
         return new AgendaQuery(previous.kinds, Set.of(source), previous.keywords, previous.status,
-                previous.period, previous.dateBy, previous.from, previous.through);
+                previous.period, previous.dateBy, previous.from, previous.through, previous.activityTypes);
     }
 
     static AgendaQuery local(String text) {
@@ -126,7 +146,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (phrase.contains("学习通") || phrase.contains("国科大在线")) sources.add(ItemRules.Source.CHAOXING);
         if (phrase.contains("网页")) sources.add(ItemRules.Source.WEB);
         if (phrase.contains("手动导入")) sources.add(ItemRules.Source.IMPORT);
-        boolean activity = ACTIVITY.matcher(phrase).find();
+        var events = types(phrase);
+        boolean activity = ACTIVITY.matcher(phrase).find() || !events.isEmpty();
         boolean received = phrase.contains("新收录") || phrase.contains("刚收录");
         Period period = phrase.contains("过期") || phrase.contains("逾期") ? Period.OVERDUE
                 : phrase.contains("下周") ? Period.NEXT_WEEK : phrase.contains("这周") || phrase.contains("本周") ? Period.THIS_WEEK
@@ -138,19 +159,34 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 : phrase.contains("待办") || phrase.contains("待处理") ? Status.OPEN
                 : phrase.contains("已完成") || phrase.contains("已处理") ? Status.DONE
                 : activity || received ? Status.ALL : Status.OPEN;
-        String remainder = phrase.replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
+        String remainder = TYPES.matcher(phrase).replaceAll("").replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
                 + "|还有多少|有多少|还有几|有几|还剩哪些|还剩多少|过期|逾期|下周|这周|本周|今天|明天|已提交|已完成|已处理|还未完成|未完成|待做|待办|要交"
                 + "|日历未显示|从日历消失|已取消|国科大在线|学习通|qq|微信|网页|手动导入|作业|报名|资料|日程|事项|待处理"
-                + "|最近(?:[七7]天)?|过去[七7]天|近[七7]天|昨天|新收录|刚收录|变化|变动|动态|发生了什么|有啥|的|和|[\\s？?！!。,.，]", "");
+                + "|最近(?:[七7]天)?|过去[七7]天|近[七7]天|昨天|新收录|刚收录|变化|变动|动态|发生了什么|有啥|哪些|的|和|了|[\\s？?！!。,.，、]", "");
         if (!remainder.isEmpty()) throw new IllegalArgumentException("这条查询包含更具体的条件，请用模型查询。");
         DateBy basis = period == Period.OVERDUE ? DateBy.DEADLINE : activity ? DateBy.ACTIVITY : received ? DateBy.RECEIVED
                 : status == Status.OPEN ? DateBy.DEADLINE : DateBy.COMPLETED;
-        return new AgendaQuery(kinds, sources, List.of(), status, period,
-                basis, null, null);
+        return new AgendaQuery(kinds, sources, List.of(), status, period, basis, null, null,
+                basis == DateBy.ACTIVITY ? events : Set.of());
+    }
+
+    private static Set<AgendaActivity.Type> types(String phrase) {
+        var events = EnumSet.noneOf(AgendaActivity.Type.class);
+        var matches = TYPES.matcher(phrase);
+        while (matches.find()) {
+            var event = switch (matches.group()) {
+                case "改期", "延期", "推迟" -> AgendaActivity.Type.RESCHEDULED;
+                case "取消" -> AgendaActivity.Type.CANCELLED;
+                case "日历缺席", "从日历移除" -> AgendaActivity.Type.SOURCE_MISSING;
+                default -> AgendaActivity.Type.REOPENED;
+            };
+            events.add(event);
+        }
+        return events;
     }
 
     static AgendaQuery simpleActivity(String text) {
-        if (!reads(text) || !ACTIVITY.matcher(text).find()) return null;
+        if (!reads(text) || !(ACTIVITY.matcher(text).find() || TYPES.matcher(text).find())) return null;
         try {
             var query = local(text);
             return query.dateBy() == DateBy.ACTIVITY ? query : null;
@@ -173,6 +209,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 .put("keywords", new JSONArray(keywords)).put("status", status.name()).put("period", period.name())
                 .put("dateBy", dateBy.name());
         if (period == Period.RANGE) data.put("from", from.toString()).put("through", through.toString());
+        if (!activityTypes.isEmpty()) data.put("activityTypes", new JSONArray(activityTypes.stream().map(Enum::name).collect(java.util.stream.Collectors.toList())));
         return data;
     }
 
@@ -213,7 +250,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (period == Period.OVERDUE && (status != Status.OPEN || basis != DateBy.DEADLINE)) {
             throw new IllegalArgumentException("逾期查询需要使用待处理事项的截止时间。");
         }
-        return new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through);
+        var activityTypes = data.has("activityTypes") ? names(data.getJSONArray("activityTypes"), AgendaActivity.Type.class) : Set.<AgendaActivity.Type>of();
+        return new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through, activityTypes);
     }
 
     private static <E extends Enum<E>> EnumSet<E> names(JSONArray choices, Class<E> type) throws Exception {
@@ -235,7 +273,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         };
         if (start == null) return this;
         LocalDate end = period == Period.TODAY || period == Period.YESTERDAY || period == Period.TOMORROW ? start : start.plusDays(6);
-        return new AgendaQuery(kinds, sources, keywords, status, Period.RANGE, dateBy, start, end);
+        return new AgendaQuery(kinds, sources, keywords, status, Period.RANGE, dateBy, start, end, activityTypes);
     }
 
     public List<Fact> find(List<Fact> items, long time, ZoneId zone) {
@@ -294,17 +332,24 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private AgendaActivity activity(Fact fact, ZoneId zone) {
         var first = fact.origins().stream().filter(origin -> origin.receivedAt() > 0).mapToLong(Origin::receivedAt).min();
         AgendaActivity latest = null;
-        if (first.isPresent() && acceptsActivityDay(first.getAsLong(), zone)) {
+        if (acceptsType(AgendaActivity.Type.RECEIVED) && first.isPresent() && acceptsActivityDay(first.getAsLong(), zone)) {
             for (var origin : fact.origins()) if (origin.receivedAt() == first.getAsLong() && chosenOrigin(origin)) {
                 latest = new AgendaActivity(AgendaActivity.Type.RECEIVED, origin.source(), origin.receivedAt());
                 break;
             }
         }
         for (var event : fact.changes()) {
-            if ((sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone)
+            if (acceptsType(event.type()) && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone)
                     && (latest == null || event.at() >= latest.at())) latest = event;
         }
         return latest;
+    }
+
+    private boolean acceptsType(AgendaActivity.Type type) { return activityTypes.isEmpty() || activityTypes.contains(type); }
+
+    public AgendaActivity.Key activityKey(Fact fact, LocalDate today, ZoneId zone) {
+        var event = dateBy == DateBy.ACTIVITY ? anchor(today).activity(fact, zone) : null;
+        return event == null ? null : event.key();
     }
 
     private boolean acceptsActivityDay(long at, ZoneId zone) {
@@ -371,6 +416,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case ACTIVITY -> "按变化日";
         });
         if (!keywords.isEmpty()) tokens.add(String.join("、", keywords));
+        if (!activityTypes.isEmpty()) tokens.add(activityTypes.stream().map(event -> event.label).collect(java.util.stream.Collectors.joining("、")));
         return String.join(" · ", tokens);
     }
 
