@@ -5,6 +5,7 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.Intake;
+import app.luohui.core.PendingWebsites;
 import app.luohui.core.PublicWebSuggestions;
 
 import android.app.job.JobInfo;
@@ -16,12 +17,14 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Build;
+import android.os.PersistableBundle;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.util.Log;
 
 import java.net.HttpURLConnection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,8 +34,13 @@ import java.util.concurrent.FutureTask;
 public final class WebFeedJob extends JobService {
     private static final int PERIODIC = 7220;
     private static final int IMMEDIATE = 7221;
+    private static final int VERIFY = 7222;
+    private static final String CANDIDATE = "candidate";
+    private static final String NEXT_CHECK = "nextCheck";
+    private static final Object FEED_WRITES = new Object();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService verification = Executors.newSingleThreadExecutor();
     private final LinkedHashMap<Integer, Run> running = new LinkedHashMap<>();
 
     private record Run(JobParameters parameters, Future<?> future) {}
@@ -44,6 +52,11 @@ public final class WebFeedJob extends JobService {
     }
 
     static boolean schedule(Context context, boolean immediate) {
+        boolean waiting = scheduleVerification(context, false);
+        return scheduleFeeds(context, immediate) || waiting;
+    }
+
+    private static boolean scheduleFeeds(Context context, boolean immediate) {
         var scheduler = context.getSystemService(JobScheduler.class);
         var preferences = new Preferences(context);
         if (!preferences.rule().sources().contains(Intake.Source.IMPORT) || preferences.webFeeds().isEmpty()) {
@@ -58,6 +71,26 @@ public final class WebFeedJob extends JobService {
         if (!immediate && !usesLegacyNetwork(scheduler.getPendingJob(IMMEDIATE))) return scheduled;
         boolean queued = scheduler.schedule(networkJob(IMMEDIATE, service).build()) == JobScheduler.RESULT_SUCCESS;
         return immediate ? queued : scheduled;
+    }
+
+    static boolean scheduleVerification(Context context, boolean replace) {
+        var scheduler = context.getSystemService(JobScheduler.class);
+        var preferences = new Preferences(context);
+        var candidate = preferences.rule().sources().contains(Intake.Source.IMPORT)
+                ? PendingWebsites.next(preferences.pendingWebsites()) : null;
+        var existing = scheduler.getPendingJob(VERIFY);
+        if (candidate == null) {
+            if (existing != null) scheduler.cancel(VERIFY);
+            return false;
+        }
+        if (!replace && existing != null && candidate.id().equals(existing.getExtras().getString(CANDIDATE))
+                && candidate.nextCheck() == existing.getExtras().getLong(NEXT_CHECK)) return true;
+        var extras = new PersistableBundle();
+        extras.putString(CANDIDATE, candidate.id());
+        extras.putLong(NEXT_CHECK, candidate.nextCheck());
+        var service = new ComponentName(context, WebFeedJob.class);
+        return scheduler.schedule(networkJob(VERIFY, service).setPersisted(true).setExtras(extras)
+                .setMinimumLatency(Math.max(0L, candidate.nextCheck() - System.currentTimeMillis())).build()) == JobScheduler.RESULT_SUCCESS;
     }
 
     private static boolean usesLegacyNetwork(JobInfo job) {
@@ -79,7 +112,10 @@ public final class WebFeedJob extends JobService {
         Network network = Build.VERSION.SDK_INT >= 28 ? parameters.getNetwork() : null;
         // Retain the parameters object to distinguish a replacement for the same job ID.
         var future = new FutureTask<Void>(() -> {
-            try { refresh(network); }
+            try {
+                if (id == VERIFY) verifyPending(parameters.getExtras().getString(CANDIDATE), network);
+                else refresh(network, null);
+            } catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
             catch (Exception failure) { Log.w("Luohui", "Web feed task failed: " + failure.getClass().getSimpleName()); }
             finally {
                 if (!Thread.currentThread().isInterrupted()) main.post(() -> finish(parameters));
@@ -87,7 +123,7 @@ public final class WebFeedJob extends JobService {
             return null;
         });
         running.put(id, new Run(parameters, future));
-        worker.execute(future);
+        (id == VERIFY ? verification : worker).execute(future);
         return true;
     }
 
@@ -97,29 +133,57 @@ public final class WebFeedJob extends JobService {
         if (current == null || current.parameters() != parameters) return;
         running.remove(id);
         jobFinished(parameters, false);
+        if (id == VERIFY) {
+            scheduleVerification(this, true);
+            InboxStore.changed();
+        }
     }
 
     @Override public boolean onStopJob(JobParameters parameters) {
         int id = parameters.getJobId();
         Run run = running.remove(id);
         if (run != null) run.future().cancel(true);
-        return false;
+        if (id != VERIFY) return false;
+        var preferences = new Preferences(this);
+        String candidate = parameters.getExtras().getString(CANDIDATE);
+        return preferences.rule().sources().contains(Intake.Source.IMPORT) && preferences.pendingWebsites().stream()
+                .anyMatch(item -> item.id().equals(candidate) && item.nextCheck() >= 0);
     }
 
     @Override public void onDestroy() {
         running.clear();
         worker.shutdownNow();
+        verification.shutdownNow();
         super.onDestroy();
     }
 
-    private void refresh(Network network) throws Exception {
+    private void verifyPending(String id, Network network) throws Exception {
         var preferences = new Preferences(this);
-        var sources = preferences.webFeeds();
+        if (!preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
+        long now = System.currentTimeMillis();
+        var pending = preferences.pendingWebsites().stream().filter(item -> item.id().equals(id)
+                && item.nextCheck() >= 0 && item.nextCheck() <= now).findFirst().orElse(null);
+        if (pending == null) return;
+        var checked = PendingWebsites.check(pending, connections(network));
+        if (Thread.currentThread().isInterrupted() || !preferences.completeWebsite(checked, System.currentTimeMillis())) return;
+        main.post(() -> scheduleFeeds(this, false));
+        refresh(network, checked.verified().address());
+    }
+
+    private static FeedDiscovery.Connections connections(Network network) {
+        return address -> (HttpURLConnection) (network == null
+                ? address.toURL().openConnection() : network.openConnection(address.toURL()));
+    }
+
+    private void refresh(Network network, String requested) throws Exception {
+        var preferences = new Preferences(this);
+        var configured = preferences.webFeeds();
+        var sources = requested == null ? configured : configured.contains(requested)
+                ? Collections.singletonList(requested) : Collections.<String>emptyList();
         var rule = preferences.rule();
         var scopes = AnnouncementHistory.webScopes(rule, sources);
         var verified = rule.verifiedWebsites();
-        FeedDiscovery.Connections connections = address -> (HttpURLConnection) (network == null
-                ? address.toURL().openConnection() : network.openConnection(address.toURL()));
+        var connections = connections(network);
         var publicConnections = PublicWebSuggestions.guarded(connections);
         var resolved = checks(this).resolved(sources);
         var histories = checks(this).histories(sources);
@@ -133,16 +197,18 @@ public final class WebFeedJob extends JobService {
                     var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
                             articles.getOrDefault(source, java.util.Collections.emptyMap()),
                             System.currentTimeMillis(), verified.contains(source) ? publicConnections : connections);
-                    var current = preferences.rule();
-                    if (!scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
-                            || verified.contains(source) != current.verifiedWebsites().contains(source)) continue;
-                    if (!preferences.webFeeds().contains(source)) continue;
-                    for (var entry : loaded.entries()) {
-                        if (Thread.currentThread().isInterrupted()) return;
-                        if (!preferences.webFeeds().contains(source)) break;
-                        inbox.captureFeed(source, entry);
+                    synchronized (FEED_WRITES) {
+                        var current = preferences.rule();
+                        if (!scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
+                                || verified.contains(source) != current.verifiedWebsites().contains(source)) continue;
+                        if (!preferences.webFeeds().contains(source)) continue;
+                        for (var entry : loaded.entries()) {
+                            if (Thread.currentThread().isInterrupted()) return;
+                            if (!preferences.webFeeds().contains(source)) break;
+                            inbox.captureFeed(source, entry);
+                        }
+                        results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
                     }
-                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks()));
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;
@@ -151,13 +217,15 @@ public final class WebFeedJob extends JobService {
                 }
             }
         }
-        var latest = preferences.webFeeds();
-        var applied = preferences.rule();
-        var effective = AnnouncementHistory.webScopes(applied, latest);
-        results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
-                || verified.contains(source) != applied.verifiedWebsites().contains(source));
-        if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
-        checks(this).record(latest, results, System.currentTimeMillis());
+        synchronized (FEED_WRITES) {
+            var latest = preferences.webFeeds();
+            var applied = preferences.rule();
+            var effective = AnnouncementHistory.webScopes(applied, latest);
+            results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
+                    || verified.contains(source) != applied.verifiedWebsites().contains(source));
+            if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
+            checks(this).record(latest, results, System.currentTimeMillis());
+        }
         InboxStore.changed();
     }
 }

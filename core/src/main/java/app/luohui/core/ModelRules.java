@@ -242,11 +242,11 @@ public final class ModelRules {
         return object;
     }
 
-    private static JSONObject scopeObject(Intake.Scope scope) throws Exception {
+    static JSONObject scopeObject(Intake.Scope scope) throws Exception {
         return new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
     }
 
-    private static Intake.Scope readScope(JSONObject scope) throws Exception {
+    static Intake.Scope readScope(JSONObject scope) throws Exception {
         return new Intake.Scope(enumSet(scope.getJSONArray("kinds"), Intake.Kind.class), keywords(scope.getJSONArray("keywords")));
     }
 

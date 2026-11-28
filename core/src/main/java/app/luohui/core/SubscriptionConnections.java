@@ -7,32 +7,24 @@ import app.luohui.core.Intake.Source;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 
 public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
                                       List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
-    public record Setup(Rule rule, List<String> feeds, SubscriptionConnections connections) {}
+    public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, SubscriptionConnections connections) {}
 
-    public static Setup prepare(Rule previous, Rule draft, List<String> existing, String instruction,
-                                List<PublicWebSuggestions.Verified> verified) {
+    public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
+                                String instruction, List<PublicWebSuggestions.Candidate> suggestions) {
+        draft = draft.withVerifiedWebsites(previous.verifiedWebsites());
         var plan = afterConfirmation(previous, draft, instruction);
-        if (!verified.isEmpty()) {
-            var addresses = new ArrayList<>(plan.feedAddresses());
-            var scopes = new LinkedHashMap<>(draft.webScopes());
-            var checked = new LinkedHashSet<>(draft.verifiedWebsites());
-            for (var candidate : verified) {
-                addresses.add(candidate.address());
-                scopes.put(candidate.address(), candidate.scope());
-                checked.add(candidate.address());
-            }
-            draft = WebIntake.withDefaultWords(draft.withWebScopes(scopes).withVerifiedWebsites(checked),
-                    previous.forSource(Source.IMPORT).keywords());
-            plan = new SubscriptionConnections(plan.notifications(), plan.course(), true, false,
-                    FeedReader.addAddresses(Collections.emptyList(), addresses), plan.feedPreview());
+        if (!suggestions.isEmpty()) {
+            draft = WebIntake.withDefaultWords(draft, previous.forSource(Source.IMPORT).keywords());
+            plan = new SubscriptionConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
         }
-        return new Setup(plan.preserveOtherWebScopes(previous, draft, existing), FeedReader.addAddresses(existing, plan.feedAddresses()), plan);
+        var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
+        var waiting = PendingWebsites.approve(pending, suggestions, plan.feedAddresses(), feeds);
+        return new Setup(plan.preserveOtherWebScopes(previous, draft, existing, !suggestions.isEmpty()), feeds, waiting, plan);
     }
 
     public static SubscriptionConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
@@ -50,7 +42,8 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
         boolean courseNamed = campusNamed || chaoxingNamed || text.contains("课程平台");
         boolean chatNamed = Intake.QQ_SOURCE.matcher(text).find() || text.contains("微信");
         var requestedFeeds = PublicSources.requested(instruction);
-        boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("rss") || text.contains("atom")
+        boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("官网") || text.contains("博客")
+                || text.contains("rss") || text.contains("atom")
                 || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
@@ -85,12 +78,16 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
     }
 
     public Rule preserveOtherWebScopes(Rule previous, Rule applied, List<String> existing) {
+        return preserveOtherWebScopes(previous, applied, existing, false);
+    }
+
+    private Rule preserveOtherWebScopes(Rule previous, Rule applied, List<String> existing, boolean suggestsSites) {
         Rule common = previous.forSource(Source.IMPORT);
-        if (feedAddresses.isEmpty() || common.kinds().isEmpty()) return applied;
+        if (feedAddresses.isEmpty() && !suggestsSites || common.kinds().isEmpty()) return applied;
         var scopes = new LinkedHashMap<>(applied.webScopes());
         var fallback = new Intake.Scope(common.kinds(), common.keywords());
         for (String address : existing) {
-            if (!feedAddresses.contains(address)) scopes.putIfAbsent(address, fallback);
+            if (!feedAddresses.contains(address)) scopes.putIfAbsent(address, previous.webScopes().getOrDefault(address, fallback));
         }
         return applied.withWebScopes(scopes);
     }

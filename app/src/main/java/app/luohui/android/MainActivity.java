@@ -3,7 +3,6 @@ package app.luohui.android;
 import app.luohui.core.Intake;
 import app.luohui.core.SubscriptionConnections;
 import app.luohui.core.ModelRules;
-import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
@@ -11,6 +10,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
+import app.luohui.core.FeedChecks;
 
 import android.Manifest;
 import android.app.Activity;
@@ -728,17 +728,21 @@ public final class MainActivity extends Activity {
         LinearLayout web = ui.panel(Paper.SURFACE);
         ui.add(web, ui.text("网页汇入", 17, Paper.MAROON, true), 0);
         var feeds = preferences.webFeeds();
+        var waiting = preferences.pendingWebsites();
         boolean webIncluded = rule.sources().contains(Intake.Source.IMPORT);
-        String webState = feeds.isEmpty() ? "尚未添加网页源" : !webIncluded ? "网页未纳入当前汇入规则"
+        String webState = !webIncluded && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
+                : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
         ui.add(web, ui.text(webState, 13, Paper.MUTED, false), 4);
         for (String details : WebFeedJob.checks(this).describe(feeds, rule, Reminders::date)) {
             ui.add(web, ui.text(details, 13, Paper.INK, false), 5);
         }
+        for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, Paper.INK, false), 5);
         var webActions = ui.row();
         webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
         if (webIncluded && !feeds.isEmpty()) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
         ui.add(web, webActions, 8);
+        if (!waiting.isEmpty()) ui.add(web, ui.button("待接入网页", false, this::managePendingWebsites), 5);
         ui.add(body, web, 10);
 
         LinearLayout rules = ui.panel(Paper.SURFACE);
@@ -769,7 +773,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.7", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.8", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -936,15 +940,12 @@ public final class MainActivity extends Activity {
         var previous = preferences.rule();
         var existing = preferences.webFeeds();
         SubscriptionConnections.Setup initial;
-        var candidates = new ArrayList<String>();
         var previews = new ArrayList<String>();
         for (var candidate : draft.suggestions()) {
-            candidates.add(candidate.address());
             previews.add(candidate.preview());
         }
         try {
-            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, Collections.emptyList());
-            FeedReader.addAddresses(initial.feeds(), candidates);
+            initial = SubscriptionConnections.prepare(previous, draft.rule(), existing, preferences.pendingWebsites(), instruction, draft.suggestions());
         }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var plan = initial.connections();
@@ -952,53 +953,20 @@ public final class MainActivity extends Activity {
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
-                    if (draft.suggestions().isEmpty()) activate(initial);
-                    else verifyDraft(draft, instruction, previous, existing);
+                    try {
+                        var applied = preferences.confirm(previous, existing, draft, instruction);
+                        if (applied == null) {
+                            main.post(() -> confirmRule(draft, instruction));
+                            return;
+                        }
+                        ruleChanged(previous, applied.rule());
+                        connectSubscription(applied.connections());
+                    } catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
                 }).show();
     }
 
-    private void verifyDraft(ModelRules.Draft draft, String instruction, Intake.Rule previous, List<String> existing) {
-        var checking = new AlertDialog.Builder(this).setMessage("正在验证公开网页…").setNegativeButton("取消", null).show();
-        var task = executor.submit(() -> {
-            try {
-                var verified = PublicWebSuggestions.verify(draft.suggestions(),
-                        address -> (java.net.HttpURLConnection) address.toURL().openConnection());
-                runOnUiThread(() -> {
-                    if (isDestroyed() || !checking.isShowing()) return;
-                    checking.dismiss();
-                    if (!previous.equals(preferences.rule()) || !existing.equals(preferences.webFeeds())) {
-                        toast("汇入设置已变更，请重新确认。");
-                        return;
-                    }
-                    try { activate(SubscriptionConnections.prepare(previous, draft.rule(), existing, instruction, verified)); }
-                    catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); }
-                });
-            } catch (InterruptedException cancelled) {
-                Thread.currentThread().interrupt();
-            } catch (Exception failure) {
-                runOnUiThread(() -> {
-                    if (isDestroyed() || !checking.isShowing()) return;
-                    checking.dismiss();
-                    new AlertDialog.Builder(this).setTitle("网页暂未接入").setMessage(FeedReader.describeFailure(failure))
-                            .setPositiveButton("关闭", null).show();
-                });
-            }
-        });
-        checking.setOnDismissListener(dialog -> task.cancel(true));
-    }
-
-    private void activate(SubscriptionConnections.Setup setup) {
-        applyRule(setup.rule(), setup.connections().notifications(), setup.feeds());
-        connectSubscription(setup.connections());
-    }
-
-    private void applyRule(Intake.Rule proposal) {
-        applyRule(proposal, false, preferences.webFeeds());
-    }
-
-    private void applyRule(Intake.Rule proposal, boolean startCapture, List<String> feeds) {
-        boolean courseScopeChanged = !CourseProgress.scope(preferences.rule()).equals(CourseProgress.scope(proposal));
-        preferences.saveRule(proposal, startCapture, feeds);
+    private void ruleChanged(Intake.Rule previous, Intake.Rule proposal) {
+        boolean courseScopeChanged = !CourseProgress.scope(previous).equals(CourseProgress.scope(proposal));
         if (courseScopeChanged) {
             if (courseDiscovery != null) {
                 courseDiscovery.close();
@@ -1063,6 +1031,33 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void managePendingWebsites() {
+        var waiting = preferences.pendingWebsites();
+        if (waiting.isEmpty()) return;
+        boolean enabled = preferences.rule().sources().contains(Intake.Source.IMPORT);
+        var content = dialogContent();
+        var dialog = new AlertDialog.Builder(this).setTitle("待接入网页").setNegativeButton("关闭", null).create();
+        for (var site : waiting) {
+            var source = ui.column();
+            ui.add(source, ui.text(site.summary(enabled, Reminders::date), 14, Paper.INK, true), 0);
+            ui.add(source, ui.text(FeedChecks.label(site.candidate().address()), 12, Paper.MUTED, false), 3);
+            var actions = ui.row();
+            if (enabled) actions.addView(ui.button("重试", true, () -> editPendingWebsite(dialog, site.id(), true)));
+            ui.marginButton(actions, ui.button("移除", false, () -> editPendingWebsite(dialog, site.id(), false)));
+            ui.add(source, actions, 4);
+            ui.add(content, source, 10);
+        }
+        dialog.setView(scrollDialog(content));
+        dialog.show();
+    }
+
+    private void editPendingWebsite(AlertDialog dialog, String id, boolean retry) {
+        preferences.editPendingWebsite(id, retry);
+        WebFeedJob.scheduleVerification(this, false);
+        dialog.dismiss();
+        render(true);
+    }
+
     private void requestFeedUpdate() {
         if (!preferences.rule().sources().contains(Intake.Source.IMPORT)) toast("请先在汇入规则中加入网页来源。");
         else if (preferences.webFeeds().isEmpty()) toast("请先添加网页源地址。");
@@ -1122,7 +1117,8 @@ public final class MainActivity extends Activity {
             try {
                 var filter = Intake.keywords(keywords.getText().toString());
                 dialog.dismiss();
-                applyRule(current.editCommon(sources, kinds, offset, changed.isChecked(), filter));
+                var edit = preferences.editCommon(sources, kinds, offset, changed.isChecked(), filter);
+                ruleChanged(edit.before(), edit.after());
             } catch (IllegalArgumentException invalid) {
                 keywords.setError(invalid.getMessage());
             }

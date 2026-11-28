@@ -73,7 +73,12 @@ public final class FeedDiscovery {
     static String verifyPublic(PublicWebSuggestions.Candidate candidate, Connections connections, long until) throws Exception {
         URI source = FeedReader.address(candidate.address());
         long now = System.currentTimeMillis();
-        Pattern requested = requestedSection(candidate.request());
+        Pattern requested = switch (candidate.section()) {
+            case BLOG -> BLOG;
+            case NEWS -> NEWS;
+            case RELEASES -> RELEASES;
+            case ANY -> null;
+        };
         Page first = fetch(source, source, connections, until);
         var direct = asFeed(first, now);
         if (direct != null) {
@@ -93,8 +98,13 @@ public final class FeedDiscovery {
             throw new FeedReader.FeedException("网页信息与发布方名称不匹配。");
         }
         var sections = updateSections(source, first.address(), document, requested);
-        if (matchesSection(first.address(), document, requested)
-                && hasUpdates(source, first, document, now, connections, until)) return first.address().toString();
+        FeedReader.FeedException temporary = null;
+        try {
+            if (matchesSection(first.address(), document, requested)
+                    && hasUpdates(source, first, document, now, connections, until)) return first.address().toString();
+        } catch (FeedReader.FeedException failure) {
+            if (FeedReader.retryable(failure)) temporary = failure;
+        }
         for (URI section : sections) {
             try {
                 Page next = fetch(source, section, connections, until);
@@ -106,10 +116,12 @@ public final class FeedDiscovery {
                         return next.address().toString();
                     }
                 }
-            } catch (FeedReader.FeedException ignored) {
+            } catch (FeedReader.FeedException failure) {
                 // The next explicitly linked section may still be readable.
+                if (FeedReader.retryable(failure)) temporary = failure;
             }
         }
+        if (temporary != null) throw temporary;
         throw new FeedReader.FeedException("未找到可读的同站更新源或带日期的公告列表。");
     }
 
@@ -134,10 +146,10 @@ public final class FeedDiscovery {
         return false;
     }
 
-    private static Pattern requestedSection(String request) {
-        if (BLOG.matcher(request).find()) return BLOG;
-        if (NEWS.matcher(request).find()) return NEWS;
-        return RELEASES.matcher(request).find() ? RELEASES : null;
+    static PublicWebSuggestions.Section requestedSection(String request) {
+        if (BLOG.matcher(request).find()) return PublicWebSuggestions.Section.BLOG;
+        if (NEWS.matcher(request).find()) return PublicWebSuggestions.Section.NEWS;
+        return RELEASES.matcher(request).find() ? PublicWebSuggestions.Section.RELEASES : PublicWebSuggestions.Section.ANY;
     }
 
     private static boolean matchesSection(URI address, Document page, Pattern requested) {
@@ -157,15 +169,19 @@ public final class FeedDiscovery {
 
     private static boolean hasUpdates(URI source, Page page, Document document, long now, Connections connections, long until) throws Exception {
         URI declared = declaredFeed(source, document, page.address());
+        FeedReader.FeedException temporary = null;
         if (declared != null) {
             try {
                 var feed = asFeed(fetch(source, declared, connections, until), now);
                 if (feed != null && datedFromSite(feed, source)) return true;
-            } catch (FeedReader.FeedException ignored) {
+            } catch (FeedReader.FeedException failure) {
                 // A broken declared feed does not rule out an otherwise readable list.
+                if (FeedReader.retryable(failure)) temporary = failure;
             }
         }
-        return !AnnouncementPage.read(document, page.address(), page.address(), null, now).entries().isEmpty();
+        if (!AnnouncementPage.read(document, page.address(), page.address(), null, now).entries().isEmpty()) return true;
+        if (temporary != null) throw temporary;
+        return false;
     }
 
     private static boolean datedFromSite(FeedReader.Parsed feed, URI source) {

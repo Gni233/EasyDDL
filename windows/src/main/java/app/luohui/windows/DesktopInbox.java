@@ -9,6 +9,7 @@ import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
 import app.luohui.core.ModelRules;
+import app.luohui.core.PendingWebsites;
 
 import java.io.IOException;
 import java.net.URI;
@@ -95,6 +96,7 @@ final class DesktopInbox {
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
+    private List<PendingWebsites.Pending> pendingWebsites = List.of();
     private long nextId = 1;
 
     DesktopInbox(Path path, ZoneId zone) throws IOException {
@@ -177,6 +179,8 @@ final class DesktopInbox {
         return feeds;
     }
 
+    List<PendingWebsites.Pending> pendingWebsites() { return pendingWebsites; }
+
     void saveRule(Rule updated) throws IOException {
         saveRule(updated, feeds);
     }
@@ -185,8 +189,25 @@ final class DesktopInbox {
         commit(items, updated, sources, nextId);
     }
 
+    void saveRule(Rule updated, List<String> sources, List<PendingWebsites.Pending> pending) throws IOException {
+        commit(items, updated, sources, pending, nextId);
+    }
+
     void saveFeeds(List<String> updated) throws IOException {
-        commit(items, rule, updated, nextId);
+        var waiting = PendingWebsites.approve(pendingWebsites, List.of(), updated, updated);
+        commit(items, rule, updated, waiting, nextId);
+    }
+
+    void editPendingWebsite(String id, boolean retry) throws IOException {
+        var waiting = PendingWebsites.edit(pendingWebsites, id, retry);
+        if (!pendingWebsites.equals(waiting)) commit(items, rule, feeds, waiting, nextId);
+    }
+
+    boolean completeWebsite(PendingWebsites.Attempt result, long now) throws IOException {
+        var update = PendingWebsites.complete(rule, feeds, pendingWebsites, result, now);
+        if (update == null) return false;
+        commit(items, update.rule(), update.feeds(), update.pending(), nextId);
+        return update.connected();
     }
 
     Result capture(Input input) throws IOException {
@@ -481,6 +502,7 @@ final class DesktopInbox {
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
+            pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
             ArrayList<Item> saved = new ArrayList<>();
             for (int i = 0; i < integer(values, "items"); i++) {
                 String p = "i." + i + ".";
@@ -511,6 +533,10 @@ final class DesktopInbox {
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, long newNextId) throws IOException {
+        commit(updated, newRule, newFeeds, pendingWebsites, newNextId);
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting, long newNextId) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");
@@ -525,6 +551,7 @@ final class DesktopInbox {
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
         put(values, "feeds", newFeeds.size());
+        put(values, "pendingWebsites", PendingWebsites.encode(waiting));
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());
         for (int i = 0; i < updated.size(); i++) writeItem(values, "i." + i + ".", updated.get(i));
@@ -545,6 +572,7 @@ final class DesktopInbox {
         items = List.copyOf(updated);
         rule = newRule;
         feeds = List.copyOf(newFeeds);
+        pendingWebsites = List.copyOf(waiting);
         nextId = newNextId;
     }
 

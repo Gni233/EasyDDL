@@ -4,6 +4,8 @@ import app.luohui.core.Intake;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
+import app.luohui.core.PendingWebsites;
+import app.luohui.core.SubscriptionConnections;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -13,22 +15,26 @@ import java.util.LinkedHashSet;
 import java.util.List;
 
 final class Preferences {
+    private static final Object WEB_SETTINGS = new Object();
     private final SharedPreferences store;
+    record RuleEdit(Intake.Rule before, Intake.Rule after) {}
 
     Preferences(Context context) {
         store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
     }
 
     Intake.Rule rule() {
-        return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
-                fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
-                store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
-                ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
-                ModelRules.decodeWebScopes(store.getString("webScopes", "")),
-                new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))));
+        synchronized (WEB_SETTINGS) {
+            return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
+                    fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
+                    store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
+                    ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
+                    ModelRules.decodeWebScopes(store.getString("webScopes", "")),
+                    new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))));
+        }
     }
 
-    void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds) {
+    private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting) {
         rule = rule.keepWebScopes(feeds);
         var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
@@ -37,18 +43,55 @@ final class Preferences {
                 .putString("chatGroups", ModelRules.encodeGroups(rule))
                 .putString("webScopes", ModelRules.encodeWebScopes(rule))
                 .putString("verifiedWebsites", String.join("\n", rule.verifiedWebsites()))
-                .putString("webFeeds", String.join("\n", feeds));
+                .putString("webFeeds", String.join("\n", feeds))
+                .putString("pendingWebsites", PendingWebsites.encode(waiting));
         if (startCapture) edit.putBoolean("captureEnabled", true);
         edit.apply();
     }
 
     List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
 
+    List<PendingWebsites.Pending> pendingWebsites() { return PendingWebsites.decode(store.getString("pendingWebsites", "")); }
+
+    SubscriptionConnections.Setup confirm(Intake.Rule previous, List<String> existing, ModelRules.Draft draft, String instruction) {
+        synchronized (WEB_SETTINGS) {
+            if (!previous.equals(rule()) || !existing.equals(webFeeds())) return null;
+            var setup = SubscriptionConnections.prepare(previous, draft.rule(), existing, pendingWebsites(), instruction, draft.suggestions());
+            saveRule(setup.rule(), setup.connections().notifications(), setup.feeds(), setup.pending());
+            return setup;
+        }
+    }
+
+    RuleEdit editCommon(EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds, int hours, boolean changes, List<String> words) {
+        synchronized (WEB_SETTINGS) {
+            var previous = rule();
+            var edited = previous.editCommon(sources, kinds, hours, changes, words);
+            saveRule(edited, false, webFeeds(), pendingWebsites());
+            return new RuleEdit(previous, edited);
+        }
+    }
+
     void saveWebFeeds(List<String> feeds) {
-        var retained = rule().keepWebScopes(feeds);
-        store.edit().putString("webFeeds", String.join("\n", feeds))
-                .putString("webScopes", ModelRules.encodeWebScopes(retained))
-                .putString("verifiedWebsites", String.join("\n", retained.verifiedWebsites())).apply();
+        synchronized (WEB_SETTINGS) {
+            var waiting = PendingWebsites.approve(pendingWebsites(), java.util.Collections.emptyList(), feeds, feeds);
+            saveRule(rule(), false, feeds, waiting);
+        }
+    }
+
+    void editPendingWebsite(String id, boolean retry) {
+        synchronized (WEB_SETTINGS) {
+            var waiting = PendingWebsites.edit(pendingWebsites(), id, retry);
+            store.edit().putString("pendingWebsites", PendingWebsites.encode(waiting)).apply();
+        }
+    }
+
+    boolean completeWebsite(PendingWebsites.Attempt result, long now) {
+        synchronized (WEB_SETTINGS) {
+            var update = PendingWebsites.complete(rule(), webFeeds(), pendingWebsites(), result, now);
+            if (update == null) return false;
+            saveRule(update.rule(), false, update.feeds(), update.pending());
+            return update.connected();
+        }
     }
 
     boolean capturing() {

@@ -109,7 +109,7 @@ public final class FeedReader {
 
     record Reply(int status, String location, String type, byte[] bytes) {
         byte[] body() throws FeedException {
-            if (status != 200) throw new FeedException("网页源返回 HTTP " + status + "。");
+            if (status != 200) throw new FeedException("网页源返回 HTTP " + status + "。", status);
             return bytes;
         }
         boolean html() {
@@ -233,8 +233,20 @@ public final class FeedReader {
         return "暂时无法读取网页源。";
     }
 
+    static boolean retryable(Exception failure) {
+        if (failure instanceof FeedException problem) {
+            return problem.status == 408 || problem.status == 429 || problem.status >= 500 && problem.status < 600;
+        }
+        return failure instanceof IOException && !(failure instanceof SSLException);
+    }
+
     static final class FeedException extends IOException {
-        FeedException(String message) { super(message); }
+        final int status;
+        FeedException(String message) { this(message, 0); }
+        FeedException(String message, int status) {
+            super(message);
+            this.status = status;
+        }
     }
 
     private static final class FeedXmlGuard extends DefaultHandler2 {

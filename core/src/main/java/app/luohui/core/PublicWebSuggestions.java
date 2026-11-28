@@ -2,9 +2,6 @@ package app.luohui.core;
 
 import java.net.InetAddress;
 import java.net.URI;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -17,7 +14,19 @@ public final class PublicWebSuggestions {
             "(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})");
     private static final Pattern LOCAL_SUFFIX = Pattern.compile("(?i)\\.(?:localhost|local|internal|lan|home|corp|invalid|test|example|onion)$");
 
-    public record Candidate(String publisher, String address, Intake.Scope scope, String request) {
+    public enum Section { ANY, BLOG, NEWS, RELEASES }
+
+    public record Candidate(String publisher, String address, Intake.Scope scope, Section section) {
+        public Candidate {
+            if (!LABEL.matcher(publisher).matches() || WEB_REQUEST.matcher(publisher).matches()) {
+                throw new IllegalArgumentException("模型建议需要引用要求中明确写出的发布方。");
+            }
+            URI uri = publicHost(address);
+            if (uri.getRawQuery() != null || uri.getRawPath().length() > 500) {
+                throw new IllegalArgumentException("模型建议需要使用公开栏目的 HTTPS 地址。");
+            }
+            address = uri.normalize().toString();
+        }
         public String preview() { return publisher + " · " + scope.summary() + "\n" + address; }
     }
     public record Verified(String address, Intake.Scope scope) {}
@@ -26,19 +35,12 @@ public final class PublicWebSuggestions {
 
     static Candidate candidate(String publisher, String address, Intake.Scope scope, String instruction) {
         String name = publisher.trim();
-        if (!LABEL.matcher(name).matches() || WEB_REQUEST.matcher(name).matches()) {
-            throw new IllegalArgumentException("模型建议需要引用要求中明确写出的发布方。");
-        }
         var pasted = FeedReader.mentionedAddresses(instruction);
         String text = Intake.normalize(FeedReader.withoutLinks(PublicSources.maskAddresses(instruction, pasted)));
         for (String clause : PublicSources.clauses(text)) {
             if (WEB_REQUEST.matcher(clause).find() && namesPublisher(clause, name) && !clause.contains("「网页源 ")
                     && !PublicSources.mentionsChatOrCourse(clause) && PublicSources.canSuggest(clause)) {
-                URI uri = publicHost(address);
-                if (uri.getRawQuery() != null || uri.getRawPath().length() > 500) {
-                    throw new IllegalArgumentException("模型建议需要使用公开栏目的 HTTPS 地址。");
-                }
-                return new Candidate(name, uri.normalize().toString(), scope, clause);
+                return new Candidate(name, address, scope, FeedDiscovery.requestedSection(clause));
             }
         }
         throw new IllegalArgumentException("模型建议超出了这次要求的公开网页范围。");
@@ -51,21 +53,10 @@ public final class PublicWebSuggestions {
         return Pattern.compile("(?<![a-z0-9])" + Pattern.quote(name) + "(?![a-z0-9])").matcher(normalized).find();
     }
 
-    public static List<Verified> verify(List<Candidate> candidates, FeedDiscovery.Connections connections) throws Exception {
+    public static Verified verify(Candidate candidate, FeedDiscovery.Connections connections) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        var verified = new ArrayList<Verified>();
-        FeedDiscovery.Connections publicConnections = guarded(connections);
-        for (Candidate candidate : candidates) {
-            try {
-                String address = FeedDiscovery.verifyPublic(candidate, publicConnections, until);
-                verified.add(new Verified(address, candidate.scope()));
-            } catch (InterruptedException cancelled) {
-                throw cancelled;
-            } catch (Exception failure) {
-                throw new FeedReader.FeedException(candidate.publisher() + " · " + FeedReader.describeFailure(failure));
-            }
-        }
-        return Collections.unmodifiableList(verified);
+        String address = FeedDiscovery.verifyPublic(candidate, guarded(connections), until);
+        return new Verified(address, candidate.scope());
     }
 
     public static FeedDiscovery.Connections guarded(FeedDiscovery.Connections connections) {
