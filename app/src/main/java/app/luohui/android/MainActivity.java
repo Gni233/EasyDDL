@@ -720,7 +720,7 @@ public final class MainActivity extends Activity {
             String coverage = !selected ? "未纳入当前汇入规则"
                     : received == 0 ? "等待匹配通知" : "最近收录 " + Reminders.date(received);
             if (selected && !rule.groups(source).isEmpty()) coverage += " · 需通知提供群标识";
-            if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += " · 本学期课程群自动核对可在 Windows 使用";
+            if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
             ui.add(capture, ui.text(source.label + " · " + coverage, 13, Paper.INK, false), 4);
         }
         LinearLayout captureButtons = ui.row();
@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.12", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.13", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -819,10 +819,9 @@ public final class MainActivity extends Activity {
         if (courseDiscovery != null) return;
         if (returnedAssignment != null && checkReturnedAssignment()) return;
         var rule = preferences.rule();
-        if (!CourseSync.enabled(rule)) return;
         String scope = CourseProgress.scope(rule);
         for (Provider provider : Provider.values()) {
-            if (!courses.due(provider, System.currentTimeMillis(), scope)) continue;
+            if (!CourseSync.needed(rule, provider) || !courses.due(provider, System.currentTimeMillis(), scope)) continue;
             try {
                 courseDiscovery = new CourseDiscovery(this, provider, true, report -> {
                     courseDiscovery = null;
@@ -1007,7 +1006,7 @@ public final class MainActivity extends Activity {
         }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String summary = ruleSummary(initial.rule()) + (initial.rule().currentQqCourses() ? "\n\n本学期 QQ 课程群自动核对可在 Windows 使用。" : "")
+        String summary = ruleSummary(initial.rule()) + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "")
                 + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
@@ -1052,9 +1051,14 @@ public final class MainActivity extends Activity {
             case UCAS -> Provider.UCAS;
             case CHOOSE, NONE -> null;
         };
+        boolean needsQqCatalog = preferences.rule().currentQqCourses() && QqCourseGroups.roster(this) == null
+                && !courses.hasSession(Provider.UCAS);
+        if (needsQqCatalog && requested != Provider.UCAS) {
+            ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);
+        }
         if (requested != null && !courses.hasSession(requested)) {
             ui.add(actions, ui.button("打开" + requested.label, false, () -> LinkRouter.connect(this, requested)), 6);
-        } else if (plan.course() == SubscriptionConnections.Course.CHOOSE
+        } else if (plan.course() == SubscriptionConnections.Course.CHOOSE && !needsQqCatalog
                 && !courses.hasSession(Provider.CHAOXING) && !courses.hasSession(Provider.UCAS)) {
             ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
                     .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> LinkRouter.connect(this, Provider.values()[choice]))

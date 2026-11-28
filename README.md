@@ -77,6 +77,8 @@ Windows 收件箱、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模
 3. 在接入面板打开系统通知授权。轻松汇会按规则处理系统仍保留的通知和后续新通知。也可以从其他应用使用系统分享，或直接粘贴文字与链接。
 4. 设置中的「允许轻松汇发送提醒」用于授权截止和改期提醒。它与通知采集权限分开。
 
+也可以说「汇入本学期 QQ 课程群作业」。在轻松汇内连接国科大在线并授权通知后，应用会用最新学期课程目录核对包含群名和会话标识的 QQ 或 TIM 通知。目录核对完成时会补收系统仍保留的通知。同名群发生冲突时，对应课程会等待核对。「汇入状态」显示已核对的课程群数。Android 的系统通知入口能读取系统仍保留的通知和之后收到的通知。[Android 通知监听](https://developer.android.com/reference/android/service/notification/NotificationListenerService#getActiveNotifications())
+
 ## Android 实现方式
 
 | 节点 | 首版做法 |

@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;

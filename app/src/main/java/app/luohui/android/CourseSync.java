@@ -54,7 +54,12 @@ final class CourseSync {
     CourseProgress progress(Provider provider) { return new CourseProgress(context.getFilesDir().toPath(), provider.name()); }
 
     boolean hasSession(Provider provider) {
-        return values.getLong(provider.name() + ".success", 0) > 0 && !state(provider).equals(State.LOGIN.name());
+        return (values.getLong(provider.name() + ".success", 0) > 0 || values.getLong(provider.name() + ".catalog", 0) > 0)
+                && !state(provider).equals(State.LOGIN.name());
+    }
+
+    void catalogReached(Provider provider) {
+        values.edit().putLong(provider.name() + ".catalog", System.currentTimeMillis()).apply();
     }
 
     void checkSoon(Provider provider) {
@@ -75,12 +80,12 @@ final class CourseSync {
                 + " · " + values.getInt(key + ".checked", 0) + "/" + values.getInt(key + ".total", 0) + " 门";
         String term = values.getString(key + ".term", "");
         if (!term.isEmpty()) details = " · " + term + details;
-        if (!enabled(rule)) return "课程作业未纳入当前汇入规则" + details;
+        if (!needed(rule, provider)) return "课程作业未纳入当前汇入规则" + details;
         if (checking) return "正在检查课程" + details;
         String state = state(provider);
         String activity = switch (state) {
-            case "READY" -> "自动同步" + details;
-            case "PARTIAL" -> "部分课程待核对" + details;
+            case "READY" -> (rosterOnly(rule, provider) ? "课程目录已核对" : "自动同步") + details;
+            case "PARTIAL" -> (rosterOnly(rule, provider) ? "学期目录待核对" : "部分课程待核对") + details;
             case "LOGIN" -> "需要在应用内登录" + details;
             case "UNAVAILABLE" -> "课程页暂不可用" + details;
             default -> "等待连接";
@@ -109,6 +114,14 @@ final class CourseSync {
 
     static boolean enabled(Intake.Rule rule) {
         return rule.forSource(Intake.Source.CHAOXING).kinds().contains(Intake.Kind.HOMEWORK);
+    }
+
+    static boolean needed(Intake.Rule rule, Provider provider) {
+        return enabled(rule) || rosterOnly(rule, provider);
+    }
+
+    static boolean rosterOnly(Intake.Rule rule, Provider provider) {
+        return provider == Provider.UCAS && rule.currentQqCourses() && !enabled(rule);
     }
 
     static Provider provider(String address) {

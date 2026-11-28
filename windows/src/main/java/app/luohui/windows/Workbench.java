@@ -5,6 +5,7 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedReader;

@@ -114,11 +114,15 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo) {
-        return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null);
+        return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null, null);
     }
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp) {
-        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null);
+        return captureNotification(source, origin, group, body, timestamp, null);
+    }
+
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, QqCourseGroups.Observation conversation) {
+        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -127,16 +131,17 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
-        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null, null, null, null);
+        return capture(Intake.Source.CHAOXING, origin, body, timestamp, Intake.Kind.HOMEWORK, false, true, null, null, null, null, null);
     }
 
     Result captureFeed(String address, FeedReader.Entry entry) {
         return capture(Intake.Source.IMPORT, entry.origin(), entry.body(), entry.time(), null, false, false,
-                entry.key(), null, entry.feed(), address);
+                entry.key(), null, entry.feed(), address, null);
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
-                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress) {
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
+                           QqCourseGroups.Observation conversation) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -156,7 +161,8 @@ final class InboxStore extends SQLiteOpenHelper {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
         if (notificationGroup != null && source == Intake.Source.QQ && rule.currentQqCourses()
-                && candidate != null && candidate.kind() == Intake.Kind.HOMEWORK) return Result.IGNORED;
+                && candidate != null && candidate.kind() == Intake.Kind.HOMEWORK
+                && (conversation == null || !QqCourseGroups.verified(context, conversation))) return Result.IGNORED;
         boolean web = feedKey != null;
         if (candidate == null || !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
