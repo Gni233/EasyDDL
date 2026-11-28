@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.AgendaQuery;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
@@ -118,8 +119,8 @@ final class DesktopModel {
         return HomeworkPatterns.response(complete(config, HomeworkPatterns.request(config.model(), corpus)), corpus);
     }
 
-    InstructionPlan instructionPlan(Configuration config, String text, InstructionPlan.Snapshot before) throws Exception {
-        return InstructionPlan.model(config.model(), text, before, request -> complete(config, request));
+    InstructionPlan instructionPlan(Configuration config, String text, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
+        return InstructionPlan.model(config.model(), text, before, previous, request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

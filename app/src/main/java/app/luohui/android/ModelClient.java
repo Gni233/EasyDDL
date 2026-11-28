@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
+import app.luohui.core.AgendaQuery;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -73,10 +74,10 @@ final class ModelClient {
         return HomeworkPatterns.response(complete(settings, HomeworkPatterns.request(settings.model(), corpus).toString()), corpus);
     }
 
-    InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before) throws Exception {
+    InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return InstructionPlan.model(settings.model(), instruction, before, request -> complete(settings, request.toString()));
+        return InstructionPlan.model(settings.model(), instruction, before, previous, request -> complete(settings, request.toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {

@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AgendaQuery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
@@ -89,9 +90,19 @@ final class Preferences {
         }
     }
 
+    AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
+
+    void rememberAgenda(AgendaQuery query) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            if (!query.equals(recentAgenda())) store.edit().putString("recentAgenda", query.json().toString()).apply();
+        }
+    }
+
     void clearInstructionMemory() {
         synchronized (WEB_SETTINGS) {
-            if (!store.edit().remove("instructionMemory").commit()) throw new IllegalStateException("无法清除记忆，请重试。");
+            if (!store.edit().remove("instructionMemory").remove("recentAgenda").commit()) {
+                throw new IllegalStateException("无法清除记忆，请重试。");
+            }
         }
     }
 

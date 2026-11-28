@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.AgendaQuery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
@@ -107,6 +108,7 @@ final class DesktopInbox {
     private final Path patternPath;
     private ItemRules itemRules = ItemRules.empty();
     private InstructionMemory instructionMemory = InstructionMemory.empty();
+    private AgendaQuery recentAgenda;
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -186,9 +188,15 @@ final class DesktopInbox {
         return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory);
     }
 
+    AgendaQuery recentAgenda() { return recentAgenda; }
+
+    void rememberAgenda(AgendaQuery query) throws IOException {
+        if (!query.equals(recentAgenda)) commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, query);
+    }
+
     void clearInstructionMemory() throws IOException {
-        if (!instructionMemory.isEmpty()) {
-            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, InstructionMemory.empty());
+        if (!instructionMemory.isEmpty() || recentAgenda != null) {
+            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, InstructionMemory.empty(), null);
         }
     }
 
@@ -196,8 +204,8 @@ final class DesktopInbox {
         if (!ruleSnapshot().equals(plan.before())) return false;
         var processing = plan.items() == null ? itemRules : plan.items();
         var memory = plan.remember(preview);
-        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory);
-        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory);
+        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda);
+        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda);
         return true;
     }
 
@@ -656,6 +664,7 @@ final class DesktopInbox {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
             instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
+            recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
@@ -703,11 +712,11 @@ final class DesktopInbox {
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting, long newNextId) throws IOException {
-        commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory);
+        commit(updated, newRule, newFeeds, waiting, newNextId, itemRules, instructionMemory, recentAgenda);
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
-                        long newNextId, ItemRules processing, InstructionMemory memory) throws IOException {
+                        long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");
@@ -728,6 +737,7 @@ final class DesktopInbox {
         try {
             put(values, "rule.itemRules", processing.json().toString());
             if (!memory.isEmpty()) put(values, "rule.memory", memory.json().toString());
+            if (agenda != null) put(values, "agenda.query", agenda.json().toString());
         }
         catch (Exception invalid) { throw new IOException("无法保存事项规则。", invalid); }
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
@@ -756,6 +766,7 @@ final class DesktopInbox {
         pendingWebsites = List.copyOf(waiting);
         itemRules = processing;
         instructionMemory = memory;
+        recentAgenda = agenda;
         nextId = newNextId;
     }
 

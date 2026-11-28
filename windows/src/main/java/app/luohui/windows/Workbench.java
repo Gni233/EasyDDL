@@ -373,7 +373,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.37", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.38", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1057,7 +1057,7 @@ public final class Workbench {
                 return;
             }
             try {
-                presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot()));
+                presentPlan(InstructionPlan.local(text, inbox.ruleSnapshot(), inbox.recentAgenda()));
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
@@ -1067,23 +1067,27 @@ public final class Workbench {
 
     private void instructionMemory() {
         var memory = inbox.ruleSnapshot().memory();
-        JTextArea text = area(memory.summary(), memory.isEmpty() ? 4 : 13);
+        var previous = inbox.recentAgenda();
+        String summary = memory.summary();
+        if (previous != null) summary = "最近查询 · " + previous.summary() + (memory.isEmpty() ? "" : "\n\n" + summary);
+        JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
         text.setEditable(false);
-        String[] choices = memory.isEmpty() ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
+        String[] choices = memory.isEmpty() && previous == null ? new String[]{"完成"} : new String[]{"完成", "清除记忆"};
         int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
-        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求和应用记录？", "清除记忆")) {
+        if (choice == 1 && ask("清除记忆", "删除在本机记住的要求和最近查询？", "清除记忆")) {
             apply(inbox::clearInstructionMemory);
         }
     }
 
     private void startModelDraft(DesktopModel.Configuration configuration, String text) {
         var current = inbox.ruleSnapshot();
+        var previous = inbox.recentAgenda();
         modelBusy = true;
         status.setText("正在等待 " + configuration.model() + " 理解要求…");
         new SwingWorker<InstructionPlan, Void>() {
             @Override protected InstructionPlan doInBackground() throws Exception {
-                return model.instructionPlan(configuration, text, current);
+                return model.instructionPlan(configuration, text, current, previous);
             }
 
             @Override protected void done() {
@@ -1131,6 +1135,8 @@ public final class Workbench {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
         }
         var results = query.find(facts, now, zone);
+        try { inbox.rememberAgenda(query.anchor(today)); }
+        catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
         add(body, label(query.summary() + " · " + results.size() + " 项", 13, INK, false), 8);
         JList<String> matches = new JList<>(results.stream().map(item -> {
@@ -1148,10 +1154,12 @@ public final class Workbench {
         var buttons = new ArrayList<String>();
         if (!results.isEmpty()) buttons.add("查看详情");
         if (plan.hasRuleChanges()) buttons.add("预览规则");
+        buttons.add("继续问");
         buttons.add("关闭");
         int action = JOptionPane.showOptionDialog(frame, body, "事项查询", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons.toArray(), buttons.getFirst());
         if (action < 0) return;
+        if (buttons.get(action).equals("继续问")) SwingUtilities.invokeLater(this::draft);
         if (buttons.get(action).equals("预览规则")) confirmPlan(plan);
         if (buttons.get(action).equals("查看详情") && matches.getSelectedIndex() >= 0) {
             long id = results.get(matches.getSelectedIndex()).id();

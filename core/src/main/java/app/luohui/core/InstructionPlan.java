@@ -30,6 +30,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             scopes, for example “微信摄影社群的报名” after “汇入QQ课程群的作业”.
             The actual instruction is always in clauses when a JSON object is given.
             Use confirmed history only to resolve references or ellipsis in this instruction. Never repeat past actions just because they appear in history.
+            If hasPreviousQuery is true, a follow-up asking about the last results is QUERY. For example, 刚才查到的里已经提交的呢 is QUERY.
             A sectionHint is an optional navigation hint. Route by what the current clause asks.
             Example ["汇入微信的报名通知","并把它们排在前面"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["汇入QQ作业","并把微信报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
@@ -129,8 +130,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan local(String instruction, Snapshot before) {
+        return local(instruction, before, null);
+    }
+
+    public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        var followUp = AgendaQuery.followUp(text, previous);
+        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp);
         if (AgendaQuery.reads(text)) {
             return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text));
         }
@@ -145,14 +152,23 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan model(String name, String instruction, Snapshot before, Complete complete) throws Exception {
+        return model(name, instruction, before, null, complete);
+    }
+
+    public static InstructionPlan model(String name, String instruction, Snapshot before, AgendaQuery previous,
+                                        Complete complete) throws Exception {
         String original = validate(instruction);
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
-        var parts = split(validate(itemHint ? original.substring(prefix.end()) : original));
+        String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        var followUp = AgendaQuery.followUp(text, previous);
+        if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp);
+        var parts = split(text);
         var clauses = new JSONArray(parts.clauses);
         var history = before.memory.modelHistory();
-        String input = before.memory.isEmpty() && !itemHint ? clauses.toString() : new JSONObject().put("clauses", clauses)
-                .put("confirmedHistory", history).put("sectionHint", itemHint ? "ITEMS" : "").toString();
+        String input = before.memory.isEmpty() && !itemHint && previous == null ? clauses.toString() : new JSONObject().put("clauses", clauses)
+                .put("confirmedHistory", history).put("sectionHint", itemHint ? "ITEMS" : "")
+                .put("hasPreviousQuery", previous != null).toString();
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
                 .put(new JSONObject().put("role", "user").put("content", input));
         var routing = ModelRules.jsonRequest(name, messages, 600).put("stream", false).put("temperature", 0);
@@ -216,11 +232,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 complete.run(request), before.intake, intakeText);
         AgendaQuery query = null;
         if (!queryParts.isEmpty()) {
-            var text = String.join("，", queryParts);
+            var queryText = String.join("，", queryParts);
             if (intakeParts.isEmpty() && itemParts.isEmpty() && website == null && group == null && !context.isEmpty()) {
-                text += "，" + String.join("，", context);
+                queryText += "，" + String.join("，", context);
             }
-            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, text, java.time.LocalDate.now(), history)));
+            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), history, previous)));
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query);
     }

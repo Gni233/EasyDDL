@@ -24,6 +24,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final Pattern SEARCH = Pattern.compile("^\\s*(?:请|帮我|我想|现在)?\\s*(?:查(?:一下|一查|查|看)|看看|列出|给我看|查看)");
     private static final Pattern MUTATION = Pattern.compile("^\\s*(?:(?:请|帮我|我想)\\s*)?(?:把|将|汇入|收录|只收|停止|暂停|开启|关闭|设置|修改|调整|删除)");
     private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
+    private static final Pattern FOLLOW_UP = Pattern.compile("^(那就|那么|那|换成|改查|只看|再看)?\\s*"
+            + "(今天|明天|本周|这周|下周|未来[七7]天|qq|微信|学习通|国科大在线|网页|手动导入)(的)?\\s*(呢)?[？?。！!]*$");
     private static final String GUIDANCE = """
             Convert the current request into filters for a read-only list or count of locally collected items.
             No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy.
@@ -40,6 +42,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             今天完成了哪些报名 => EVENT, DONE, TODAY, COMPLETED.
             学习通还有什么过期作业 => HOMEWORK, CHAOXING, OPEN, OVERDUE, DEADLINE.
             Use confirmedHistory only to resolve references. Translate just the current query, without applying previous actions.
+            previousQuery is the last query's filters. For an explicit follow-up such as 刚才查到的里, keep its filters
+            except for dimensions the current request changes. Keep its exact dates unless the user changes the period.
+            Use the normal defaults for standalone queries. If a follow-up needs previousQuery and there is none, return {"unsupported":true}.
             If this cannot be answered by filters over existing items, return {"unsupported":true}.
             """;
 
@@ -61,6 +66,33 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     static boolean reads(String text) {
         String plain = QUOTED.matcher(text).replaceAll(" ");
         return !MUTATION.matcher(plain).find() && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find());
+    }
+
+    static AgendaQuery followUp(String text, AgendaQuery previous) {
+        var match = FOLLOW_UP.matcher(Intake.normalize(text));
+        if (!match.matches() || match.group(1) == null && match.group(4) == null) return null;
+        if (previous == null) throw new IllegalArgumentException("请先查一次事项，例如「这周还有哪些作业」，再接着问。");
+        String value = match.group(2);
+        Period period = switch (value) {
+            case "今天" -> Period.TODAY;
+            case "明天" -> Period.TOMORROW;
+            case "本周", "这周" -> Period.THIS_WEEK;
+            case "下周" -> Period.NEXT_WEEK;
+            case "未来七天", "未来7天" -> Period.NEXT_7_DAYS;
+            default -> null;
+        };
+        if (period != null) return new AgendaQuery(previous.kinds, previous.sources, previous.keywords,
+                previous.status, period, previous.dateBy, null, null);
+        ItemRules.Source source = switch (value) {
+            case "qq" -> ItemRules.Source.QQ;
+            case "微信" -> ItemRules.Source.WECHAT;
+            case "学习通", "国科大在线" -> ItemRules.Source.CHAOXING;
+            case "网页" -> ItemRules.Source.WEB;
+            case "手动导入" -> ItemRules.Source.IMPORT;
+            default -> throw new IllegalArgumentException("无法识别查询来源。");
+        };
+        return new AgendaQuery(previous.kinds, Set.of(source), previous.keywords, previous.status,
+                previous.period, previous.dateBy, previous.from, previous.through);
     }
 
     static AgendaQuery local(String text) {
@@ -87,12 +119,29 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 status == Status.DONE || status == Status.SUBMITTED ? DateBy.COMPLETED : DateBy.DEADLINE, null, null);
     }
 
-    static JSONObject request(String model, String instruction, LocalDate today, JSONArray history) throws Exception {
+    static JSONObject request(String model, String instruction, LocalDate today, JSONArray history,
+                              AgendaQuery previous) throws Exception {
         var data = new JSONObject().put("instruction", instruction).put("today", today.toString());
         if (history.length() > 0) data.put("confirmedHistory", history);
+        if (previous != null) data.put("previousQuery", previous.json());
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE))
                 .put(new JSONObject().put("role", "user").put("content", data.toString()));
         return ModelRules.jsonRequest(model, messages, 800).put("stream", false).put("temperature", 0);
+    }
+
+    public JSONObject json() throws Exception {
+        var data = new JSONObject().put("kinds", new JSONArray(kinds.stream().map(Enum::name).collect(java.util.stream.Collectors.toList())))
+                .put("sources", new JSONArray(sources.stream().map(Enum::name).collect(java.util.stream.Collectors.toList())))
+                .put("keywords", new JSONArray(keywords)).put("status", status.name()).put("period", period.name())
+                .put("dateBy", dateBy.name());
+        if (period == Period.RANGE) data.put("from", from.toString()).put("through", through.toString());
+        return data;
+    }
+
+    public static AgendaQuery stored(String value) {
+        if (value.isBlank() || value.length() > 4096) return null;
+        try { return response(value); }
+        catch (Exception invalid) { return null; }
     }
 
     static AgendaQuery response(String content) throws Exception {
@@ -136,30 +185,29 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return values;
     }
 
-    public List<Fact> find(List<Fact> items, long time, ZoneId zone) {
-        LocalDate today = day(time, zone);
-        LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+    public AgendaQuery anchor(LocalDate today) {
         LocalDate start = switch (period) {
             case TODAY, NEXT_7_DAYS -> today;
             case TOMORROW -> today.plusDays(1);
-            case THIS_WEEK -> monday;
-            case NEXT_WEEK -> monday.plusWeeks(1);
-            case RANGE -> from;
+            case THIS_WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case NEXT_WEEK -> today.with(TemporalAdjusters.next(DayOfWeek.MONDAY));
             default -> null;
         };
-        LocalDate end = switch (period) {
-            case TODAY, TOMORROW -> start;
-            case THIS_WEEK, NEXT_WEEK, NEXT_7_DAYS -> start.plusDays(6);
-            case RANGE -> through;
-            default -> null;
-        };
-        return items.stream().filter(item -> matches(item, today, time, zone, start, end))
+        if (start == null) return this;
+        LocalDate end = period == Period.TODAY || period == Period.TOMORROW ? start : start.plusDays(6);
+        return new AgendaQuery(kinds, sources, keywords, status, Period.RANGE, dateBy, start, end);
+    }
+
+    public List<Fact> find(List<Fact> items, long time, ZoneId zone) {
+        LocalDate today = day(time, zone);
+        var dated = anchor(today);
+        return items.stream().filter(item -> dated.matches(item, today, time, zone))
                 .sorted(Comparator.comparing((Fact item) -> basis(item, zone), Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(item -> item.preciseDue, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparingLong(Fact::id)).collect(java.util.stream.Collectors.toList());
     }
 
-    private boolean matches(Fact row, LocalDate today, long time, ZoneId zone, LocalDate start, LocalDate end) {
+    private boolean matches(Fact row, LocalDate today, long time, ZoneId zone) {
         if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
         boolean matchesStatus = switch (status) {
             case OPEN -> !row.done && !row.cancelled;
@@ -179,7 +227,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case ANY -> true;
             case NO_DATE -> date == null;
             case OVERDUE -> row.preciseDue != null ? row.preciseDue < time : date != null && date.isBefore(today);
-            default -> date != null && !date.isBefore(start) && !date.isAfter(end);
+            case RANGE -> date != null && !date.isBefore(from) && !date.isAfter(through);
+            default -> throw new IllegalStateException("Relative query must be anchored before matching.");
         };
     }
 
@@ -229,7 +278,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case NEXT_7_DAYS -> "未来七天";
             case NO_DATE -> "日期待确认";
             case OVERDUE -> "已逾期";
-            case RANGE -> from + " 至 " + through;
+            case RANGE -> from.equals(through) ? from.toString() : from + " 至 " + through;
             default -> "";
         });
         if (period != Period.ANY && period != Period.OVERDUE) tokens.add(switch (dateBy) {

@@ -897,7 +897,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.37", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.38", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1097,7 +1097,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot());
+                var proposal = InstructionPlan.local(phrase, preferences.ruleSnapshot(), preferences.recentAgenda());
                 dialog.dismiss();
                 presentPlan(proposal);
             } catch (IllegalArgumentException error) {
@@ -1112,6 +1112,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 var current = preferences.ruleSnapshot();
+                var previous = preferences.recentAgenda();
                 Button remote = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
                 Button local = dialog.getButton(localButton);
                 remote.setEnabled(false);
@@ -1119,7 +1120,7 @@ public final class MainActivity extends Activity {
                 remote.setText("正在理解");
                 executor.execute(() -> {
                     try {
-                        var proposal = model.instructionPlan(instruction, current);
+                        var proposal = model.instructionPlan(instruction, current, previous);
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             dialog.dismiss();
@@ -1170,9 +1171,12 @@ public final class MainActivity extends Activity {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo()));
         }
         var results = query.find(facts, now, zone);
+        try { preferences.rememberAgenda(query.anchor(today)); }
+        catch (Exception unavailable) { toast("无法保存最近查询。"); }
         var pane = dialogContent();
         ui.add(pane, ui.text(query.summary() + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
-        var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null);
+        var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
+                .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
         if (results.isEmpty()) {
             ui.add(pane, ui.text("没有符合条件的已收录事项。", 14, Paper.INK, false), 9);
@@ -1198,9 +1202,12 @@ public final class MainActivity extends Activity {
 
     private void instructionMemory() {
         var memory = preferences.ruleSnapshot().memory();
-        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setMessage(memory.summary()).setNegativeButton("完成", null);
-        if (!memory.isEmpty()) dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
-                .setTitle("清除记忆").setMessage("删除在本机记住的要求和应用记录？").setNegativeButton("取消", null)
+        var previous = preferences.recentAgenda();
+        String summary = memory.summary();
+        if (previous != null) summary = "最近查询 · " + previous.summary() + (memory.isEmpty() ? "" : "\n\n" + summary);
+        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setMessage(summary).setNegativeButton("完成", null);
+        if (!memory.isEmpty() || previous != null) dialog.setPositiveButton("清除记忆", (view, action) -> new AlertDialog.Builder(this)
+                .setTitle("清除记忆").setMessage("删除在本机记住的要求和最近查询？").setNegativeButton("取消", null)
                 .setPositiveButton("清除记忆", (confirm, which) -> executor.execute(() -> {
                     try {
                         preferences.clearInstructionMemory();
