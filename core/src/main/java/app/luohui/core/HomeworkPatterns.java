@@ -46,6 +46,8 @@ public final class HomeworkPatterns {
     private static final Pattern TOKEN = Pattern.compile("\\{n\\}|[0-9一二两三四五六七八九十零〇]{1,5}|课后练习|提交入口|提交时间|已经发布|现已发布|已发布|正式发布|已经布置|已布置|已经提交|已提交|已批改|交齐|交全|任务书|阶段作业|课程设计|课程报告|课程任务|课程练习|随堂测验|小测验|期中|中期|期末|结课|作业|报告|实验|习题|练习|测验|任务|发布|布置|通知|公告|提交|截止|完成|要求|内容|附录|说明|延期|补交|请查收|请完成|第|次|章|周|节|题|份|全|[()]");
     private static final Pattern SUBJECT = Pattern.compile("作业|练习|习题|实验|测验|报告|任务|课程设计");
     private static final Pattern SPECIFIC = Pattern.compile("期中|中期|期末|结课|课程设计|阶段作业");
+    private static final List<String> SEARCH_CUES = List.of("课后练习", "课程练习", "实验报告", "随堂测验",
+            "小测验", "课程任务", "任务书", "课程设计", "课程报告", "习题");
 
     private HomeworkPatterns() {}
 
@@ -70,6 +72,15 @@ public final class HomeworkPatterns {
         public static Rules empty() { return new Rules("", Collections.emptyList()); }
 
         public int count() { return mappings.size() + timing.size(); }
+
+        public Set<String> recognitionShapes() {
+            var shapes = new LinkedHashSet<String>();
+            for (var mapping : mappings) {
+                shapes.add(mapping.notice());
+                shapes.add(mapping.assignment());
+            }
+            return Collections.unmodifiableSet(shapes);
+        }
 
         public boolean recognizes(String text) { return !keys(text).isEmpty(); }
 
@@ -102,6 +113,12 @@ public final class HomeworkPatterns {
                 return new Rules(fingerprint, decode(data.getJSONArray("rules"), null), storedTiming(data.optJSONArray("timing")));
             } catch (Exception invalid) { return empty(); }
         }
+    }
+
+    public static List<String> searchCues(Collection<String> shapes) {
+        var valid = shapes.stream().filter(HomeworkPatterns::validShape).collect(java.util.stream.Collectors.toList());
+        return SEARCH_CUES.stream().filter(cue -> valid.stream().anyMatch(shape -> shape.contains(cue)))
+                .collect(java.util.stream.Collectors.toList());
     }
 
     public static Corpus corpus(Collection<String> rawNotices, Collection<String> titles, Collection<Example> pairs) {

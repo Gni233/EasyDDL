@@ -945,7 +945,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.72", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.73", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -988,6 +988,8 @@ public final class MainActivity extends Activity {
                     }
                 }
                 preferences.saveHomeworkPatterns(learned);
+                var replay = NotificationReplay.learnedHomework(preferences.rule(), previous, learned);
+                if (!replay.isEmpty()) main.post(() -> { if (!isDestroyed()) replayNotificationScopes(replay); });
                 if (timingChanged) {
                     InboxStore.changed();
                     Reminders.schedule(context);
@@ -1108,13 +1110,17 @@ public final class MainActivity extends Activity {
     }
 
     private void replayNotificationsAfterRules(Intake.Rule previous, Intake.Rule proposed) {
-        if (!preferences.capturing() || !listenerGranted()) return;
         var changed = NotificationReplay.changed(previous, proposed);
         if (changed.isEmpty()) {
             if (previous.equals(proposed)) refreshNotificationConnection();
             return;
         }
-        NotificationCapture.replayChanges(changed);
+        replayNotificationScopes(changed);
+    }
+
+    private void replayNotificationScopes(java.util.Map<Intake.Source, String> scopes) {
+        if (!preferences.capturing() || !listenerGranted()) return;
+        NotificationCapture.replayChanges(scopes);
         if (!NotificationCapture.isConnected()) refreshNotificationConnection();
     }
 

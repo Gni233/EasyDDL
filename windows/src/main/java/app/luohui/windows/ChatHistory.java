@@ -40,13 +40,42 @@ final class ChatHistory {
     private static final int MAX_DEPTH = 12;
     private static final int MAX_TERMS = 8;
     private static final int MAX_TOPIC_TERMS = 8;
+    private static final int MAX_LEARNED_TERMS = 2;
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
 
     record Query(String term, boolean homework) {}
 
-    record Plan(String scope, List<Query> terms, boolean usedModel, long retryModelAfter) {
+    record Plan(String scope, List<Query> baseTerms, boolean usedModel, long retryModelAfter, Set<String> learnedShapes) {
+        Plan {
+            baseTerms = List.copyOf(baseTerms);
+            learnedShapes = Set.copyOf(learnedShapes);
+        }
+        Plan(String scope, List<Query> terms, boolean usedModel, long retryModelAfter) {
+            this(scope, terms, usedModel, retryModelAfter, Set.of());
+        }
         boolean matches(Rule rule, String course) { return matches(rule, course, null); }
         boolean matches(Rule rule, String course, CourseRoster roster) { return scope.equals(scopeOf(rule, course, roster)); }
+
+        Plan withLearning(Rule rule, HomeworkPatterns.Rules learned) {
+            return new Plan(scope, baseTerms, usedModel, retryModelAfter, activeShapes(rule, learned));
+        }
+
+        boolean currentLearning(Rule rule, HomeworkPatterns.Rules learned) {
+            return learnedShapes.equals(activeShapes(rule, learned));
+        }
+
+        List<Query> terms() {
+            if (learnedShapes.isEmpty()) return baseTerms;
+            var terms = new ArrayList<>(baseTerms);
+            HomeworkPatterns.searchCues(learnedShapes).stream().map(word -> new Query(word, true))
+                    .filter(word -> baseTerms.stream().noneMatch(original -> original.term().equals(word.term())))
+                    .limit(MAX_LEARNED_TERMS).forEach(terms::add);
+            return List.copyOf(terms);
+        }
+    }
+
+    private static Set<String> activeShapes(Rule rule, HomeworkPatterns.Rules learned) {
+        return rule.kinds().contains(Kind.HOMEWORK) ? learned.recognitionShapes() : Set.of();
     }
 
     record Pass(LocalDate through, String since, int next, List<Integer> depths) {
@@ -79,6 +108,14 @@ final class ChatHistory {
             if (plan == null || !plan.matches(rule, course, roster)) return true;
             long allowed = nextCheckAt > 0 ? nextCheckAt : checkedAt + INTERVAL;
             return allowed <= now || allowed > now + INTERVAL;
+        }
+
+        boolean newHomeworkShapes(Rule rule, HomeworkPatterns.Rules learned) {
+            return plan != null && !plan.learnedShapes().containsAll(activeShapes(rule, learned));
+        }
+
+        boolean due(Rule rule, String course, CourseRoster roster, long now, HomeworkPatterns.Rules learned) {
+            return newHomeworkShapes(rule, learned) || due(rule, course, roster, now);
         }
     }
 
@@ -129,8 +166,12 @@ final class ChatHistory {
                 if (!validTerm(term)) return new Saved(null, 0);
                 terms.add(new Query(term, Boolean.parseBoolean(values.getProperty("homework." + i))));
             }
-            var plan = new Plan(scope, List.copyOf(terms), Boolean.parseBoolean(values.getProperty("model")),
-                    Long.parseLong(values.getProperty("retryModelAfter", "0")));
+            String rawShapes = values.getProperty("learnedShapes", "");
+            var shapes = rawShapes.isBlank() || rawShapes.length() > 1200 ? Set.<String>of()
+                    : new HashSet<>(List.of(rawShapes.split("\n")));
+            var plan = new Plan(scope, terms, Boolean.parseBoolean(values.getProperty("model")),
+                    Long.parseLong(values.getProperty("retryModelAfter", "0")), shapes);
+            int planned = plan.terms().size();
             var bindings = new LinkedHashMap<String, String>();
             var ambiguous = new HashSet<String>();
             var missing = new HashSet<String>();
@@ -149,7 +190,7 @@ final class ChatHistory {
                 var depths = java.util.Arrays.stream(values.getProperty("pass.depths", "").split(",")).map(Integer::valueOf).toList();
                 int next = Integer.parseInt(values.getProperty("pass.next", "0"));
                 String since = values.getProperty("pass.since", "");
-                if (depths.size() == count && next >= 0 && next < count && depths.get(next) != -1
+                if (depths.size() == planned && next >= 0 && next < planned && depths.get(next) != -1
                         && depths.stream().allMatch(depth -> depth == -1 || depth >= FIRST_DEPTH && depth <= MAX_DEPTH)) {
                     if (!since.equals("all")) LocalDate.parse(since);
                     pass = new Pass(LocalDate.parse(values.getProperty("pass.through")), since, next, depths);
@@ -169,14 +210,17 @@ final class ChatHistory {
         var values = new Properties();
         var plan = saved.plan();
         values.setProperty("scope", plan.scope());
-        values.setProperty("count", Integer.toString(plan.terms().size()));
-        for (int i = 0; i < plan.terms().size(); i++) {
-            var term = plan.terms().get(i);
+        values.setProperty("count", Integer.toString(plan.baseTerms().size()));
+        for (int i = 0; i < plan.baseTerms().size(); i++) {
+            var term = plan.baseTerms().get(i);
             values.setProperty("term." + i, term.term());
             values.setProperty("homework." + i, Boolean.toString(term.homework()));
         }
         values.setProperty("model", Boolean.toString(plan.usedModel()));
         values.setProperty("retryModelAfter", Long.toString(plan.retryModelAfter()));
+        if (!plan.learnedShapes().isEmpty()) {
+            values.setProperty("learnedShapes", String.join("\n", new java.util.TreeSet<>(plan.learnedShapes())));
+        }
         values.setProperty("checkedAt", Long.toString(saved.checkedAt()));
         var names = new LinkedHashSet<>(saved.bindings().keySet());
         names.addAll(saved.ambiguous());
@@ -301,26 +345,28 @@ final class ChatHistory {
 
     static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
                      HomeworkPatterns.Rules learned, boolean automatic, boolean exactGroupNames) throws Exception {
-        Plan plan = plan(model, channel, rule, course, roster, saved.plan(), System.currentTimeMillis());
+        Plan plan = plan(model, channel, rule, course, roster, saved.plan(), System.currentTimeMillis()).withLearning(rule, learned);
+        var terms = plan.terms();
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
         boolean homework = rule.kinds().contains(Kind.HOMEWORK);
-        boolean samePlan = saved.plan() != null && saved.plan().scope().equals(plan.scope()) && saved.plan().terms().equals(plan.terms());
-        LocalDate covered = samePlan ? saved.coveredThrough() : null;
+        boolean samePlan = saved.plan() != null && saved.plan().scope().equals(plan.scope()) && saved.plan().baseTerms().equals(plan.baseTerms());
+        boolean retainsCoverage = samePlan && !saved.newHomeworkShapes(rule, learned);
+        LocalDate covered = retainsCoverage ? saved.coveredThrough() : null;
         LocalDate begin = homeworkSince;
         if (homework && automatic && covered != null && !covered.isAfter(today) && covered.minusDays(2).isAfter(begin)) {
             begin = covered.minusDays(2);
         }
         String searchSince = homework ? begin.toString() : "all";
-        Pass pass = samePlan ? saved.pass() : null;
+        Pass pass = retainsCoverage && saved.plan().terms().equals(terms) ? saved.pass() : null;
         if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
-            pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(plan.terms().size(), FIRST_DEPTH));
+            pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(terms.size(), FIRST_DEPTH));
         }
         if (automatic) searchSince = pass.since();
         String commandName = channel == Channel.QQ ? "qq-history" : "wechat-history";
         String protocol = channel.name();
         boolean courseScoped = channel == Channel.QQ && rule.currentQqCourses();
-        var jobs = automatic ? List.of(plan.terms().get(pass.next())) : plan.terms();
+        var jobs = automatic ? List.of(terms.get(pass.next())) : terms;
         boolean checksCourseGroups = courseScoped && jobs.stream().anyMatch(Query::homework);
         List<String> requests = courseScoped ? roster == null ? List.of() : roster.names() : rule.groups(channel.source);
         var names = new LinkedHashMap<String, String>();
@@ -418,8 +464,8 @@ final class ChatHistory {
         if (automatic) {
             if (state.equals("DONE")) pass = pass.record(complete, true);
             else if (courseScoped && state.equals("GROUP_SCOPE_PENDING")) pass = pass.record(false, false);
-            if (homework && homeworkCovered(plan, pass)) covered = pass.through();
-            if (pass.finished() == plan.terms().size()) {
+            if (homework && homeworkCovered(terms, pass)) covered = pass.through();
+            if (pass.finished() == terms.size()) {
                 pass = null;
             }
         } else if (complete) {
@@ -450,9 +496,9 @@ final class ChatHistory {
         return terms.stream().map(term -> term.homework() ? homeworkStart : "all").collect(java.util.stream.Collectors.joining(","));
     }
 
-    private static boolean homeworkCovered(Plan plan, Pass pass) {
-        for (int i = 0; i < plan.terms().size(); i++) {
-            if (plan.terms().get(i).homework() && pass.depths().get(i) != -1) return false;
+    private static boolean homeworkCovered(List<Query> terms, Pass pass) {
+        for (int i = 0; i < terms.size(); i++) {
+            if (terms.get(i).homework() && pass.depths().get(i) != -1) return false;
         }
         return true;
     }

@@ -43,6 +43,17 @@ public final class NotificationReplay {
         return selected;
     }
 
+    public static Map<Intake.Source, String> learnedHomework(Intake.Rule rule, HomeworkPatterns.Rules before, HomeworkPatterns.Rules after) {
+        if (before.recognitionShapes().containsAll(after.recognitionShapes())) return Map.of();
+        var selected = new EnumMap<Intake.Source, String>(Intake.Source.class);
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            if (rule.chatRoutes(source).stream().anyMatch(route -> route.kinds().contains(Intake.Kind.HOMEWORK))) {
+                selected.put(source, scope(rule, source));
+            }
+        }
+        return selected;
+    }
+
     public static String scope(Intake.Rule rule, Intake.Source source) {
         if (!rule.usesSource(source)) return "";
         var text = new StringBuilder(source.name());

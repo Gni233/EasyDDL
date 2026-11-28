@@ -2242,11 +2242,14 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     var learned = get();
-                    boolean timingChanged = !learned.timing().equals(inbox.homeworkPatterns().timing());
+                    var previous = inbox.homeworkPatterns();
+                    boolean timingChanged = !learned.timing().equals(previous.timing());
                     if (timingChanged && !inbox.homeworkCorpus().timing().equals(corpus.timing())) return;
                     inbox.saveHomeworkPatterns(learned);
                     render(selected);
                     updateLearnedStatus();
+                    updateChatStatuses();
+                    queueNotificationReplay(NotificationReplay.learnedHomework(inbox.rule(), previous, learned), inbox.rule());
                     if (timingChanged) reminders();
                     if (learned.count() > 0) status.setText("已学习 " + learned.count() + " 条作业通知规则");
                 } catch (InterruptedException interrupted) {
@@ -2276,6 +2279,7 @@ public final class Workbench {
         String course = settings.course(rule);
         CourseRoster roster = currentCourseRoster(rule);
         boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
+        boolean recheck = current && saved.newHomeworkShapes(rule, inbox.homeworkPatterns());
         long last = current ? saved.checkedAt() : 0;
         var groups = new ArrayList<String>();
         for (String requested : rule.groups(chat.source)) {
@@ -2302,8 +2306,9 @@ public final class Workbench {
                 + (rule.currentQqCourses() ? roster == null ? "\n等待从国科大在线核对本学期课程目录。" : "\n核对学期 · " + roster.term() : "")
                 + (groups.isEmpty() ? "" : "\n" + String.join("\n", groups))
                 + (current && saved.newest() > 0 ? "\n最近收录的消息时间 · " + date(saved.newest()) : "")
-                + (current && saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + saved.coveredThrough() : "")
-                + (current && saved.pass() != null ? "\n本轮搜索已查完 " + saved.pass().finished() + "/"
+                + (recheck ? "\n已学到新作业样式，等待重新补查。" : "")
+                + (current && !recheck && saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + saved.coveredThrough() : "")
+                + (current && !recheck && saved.pass() != null ? "\n本轮搜索已查完 " + saved.pass().finished() + "/"
                 + saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
                 + (current && saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
                 + (current && saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
@@ -2362,10 +2367,13 @@ public final class Workbench {
         String course = settings.course(rule);
         CourseRoster roster = currentCourseRoster(rule);
         boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
+        var learned = inbox.homeworkPatterns();
+        boolean recheck = current && saved.newHomeworkShapes(rule, learned);
         boolean running = runningChat == chat && rule.equals(runningChatRule);
         var lines = new ArrayList<String>();
         if (running) lines.add("正在补查群聊");
         else if (!settings.automatic()) lines.add("自动补收已暂停 · 可立即补收");
+        else if (recheck) lines.add("已学到新作业样式 · 等待电脑空闲后补查");
         else if (settings.failed) lines.add("群聊补查失败 · 可重试");
         else if (current && !saved.state().isEmpty() && !saved.state().equals("DONE")) lines.add(chatProblem(saved.state()));
         else lines.add("自动补收 · 等待电脑空闲");
@@ -2374,10 +2382,10 @@ public final class Workbench {
                     + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
                     + (saved.lastPartial() ? " · 部分历史待核对" : ""));
             if (saved.wechatCoverage() != null) lines.add(saved.wechatCoverage().summary());
-            if (saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
-            if (saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
+            if (!recheck && saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
+            if (!recheck && saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
             long now = System.currentTimeMillis();
-            if (settings.automatic() && !running && !settings.failed && !saved.due(rule, course, roster, now)
+            if (settings.automatic() && !running && !settings.failed && !saved.due(rule, course, roster, now, learned)
                     && !saved.state().equals("LOGIN_REQUIRED") && !saved.state().equals("NOT_OPEN") && saved.nextCheckAt() > now) {
                 lines.add("最早 " + date(saved.nextCheckAt()) + " · 电脑空闲时复查");
             }
@@ -2423,14 +2431,14 @@ public final class Workbench {
         ChatSettings settings = chatSettings.get(chat);
         if (!manual && !settings.automatic()) return;
         long now = System.currentTimeMillis();
+        var learned = inbox.homeworkPatterns();
         var next = inbox.rule().chatRoutes(chat.source).stream().map(route -> new ChatCheck(route, settings.fileFor(route, base),
                         settings.coverage(route, base), settings.course(route), currentCourseRoster(route)))
-                .filter(check -> manual || check.saved().due(check.rule(), check.course(), check.roster(), now))
+                .filter(check -> manual || check.saved().due(check.rule(), check.course(), check.roster(), now, learned))
                 .min(java.util.Comparator.comparingLong(check -> manual ? check.saved().checkedAt() : check.saved().nextCheckAt())).orElse(null);
         if (next == null) return;
         Rule current = next.rule();
         var saved = next.saved();
-        var learned = inbox.homeworkPatterns();
         runningChat = chat;
         runningChatRule = current;
         settings.failed = false;
@@ -2450,6 +2458,7 @@ public final class Workbench {
                     var updated = scan.progress();
                     if (!inbox.rule().chatRoutes(chat.source).contains(current)
                             || !updated.plan().matches(current, settings.course(current), currentCourseRoster(current))
+                            || !updated.plan().currentLearning(current, inbox.homeworkPatterns())
                             || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();

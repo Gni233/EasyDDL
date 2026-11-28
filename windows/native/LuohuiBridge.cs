@@ -46,7 +46,8 @@ internal static class LuohuiBridge
             bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);
             if (!extended) depth = 3;
             int termStart = extended ? 7 : 6;
-            if (args.Length > termStart && args.Length <= termStart + 8 && (qq || args[0] == "wechat-history") &&
+            // The Java plan can include eight base terms, eight topic terms, and two learned homework cues.
+            if (args.Length > termStart && args.Length <= termStart + 18 && (qq || args[0] == "wechat-history") &&
                 depth >= 3 && depth <= 12 &&
                 (args[1] == "auto" || args[1] == "manual") && args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
             {
