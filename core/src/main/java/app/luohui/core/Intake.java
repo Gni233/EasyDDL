@@ -628,7 +628,12 @@ public final class Intake {
             dateText = marker.find() ? text.substring(marker.end()) : "";
         }
         Long due = null;
-        if (kind == Kind.HOMEWORK && (changed || DEADLINE.matcher(text).find())) due = deadline(dateText, received, zone);
+        if (kind == Kind.HOMEWORK) {
+            var revision = HomeworkDates.revision(body, received, zone);
+            changed = revision != null;
+            if (changed) due = revision.exactTime();
+            else if (!HomeworkDates.revisionCue(text) && DEADLINE.matcher(text).find()) due = deadline(text, received, zone);
+        }
         if (kind == Kind.EVENT && !GeneralItems.question(text)) {
             var signup = signupLinks(body);
             if (signup.size() > 1) link = null;
@@ -692,6 +697,8 @@ public final class Intake {
         }
         return null;
     }
+
+    static String withoutLinks(String text) { return URL.matcher(text).replaceAll(" "); }
 
     private static String httpsLink(String value) {
         String raw = value.replaceFirst("[）)\\]】}>.,;!?]+$", "");

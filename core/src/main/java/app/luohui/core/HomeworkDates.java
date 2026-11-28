@@ -6,7 +6,10 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 public final class HomeworkDates {
@@ -27,11 +30,28 @@ public final class HomeworkDates {
     private static final Pattern BEFORE_SUBMISSION = Pattern.compile(NOTICE_VALUE + "[ \\t]*(?:之前|以前|前)[ \\t]*(?:请|须|要)?[ \\t]*"
             + "(?:提交|上交|上传|补交|交作业|交(?=[。；，！？\\s]|$))");
     private static final Pattern UNCLEAR = Pattern.compile("暂定|待定|可能|预计|是否|如果|示例|原定|原先|原来|此前|先前|之前(?:说|通知|发布|定|要求|公布)");
+    private static final String CUTOFF_WORD = "(?:截止|截至|到期|提交时间|上交时间|补交时间)(?:时间|日期)?";
+    private static final String REVISION_VERB = "(?:延期|延后|推迟|延长|顺延|改期|改|调整|变更|提前|修改)";
+    private static final String PREVIOUS_CUTOFF = "(?:\\s*(?:由|从|原定为?|原为)\\s*(?:" + DATE_EXPRESSION + ")" + OPTIONAL_CLOCK + "\\s*[,，]?)?";
+    private static final String REVISION_PREFIX = "(?:(?:延期|延后|推迟|延长|顺延|改期|延)[ \\t]*(?:至|到|为|成)|"
+            + CUTOFF_WORD + PREVIOUS_CUTOFF + "\\s*(?:现已|现在|现|已|将)?\\s*" + REVISION_VERB
+            + "[ \\t]*(?:至|到|为|成)|(?:新的?|更新后的)截止(?:时间|日期)?(?:为|是)?)";
+    private static final Pattern REVISION = Pattern.compile(REVISION_PREFIX + "\\s*:?\\s*" + NOTICE_VALUE);
+    private static final Pattern REVISION_CUE = Pattern.compile(REVISION_PREFIX + "|延期|延后|推迟|改期|顺延|延长");
+    private static final Pattern TENTATIVE_REVISION = Pattern.compile("[?？]|请问|是否|能否|可否|能不能|会不会|或许|可能|预计|暂定|待定|如果|"
+            + "假如|建议|申请|希望|据说|听说|示例|或者|二选一|或(?=\\s*(?:" + DATE_EXPRESSION + "))"
+            + "|(?:不|未|没有|并非)(?:再|会)?(?:延期|延后|延长|改期|推迟|调整)|以.*为准.*另行");
     private static final long MAX_COUNTDOWN = Duration.ofDays(125).toMillis();
 
     private HomeworkDates() {}
 
     public record Evidence(String body, long observedAt, ItemRules.Source source) {}
+
+    public record RevisionDecision(Date date, boolean revised, boolean conflict) {
+        public Long exactTime() { return date == null ? null : date.exactTime(); }
+    }
+
+    private record Formal(Date date, long transitioned, long observedAt, boolean conflict) {}
 
     public record Date(LocalDate day, Long time, boolean approximate) {
         public Long exactTime() { return approximate ? null : time; }
@@ -49,8 +69,89 @@ public final class HomeworkDates {
         return stored != null || recovered == null ? stored : recovered.exactTime();
     }
 
+    public static boolean revisionCue(String plain) { return REVISION_CUE.matcher(plain).find(); }
+
+    public static Date revision(String body, long at, ZoneId zone) {
+        String plain = Intake.normalize(Intake.withoutLinks(body));
+        if (!revisionCue(plain) || TENTATIVE_REVISION.matcher(plain).find() || HomeworkPatterns.question(plain)
+                || HomeworkMatch.signatures(plain).size() > 1 || Intake.assignmentLinks(body).size() > 1) return null;
+        return read(REVISION, plain, at, zone);
+    }
+
+    public static RevisionDecision revisionDecision(Collection<Evidence> evidence, ZoneId zone) {
+        var originals = new HashMap<String, Evidence>();
+        boolean established = false;
+        for (var source : evidence) {
+            if (source.source() == ItemRules.Source.CHAOXING) {
+                established = true;
+                continue;
+            }
+            var text = Intake.normalize(Intake.withoutLinks(source.body()));
+            if (revisionCue(text)) {
+                originals.merge(text, source, (left, right) -> left.observedAt() <= right.observedAt() ? left : right);
+            } else if (!HomeworkPatterns.question(text)) established = true;
+        }
+        if (!established || originals.isEmpty()) return null;
+        long latest = Long.MIN_VALUE;
+        Date target = null;
+        boolean conflict = false;
+        for (var source : originals.values()) {
+            if (source.observedAt() < latest) continue;
+            var next = revision(source.body(), source.observedAt(), zone);
+            if (next == null) continue;
+            if (source.observedAt() > latest) {
+                latest = source.observedAt();
+                target = next;
+                conflict = false;
+            } else if (!compatible(target, next)) conflict = true;
+            else if (target.time() == null) target = next;
+        }
+        if (target == null) return null;
+        var course = formal(evidence, zone);
+        if (course != null && !course.conflict() && (conflict || course.transitioned() >= latest)) {
+            return new RevisionDecision(course.date(), false, false);
+        }
+        return conflict || course != null && course.conflict() && course.observedAt() >= latest
+                ? new RevisionDecision(null, false, true) : new RevisionDecision(target, true, false);
+    }
+
+    public static boolean reobservedCourseChange(Collection<Evidence> previous, String body, long at, ZoneId zone) {
+        var date = listDate(body, at, zone);
+        if (date == null) return false;
+        var last = formal(previous, zone);
+        return last != null && at > last.observedAt() && newFormalValue(last.date(), date);
+    }
+
+    private static Formal formal(Collection<Evidence> evidence, ZoneId zone) {
+        var rows = evidence.stream().filter(source -> source.source() == ItemRules.Source.CHAOXING)
+                .sorted(Comparator.comparingLong(Evidence::observedAt)).iterator();
+        Formal current = null;
+        while (rows.hasNext()) {
+            var source = rows.next();
+            var date = listDate(source.body(), source.observedAt(), zone);
+            if (date == null) continue;
+            long at = source.observedAt();
+            if (current != null && !newFormalValue(current.date(), date)) {
+                current = new Formal(current.date(), current.transitioned(), at, current.conflict() && at == current.observedAt());
+            } else {
+                current = new Formal(date, at, at, current != null && at == current.observedAt());
+            }
+        }
+        return current;
+    }
+
+    private static boolean newFormalValue(Date previous, Date next) {
+        return !compatible(previous, next) || previous.time() == null && next.time() != null;
+    }
+
+    private static boolean compatible(Date left, Date right) {
+        return left.day().equals(right.day()) && (left.time() == null || right.time() == null || Objects.equals(left.time(), right.time()));
+    }
+
     public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
                                Collection<ItemRules.DeadlineMarker> markers) {
+        var revision = revisionDecision(evidence, zone);
+        if (revision != null) return revision.date();
         Date fromDetail = labeled(overview, updated, zone);
         Date platform = null;
         Date relative = null;
@@ -73,7 +174,8 @@ public final class HomeworkDates {
                     relative = clock;
                     lastRelative = source.observedAt();
                 }
-            } else if (!HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()) {
+            } else if (!HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()
+                    && !revisionCue(Intake.normalize(Intake.withoutLinks(source.body())))) {
                 var date = noticeDate(source, zone, markers);
                 if (date == null) continue;
                 if (notice == null) notice = date;
@@ -107,10 +209,14 @@ public final class HomeworkDates {
     }
 
     public static Long listTime(String body, long observedAt, ZoneId zone) {
+        var date = listDate(body, observedAt, zone);
+        return date == null ? null : date.time;
+    }
+
+    private static Date listDate(String body, long observedAt, ZoneId zone) {
         String text = Intake.normalize(body);
         int firstLine = text.indexOf('\n');
-        var date = firstLine < 0 ? null : read(LIST, text.substring(firstLine), observedAt, zone);
-        return date == null ? null : date.time;
+        return firstLine < 0 ? null : read(LIST, text.substring(firstLine), observedAt, zone);
     }
 
     public static String deduplicationText(String body) {

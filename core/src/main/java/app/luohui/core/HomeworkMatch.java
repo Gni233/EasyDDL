@@ -121,7 +121,7 @@ public final class HomeworkMatch {
         return official ? label : GROUP_SUFFIX.matcher(label).replaceFirst("");
     }
 
-    private static Set<String> signatures(String value) {
+    static Set<String> signatures(String value) {
         var results = new LinkedHashSet<String>();
         String text = SPACE.matcher(Intake.normalize(value)).replaceAll("");
         var chapter = CHAPTER.matcher(text);

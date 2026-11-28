@@ -150,6 +150,7 @@ final class DesktopInbox {
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
             var transfers = new HashMap<Long, Long>();
             HomeworkMerge.reconcile(working, homeworkPatterns, transfers);
+            working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             if (!working.equals(items)) commitMerged(working, nextId, transfers);
         }
     }
@@ -172,9 +173,26 @@ final class DesktopInbox {
 
     HomeworkDates.Date homeworkDate(Item item, List<ItemRules.DeadlineMarker> markers) {
         if (item.kind != Kind.HOMEWORK || item.due != null || item.sample) return null;
-        var proof = item.evidence.stream().filter(source -> !source.approximate)
+        return HomeworkDates.resolve(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
+    }
+
+    private static List<HomeworkDates.Evidence> deadlineEvidence(Item item) {
+        return item.evidence.stream().filter(source -> !source.approximate)
                 .map(source -> new HomeworkDates.Evidence(source.body, source.time, ItemRules.Source.valueOf(source.channel.name()))).toList();
-        return HomeworkDates.resolve(proof, item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
+    }
+
+    private HomeworkDates.RevisionDecision homeworkRevision(Item item) {
+        return item.kind == Kind.HOMEWORK && !item.sample ? HomeworkDates.revisionDecision(deadlineEvidence(item), zone) : null;
+    }
+
+    private static Item withHomeworkRevision(Item item, HomeworkDates.RevisionDecision decision) {
+        if (decision == null) return item;
+        Long deadline = decision.exactTime();
+        boolean amended = item.amended || decision.revised();
+        if (Objects.equals(item.due, deadline) && item.attention == decision.conflict() && item.amended == amended) return item;
+        return new Item(item.id, item.kind, item.title, item.identity, deadline, item.link, item.updated, item.done,
+                decision.conflict(), item.sample, amended, item.remindedFor, item.evidence, item.workDetail, item.completedAt,
+                item.submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
     private HomeworkDates.Date sourceDeadline(Item item, CourseRoster roster) {
@@ -289,7 +307,10 @@ final class DesktopInbox {
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
         var transfers = new HashMap<Long, Long>();
-        if (!HomeworkMerge.reconcile(working, learned, transfers).isEmpty()) commitMerged(working, nextId, transfers);
+        if (!HomeworkMerge.reconcile(working, learned, transfers).isEmpty()) {
+            working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
+            commitMerged(working, nextId, transfers);
+        }
     }
 
     Rule rule() {
@@ -373,10 +394,34 @@ final class DesktopInbox {
         if (changed || !working.equals(items)) {
             var redirects = new HashMap<>(transfers);
             redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers));
-            results.replaceAll(result -> new Result(transferredId(result.id, redirects), result.added, result.changed, result.evidenceChanged));
+            var before = new HashMap<Long, Item>();
+            for (var item : items) before.put(item.id, item);
+            var reconciled = new HashMap<Long, HomeworkDates.RevisionDecision>();
+            working.replaceAll(item -> {
+                if (item == before.get(item.id)) return item;
+                var decision = homeworkRevision(item);
+                if (decision != null) reconciled.put(item.id, decision);
+                return withHomeworkRevision(item, decision);
+            });
+            var announced = new java.util.HashSet<Long>();
+            results.replaceAll(result -> {
+                long target = transferredId(result.id, redirects);
+                var decision = reconciled.get(target);
+                var old = before.get(target);
+                boolean amended = decision == null ? result.changed : old != null && !old.done && !decision.conflict()
+                        && revisedSince(old, decision) && announced.add(target);
+                return new Result(target, result.added, amended, result.evidenceChanged);
+            });
             commitMerged(working, id, transfers);
         }
         return results;
+    }
+
+    private boolean revisedSince(Item old, HomeworkDates.RevisionDecision decision) {
+        if (!Objects.equals(old.due, decision.exactTime())) return true;
+        if (old.due != null || decision.date() == null) return false;
+        var previous = homeworkRevision(old);
+        return previous == null || !Objects.equals(previous.date(), decision.date());
     }
 
     private Result merge(List<Item> working, Input input, long id, Map<Long, Long> transfers) {
@@ -425,6 +470,7 @@ final class DesktopInbox {
         int previewMatches = 0;
         int matchStrength = 0;
         boolean knownFeed = false;
+        boolean reobservedCourse = false;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
             if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key)
@@ -437,7 +483,9 @@ final class DesktopInbox {
                     knownFeed = true;
                     break;
                 }
-                if (input.courseWork == null || candidate.due() == null || Objects.equals(candidate.due(), old.due)) {
+                reobservedCourse = input.courseWork != null
+                        && HomeworkDates.reobservedCourseChange(deadlineEvidence(old), source.body, source.time, zone);
+                if (!reobservedCourse) {
                     if (input.courseWork != null) {
                         Item revised = refreshCountdown(old, source);
                         if (revised != old) {
@@ -505,21 +553,24 @@ final class DesktopInbox {
         }
 
         Item old = working.get(linkedIndex);
-        boolean newer = input.time >= old.updated;
+        boolean newer = reobservedCourse || input.time >= old.updated;
         boolean different = candidate.due() != null && !Objects.equals(old.due, candidate.due());
-        boolean amend = different && newer && (candidate.isChange() || input.courseWork != null && old.due != null);
+        boolean amend = different && newer && (candidate.isChange() && (old.sample || old.kind != Kind.HOMEWORK)
+                || input.courseWork != null && old.due != null);
         Long due = old.due;
         boolean attention = old.attention;
         if (amend || old.due == null && candidate.due() != null && !candidate.isChange()) {
             due = candidate.due();
             attention = false;
-        } else if (candidate.isChange() && candidate.due() == null || different && !candidate.isChange() && newer) {
+        } else if (candidate.isChange() && candidate.due() == null && (old.sample || old.kind != Kind.HOMEWORK)
+                || different && !candidate.isChange() && newer) {
             attention = true;
         }
         boolean preferredLink = candidate.link() != null && (input.courseWork != null || amend && !ChaoxingConnect.assignmentLink(old.link));
         String link = old.link == null || preferredLink ? candidate.link() : old.link;
         List<Evidence> sources = new ArrayList<>(old.evidence);
-        if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
+        if (reobservedCourse) sources.replaceAll(evidence -> key.equals(evidence.key) ? source : evidence);
+        else if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
         boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
@@ -688,9 +739,10 @@ final class DesktopInbox {
 
     private Item withCourseDetail(Item item, WorkDetail detail) {
         Long officialDue = ChaoxingConnect.assignmentLink(item.link) ? HomeworkDates.detailTime(detail.overview, item.updated, zone) : null;
-        return new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
+        var updated = new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
                 item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor,
                 item.evidence, detail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+        return withHomeworkRevision(updated, homeworkRevision(updated));
     }
 
     void delete(long id) throws IOException {

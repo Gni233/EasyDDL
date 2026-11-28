@@ -21,7 +21,9 @@ public final class HomeworkPatterns {
     public static boolean question(String body) { return QUESTION.matcher(body).find(); }
 
     public static boolean announcement(String body) {
-        return ANNOUNCEMENT.matcher(body).find() && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
+        boolean revision = (body.contains("作业") || body.contains("实验报告"))
+                && HomeworkDates.revisionCue(Intake.normalize(Intake.withoutLinks(body)));
+        return (ANNOUNCEMENT.matcher(body).find() || revision) && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
     }
 
     public static Set<String> sections(String value) {

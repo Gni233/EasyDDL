@@ -282,6 +282,9 @@ final class InboxStore extends SQLiteOpenHelper {
                     && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
                 previous = findByLink(database, candidate.kind(), demo, candidate.link());
             }
+            var priorEvidence = liveHomework && previous != null ? deadlineEvidence(evidence(previous.id())) : List.<HomeworkDates.Evidence>of();
+            var priorRevision = HomeworkDates.revisionDecision(priorEvidence, zone);
+            boolean reobservedCourse = known != null && platform && HomeworkDates.reobservedCourseChange(priorEvidence, text, timestamp, zone);
             ContentValues values = new ContentValues();
             if (previous == null) {
                 values.put("item_key", keyed == null ? group : null);
@@ -295,10 +298,12 @@ final class InboxStore extends SQLiteOpenHelper {
                 long id = insertEntry(database, values);
                 result = new Result(id, true, false);
             } else {
-                boolean isNewer = timestamp >= previous.updated();
+                boolean isNewer = reobservedCourse || timestamp >= previous.updated();
                 boolean differentDue = candidate.due() != null && !Objects.equals(previous.due(), candidate.due());
-                boolean canUpdateDue = differentDue && isNewer && (candidate.isChange() || platform && previous.due() != null);
-                if (known != null && !differentDue && !refreshedCountdown && !previous.attention()
+                boolean canUpdateDue = differentDue && isNewer && (candidate.isChange() && !liveHomework || platform && previous.due() != null);
+                if (known != null && !reobservedCourse && !refreshedCountdown && !previous.attention()
+                        && (priorRevision == null || Objects.equals(previous.due(), priorRevision.exactTime())
+                                && previous.attention() == priorRevision.conflict())
                         && Objects.equals(candidate.link(), previous.link())) {
                     return new Result(previous.id(), false, false);
                 }
@@ -313,18 +318,28 @@ final class InboxStore extends SQLiteOpenHelper {
                     values.put("due", candidate.due());
                     values.put("attention", 0);
                     if (canUpdateDue) values.put("changed", 1);
-                } else if (candidate.isChange() && candidate.due() == null || differentDue && !candidate.isChange() && isNewer) {
+                } else if (candidate.isChange() && candidate.due() == null && !liveHomework || differentDue && !candidate.isChange() && isNewer) {
                     values.put("attention", 1);
                 }
                 database.update("entries", values, "id = ?", new String[]{Long.toString(previous.id())});
                 result = new Result(previous.id(), known == null, canUpdateDue);
             }
             if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null);
-            else if (refreshedCountdown) {
+            else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
                 clock.put("body", text);
                 clock.put("timestamp", timestamp);
                 database.update("evidence", clock, "fingerprint = ?", new String[]{fingerprint});
+            }
+            if (liveHomework) {
+                var selected = HomeworkDates.revisionDecision(deadlineEvidence(evidence(result.id())), zone);
+                if (selected != null) {
+                    boolean amended = previous != null && !previous.done() && !selected.conflict()
+                            && (!Objects.equals(previous.due(), selected.exactTime()) || previous.due() == null && selected.date() != null
+                                && (priorRevision == null || !Objects.equals(priorRevision.date(), selected.date())));
+                    applyHomeworkRevision(database, result.id(), selected, amended);
+                    result = new Result(result.id(), result.added(), amended);
+                }
             }
             database.setTransactionSuccessful();
         } finally {
@@ -788,11 +803,22 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
-        var proof = originals.stream().map(source -> new HomeworkDates.Evidence(source.body(),
+        var detail = workDetail(item);
+        return HomeworkDates.resolve(deadlineEvidence(originals), detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
+    }
+
+    private static List<HomeworkDates.Evidence> deadlineEvidence(List<Evidence> originals) {
+        return originals.stream().map(source -> new HomeworkDates.Evidence(source.body(),
                 source.timestamp(), source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name())))
                 .collect(java.util.stream.Collectors.toList());
-        var detail = workDetail(item);
-        return HomeworkDates.resolve(proof, detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
+    }
+
+    private static void applyHomeworkRevision(SQLiteDatabase database, long id, HomeworkDates.RevisionDecision decision, boolean amended) {
+        var values = new ContentValues();
+        values.put("due", decision.exactTime());
+        values.put("attention", decision.conflict() ? 1 : 0);
+        if (decision.revised() || amended) values.put("changed", 1);
+        database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
     }
 
     private HomeworkDates.Date sourceDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
@@ -1106,11 +1132,14 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
                 Long due = HomeworkDates.detailTime(summary, System.currentTimeMillis(), ZoneId.systemDefault());
                 if (due != null && (!due.equals(entry.due()) || entry.attention())) {
-                    var values = new ContentValues();
-                    values.put("due", due);
-                    values.put("attention", 0);
-                    database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
-                    updated = true;
+                    var revision = HomeworkDates.revisionDecision(deadlineEvidence(evidence(entry.id())), ZoneId.systemDefault());
+                    if (revision == null) {
+                        var values = new ContentValues();
+                        values.put("due", due);
+                        values.put("attention", 0);
+                        database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+                        updated = true;
+                    }
                 }
             }
             database.setTransactionSuccessful();
@@ -1191,6 +1220,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var recent = homeworkProofs(database, learned, since, -1);
             var courses = recent.stream().filter(candidate -> candidate.proof().course()).collect(java.util.stream.Collectors.toList());
             var sent = new LinkedHashMap<Long, Set<Long>>();
+            var anchors = new LinkedHashSet<Long>();
             for (var candidate : recent) {
                 if (candidate.proof().course()) continue;
                 var choice = homeworkAnchor(candidate.proof(), courses);
@@ -1204,11 +1234,16 @@ final class InboxStore extends SQLiteOpenHelper {
                         && expected.equals(CourseLinks.assignmentKey(original.link())) && courseOriginal(original.body())
                         && intake.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, original.context(), original.body()))) continue;
                 if (mergeHomework(database, anchor, notice, expected)) dismissed.add(anchor.id());
+                anchors.add(anchor.id());
                 if (notice.reminderSentFor() != null) {
                     sent.computeIfAbsent(anchor.id(), id -> new HashSet<>()).add(notice.reminderSentFor());
                 }
                 dismissed.add(notice.id());
                 merged++;
+            }
+            for (long id : anchors) {
+                var decision = HomeworkDates.revisionDecision(deadlineEvidence(evidence(id)), zone);
+                if (decision != null) applyHomeworkRevision(database, id, decision, false);
             }
             for (var saved : sent.entrySet()) {
                 String id = Long.toString(saved.getKey());
