@@ -52,7 +52,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
     private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
-    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再)(?:把|将|让|查查|看看|查看|关闭|开启|修改)");
+    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再)(?:把|将|让|给|查查|看看|查看|关闭|开启|修改)");
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
 
@@ -170,6 +170,19 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var followUp = AgendaQuery.followUp(text, previous);
         if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
+        if (!before.memory.notes().isEmpty()) {
+            var parts = split(text);
+            var aliases = SourceAlias.edits(parts.clauses, before.memory);
+            if (!aliases.isEmpty()) {
+                if (!onlyAliases(parts, aliases)) throw new IllegalArgumentException("请用模型一起处理简称和其他要求，或单独调整这个来源。");
+                var changes = aliasChanges(before, aliases, (edit, current) -> {
+                    var scope = ScopeAdjustment.localScope(before.intake, current, edit.localText());
+                    if (scope == null) throw new IllegalArgumentException(ScopeAdjustment.LOCAL_HELP);
+                    return scope;
+                });
+                return new InstructionPlan(before, null, "", null, original, changes.website, changes.group, null, null);
+            }
+        }
         if (AgendaQuery.reads(text)) {
             return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text), null);
         }
@@ -212,34 +225,33 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var activity = AgendaQuery.simpleActivity(parts.clauses.get(0));
             if (activity != null) return new InstructionPlan(before, null, "", null, original, null, null, activity, null);
         }
-        var clauses = new JSONArray(parts.clauses);
         var memory = before.memory;
-        String input = memory.isEmpty() && !itemHint && previous == null ? clauses.toString()
-                : memory.modelContext(new JSONObject().put("clauses", clauses).put("sectionHint", itemHint ? "ITEMS" : "")
-                        .put("hasPreviousQuery", previous != null)).toString();
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
-                .put(new JSONObject().put("role", "user").put("content", input));
-        var routing = ModelRules.jsonRequest(name, messages, 600).put("stream", false).put("temperature", 0);
-        var routes = ModelRules.object(complete.run(routing)).getJSONArray("routes");
-        if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
+        var aliases = SourceAlias.edits(parts.clauses, memory);
+        var routes = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);
         var intakeParts = new ArrayList<String>();
+        var scopeContext = new ArrayList<String>();
         var itemParts = new ArrayList<String>();
         var queryParts = new ArrayList<String>();
         var context = new ArrayList<String>();
-        for (int i = 0; i < routes.length(); i++) {
+        for (int i = 0; i < parts.clauses.size(); i++) {
             String clause = parts.clauses.get(i);
+            int index = i;
+            if (aliases.stream().anyMatch(alias -> alias.covers(index))) {
+                scopeContext.add(clause);
+                continue;
+            }
             String route = AgendaQuery.reads(clause) ? "QUERY" : routes.getString(i);
             switch (route) {
-                case "INTAKE" -> intakeParts.add(clause);
+                case "INTAKE" -> { intakeParts.add(clause); scopeContext.add(clause); }
                 case "ITEMS" -> itemParts.add(clause);
-                case "BOTH" -> { intakeParts.add(clause); itemParts.add(clause); }
+                case "BOTH" -> { intakeParts.add(clause); scopeContext.add(clause); itemParts.add(clause); }
                 case "QUERY" -> queryParts.add(clause);
                 case "CONTEXT" -> context.add(clause);
                 case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
                 default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");
             }
         }
-        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty()) {
+        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty() && aliases.isEmpty()) {
             throw new IllegalArgumentException("请说明想查看、汇入或处理的事项。");
         }
         String websiteText = extractSource(intakeParts, RememberedWebsite::referred, "网页");
@@ -252,21 +264,27 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 || groupText.isEmpty() && context.stream().anyMatch(RememberedGroup::referred)) {
             throw new IllegalArgumentException("请说明记忆中这个群的汇入范围要怎样修改。");
         }
-        RememberedWebsite.Change website = null;
+        var bound = aliasChanges(before, aliases, (edit, current) -> {
+            var local = ScopeAdjustment.localScope(before.intake, current, edit.localText());
+            return local == null ? compileScope(name, edit.modelText(), current, edit.binding().source(), memory, complete) : local;
+        });
+        RememberedWebsite.Change website = bound.website;
         if (!websiteText.isEmpty()) {
+            if (website != null) throw new IllegalArgumentException("请一次调整一个网页的汇入范围。");
             var target = RememberedWebsite.resolve(before);
             var current = target.currentScope(before.intake);
             var scope = compileScope(name, websiteText, current, Intake.Source.IMPORT, memory, complete);
             website = new RememberedWebsite.Change(target, scope);
         }
-        RememberedGroup.Change group = null;
+        RememberedGroup.Change group = bound.group;
         if (!groupText.isEmpty()) {
+            if (group != null) throw new IllegalArgumentException("请一次调整一个群聊的汇入范围。");
             var target = RememberedGroup.resolve(before, groupText);
             group = new RememberedGroup.Change(target, compileScope(name, groupText, target.scope(), target.source(), memory, complete));
         }
         String intakeText = parts.restore(String.join("，", intakeParts));
         ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
-                before.items, String.join("，", intakeParts), String.join("，", context), memory)));
+                before.items, String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)));
         JSONObject request = intakeParts.isEmpty() ? null : ModelRules.request(name, intakeText, before.intake).put("stream", false);
         if (request != null && !memory.isEmpty()) {
             var sent = request.getJSONArray("messages");
@@ -288,6 +306,51 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+    }
+
+    private static JSONArray route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,
+                                   Complete complete) throws Exception {
+        var clauses = new JSONArray(parts.clauses);
+        String input = memory.isEmpty() && !itemHint && !previous ? clauses.toString()
+                : memory.modelContext(new JSONObject().put("clauses", clauses).put("sectionHint", itemHint ? "ITEMS" : "")
+                        .put("hasPreviousQuery", previous)).toString();
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
+                .put(new JSONObject().put("role", "user").put("content", input));
+        var request = ModelRules.jsonRequest(model, messages, 600).put("stream", false).put("temperature", 0);
+        var routes = ModelRules.object(complete.run(request)).getJSONArray("routes");
+        if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
+        return routes;
+    }
+
+    private static boolean onlyAliases(Parts parts, List<SourceAlias.Edit> aliases) {
+        return aliases.stream().mapToInt(edit -> edit.end() - edit.start()).sum() == parts.clauses.size();
+    }
+
+    private record AliasChanges(RememberedWebsite.Change website, RememberedGroup.Change group) {}
+
+    private interface AliasCompiler<E extends Exception> {
+        Intake.Scope compile(SourceAlias.Edit edit, Intake.Scope current) throws E;
+    }
+
+    private static <E extends Exception> AliasChanges aliasChanges(Snapshot before, List<SourceAlias.Edit> aliases,
+                                                                 AliasCompiler<E> compiler) throws E {
+        RememberedWebsite.Change website = null;
+        RememberedGroup.Change group = null;
+        for (var edit : aliases) {
+            var target = edit.binding();
+            if (target.source() == Intake.Source.IMPORT) {
+                var known = RememberedWebsite.named(before, target.name());
+                var scope = compiler.compile(edit, known.currentScope(before.intake));
+                if (scope.kinds().equals(java.util.EnumSet.of(Intake.Kind.SCHEDULE))) {
+                    throw new IllegalArgumentException("仅日程的地址用于日历接入。要连接日历，请在汇入中附上日历地址。");
+                }
+                website = new RememberedWebsite.Change(known, scope);
+            } else {
+                var known = RememberedGroup.named(before.intake, target.source(), target.name());
+                group = new RememberedGroup.Change(known, compiler.compile(edit, known.scope()));
+            }
+        }
+        return new AliasChanges(website, group);
     }
 
     private static Intake.Scope compileScope(String model, String instruction, Intake.Scope current, Intake.Source source,

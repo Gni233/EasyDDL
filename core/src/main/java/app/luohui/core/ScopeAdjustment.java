@@ -86,7 +86,11 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
 
     public static InstructionPlan local(InstructionPlan.Snapshot before, Target target, String raw) {
         String requirement = instruction(raw);
-        var scope = target.current();
+        var after = localScope(before.intake(), target.current(), requirement);
+        return after == null ? null : create(before, target, after, requirement);
+    }
+
+    static Intake.Scope localScope(Intake.Rule current, Intake.Scope scope, String requirement) {
         var kinds = scope.kinds();
         var keywords = scope.keywords();
         var excluded = new ArrayList<>(scope.excludedKeywords());
@@ -115,7 +119,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
                 } else keywords = next;
             } else if (remove.matches()) {
                 var selected = words(remove.group(1)).stream().map(Intake::normalize).collect(java.util.stream.Collectors.toSet());
-                if (before.intake().excludedKeywords().stream().map(Intake::normalize).anyMatch(selected::contains)) {
+                if (current.excludedKeywords().stream().map(Intake::normalize).anyMatch(selected::contains)) {
                     throw new IllegalArgumentException("这个排除词适用于所有来源，可从通用汇入规则调整。");
                 }
                 excluded.removeIf(value -> selected.contains(Intake.normalize(value)));
@@ -125,7 +129,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
             } else if (plain.matches("清空排除词|清除排除词")) excluded.clear();
             else return null;
         }
-        return create(before, target, new Intake.Scope(kinds, keywords, excluded, scope.topicKeywords()), requirement);
+        return new Intake.Scope(kinds, keywords, excluded, scope.topicKeywords());
     }
 
     public static InstructionPlan model(String name, InstructionPlan.Snapshot before, Target target, String raw,

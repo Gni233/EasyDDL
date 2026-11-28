@@ -81,6 +81,22 @@ final class PublicSources {
         return targets;
     }
 
+    static List<Target> namedAlias(String label) {
+        String text = Intake.normalize(label);
+        String publisherOnly = text.replaceFirst("\\s*(?:通知公告|公告|通知|公示)$", "");
+        var targets = new ArrayList<Target>();
+        for (var publisher : NOTICE_PUBLISHERS) {
+            if (text.equals(Intake.normalize(publisher.label)) || publisher.name.matcher(text).matches()
+                    || publisher.name.matcher(publisherOnly).matches()) {
+                targets.add(new Target(publisher.label, publisher.address, false, text));
+            }
+        }
+        for (var target : namedClause(label)) {
+            if (target.release && text.equals(Intake.normalize(target.label))) targets.add(target);
+        }
+        return targets;
+    }
+
     static List<Target> requested(String instruction) {
         return requested(instruction, Map.of());
     }

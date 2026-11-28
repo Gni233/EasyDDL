@@ -23,6 +23,14 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
 
     static boolean referred(String text) { return REFERENCE.matcher(text).find(); }
 
+    static RememberedGroup named(Rule rule, Source source, String name) {
+        var matches = configured(rule).stream().filter(target -> target.source == source && ChatGroups.key(target.group).equals(ChatGroups.key(name)))
+                .distinct().collect(java.util.stream.Collectors.toList());
+        if (matches.size() != 1) throw new IllegalArgumentException(source.label + "群「" + name + "」"
+                + (matches.isEmpty() ? "当前没有可核对的汇入范围。" : "有多个汇入范围，请从来源设置选定要调整的一条。"));
+        return matches.get(0);
+    }
+
     static RememberedGroup resolve(InstructionPlan.Snapshot before, String instruction) {
         var available = configured(before.intake());
         var turns = before.memory().turns();
