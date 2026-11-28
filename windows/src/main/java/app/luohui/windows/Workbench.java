@@ -3098,12 +3098,17 @@ public final class Workbench {
                         var calendars = result.calendars().entrySet().stream().filter(entry -> settled.contains(entry.getKey()))
                                 .map(java.util.Map.Entry::getValue).toList();
                         var before = calendars.isEmpty() ? List.<Item>of() : inbox.items();
+                        var opened = selected < 0 ? null : inbox.itemRef(selected);
                         var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList(), calendars);
                         var kept = new LinkedHashMap<>(result.checks());
                         kept.keySet().retainAll(settled);
                         if (!kept.isEmpty()) feedChecks.record(configured, kept, System.currentTimeMillis());
                         long added = saved.stream().filter(DesktopInbox.Result::added).count();
-                        if (added > 0 || !calendars.isEmpty() && !before.equals(inbox.items())) render(selected);
+                        if (added > 0 || saved.stream().anyMatch(DesktopInbox.Result::evidenceChanged)
+                                || !calendars.isEmpty() && !before.equals(inbox.items())) {
+                            var current = opened == null ? null : inbox.rememberedItem(opened);
+                            render(current == null ? selected : current.id());
+                        }
                         long failed = kept.values().stream().filter(check -> !check.problem().isEmpty()).count();
                         if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
                                 + (failed == 0 ? "" : " · " + failed + " 个源待重试"));

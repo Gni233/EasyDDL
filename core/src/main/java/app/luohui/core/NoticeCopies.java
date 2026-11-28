@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 public final class NoticeCopies {
@@ -33,26 +34,61 @@ public final class NoticeCopies {
     }
 
     public static boolean matches(Proof incoming, GeneralItems.Item item, Collection<Original> originals, ZoneId zone) {
-        if (incoming == null || item.attention() || item.state().status() != GeneralItems.Status.OPEN
-                || incoming.due() != null && item.due() != null && !incoming.due().equals(item.due())) return false;
-        if (incoming.page() != null && (item.link() != null || !item.state().reference().isEmpty()
-                || item.due() != null && incoming.due() == null)) return false;
-        String canonical = GeneralItems.linkKey(item.link());
-        if (item.link() != null && canonical == null) return false;
-        long latestPage = canonical == null ? 0 : originals.stream()
-                .filter(original -> original.verifiedPage() && canonical.equals(GeneralItems.linkKey(original.link())))
-                .mapToLong(Original::observedAt).max().orElse(0);
+        if (!accepts(incoming, item)) return false;
+        if (item.link() != null) return near(incoming, latestPage(item, originals), zone);
         for (var original : originals) {
-            if (original.source() == incoming.source() || original.observedAt() < incoming.observedAt() - WINDOW
-                    || original.observedAt() > incoming.observedAt() + WINDOW
-                    || canonical != null && (!original.verifiedPage() || original.observedAt() != latestPage)) continue;
-            var existing = proof(original, item.due());
-            if (existing == null || !existing.key().equals(incoming.key())
-                    || canonical != null && !canonical.equals(existing.page())) continue;
-            if (!incoming.relative() || Instant.ofEpochMilli(incoming.observedAt()).atZone(zone).toLocalDate()
-                    .equals(Instant.ofEpochMilli(existing.observedAt()).atZone(zone).toLocalDate())) return true;
+            if (original.source() != incoming.source() && near(incoming, proof(original, item.due()), zone)) return true;
         }
         return false;
+    }
+
+    public static boolean confirmedRefresh(Proof incoming, GeneralItems.Item item, Collection<Original> originals, GeneralItems.Feed feed) {
+        if (incoming == null || incoming.page() == null || item.attention() || item.state().status() != GeneralItems.Status.OPEN
+                || !item.state().matches(feed) || !Objects.equals(incoming.due(), item.due())) return false;
+        return incoming.equals(latestPage(item, originals));
+    }
+
+    public static boolean competingPublication(Proof incoming, GeneralItems.Item item, Collection<Original> originals, ZoneId zone) {
+        if (incoming == null || incoming.page() == null || incoming.page().equals(GeneralItems.linkKey(item.link()))) return false;
+        return near(incoming, latestPage(item, originals), zone);
+    }
+
+    public static boolean whollyForwarded(Proof incoming, GeneralItems.Item item, Collection<Original> originals, ZoneId zone) {
+        return incoming != null && incoming.page() != null && accepts(incoming, item) && !originals.isEmpty()
+                && originals.stream().allMatch(original -> original.source() != ItemRules.Source.WEB
+                        && near(incoming, proof(original, item.due()), zone));
+    }
+
+    private static boolean accepts(Proof incoming, GeneralItems.Item item) {
+        return incoming != null && !item.attention() && item.state().status() == GeneralItems.Status.OPEN
+                && (incoming.due() == null || item.due() == null || incoming.due().equals(item.due()))
+                && (incoming.page() == null || item.link() == null && item.state().reference().isEmpty()
+                    && (item.due() == null || incoming.due() != null));
+    }
+
+    private static Proof latestPage(GeneralItems.Item item, Collection<Original> originals) {
+        String canonical = GeneralItems.linkKey(item.link());
+        if (canonical == null) return null;
+        long latest = 0;
+        Proof result = null;
+        boolean conflict = false;
+        for (var original : originals) {
+            if (!original.verifiedPage() || original.observedAt() < latest || !canonical.equals(GeneralItems.linkKey(original.link()))) continue;
+            var read = proof(original, item.due());
+            if (original.observedAt() > latest) {
+                latest = original.observedAt();
+                result = read;
+                conflict = false;
+            } else if (!Objects.equals(result, read)) conflict = true;
+        }
+        return conflict ? null : result;
+    }
+
+    private static boolean near(Proof first, Proof second, ZoneId zone) {
+        return second != null && first.key().equals(second.key())
+                && second.observedAt() >= first.observedAt() - WINDOW && second.observedAt() <= first.observedAt() + WINDOW
+                && (!first.relative() || Instant.ofEpochMilli(first.observedAt()).atZone(zone).toLocalDate()
+                        .equals(Instant.ofEpochMilli(second.observedAt()).atZone(zone).toLocalDate()));
     }
 
     private static Proof proof(Original original, Long due) {

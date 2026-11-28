@@ -306,6 +306,13 @@ public final class MainActivity extends Activity {
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         InboxStore.Entry entry = openedId >= 0 ? store.find(openedId) : null;
+        if (entry == null && openedId >= 0) {
+            var opened = preferences.recentlyOpened();
+            if (opened != null && opened.ref().id() == openedId) {
+                entry = store.rememberedEntry(opened.ref());
+                if (entry != null) openedId = entry.id();
+            }
+        }
         if (settingsOpen) settings(contents);
         else if (entry != null) detail(contents, entry);
         else {
@@ -940,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.75", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.76", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {

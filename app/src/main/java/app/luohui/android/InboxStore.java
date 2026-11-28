@@ -481,6 +481,8 @@ final class InboxStore extends SQLiteOpenHelper {
         var published = !demo && web ? SignupMatch.incoming(feed, text, timestamp, zone) : null;
         var forwarded = !demo && !web && candidate.kind() == Intake.Kind.EVENT && !candidate.isChange() && signupChat(source)
                 ? SignupMatch.forwarded(text, candidate.due(), candidate.link(), timestamp, zone) : null;
+        var copy = demo ? null : NoticeCopies.incoming(candidate, web ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.name()),
+                text, timestamp, feed);
         database.beginTransaction();
         try {
             boolean calendar = GeneralItems.calendar(feed);
@@ -496,6 +498,7 @@ final class InboxStore extends SQLiteOpenHelper {
             Entry previous = null;
             boolean knownFeed = false;
             boolean signupReplay = false;
+            boolean copyReplay = false;
             try (Cursor existing = database.rawQuery("SELECT entry_id,provenance,timestamp FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
                 if (existing.moveToFirst()) {
                     long id = existing.getLong(0);
@@ -511,8 +514,10 @@ final class InboxStore extends SQLiteOpenHelper {
                     signupReplay = published != null && previous.general().matches(feed)
                             && published.equals(publishedSignup(previous, published.key(), zone))
                             && published.form().equals(GeneralItems.linkKey(previous.link()));
+                    copyReplay = copy != null && copy.page() != null
+                            && NoticeCopies.confirmedRefresh(copy, generalItem(previous), copyOriginals(previous), feed);
                     if (!previous.general().equals(GeneralItems.State.EMPTY) && !GeneralItems.refreshCalendarEvidence(previous.general(), feed)
-                            && !signupReplay) {
+                            && !signupReplay && !copyReplay) {
                         database.setTransactionSuccessful();
                         return new Result(id, false, false);
                     }
@@ -524,11 +529,7 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
             if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
-            if (previous == null && !demo) {
-                var copy = NoticeCopies.incoming(candidate, web ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.name()),
-                        text, timestamp, feed);
-                previous = findNoticeCopy(database, candidate, copy, zone);
-            }
+            if (previous == null && copy != null) previous = findNoticeCopy(database, candidate, copy, zone);
             var peers = signupPeers(database, published == null ? forwarded : published.key());
             if (previous == null && forwarded != null) previous = uniquePublication(peers, forwarded, zone);
             if (!knownFeed && feed != null && previous != null && previous.general().equals(GeneralItems.State.EMPTY)) {
@@ -545,7 +546,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
             var duplicates = new ArrayList<Entry>();
-            if (topicArticle) {
+            if (topicArticle && !copyReplay) {
                 var preview = findGeneral(database, Intake.Kind.REFERENCE, demo, action, null);
                 if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicates.add(preview);
             } else if (signup != null && !signupReplay) {
@@ -558,7 +559,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 for (var peer : peers) if ((previous == null || previous.id() != peer.id()) && !duplicates.contains(peer)
                         && linklessSignup(peer, published.key(), zone)) duplicates.add(peer);
             }
-            if (signupReplay && duplicates.isEmpty()) {
+            if (copyReplay) duplicates.addAll(olderNoticeCopies(database, previous, candidate, copy, zone));
+            if ((signupReplay || copyReplay) && duplicates.isEmpty()) {
                 database.setTransactionSuccessful();
                 return new Result(previous.id(), false, false);
             }
@@ -567,7 +569,8 @@ final class InboxStore extends SQLiteOpenHelper {
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             for (var duplicate : duplicates) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             long now = System.currentTimeMillis();
-            var outcome = GeneralItems.apply(before, candidate, text, feed, timestamp, now);
+            var outcome = copyReplay ? new GeneralItems.Outcome(before, false)
+                    : GeneralItems.apply(before, candidate, text, feed, timestamp, now);
             var item = outcome.item();
             var values = new ContentValues();
             values.put("due", item.due());
@@ -618,6 +621,9 @@ final class InboxStore extends SQLiteOpenHelper {
             for (var duplicate : duplicates) {
                 absorbed.add(duplicate.id());
                 absorbEvidence(database, duplicate.id(), id);
+            }
+            if (copyReplay && duplicates.stream().anyMatch(duplicate -> duplicate.reminderSentFor() != null)) {
+                preserveCopyReminder(database, id, duplicates);
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()), sourceKey);
@@ -899,27 +905,61 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Entry findNoticeCopy(SQLiteDatabase database, Intake.Candidate candidate, NoticeCopies.Proof copy, ZoneId zone) {
         if (copy == null) return null;
+        Entry found = null;
+        for (var item : noticePeers(database, candidate, copy)) {
+            var originals = copyOriginals(item);
+            if (NoticeCopies.competingPublication(copy, generalItem(item), originals, zone)) return null;
+            if (!NoticeCopies.matches(copy, generalItem(item), originals, zone)) continue;
+            if (found != null) return null;
+            found = item;
+        }
+        return found;
+    }
+
+    private List<Entry> olderNoticeCopies(SQLiteDatabase database, Entry anchor, Intake.Candidate candidate,
+                                          NoticeCopies.Proof copy, ZoneId zone) {
+        var matches = new ArrayList<Entry>();
+        for (var peer : noticePeers(database, candidate, copy)) {
+            if (peer.id() == anchor.id()) continue;
+            var originals = copyOriginals(peer);
+            if (NoticeCopies.competingPublication(copy, generalItem(peer), originals, zone)) return List.of();
+            if (NoticeCopies.whollyForwarded(copy, generalItem(peer), originals, zone)) matches.add(peer);
+        }
+        return matches;
+    }
+
+    private static List<Entry> noticePeers(SQLiteDatabase database, Intake.Candidate candidate, NoticeCopies.Proof copy) {
         try (Cursor rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
                 + " FROM entries WHERE demo = 0 AND kind = ? AND title = ? AND EXISTS "
                 + "(SELECT 1 FROM evidence WHERE entry_id = entries.id AND timestamp BETWEEN ? AND ?) LIMIT " + (NoticeCopies.MAX_PEERS + 1),
                 new String[]{candidate.kind().name(), candidate.title(), Long.toString(copy.observedAt() - NoticeCopies.WINDOW),
                         Long.toString(copy.observedAt() + NoticeCopies.WINDOW)})) {
-            if (rows.getCount() > NoticeCopies.MAX_PEERS) return null;
-            Entry found = null;
-            while (rows.moveToNext()) {
-                var item = entry(rows);
-                var originals = new ArrayList<NoticeCopies.Original>();
-                for (var source : evidence(item.id())) {
-                    var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
-                    originals.add(new NoticeCopies.Original(platform, source.body(), source.link(), source.timestamp(),
-                            source.web() && NoticeCopies.verifiedPage(item.general(), source.context(), source.link())));
-                }
-                if (!NoticeCopies.matches(copy, generalItem(item), originals, zone)) continue;
-                if (found != null) return null;
-                found = item;
-            }
-            return found;
+            if (rows.getCount() > NoticeCopies.MAX_PEERS) return List.of();
+            var peers = new ArrayList<Entry>();
+            while (rows.moveToNext()) peers.add(entry(rows));
+            return peers;
         }
+    }
+
+    private List<NoticeCopies.Original> copyOriginals(Entry item) {
+        var originals = new ArrayList<NoticeCopies.Original>();
+        for (var source : evidence(item.id())) {
+            var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
+            originals.add(new NoticeCopies.Original(platform, source.body(), source.link(), source.timestamp(),
+                    source.web() && NoticeCopies.verifiedPage(item.general(), source.context(), source.link())));
+        }
+        return originals;
+    }
+
+    private void preserveCopyReminder(SQLiteDatabase database, long id, List<Entry> duplicates) {
+        var anchor = find(database, "id", Long.toString(id));
+        var rules = preferences.itemRules();
+        Long effective = exactDeadline(anchor, rules, rules.rules().isEmpty() ? null : QqCourseGroups.roster(context));
+        if (effective == null || effective.equals(anchor.reminderSentFor())
+                || duplicates.stream().noneMatch(duplicate -> effective.equals(duplicate.reminderSentFor()))) return;
+        var values = new ContentValues();
+        values.put("remind_sent_due", effective);
+        database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
     }
 
     private static GeneralItems.Item generalItem(Entry entry) {
