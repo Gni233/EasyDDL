@@ -182,6 +182,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             return new InstructionPlan(before, null, "", null, original, null, null, null, reminder);
         }
         var followUp = AgendaQuery.followUp(text, previous);
+        if (followUp == null) followUp = SourceAlias.followUp(text, before, previous);
         if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         if (!before.memory.notes().isEmpty()) {
             var parts = split(text);
@@ -197,6 +198,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
         }
         if (AgendaQuery.reads(text)) {
+            var groups = SourceAlias.combinedSearch(text, before);
+            if (!groups.isEmpty()) return queryOnly(before, AgendaQuery.namedLocal(groups), original);
             var source = SourceAlias.search(text, before);
             if (source != null) {
                 var query = AgendaQuery.local(source.filters()).scoped(source.target());
@@ -239,8 +242,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             return new InstructionPlan(before, null, "", null, original, null, null, null, AgendaReminder.model(name, text, complete));
         }
         var followUp = AgendaQuery.followUp(text, previous);
+        if (followUp == null) followUp = SourceAlias.followUp(text, before, previous);
         if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         var parts = split(text);
+        var groups = SourceAlias.combinedSearch(text, before);
+        if (!groups.isEmpty()) {
+            if (parts.clauses.size() == 1) return queryOnly(before, AgendaQuery.namedModel(name, groups, complete), original);
+            try { return queryOnly(before, AgendaQuery.namedLocal(groups), original); }
+            catch (IllegalArgumentException specific) { /* Route multiple clauses before compiling complex query filters. */ }
+        }
         if (parts.clauses.size() == 1) {
             var source = SourceAlias.search(parts.clauses.get(0), before);
             if (source != null) {
@@ -347,8 +357,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (intakeParts.isEmpty() && itemParts.isEmpty() && website == null && group == null && !context.isEmpty()) {
                 queryText += "，" + String.join("，", context);
             }
-            var source = SourceAlias.search(queryText, before);
-            if (source != null) query = scopedQuery(name, source, memory, complete);
+            var named = SourceAlias.combinedSearch(queryText, before);
+            var source = named.isEmpty() ? SourceAlias.search(queryText, before) : null;
+            if (!named.isEmpty()) query = AgendaQuery.namedModel(name, named, complete);
+            else if (source != null) query = scopedQuery(name, source, memory, complete);
             else {
                 query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
                 if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scopedToPrevious(previous);

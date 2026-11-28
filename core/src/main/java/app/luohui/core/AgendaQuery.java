@@ -21,13 +21,13 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                           Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through,
                           Set<AgendaActivity.Type> activityTypes, AgendaSource target, List<AgendaQuery> alternatives) {
     private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through", "activityTypes");
-    private static final int MAX_ALTERNATIVES = 4;
+    static final int MAX_ALTERNATIVES = 4;
     private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有啥|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)|发生了什么");
     private static final Pattern ACTIVITY = Pattern.compile("变化|变动|动态|发生了什么");
     private static final Pattern TYPES = Pattern.compile("改期|延期|推迟|(?<!已)取消|重新开放|恢复报名|恢复日程|恢复(?=了|的|[？?。！!]*$)|日历缺席|从日历移除");
-    private static final String PERIOD_WORDS = "过期|逾期|今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天";
+    static final String PERIOD_WORDS = "过期|逾期|今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天";
     private static final Pattern PERIODS = Pattern.compile(PERIOD_WORDS);
-    private static final String STATUS_WORDS = "已提交|日历未显示|从日历消失|已取消|还未完成|未完成|待做|待办|待处理|要交|已完成|已处理";
+    static final String STATUS_WORDS = "已提交|日历未显示|从日历消失|已取消|还未完成|未完成|待做|待办|待处理|要交|已完成|已处理";
     private static final Pattern STATUSES = Pattern.compile(STATUS_WORDS);
     private static final String MODEL_QUERY = "这条查询包含更具体的条件，请用模型查询。";
     private static final Pattern SEARCH = Pattern.compile("^\\s*(?:请|帮我|我想|现在)?\\s*(?:查(?:一下|一查|查|看)|看看|列出|给我看|查看)");
@@ -222,6 +222,14 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return (target == null || target.platform() == platform) && (sources.isEmpty() || sources.contains(platform));
     }
 
+    AgendaQuery only(AgendaSource next) {
+        var matching = filtersInOrder().stream().filter(filter -> filter.acceptsPlatform(next.platform())
+                        && (filter.target == null || filter.target.key().equals(next.key())))
+                .map(filter -> filter.onPlatform(next.platform(), next)).collect(java.util.stream.Collectors.toList());
+        if (matching.isEmpty()) throw new IllegalArgumentException("上次查询没有包含「" + next.label() + "」，请发起一次新的查询。");
+        return union(matching);
+    }
+
     private AgendaQuery onPlatform(ItemRules.Source platform, AgendaSource scoped) {
         return new AgendaQuery(kinds, Set.of(platform), keywords, status, period, dateBy, from, through, activityTypes, scoped);
     }
@@ -274,6 +282,14 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return combined == null ? singleLocal(phrase) : combined;
     }
 
+    static String explicitPeriod(String text) { return firstWord(PERIODS, text); }
+    static String explicitStatus(String text) { return firstWord(STATUSES, text); }
+
+    private static String firstWord(Pattern words, String text) {
+        var matcher = words.matcher(QUOTED.matcher(text).replaceAll(" "));
+        return matcher.find() ? matcher.group() : "";
+    }
+
     private static AgendaQuery simpleUnion(String phrase) {
         var matched = SIMPLE_UNION.matcher(phrase);
         if (!matched.matches() || matched.group(2) == null && matched.group(5) == null) return null;
@@ -313,7 +329,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         Period period = periods.isEmpty() ? (activity ? Period.LAST_7_DAYS : Period.ANY) : periods.iterator().next();
         Status status = !statuses.isEmpty() ? statuses.iterator().next() : activity || received ? Status.ALL : Status.OPEN;
         if (activity && received && !events.isEmpty()) events.add(AgendaActivity.Type.RECEIVED);
-        String remainder = TYPES.matcher(phrase).replaceAll("").replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
+        String remainder = TYPES.matcher(phrase).replaceAll("").replaceAll("请|帮我|我想|现在|查一下|查一查|查查|查看|看看|再看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有没有"
                 + "|还有多少|有多少|还?有几(?:条|项|个)?|有哪几(?:条|项|个)?|还剩哪些|还剩多少|" + PERIOD_WORDS + "|" + STATUS_WORDS
                 + "|国科大在线|学习通|qq|微信|网页|手动导入|作业|报名|资料|日程|事项"
                 + "|新收录|刚收录|变化|变动|动态|发生了什么|有啥|哪些|的|和|了|[\\s？?！!。,.，、]", "");
@@ -343,6 +359,43 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (!reads(text)) return null;
         try { return local(text); }
         catch (IllegalArgumentException specific) { return null; }
+    }
+
+    static AgendaQuery namedLocal(List<SourceAlias.QueryPart> parts) {
+        return union(parts.stream().map(part -> bindNamedFilter(local(part.filters()), part)).collect(java.util.stream.Collectors.toList()));
+    }
+
+    static AgendaQuery namedModel(String model, List<SourceAlias.QueryPart> parts, InstructionPlan.Complete complete) throws Exception {
+        try { return namedLocal(parts); }
+        catch (IllegalArgumentException specific) {
+            var sets = new JSONArray();
+            for (var part : parts) sets.put(new JSONObject().put("instruction", part.filters()).put("platform", part.platform().name()));
+            var input = new JSONObject().put("sets", sets).put("today", LocalDate.now().toString());
+            var guide = GUIDANCE + """
+
+                    When given sets, output exactly {"anyOf":[...]} with one complete filter object per input set, in the same order.
+                    The app has already bound each set to its source. Use its platform or an empty sources array.
+                    The source names were removed. Compile the other clauses, including any qualifier that explicitly applies to all sets.
+                    Return {"unsupported":true} if a set mixes querying with another action or cannot be resolved.
+                    """;
+            var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guide))
+                    .put(new JSONObject().put("role", "user").put("content", input.toString()));
+            var result = ModelRules.object(complete.run(ModelRules.jsonRequest(model, messages, 1200).put("stream", false).put("temperature", 0)));
+            var filters = result.optJSONArray("anyOf");
+            if (result.length() != 1 || filters == null || filters.length() != parts.size()) {
+                throw new IllegalArgumentException("无法对应每一组查询条件，请写明各组要看的事项。");
+            }
+            var bound = new ArrayList<AgendaQuery>();
+            for (int i = 0; i < parts.size(); i++) bound.add(bindNamedFilter(parseFilter(filters.getJSONObject(i), false), parts.get(i)));
+            return union(bound);
+        }
+    }
+
+    private static AgendaQuery bindNamedFilter(AgendaQuery filter, SourceAlias.QueryPart part) {
+        if (filter.combined() || !filter.sources.isEmpty() && !filter.sources.equals(Set.of(part.platform()))) {
+            throw new IllegalArgumentException("查询里的平台与这组的来源不一致，请明确要查的来源。");
+        }
+        return filter.onPlatform(part.platform(), part.target());
     }
 
     static JSONObject request(String model, String instruction, LocalDate today, InstructionMemory memory,

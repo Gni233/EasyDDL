@@ -22,7 +22,15 @@ record SourceAlias(String alias, Intake.Source source, String name) {
     private static final String QUERY_PREFIX = "(?:(?:请|帮我|我想|查一下|查一查|查查|查看|看看|列出|给我看|"
             + "今天|昨天|明天|本周|这周|下周|最近(?:[七7]天)?|还有哪些|有哪些|还有什么|有什么)\\s*)*";
     private static final String QUERY_REST = "(?:有|还有|还剩|哪些|什么|发生了|今天|昨天|明天|这周|本周|下周|最近|"
-            + "待办|待处理|已|还没|未|所有|全部|作业|报名|资料|日程|事项|新收录|刚收录|过期|逾期|截止|[？?。！!]|$)";
+            + "未来|过去|待办|待处理|已|还没|未|所有|全部|作业|报名|资料|日程|事项|新收录|刚收录|过期|逾期|截止|"
+            + "标题|包含|[？?。！!]|$)";
+    private static final String PAIR_LEAD = "(?:(?:请(?:帮我)?|帮我|我想|查一下|查一查|查查|查看|看看|再看|列出|给我看|"
+            + "还有哪些|有哪些|还有什么|有什么|有多少|" + AgendaQuery.PERIOD_WORDS + "|"
+            + AgendaQuery.STATUS_WORDS + ")\\s*(?:的\\s*)?)*";
+    private static final Pattern PAIR_JOIN = Pattern.compile("以及|、|和|与|[，,；;]");
+    private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|‘[^’]*’");
+    private static final Pattern PLATFORM = pairHead("qq|微信|学习通|国科大在线|网页|手动导入");
+    private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(只看|再看|那就|那么|那)\\s*)?(.+?)(呢)?[？?。！!]*$");
 
     record Edit(SourceAlias binding, int start, int end, List<String> filters) {
         boolean covers(int index) { return start <= index && index < end; }
@@ -31,6 +39,10 @@ record SourceAlias(String alias, Intake.Source source, String name) {
     }
 
     record Search(AgendaSource target, String filters) {}
+    record QueryPart(String filters, ItemRules.Source platform, AgendaSource target) {}
+    private record QueryAlias(SourceAlias alias, Pattern head) {}
+    private record QueryHead(String prefix, int end, int length, ItemRules.Source platform, SourceAlias alias) {}
+    private record QueryFragment(QueryHead head, String rest) {}
 
     static Search search(String text, InstructionPlan.Snapshot before) {
         if (!AgendaQuery.reads(text)) return null;
@@ -46,13 +58,106 @@ record SourceAlias(String alias, Intake.Source source, String name) {
             query = match.group(1) + input.substring(match.end());
         }
         if (found == null) return null;
-        if (found.source == Intake.Source.IMPORT) {
-            var site = RememberedWebsite.named(before, found.name);
-            return new Search(new AgendaSource(ItemRules.Source.WEB, AgendaSource.websiteKey(site.address()), site.label()), query);
+        return new Search(found.target(before), query);
+    }
+
+    static List<QueryPart> combinedSearch(String text, InstructionPlan.Snapshot before) {
+        if (!AgendaQuery.reads(text) || before.memory().notes().isEmpty()) return List.of();
+        var aliases = bindings(before.memory()).stream()
+                .sorted(java.util.Comparator.comparingInt((SourceAlias alias) -> alias.alias.length()).reversed())
+                .map(alias -> new QueryAlias(alias, pairHead(alias.subject()))).collect(java.util.stream.Collectors.toList());
+        if (aliases.isEmpty()) return List.of();
+        String input = normalized(text);
+        var head = queryHead(input, 0, aliases);
+        if (head == null) return List.of();
+        var fragments = new ArrayList<QueryFragment>();
+        var masked = new StringBuilder(input);
+        var quotes = QUOTED.matcher(input);
+        while (quotes.find()) for (int i = quotes.start(); i < quotes.end(); i++) masked.setCharAt(i, ' ');
+        var join = PAIR_JOIN.matcher(masked);
+        while (join.find()) {
+            if (join.start() <= head.end) continue;
+            var next = queryHead(input, join.end(), aliases);
+            if (next == null) continue;
+            fragments.add(new QueryFragment(head, input.substring(head.end, join.start())));
+            head = next;
         }
-        String name = RememberedGroup.configuredName(before.intake(), found.source, found.name);
-        return new Search(new AgendaSource(ItemRules.Source.valueOf(found.source.name()), AgendaSource.groupKey(found.source, name),
-                found.source.label + "群「" + name + "」"), query);
+        if (fragments.isEmpty()) return List.of();
+        fragments.add(new QueryFragment(head, input.substring(head.end)));
+        if (fragments.stream().noneMatch(fragment -> fragment.head.alias != null)) return List.of();
+        if (fragments.size() > AgendaQuery.MAX_ALTERNATIVES) {
+            throw new IllegalArgumentException("一次可查询最多 " + AgendaQuery.MAX_ALTERNATIVES + " 组来源条件。");
+        }
+
+        String lead = fragments.get(0).head.prefix;
+        String sharedPeriod = AgendaQuery.explicitPeriod(lead);
+        String sharedStatus = AgendaQuery.explicitStatus(lead);
+        var parts = new ArrayList<QueryPart>();
+        for (var fragment : fragments) {
+            var start = fragment.head;
+            String filters = (start.prefix + " " + fragment.rest).strip();
+            if (AgendaQuery.explicitPeriod(filters).isEmpty()) filters = sharedPeriod + " " + filters;
+            if (AgendaQuery.explicitStatus(filters).isEmpty()) filters = sharedStatus + " " + filters;
+            var target = start.alias == null ? null : start.alias.target(before);
+            parts.add(new QueryPart(filters.strip(), target == null ? start.platform : target.platform(), target));
+        }
+        return parts;
+    }
+
+    static AgendaQuery followUp(String text, InstructionPlan.Snapshot before, AgendaQuery previous) {
+        var matched = FOLLOW_UP.matcher(normalized(text));
+        if (!matched.matches() || matched.group(1) == null && matched.group(3) == null) return null;
+        String name = Intake.normalize(InstructionMemory.unquote(matched.group(2).strip()));
+        SourceAlias found = null;
+        for (var alias : bindings(before.memory())) {
+            if (!Intake.normalize(alias.alias).equals(name)) continue;
+            if (found != null && !found.sameTarget(alias)) throw ambiguous(alias.alias);
+            found = alias;
+        }
+        if (found == null) return null;
+        if (previous == null) throw new IllegalArgumentException("请先查一次事项，再按简称缩小范围。");
+        return previous.only(found.target(before));
+    }
+
+    private static Pattern pairHead(String source) {
+        return Pattern.compile("\\s*(" + PAIR_LEAD + ")(?:来自|从)?\\s*(" + source
+                + ")\\s*(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")", IGNORE_CASE);
+    }
+
+    private static QueryHead queryHead(String input, int from, List<QueryAlias> aliases) {
+        var platform = PLATFORM.matcher(input).region(from, input.length());
+        QueryHead best = platform.lookingAt() ? new QueryHead(platform.group(1), platform.end(), platform.group(2).length(),
+                platform(platform.group(2)), null) : null;
+        for (var candidate : aliases) {
+            var alias = candidate.alias;
+            var matched = candidate.head.matcher(input).region(from, input.length());
+            if (!matched.lookingAt() || best != null && matched.group(2).length() < best.length) continue;
+            if (best != null && matched.group(2).length() == best.length && best.alias != null && !best.alias.sameTarget(alias)) {
+                throw ambiguous(alias.alias);
+            }
+            best = new QueryHead(matched.group(1), matched.end(), matched.group(2).length(), null, alias);
+        }
+        return best;
+    }
+
+    private static ItemRules.Source platform(String text) {
+        return switch (Intake.normalize(text)) {
+            case "qq" -> ItemRules.Source.QQ;
+            case "微信" -> ItemRules.Source.WECHAT;
+            case "学习通", "国科大在线" -> ItemRules.Source.CHAOXING;
+            case "网页" -> ItemRules.Source.WEB;
+            case "手动导入" -> ItemRules.Source.IMPORT;
+            default -> throw new IllegalArgumentException("无法识别查询来源。");
+        };
+    }
+
+    private AgendaSource target(InstructionPlan.Snapshot before) {
+        if (source == Intake.Source.IMPORT) {
+            var site = RememberedWebsite.named(before, name);
+            return new AgendaSource(ItemRules.Source.WEB, AgendaSource.websiteKey(site.address()), site.label());
+        }
+        String group = RememberedGroup.configuredName(before.intake(), source, name);
+        return new AgendaSource(ItemRules.Source.valueOf(source.name()), AgendaSource.groupKey(source, group), source.label + "群「" + group + "」");
     }
 
     static List<Edit> edits(List<String> clauses, InstructionMemory memory) {
