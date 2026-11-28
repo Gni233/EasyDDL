@@ -67,6 +67,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
             return;
         }
         string detailScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8);
+        string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
+        string statusScript = "(() => { const list = " + listScript + @";
+            if (!list || !list.inspected) return null;
+            return {page: list.page, completed: list.completed, rows: list.rows.map(({url, status}) => ({url, status}))};
+        })()";
         await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
         if (IsDisposed) return;
         var view = browser.CoreWebView2;
@@ -107,14 +112,20 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 view.Navigate(signed);
                 return;
             }
-            if (!ChaoxingWorkLinks.IsWorkPage(uri)) return;
+            bool workPage = ChaoxingWorkLinks.IsWorkPage(uri);
             try
             {
                 for (int attempt = 0; attempt < 6 && !IsDisposed && view.Source == uri.AbsoluteUri; attempt++)
                 {
-                    string detail = await view.ExecuteScriptAsync(detailScript);
+                    string detail = await view.ExecuteScriptAsync(workPage ? detailScript : statusScript);
+                    if (IsDisposed || view.Source != uri.AbsoluteUri) return;
                     if (detail != "null")
                     {
+                        if (!workPage)
+                        {
+                            Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
+                            return;
+                        }
                         state.Text = "可直接在下方作答、添附文件并提交。";
                         if (previousDetail != detail)
                         {
@@ -125,7 +136,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     }
                     await Task.Delay(500);
                 }
-                if (!IsDisposed && previousDetail == null && view.Source == uri.AbsoluteUri)
+                if (workPage && !IsDisposed && previousDetail == null && view.Source == uri.AbsoluteUri)
                     state.Text = "请核对官方页面提示。入口失效时可返回轻松汇重新同步。";
             }
             catch (InvalidOperationException) { }

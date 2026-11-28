@@ -36,6 +36,7 @@ final class InboxStore extends SQLiteOpenHelper {
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
                  GeneralItems.State general) {}
     record Evidence(Intake.Source source, String context, String body, long timestamp, String link, boolean web) {}
+    record WorkDetail(String overview, String prompts, String attachments) {}
     record Result(long id, boolean added, boolean changed) {
         static final Result IGNORED = new Result(-1, false, false);
     }
@@ -43,7 +44,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Context context;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 4);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 5);
         this.context = context.getApplicationContext();
     }
 
@@ -71,10 +72,11 @@ final class InboxStore extends SQLiteOpenHelper {
         database.execSQL("CREATE INDEX evidence_by_entry ON evidence(entry_id, timestamp)");
         database.execSQL("CREATE INDEX entries_by_action ON entries(kind, demo, action_key)");
         database.execSQL("CREATE INDEX evidence_by_action ON evidence(action_key, entry_id)");
+        createWorkDetails(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 4) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 5) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -87,6 +89,16 @@ final class InboxStore extends SQLiteOpenHelper {
             database.execSQL("CREATE INDEX entries_by_action ON entries(kind, demo, action_key)");
             database.execSQL("CREATE INDEX evidence_by_action ON evidence(action_key, entry_id)");
         }
+        if (oldVersion < 5) createWorkDetails(database);
+    }
+
+    private static void createWorkDetails(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE work_details (
+                    entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                    assignment_key TEXT NOT NULL, overview TEXT NOT NULL, prompts TEXT NOT NULL, attachments TEXT NOT NULL
+                )
+                """);
     }
 
     private static void migrateActionKeys(SQLiteDatabase database, String table, String select) {
@@ -478,6 +490,50 @@ final class InboxStore extends SQLiteOpenHelper {
         if (done) Reminders.dismiss(context, id);
         changed();
         Reminders.schedule(context);
+    }
+
+    WorkDetail workDetail(Entry entry) {
+        String key = CourseLinks.assignmentKey(entry.link());
+        return key == null ? null : workDetail(getReadableDatabase(), entry.id(), key);
+    }
+
+    private static WorkDetail workDetail(SQLiteDatabase database, long id, String key) {
+        try (var row = database.rawQuery("SELECT overview,prompts,attachments FROM work_details WHERE entry_id = ? AND assignment_key = ?",
+                new String[]{Long.toString(id), key})) {
+            return row.moveToFirst() ? new WorkDetail(row.getString(0), row.getString(1), row.getString(2)) : null;
+        }
+    }
+
+    void saveWorkDetail(String key, String overview, String prompts, String attachments) {
+        String summary = trim(overview, 3000);
+        String questions = trim(prompts, 18_000);
+        String files = trim(attachments, 3000);
+        if (summary.isEmpty() && questions.isEmpty() && files.isEmpty()) return;
+        var database = getWritableDatabase();
+        boolean updated = false;
+        database.beginTransaction();
+        try {
+            for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
+                if (!key.equals(CourseLinks.assignmentKey(entry.link()))) continue;
+                var old = workDetail(database, entry.id(), key);
+                var detail = new WorkDetail(summary.isEmpty() && old != null ? old.overview() : summary,
+                        questions.isEmpty() && old != null ? old.prompts() : questions,
+                        files.isEmpty() && old != null ? old.attachments() : files);
+                if (detail.equals(old)) continue;
+                var values = new ContentValues();
+                values.put("entry_id", entry.id());
+                values.put("assignment_key", key);
+                values.put("overview", detail.overview());
+                values.put("prompts", detail.prompts());
+                values.put("attachments", detail.attachments());
+                database.replaceOrThrow("work_details", null, values);
+                updated = true;
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        if (updated) changed();
     }
 
     void reconcileCourse(Set<String> completed, Set<String> reopened) {

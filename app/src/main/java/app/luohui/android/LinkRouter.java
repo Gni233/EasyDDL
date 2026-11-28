@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -9,11 +10,15 @@ import android.net.Uri;
 
 
 final class LinkRouter {
+    static final int COURSE_WORK = 23;
+
     private LinkRouter() {}
 
-    static boolean open(Context context, String link) {
+    static boolean open(Activity context, String link) {
         if (CourseLinks.coursePage(link)) {
-            context.startActivity(new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, link));
+            var intent = new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, link);
+            if (CourseLinks.assignmentKey(link) == null) context.startActivity(intent);
+            else context.startActivityForResult(intent, COURSE_WORK);
             return true;
         }
         return external(context, link);

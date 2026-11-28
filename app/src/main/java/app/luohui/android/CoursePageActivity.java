@@ -28,7 +28,10 @@ public final class CoursePageActivity extends Activity {
     private String address;
     private Provider provider;
     private boolean connecting;
-    private boolean assignment;
+    private String assignmentKey;
+    private String detailScript;
+    private String lastWorkDetail;
+    private int pageGeneration;
     private boolean automaticStarted;
     private boolean refreshEntry;
     private CourseDiscovery discovery;
@@ -39,22 +42,27 @@ public final class CoursePageActivity extends Activity {
         if (!CourseLinks.coursePage(address)) { finish(); return; }
         provider = CourseSync.provider(address);
         connecting = provider.name().equals(getIntent().getStringExtra(CONNECT));
-        assignment = CourseLinks.assignmentKey(address) != null;
+        assignmentKey = CourseLinks.assignmentKey(address);
+        if (assignmentKey != null) {
+            setResult(RESULT_OK, new Intent().putExtra(ADDRESS, address));
+            try { detailScript = CourseSync.asset(this, "chaoxing-work-detail.js"); }
+            catch (java.io.IOException unavailable) { detailScript = null; }
+        }
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         var ui = new Paper(this);
         var root = ui.column();
         root.setBackgroundColor(Paper.BACKGROUND);
         var bar = ui.row();
         bar.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        bar.addView(ui.button("返回", false, this::onBackPressed));
+        bar.addView(ui.button("返回", false, assignmentKey == null ? this::onBackPressed : this::finish));
         heading = ui.text("课程平台", 16, Paper.INK, true);
         heading.setPadding(ui.dp(11), 0, 0, 0);
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.weight(bar, heading);
-        String sync = connecting ? "同步课程" : assignment ? "核对状态" : "收录本页";
+        String sync = connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
         ui.marginButton(bar, ui.button(sync, true, () -> {
-            if (connecting || assignment) startDiscovery(true);
+            if (connecting || assignmentKey != null) startDiscovery(true);
             else importPage(true);
         }));
         ui.add(root, bar, 0);
@@ -84,10 +92,16 @@ public final class CoursePageActivity extends Activity {
                 if (request.hasGesture()) LinkRouter.external(CoursePageActivity.this, link);
                 return true;
             }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                pageGeneration++;
+                lastWorkDetail = null;
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
                 if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
                 importPage(false);
+                if (assignmentKey != null && detailScript != null && provider.accepts(url)
+                        && assignmentKey.equals(CourseLinks.assignmentKey(url))) readWorkDetail(url, pageGeneration, 0);
                 if (connecting) discoverAfterLogin(url, 0);
                 if (refreshEntry && discovery == null) startDiscovery(false);
             }
@@ -105,7 +119,7 @@ public final class CoursePageActivity extends Activity {
         });
         if (saved == null || page.restoreState(saved) == null) {
             String target = CourseSync.target(address);
-            refreshEntry = assignment && target.equals(address) && new CourseSync(this).hasSession(provider);
+            refreshEntry = assignmentKey != null && target.equals(address) && new CourseSync(this).hasSession(provider);
             page.loadUrl(target);
         }
     }
@@ -138,9 +152,18 @@ public final class CoursePageActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override protected void onStop() {
-        if (isFinishing() && assignment) new CourseSync(this).checkSoon(provider);
-        super.onStop();
+    private void readWorkDetail(String url, int generation, int attempt) {
+        page.postDelayed(() -> {
+            if (isDestroyed() || isFinishing() || generation != pageGeneration || !url.equals(page.getUrl())) return;
+            page.evaluateJavascript(detailScript, raw -> {
+                if (isDestroyed() || isFinishing() || generation != pageGeneration || !url.equals(page.getUrl())) return;
+                if (raw != null && !raw.equals(lastWorkDetail)) {
+                    lastWorkDetail = raw;
+                    CourseSync.saveWorkDetail(this, assignmentKey, raw);
+                }
+                if (attempt < 3) readWorkDetail(url, generation, attempt + 1);
+            });
+        }, attempt == 0 ? 0 : 600);
     }
 
     private void discoverAfterLogin(String url, int attempt) {
@@ -162,7 +185,8 @@ public final class CoursePageActivity extends Activity {
     private void startDiscovery(boolean requested) {
         if (discovery != null) { if (requested) toast("正在同步课程"); return; }
         automaticStarted = true;
-        if (assignment) refreshEntry = false;
+        if (assignmentKey != null) refreshEntry = false;
+        String list = requested ? CourseSync.assignmentList(address) : null;
         try {
             discovery = new CourseDiscovery(this, provider, report -> {
                 discovery = null;
@@ -173,13 +197,16 @@ public final class CoursePageActivity extends Activity {
                     return;
                 }
                 String target = CourseSync.target(address);
-                if (assignment && !address.equals(target) && !target.equals(page.getUrl()) && !requested) page.loadUrl(target);
-                if (report.verified()) toast("已检查 " + report.checked() + "/" + report.total() + " 门 · 收录 " + report.added() + " 项");
-                else if (requested || assignment) toast("课程页暂不可用，可重试同步");
+                if (assignmentKey != null && !address.equals(target) && !target.equals(page.getUrl()) && !requested) page.loadUrl(target);
+                if (list != null) toast(report.verified() ? "已核对该作业的提交状态" : "暂未读到该作业的提交状态");
+                else if (report.verified()) toast("已检查 " + report.checked() + "/" + report.total() + " 门 · 收录 " + report.added() + " 项");
+                else if (requested || assignmentKey != null) toast("课程页暂不可用，可重试同步");
             });
-            discovery.start();
-            if (requested) toast("正在检查课程作业");
+            if (list != null) discovery.startAssignmentList(list, assignmentKey);
+            else discovery.start();
+            if (requested) toast(list == null ? "正在检查课程作业" : "正在核对这项作业");
         } catch (java.io.IOException | RuntimeException unavailable) {
+            if (discovery != null) discovery.close();
             discovery = null;
             toast("无法启动课程同步");
         }

@@ -59,6 +59,7 @@ final class CourseDiscovery {
     private Step step;
     private String term = "";
     private String catalogHash;
+    private String assignmentKey;
     private long since;
     private int courseIndex = -1;
     private int checked;
@@ -129,6 +130,13 @@ final class CourseDiscovery {
 
     void start() { navigate(provider.catalog, Step.CATALOG); }
 
+    void startAssignmentList(String address, String key) {
+        assignmentKey = key;
+        assignmentPages.add(address);
+        view.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
+        navigate(address, Step.ASSIGNMENTS);
+    }
+
     static void configure(WebView browser) {
         var settings = browser.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -159,7 +167,10 @@ final class CourseDiscovery {
     private void check() {
         if (closed) return;
         long now = SystemClock.elapsedRealtime();
-        if (now - started > 240_000L) { finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE); return; }
+        if (now - started > (assignmentKey == null ? 240_000L : 20_000L)) {
+            finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE);
+            return;
+        }
         if (now - since > 12_000L) { failedPage(); return; }
         String address = view.getUrl();
         if (loading || !provider.accepts(address)) { again(500); return; }
@@ -254,9 +265,15 @@ final class CourseDiscovery {
         }
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
-        CourseSync.readAssignments(owner, provider, data, courses.get(courseIndex).title(), true, true, false, imported -> {
+        boolean targeted = assignmentKey != null;
+        CourseSync.readAssignments(owner, provider, data, targeted ? "" : courses.get(courseIndex).title(), !targeted, true, false, imported -> {
             if (closed) return;
-            if (imported == null) { finishCourse(false); return; }
+            if (imported == null) {
+                if (targeted) finish(State.UNAVAILABLE);
+                else finishCourse(false);
+                return;
+            }
+            if (targeted && foundAssignment(imported)) return;
             added += imported.added();
             courseRead = true;
             coursePartial |= imported.partial();
@@ -272,8 +289,22 @@ final class CourseDiscovery {
                 }
                 coursePartial = true;
             }
-            finishCourse(!coursePartial);
+            if (targeted) finish(State.UNAVAILABLE);
+            else finishCourse(!coursePartial);
         });
+    }
+
+    private boolean foundAssignment(CourseSync.Imported imported) {
+        boolean completed = imported.completed().contains(assignmentKey);
+        boolean reopened = imported.reopened().contains(assignmentKey);
+        if (completed || reopened) {
+            CourseSync.reconcile(owner, completed ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
+                    reopened ? java.util.Set.of(assignmentKey) : java.util.Set.of(), saved -> {
+                        if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
+                    });
+        } else if (imported.pending().contains(assignmentKey)) finish(State.READY);
+        else return false;
+        return true;
     }
 
     private void finishCourse(boolean complete) {
@@ -300,6 +331,7 @@ final class CourseDiscovery {
 
     private void failedPage() {
         if (closed) return;
+        if (assignmentKey != null) { finish(State.UNAVAILABLE); return; }
         if (step == Step.CATALOG && found.isEmpty()) { finish(State.UNAVAILABLE); return; }
         partial = true;
         if (step == Step.CATALOG) courses = new ArrayList<>(found.values());
@@ -326,6 +358,11 @@ final class CourseDiscovery {
 
     private void finish(State state) {
         if (closed) return;
+        if (assignmentKey != null) {
+            close();
+            result.accept(new Report(state, "", state == State.READY ? 1 : 0, 1, 0));
+            return;
+        }
         var report = new Report(state, term, checked, courses.size(), added);
         if (state == State.READY || state == State.LOGIN) clearJournal();
         close();
@@ -366,7 +403,9 @@ final class CourseDiscovery {
                     try {
                       const value = read(w);
                       if (value && (value.rows ? value.inspected || value.empty :
-                          value.state !== 'list' || value.empty || value.courses?.length)) return value;
+                          value.state !== 'list' || value.empty || value.courses?.length)) {
+                        return value.rows ? {...value, listUrl: w.location.href} : value;
+                      }
                       for (let i = 0; i < Math.min(w.frames.length, 16); i++) {
                         const child = walk(w.frames[i], depth + 1);
                         if (child) return child;

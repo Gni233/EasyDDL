@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private Provider checkingCourse;
+    private String returnedAssignment;
     private final Runnable courseTick = this::checkCourses;
     private LinearLayout root;
     private ScrollView scroll;
@@ -172,6 +173,13 @@ public final class MainActivity extends Activity {
         learnHomework();
         main.removeCallbacks(courseTick);
         main.post(courseTick);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != LinkRouter.COURSE_WORK || result != RESULT_OK || data == null) return;
+        String address = data.getStringExtra(CoursePageActivity.ADDRESS);
+        if (CourseLinks.assignmentKey(address) != null && CourseSync.provider(address) != null) returnedAssignment = address;
     }
 
     @Override protected void onStop() {
@@ -621,6 +629,14 @@ public final class MainActivity extends Activity {
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
         }
+        if (entry.kind() == Intake.Kind.HOMEWORK) {
+            var work = store.workDetail(entry);
+            if (work != null) {
+                addWorkSection(body, "作业要求", work.overview());
+                addWorkSection(body, "作业题目", work.prompts());
+                addWorkSection(body, "作业附件", work.attachments());
+            }
+        }
         if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && !entry.changed() && entry.title().contains("多元函数")) {
             ui.add(body, ui.button("模拟收到延期", false, this::postDemoChange), 8);
         }
@@ -645,6 +661,14 @@ public final class MainActivity extends Activity {
                 }).show()));
         ui.add(body, actions, 14);
         addOriginals(body, entry);
+    }
+
+    private void addWorkSection(LinearLayout body, String title, String text) {
+        if (text.isEmpty()) return;
+        ui.add(body, ui.text(title, 15, Paper.MAROON, true), 10);
+        var content = ui.text(text, 14, Paper.INK, false);
+        content.setTextIsSelectable(true);
+        ui.add(body, content, 4);
     }
 
     private void addOriginals(LinearLayout body, InboxStore.Entry entry) {
@@ -773,7 +797,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.9", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.10", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -791,8 +815,10 @@ public final class MainActivity extends Activity {
     private void checkCourses() {
         main.removeCallbacks(courseTick);
         main.postDelayed(courseTick, 60_000L);
+        if (courseDiscovery != null) return;
+        if (returnedAssignment != null && checkReturnedAssignment()) return;
         var rule = preferences.rule();
-        if (courseDiscovery != null || !CourseSync.enabled(rule)) return;
+        if (!CourseSync.enabled(rule)) return;
         String scope = CourseProgress.scope(rule);
         for (Provider provider : Provider.values()) {
             if (!courses.due(provider, System.currentTimeMillis(), scope)) continue;
@@ -815,6 +841,37 @@ public final class MainActivity extends Activity {
             if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
             break;
         }
+    }
+
+    private boolean checkReturnedAssignment() {
+        String address = returnedAssignment;
+        Provider provider = CourseSync.provider(address);
+        String list = CourseSync.assignmentList(address);
+        if (list != null) {
+            try {
+                courseDiscovery = new CourseDiscovery(this, provider, report -> {
+                    returnedAssignment = null;
+                    courseDiscovery = null;
+                    checkingCourse = null;
+                    if (report.state() == CourseSync.State.LOGIN) {
+                        courses.record(provider, report, CourseProgress.scope(preferences.rule()));
+                        toast("请在轻松汇内完成课程平台登录");
+                    } else if (!report.verified()) courses.checkSoon(provider);
+                    main.removeCallbacks(courseTick);
+                    main.post(courseTick);
+                });
+                checkingCourse = provider;
+                courseDiscovery.startAssignmentList(list, CourseLinks.assignmentKey(address));
+                return true;
+            } catch (java.io.IOException | RuntimeException unavailable) {
+                if (courseDiscovery != null) courseDiscovery.close();
+                courseDiscovery = null;
+                checkingCourse = null;
+            }
+        }
+        returnedAssignment = null;
+        courses.checkSoon(provider);
+        return false;
     }
 
     private boolean listenerGranted() {

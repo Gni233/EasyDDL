@@ -33,7 +33,8 @@ final class CourseSync {
     private static final long RETRY = 5 * 60_000L;
     private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
             "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
-    private static final LinkedHashMap<String, String> TARGETS = new LinkedHashMap<>();
+    private record Target(String launch, String list) {}
+    private static final LinkedHashMap<String, Target> TARGETS = new LinkedHashMap<>();
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
     private final SharedPreferences values;
     private final Context context;
@@ -117,7 +118,17 @@ final class CourseSync {
 
     static String target(String address) {
         String key = CourseLinks.assignmentKey(address);
-        synchronized (TARGETS) { return key == null ? address : TARGETS.getOrDefault(key, address); }
+        synchronized (TARGETS) {
+            var target = TARGETS.get(key);
+            return target == null ? address : target.launch();
+        }
+    }
+
+    static String assignmentList(String address) {
+        synchronized (TARGETS) {
+            var target = TARGETS.get(CourseLinks.assignmentKey(address));
+            return target == null ? null : target.list();
+        }
     }
 
     static String asset(Context context, String name) throws IOException {
@@ -160,6 +171,19 @@ final class CourseSync {
         });
     }
 
+    static void saveWorkDetail(Context context, String key, String raw) {
+        var detail = CourseDiscovery.object(raw);
+        if (detail == null) return;
+        var application = context.getApplicationContext();
+        WRITER.execute(() -> {
+            try (var inbox = new InboxStore(application)) {
+                inbox.saveWorkDetail(key, detail.optString("overview"), detail.optString("prompts"), detail.optString("attachments"));
+            } catch (RuntimeException unavailable) {
+                System.err.println("Course detail unavailable: " + unavailable.getClass().getSimpleName());
+            }
+        });
+    }
+
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                       boolean includeOpen, boolean respectRule, boolean reconcile) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
@@ -177,6 +201,8 @@ final class CourseSync {
             if (key != null && provider.accepts(address)) completed.add(key);
         }
         var rows = page.optJSONArray("rows");
+        String list = page.optString("listUrl");
+        if (!provider.accepts(list) || !CourseLinks.assignmentList(list)) list = null;
         long now = System.currentTimeMillis();
         int added = 0;
         boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();
@@ -195,11 +221,13 @@ final class CourseSync {
                     pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
-                    if (provider.accepts(launch) && key.equals(CourseLinks.assignmentKey(launch))) {
-                        synchronized (TARGETS) {
-                            if (!TARGETS.containsKey(key) && TARGETS.size() >= 1500) TARGETS.remove(TARGETS.keySet().iterator().next());
-                            TARGETS.put(key, launch);
+                    synchronized (TARGETS) {
+                        var previous = TARGETS.get(key);
+                        if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) {
+                            launch = previous == null ? address : previous.launch();
                         }
+                        if (previous == null && TARGETS.size() >= 1500) TARGETS.remove(TARGETS.keySet().iterator().next());
+                        TARGETS.put(key, new Target(launch, list != null ? list : previous == null ? null : previous.list()));
                     }
                 } else {
                     partial = true;

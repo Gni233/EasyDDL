@@ -101,23 +101,29 @@ final class ChaoxingConnect {
         workWindows.clear();
     }
 
-    synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details, Consumer<String> status) throws IOException {
+    synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
+                                        Consumer<Boolean> submitted, Consumer<String> status) throws IOException {
         Route route = route(link, true);
         if (route == null) throw new IOException("作业入口无法识别。");
         Process existing = workWindows.get(route.href);
         if (existing != null && existing.isAlive()) return false;
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href);
         workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, status));
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, submitted, status));
         return true;
     }
 
-    private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details, Consumer<String> status) {
+    private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details,
+                                Consumer<Boolean> submitted, Consumer<String> status) {
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.equals("WORK_READY")) status.accept("已在轻松汇内打开作答窗口。");
                 else if (line.equals("WORK_STALE")) status.accept("作业入口需要更新。请同步课程作业后再打开。");
                 else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
+                else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
+                    Boolean result = assignmentStatus(link, new JSONObject(decode(line.substring(12))));
+                    if (result != null) submitted.accept(result);
+                }
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
                     details.accept(new WorkDetail(multiline(detail, "overview", 3000), multiline(detail, "prompts", 18_000),
@@ -130,6 +136,29 @@ final class ChaoxingConnect {
             closeInput(workWindow);
             synchronized (this) { workWindows.remove(link, workWindow); }
         }
+    }
+
+    static Boolean assignmentStatus(String link, JSONObject page) {
+        String key = CourseLinks.assignmentKey(link);
+        String address = page.optString("page");
+        var provider = Provider.forAssignment(link);
+        if (key == null || provider == null || !CourseLinks.Provider.valueOf(provider.name()).accepts(address)
+                || !CourseLinks.assignmentList(address)) return null;
+        var rows = page.optJSONArray("rows");
+        if (rows == null) return null;
+        boolean pending = false;
+        for (int i = 0; i < Math.min(300, rows.length()); i++) {
+            var row = rows.optJSONObject(i);
+            if (row == null || !key.equals(CourseLinks.assignmentKey(row.optString("url")))) continue;
+            String state = row.optString("status");
+            if (state.equals("可补交") || state.equals("待重做")) return false;
+            pending |= OPEN_STATES.contains(state);
+        }
+        var completed = page.optJSONArray("completed");
+        if (!pending && completed != null) for (int i = 0; i < Math.min(300, completed.length()); i++) {
+            if (key.equals(CourseLinks.assignmentKey(completed.optString(i)))) return true;
+        }
+        return null;
     }
 
     private void read(Process current, Observer observer) {

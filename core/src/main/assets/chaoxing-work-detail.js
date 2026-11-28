@@ -1,10 +1,11 @@
 (() => {
-    if (!/\/(?:work|homework)\/(?:dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(location.pathname)) return null;
+    if (!/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(location.pathname)) return null;
     const shell = document.querySelector('.detailsHead, .work-detail, .workDetail');
     const prompts = [...document.querySelectorAll('.questionLi .mark_name, .question-stem')];
     if (!shell && !prompts.length) return null;
 
-    const visible = element => element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
+    const visible = element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]') &&
+        getComputedStyle(element).visibility === 'visible';
     const text = element => (element?.innerText || '').trim();
     const overview = [...(shell?.querySelectorAll('.infoHead, .work-description, .work-requirements') || [])]
         .filter(visible).map(text).filter(Boolean).join('\n').slice(0, 3000);

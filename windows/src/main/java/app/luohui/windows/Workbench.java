@@ -59,6 +59,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -353,7 +354,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.9", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.10", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -766,6 +767,14 @@ public final class Workbench {
                 inbox.setWorkDetail(id, work);
                 render(selected);
                 reminders();
+            })), submitted -> SwingUtilities.invokeLater(() -> apply(() -> {
+                if (!frame.isDisplayable()) return;
+                String key = CourseLinks.assignmentKey(link);
+                if (key != null && inbox.reconcileCourse(submitted ? Set.of(key) : Set.of(), submitted ? Set.of() : Set.of(key))) {
+                    render(selected);
+                    reminders();
+                    status.setText(submitted ? "课程平台已确认提交。" : "课程平台更新了该作业，可再次处理。");
+                }
             })), message -> SwingUtilities.invokeLater(() -> status.setText(message)));
             status.setText(opened ? "正在打开作业详情…" : "该作业的作答窗口已打开。");
         } catch (IOException unavailable) {
