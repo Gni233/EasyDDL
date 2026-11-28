@@ -24,6 +24,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             BOTH only if a clause explicitly requests both intake and item rules.
             QUERY for asking which existing items match, opening a list of items, or counting them. It is read-only.
             Include time, source, and status qualifiers for a query in QUERY.
+            Use QUERY for another set of records requested as part of a preceding query, even when its clause omits the query verb.
             MEMORY for an explicit request to save, see, correct or forget a long-term memory about a fact, alias or preference.
             When a clause provides the fact to be remembered in another clause, tag that fact CONTEXT.
             A direct request to change an app rule is still INTAKE or ITEMS, even if it applies in the future.
@@ -350,7 +351,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (source != null) query = scopedQuery(name, source, memory, complete);
             else {
                 query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
-                if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scoped(previous.target());
+                if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scopedToPrevious(previous);
             }
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);

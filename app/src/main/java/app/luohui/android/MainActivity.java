@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.76", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.77", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1724,8 +1724,9 @@ public final class MainActivity extends Activity {
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
-        var changes = query.dateBy() == AgendaQuery.DateBy.ACTIVITY
+        var changes = query.usesActivity()
                 ? store.agendaActivity() : java.util.Map.<Long, List<app.luohui.core.AgendaActivity>>of();
+        boolean scoped = query.usesTargets();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
@@ -1735,7 +1736,7 @@ public final class MainActivity extends Activity {
             for (var record : originals) {
                 var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
                 origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp(),
-                        query.target() == null ? java.util.Map.of() : AgendaSource.receipts(record.provenance(), record.timestamp())));
+                        scoped ? AgendaSource.receipts(record.provenance(), record.timestamp()) : java.util.Map.of()));
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
@@ -1743,9 +1744,9 @@ public final class MainActivity extends Activity {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.demo(),
                     item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes.getOrDefault(item.id(), List.of())));
         }
-        var results = query.find(facts, now, zone);
-        for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
-        var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull)
+        var results = query.results(facts, now, zone);
+        for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
+        var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull)
                 .collect(java.util.stream.Collectors.toList()), query);
         try { preferences.rememberAgenda(query.anchor(today), selection); }
         catch (Exception unavailable) { toast("无法保存最近查询。"); }
@@ -1762,8 +1763,9 @@ public final class MainActivity extends Activity {
             return;
         }
         var labels = new ArrayList<String>();
-        for (var found : results) {
-            String details = query.caption(found, indexed.get(found.id()), today, zone);
+        for (var match : results) {
+            var found = match.fact();
+            String details = match.caption(indexed.get(found.id()), today, zone);
             labels.add(found.displayTitle() + (details.isEmpty() ? "" : "\n" + details));
         }
         var list = new android.widget.ListView(this);
@@ -1773,7 +1775,7 @@ public final class MainActivity extends Activity {
         var dialog = builder.show();
         list.setOnItemClickListener((parent, row, position, id) -> {
             dialog.dismiss();
-            var ref = refs.get(results.get(position).id());
+            var ref = refs.get(results.get(position).fact().id());
             if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
         });

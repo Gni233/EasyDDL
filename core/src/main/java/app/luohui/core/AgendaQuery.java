@@ -19,8 +19,9 @@ import java.util.regex.Pattern;
 
 public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords,
                           Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through,
-                          Set<AgendaActivity.Type> activityTypes, AgendaSource target) {
+                          Set<AgendaActivity.Type> activityTypes, AgendaSource target, List<AgendaQuery> alternatives) {
     private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through", "activityTypes");
+    private static final int MAX_ALTERNATIVES = 4;
     private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有啥|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)|发生了什么");
     private static final Pattern ACTIVITY = Pattern.compile("变化|变动|动态|发生了什么");
     private static final Pattern TYPES = Pattern.compile("改期|延期|推迟|(?<!已)取消|重新开放|恢复报名|恢复日程|恢复(?=了|的|[？?。！!]*$)|日历缺席|从日历移除");
@@ -35,10 +36,20 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final Pattern FOLLOW_UP = Pattern.compile("^(那就|那么|那|换成|改查|只看|再看)?\\s*"
             + "(今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天|qq|微信|学习通|国科大在线|网页|手动导入|改期|延期|取消|恢复|日历缺席)(的)?\\s*(呢)?[？?。！!]*$");
     private static final Pattern PREVIOUS = Pattern.compile("^(?:刚才|上次|上一轮)(?:查到的|查询结果|那些|这批)|^(?:这些|那批|其中)");
+    private static final Pattern STATUS_FOLLOW_UP = Pattern.compile("^(?:(?:那就|那么|那|只看|改查)\\s*("
+            + STATUS_WORDS + ")\\s*的?(?:呢)?|(?:刚才查到的|上次查到的|这批|其中)\\s*(?:里|中)?\\s*("
+            + STATUS_WORDS + ")\\s*的?(?:有哪些|还有哪些|呢)?)[？?。！!]*$");
+    private static final String LIST_REQUEST = "查一下|查一查|查查|查看|看看|列出|给我看|还有哪些|有哪些|还有什么|有什么|有多少";
+    private static final String SOURCE_KIND = "(?:qq|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*(?:作业|报名|资料|日程)";
+    private static final String LIST_JOIN = "\\s*(?:、|和|与|以及)\\s*";
+    private static final Pattern SIMPLE_UNION = Pattern.compile("^(?:请(?:帮我)?|帮我|我想)?\\s*(?:(" + PERIOD_WORDS + ")\\s*的?\\s*)?"
+            + "(?:(" + LIST_REQUEST + ")\\s*)?(?:(" + PERIOD_WORDS + ")\\s*的?\\s*)?("
+            + SOURCE_KIND + "(?:" + LIST_JOIN + SOURCE_KIND + "){1," + (MAX_ALTERNATIVES - 1) + "})\\s*"
+            + "(" + LIST_REQUEST + ")?[？?。！!]*$");
     private static final String GUIDANCE = """
             Convert the current request into filters for a read-only list or count of locally collected items.
-            No item text or results are provided. Return only a JSON object with kinds, sources, keywords, status, period, dateBy,
-            plus the optional fields described below.
+            No item text or results are provided. Return one filter object, an anyOf object for separate sets, or {"unsupported":true}.
+            A filter object has kinds, sources, keywords, status, period, dateBy and the optional fields described below.
             kinds is an array drawn from HOMEWORK, EVENT (registrations), REFERENCE, OTHER, SCHEDULE (日程). Empty means all.
             sources is an array drawn from QQ, WECHAT, CHAOXING (includes 国科大在线), WEB, IMPORT. Empty means all.
             keywords is an array of up to eight literal phrases to match in titles, course names, or source display names.
@@ -63,8 +74,13 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             previousQuery is the last query's filters. For an explicit follow-up such as 刚才查到的里, keep its filters
             except for dimensions the current request changes. Keep its exact dates unless the user changes the period.
             Use the normal defaults for standalone queries. If a follow-up needs previousQuery and there is none, return {"unsupported":true}.
-            The filters apply together to one list. If different kinds or dates are tied to different sources and a single set
-            would return extra items, respond with {"unsupported":true} rather than combining their conditions incorrectly.
+            A single filter object matches all the specified dimensions together. If the request asks for two to four distinct
+            sets of items, return {"anyOf":[...]} with one complete filter object per set, in the user's order. Use this when
+            different kinds, dates, keywords, or statuses belong to different sources and a single filter object would include
+            the wrong combinations. Never nest anyOf or send top-level filters alongside it.
+            For example, 这周的 QQ 作业和微信报名 has two filters: QQ + HOMEWORK + THIS_WEEK, WECHAT + EVENT + THIS_WEEK.
+            For 今天已处理的资料和明天待报名的活动, use DONE + REFERENCE + TODAY + COMPLETED, then OPEN + EVENT + TOMORROW + DEADLINE.
+            For a follow-up about a previousQuery with anyOf, preserve each applicable set and change only the requested dimensions.
             If this cannot be answered by filters over existing items, return {"unsupported":true}.
             """;
 
@@ -80,6 +96,12 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     public AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords, Status status,
                        Period period, DateBy dateBy, LocalDate from, LocalDate through, Set<AgendaActivity.Type> activityTypes) {
         this(kinds, sources, keywords, status, period, dateBy, from, through, activityTypes, null);
+    }
+
+    public AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords, Status status,
+                       Period period, DateBy dateBy, LocalDate from, LocalDate through, Set<AgendaActivity.Type> activityTypes,
+                       AgendaSource target) {
+        this(kinds, sources, keywords, status, period, dateBy, from, through, activityTypes, target, List.of());
     }
 
     public record Origin(ItemRules.Source source, String name, long receivedAt, java.util.Map<String, Long> receipts) {
@@ -98,11 +120,25 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         }
     }
 
+    public record Match(Fact fact, AgendaQuery filter, AgendaActivity activity) {
+        public AgendaActivity.Key activityKey() { return activity == null ? null : activity.key(); }
+        public String caption(Timeline.Point point, LocalDate today, ZoneId zone) {
+            return filter.caption(fact, point, today, zone, activity);
+        }
+    }
+
     public AgendaQuery {
         kinds = Collections.unmodifiableSet(kinds.isEmpty() ? EnumSet.noneOf(Intake.Kind.class) : EnumSet.copyOf(kinds));
         sources = Collections.unmodifiableSet(sources.isEmpty() ? EnumSet.noneOf(ItemRules.Source.class) : EnumSet.copyOf(sources));
         keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
         activityTypes = activityTypes.isEmpty() ? Set.of() : Collections.unmodifiableSet(EnumSet.copyOf(activityTypes));
+        alternatives = List.copyOf(alternatives);
+        if (!alternatives.isEmpty() && (alternatives.size() < 2 || alternatives.size() > MAX_ALTERNATIVES
+                || alternatives.stream().anyMatch(AgendaQuery::combined)
+                || !kinds.isEmpty() || !sources.isEmpty() || !keywords.isEmpty() || target != null || !activityTypes.isEmpty()
+                || status != Status.ALL || period != Period.ANY || dateBy != DateBy.DEADLINE || from != null || through != null)) {
+            throw new IllegalArgumentException("可将 2 至 " + MAX_ALTERNATIVES + " 组完整的查询条件合在一起。");
+        }
         if (!activityTypes.isEmpty() && dateBy != DateBy.ACTIVITY) throw new IllegalArgumentException("变化类型需要按变化日查询。");
         if (target != null && !sources.isEmpty() && !sources.equals(Set.of(target.platform()))) {
             throw new IllegalArgumentException("查询里的平台与简称指向的来源不一致，请明确要查的来源。");
@@ -110,7 +146,22 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     AgendaQuery scoped(AgendaSource next) {
-        return next == null ? this : new AgendaQuery(kinds, sources, keywords, status, period, dateBy, from, through, activityTypes, next);
+        if (next == null) return this;
+        if (combined()) return union(alternatives.stream().map(filter -> filter.scoped(next)).collect(java.util.stream.Collectors.toList()));
+        return new AgendaQuery(kinds, sources, keywords, status, period, dateBy, from, through, activityTypes, next);
+    }
+
+    private boolean combined() { return !alternatives.isEmpty(); }
+
+    private List<AgendaQuery> filtersInOrder() { return combined() ? alternatives : List.of(this); }
+
+    public boolean usesActivity() { return filtersInOrder().stream().anyMatch(filter -> filter.dateBy == DateBy.ACTIVITY); }
+    public boolean usesTargets() { return filtersInOrder().stream().anyMatch(filter -> filter.target != null); }
+
+    private static AgendaQuery union(List<AgendaQuery> filters) {
+        var distinct = filters.stream().distinct().collect(java.util.stream.Collectors.toList());
+        if (distinct.size() == 1) return distinct.get(0);
+        return new AgendaQuery(Set.of(), Set.of(), List.of(), Status.ALL, Period.ANY, DateBy.DEADLINE, null, null, Set.of(), null, distinct);
     }
 
     static boolean referencesPrevious(String text) { return PREVIOUS.matcher(text.strip()).find(); }
@@ -122,18 +173,26 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     static AgendaQuery followUp(String text, AgendaQuery previous) {
-        var match = FOLLOW_UP.matcher(Intake.normalize(text));
+        var phrase = Intake.normalize(text);
+        if (previous != null && previous.combined()) {
+            var status = STATUS_FOLLOW_UP.matcher(phrase);
+            if (status.matches()) return previous.withStatus(namedStatus(status.group(1) == null ? status.group(2) : status.group(1)));
+        }
+        var match = FOLLOW_UP.matcher(phrase);
         if (!match.matches() || match.group(1) == null && match.group(4) == null) return null;
         if (previous == null) throw new IllegalArgumentException("请先查一次事项，例如「这周还有哪些作业」，再接着问。");
         String value = match.group(2);
         Period period = namedPeriod(value);
-        if (period != null) return new AgendaQuery(previous.kinds, previous.sources, previous.keywords,
-                previous.status, period, previous.dateBy, null, null, previous.activityTypes, previous.target);
+        if (period != null) return union(previous.filtersInOrder().stream().map(filter -> new AgendaQuery(filter.kinds, filter.sources,
+                filter.keywords, filter.status, period, filter.dateBy, null, null, filter.activityTypes, filter.target))
+                .collect(java.util.stream.Collectors.toList()));
         var events = types(value);
         if (!events.isEmpty()) {
-            if (previous.dateBy != DateBy.ACTIVITY) throw new IllegalArgumentException("请先问「最近有什么变化」，再按变化类型追问。");
-            return new AgendaQuery(previous.kinds, previous.sources, previous.keywords, previous.status,
-                    previous.period, previous.dateBy, previous.from, previous.through, events, previous.target);
+            var matching = previous.filtersInOrder().stream().filter(filter -> filter.dateBy == DateBy.ACTIVITY)
+                    .map(filter -> new AgendaQuery(filter.kinds, filter.sources, filter.keywords, filter.status, filter.period,
+                            filter.dateBy, filter.from, filter.through, events, filter.target)).collect(java.util.stream.Collectors.toList());
+            if (matching.isEmpty()) throw new IllegalArgumentException("请先问「最近有什么变化」，再按变化类型追问。");
+            return union(matching);
         }
         ItemRules.Source source = switch (value) {
             case "qq" -> ItemRules.Source.QQ;
@@ -143,8 +202,46 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case "手动导入" -> ItemRules.Source.IMPORT;
             default -> throw new IllegalArgumentException("无法识别查询来源。");
         };
-        return new AgendaQuery(previous.kinds, Set.of(source), previous.keywords, previous.status,
-                previous.period, previous.dateBy, previous.from, previous.through, previous.activityTypes);
+        if (!previous.combined()) return previous.onPlatform(source, null);
+        var matching = previous.alternatives.stream().filter(filter -> filter.acceptsPlatform(source))
+                .map(filter -> filter.onPlatform(source, filter.target)).collect(java.util.stream.Collectors.toList());
+        if (matching.isEmpty()) throw new IllegalArgumentException("上次查询没有包含这个来源，请说出这次要查的类别。");
+        return union(matching);
+    }
+
+    private AgendaQuery withStatus(Status next) {
+        if (alternatives.stream().anyMatch(filter -> filter.period == Period.OVERDUE && next != Status.OPEN)) {
+            throw new IllegalArgumentException("逾期范围针对待处理事项，请说明这次要查询的日期。");
+        }
+        return union(alternatives.stream().map(filter -> new AgendaQuery(filter.kinds, filter.sources, filter.keywords,
+                next, filter.period, filter.dateBy, filter.from, filter.through, filter.activityTypes, filter.target))
+                .collect(java.util.stream.Collectors.toList()));
+    }
+
+    private boolean acceptsPlatform(ItemRules.Source platform) {
+        return (target == null || target.platform() == platform) && (sources.isEmpty() || sources.contains(platform));
+    }
+
+    private AgendaQuery onPlatform(ItemRules.Source platform, AgendaSource scoped) {
+        return new AgendaQuery(kinds, Set.of(platform), keywords, status, period, dateBy, from, through, activityTypes, scoped);
+    }
+
+    AgendaQuery scopedToPrevious(AgendaQuery previous) {
+        if (!previous.combined()) return scoped(previous.target);
+        var refined = new ArrayList<AgendaQuery>();
+        for (var filter : filtersInOrder()) {
+            var comparable = previous.alternatives.stream()
+                    .filter(prior -> keepsWithin(filter.kinds, prior.kinds) && keepsWithin(filter.sources, prior.sources)
+                            && (prior.target == null || filter.sources.isEmpty() || filter.sources.equals(Set.of(prior.target.platform()))))
+                    .map(AgendaQuery::target).distinct().collect(java.util.stream.Collectors.toList());
+            if (comparable.size() != 1) throw new IllegalArgumentException("请说明上次查询里要继续看的类别和来源。");
+            refined.add(filter.scoped(comparable.get(0)));
+        }
+        return union(refined);
+    }
+
+    private static <T> boolean keepsWithin(Set<T> next, Set<T> previous) {
+        return previous.isEmpty() || !next.isEmpty() && previous.containsAll(next);
     }
 
     private static Period namedPeriod(String value) {
@@ -173,6 +270,22 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     static AgendaQuery local(String text) {
         String phrase = Intake.normalize(text);
+        var combined = simpleUnion(phrase);
+        return combined == null ? singleLocal(phrase) : combined;
+    }
+
+    private static AgendaQuery simpleUnion(String phrase) {
+        var matched = SIMPLE_UNION.matcher(phrase);
+        if (!matched.matches() || matched.group(2) == null && matched.group(5) == null) return null;
+        String firstDate = matched.group(1), secondDate = matched.group(3);
+        if (firstDate != null && secondDate != null && namedPeriod(firstDate) != namedPeriod(secondDate)) return null;
+        String shared = firstDate != null ? firstDate : secondDate == null ? "" : secondDate;
+        var filters = new ArrayList<AgendaQuery>();
+        for (var pair : matched.group(4).split(LIST_JOIN)) filters.add(singleLocal(shared + " " + pair));
+        return union(filters);
+    }
+
+    private static AgendaQuery singleLocal(String phrase) {
         var kinds = EnumSet.noneOf(Intake.Kind.class);
         if (phrase.contains("作业")) kinds.add(Intake.Kind.HOMEWORK);
         if (phrase.contains("报名")) kinds.add(Intake.Kind.EVENT);
@@ -238,10 +351,15 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (previous != null) data.put("previousQuery", previous.filters());
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", data.toString()));
-        return ModelRules.jsonRequest(model, messages, 800).put("stream", false).put("temperature", 0);
+        return ModelRules.jsonRequest(model, messages, 1200).put("stream", false).put("temperature", 0);
     }
 
     public JSONObject json() throws Exception {
+        if (combined()) {
+            var parts = new JSONArray();
+            for (var part : alternatives) parts.put(part.json());
+            return new JSONObject().put("anyOf", parts);
+        }
         var data = filters();
         if (target != null) data.put("target", new JSONObject().put("platform", target.platform().name())
                 .put("key", target.key()).put("label", target.label()));
@@ -249,6 +367,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     private JSONObject filters() throws Exception {
+        if (combined()) {
+            var parts = new JSONArray();
+            for (var part : alternatives) parts.put(part.filters());
+            return new JSONObject().put("anyOf", parts);
+        }
         var data = new JSONObject().put("kinds", new JSONArray(kinds.stream().map(Enum::name).collect(java.util.stream.Collectors.toList())))
                 .put("sources", new JSONArray(sources.stream().map(Enum::name).collect(java.util.stream.Collectors.toList())))
                 .put("keywords", new JSONArray(keywords)).put("status", status.name()).put("period", period.name())
@@ -259,21 +382,29 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     public static AgendaQuery stored(String value) {
-        if (value.isBlank() || value.length() > 4096) return null;
-        try {
-            var data = new JSONObject(value);
-            Object saved = data.remove("target");
-            var query = response(data.toString());
-            if (saved == null) return query;
-            if (!(saved instanceof JSONObject target)) return null;
-            return query.scoped(new AgendaSource(ItemRules.Source.valueOf(target.getString("platform")), target.getString("key"), target.getString("label")));
-        }
+        if (value.isBlank() || value.length() > 16384) return null;
+        try { return parse(new JSONObject(value), true); }
         catch (Exception invalid) { return null; }
     }
 
     static AgendaQuery response(String content) throws Exception {
-        var data = ModelRules.object(content);
+        return parse(ModelRules.object(content), false);
+    }
+
+    private static AgendaQuery parse(JSONObject data, boolean local) throws Exception {
         if (data.has("unsupported")) throw new IllegalArgumentException("可以查询本机事项的类型、来源、标题、日期和处理状态。");
+        if (!data.has("anyOf")) return parseFilter(data, local);
+        var parts = data.getJSONArray("anyOf");
+        if (data.length() != 1 || parts.length() < 2 || parts.length() > MAX_ALTERNATIVES) {
+            throw new IllegalArgumentException("可将 2 至 " + MAX_ALTERNATIVES + " 组完整的查询条件合在一起。");
+        }
+        var filters = new ArrayList<AgendaQuery>();
+        for (int i = 0; i < parts.length(); i++) filters.add(parseFilter(parts.getJSONObject(i), local));
+        return union(filters);
+    }
+
+    private static AgendaQuery parseFilter(JSONObject data, boolean local) throws Exception {
+        var saved = local ? data.remove("target") : null;
         for (var keys = data.keys(); keys.hasNext(); ) if (!FIELDS.contains(keys.next())) {
             throw new IllegalArgumentException("模型返回了查询范围之外的设置。");
         }
@@ -303,7 +434,10 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             throw new IllegalArgumentException("逾期查询需要使用待处理事项的截止时间。");
         }
         var activityTypes = data.has("activityTypes") ? names(data.getJSONArray("activityTypes"), AgendaActivity.Type.class) : Set.<AgendaActivity.Type>of();
-        return new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through, activityTypes);
+        var query = new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through, activityTypes);
+        if (saved == null) return query;
+        if (!(saved instanceof JSONObject target)) throw new IllegalArgumentException("无法读取所保存的查询来源。");
+        return query.scoped(new AgendaSource(ItemRules.Source.valueOf(target.getString("platform")), target.getString("key"), target.getString("label")));
     }
 
     private static <E extends Enum<E>> EnumSet<E> names(JSONArray choices, Class<E> type) throws Exception {
@@ -314,6 +448,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     public AgendaQuery anchor(LocalDate today) {
+        if (combined()) return union(alternatives.stream().map(filter -> filter.anchor(today)).collect(java.util.stream.Collectors.toList()));
         LocalDate start = switch (period) {
             case TODAY, NEXT_7_DAYS -> today;
             case YESTERDAY -> today.minusDays(1);
@@ -329,20 +464,43 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     public List<Fact> find(List<Fact> items, long time, ZoneId zone) {
-        LocalDate today = day(time, zone);
-        var dated = anchor(today);
-        var matching = items.stream().filter(item -> dated.matches(item, today, time, zone));
-        if (dateBy == DateBy.ACTIVITY) {
-            return matching.sorted(Comparator.comparingLong((Fact item) -> dated.activity(item, zone).at()).reversed()
-                    .thenComparingLong(Fact::id)).collect(java.util.stream.Collectors.toList());
-        }
-        return matching
-                .sorted(Comparator.comparing((Fact item) -> basis(item, zone), Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(item -> item.preciseDue, Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparingLong(Fact::id)).collect(java.util.stream.Collectors.toList());
+        return results(items, time, zone).stream().map(Match::fact).collect(java.util.stream.Collectors.toList());
     }
 
-    private boolean matches(Fact row, LocalDate today, long time, ZoneId zone) {
+    public List<Match> results(List<Fact> items, long time, ZoneId zone) {
+        LocalDate today = day(time, zone);
+        var filters = anchor(today).filtersInOrder();
+        var basis = filters.get(0).dateBy;
+        boolean sameBasis = filters.stream().allMatch(filter -> filter.dateBy == basis);
+        var matches = new java.util.LinkedHashMap<Long, Match>();
+        for (var filter : filters) {
+            var rows = new ArrayList<Match>();
+            for (var item : items) {
+                if (!filter.matchesFields(item)) continue;
+                if (filter.dateBy == DateBy.ACTIVITY) {
+                    var activity = filter.activity(item, zone);
+                    if (activity != null) rows.add(new Match(item, filter, activity));
+                } else if (filter.matchesDate(item, today, time, zone)) rows.add(new Match(item, filter, null));
+            }
+            if (!sameBasis) rows.sort(order(filter.dateBy, zone));
+            for (var match : rows) matches.merge(match.fact.id, match, (first, next) ->
+                    sameBasis && basis == DateBy.ACTIVITY && next.activity.at() > first.activity.at() ? next : first);
+        }
+        var result = new ArrayList<>(matches.values());
+        if (sameBasis) result.sort(order(basis, zone));
+        return result;
+    }
+
+    private static Comparator<Match> order(DateBy basis, ZoneId zone) {
+        if (basis == DateBy.ACTIVITY) {
+            return Comparator.comparingLong((Match match) -> match.activity.at()).reversed().thenComparingLong(match -> match.fact.id);
+        }
+        return Comparator.comparing((Match match) -> match.filter.basis(match.fact, zone), Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(match -> match.fact.preciseDue, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparingLong(match -> match.fact.id);
+    }
+
+    private boolean matchesFields(Fact row) {
         if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
         if (target != null && row.origins().stream().noneMatch(this::chosenOrigin)) return false;
         boolean matchesStatus = switch (status) {
@@ -359,7 +517,10 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             String haystack = Intake.normalize(row.displayTitle + "\n" + row.item.title() + "\n" + row.item.course() + "\n" + origins);
             if (keywords.stream().anyMatch(word -> !haystack.contains(Intake.normalize(word)))) return false;
         }
-        if (dateBy == DateBy.ACTIVITY) return activity(row, zone) != null;
+        return true;
+    }
+
+    private boolean matchesDate(Fact row, LocalDate today, long time, ZoneId zone) {
         LocalDate date = basis(row, zone);
         return switch (period) {
             case ANY -> true;
@@ -421,15 +582,23 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private long receiptTime(Origin origin) { return target == null ? origin.receivedAt : origin.receipts.get(target.key()); }
 
     public String emptyText(List<Fact> items) {
-        if (target != null && items.stream().filter(item -> !item.sample && (kinds.isEmpty() || kinds.contains(item.item.kind())))
-                .flatMap(item -> item.origins.stream()).anyMatch(origin -> origin.source == target.platform() && origin.receipts.isEmpty())) {
+        if (filtersInOrder().stream().anyMatch(filter -> filter.missingReceipts(items))) {
             return "没有符合条件的已收录事项。缺少明确来源的旧记录，在再次核对来源后可参与查询。";
         }
         return "没有符合条件的已收录事项。";
     }
 
+    private boolean missingReceipts(List<Fact> items) {
+        return target != null && items.stream().filter(item -> !item.sample && (kinds.isEmpty() || kinds.contains(item.item.kind())))
+                .flatMap(item -> item.origins.stream()).anyMatch(origin -> origin.source == target.platform() && origin.receipts.isEmpty());
+    }
+
     public String caption(Fact fact, Timeline.Point point, LocalDate today, ZoneId zone) {
         var event = dateBy == DateBy.ACTIVITY ? anchor(today).activity(fact, zone) : null;
+        return caption(fact, point, today, zone, event);
+    }
+
+    private String caption(Fact fact, Timeline.Point point, LocalDate today, ZoneId zone, AgendaActivity event) {
         LocalDate date = event == null ? basis(fact, zone) : day(event.at(), zone);
         String when = switch (dateBy) {
             case DEADLINE -> point.scanTime(fact.item.kind(), today, true);
@@ -449,6 +618,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     public String summary() {
+        if (combined()) return alternatives.stream().map(AgendaQuery::summary).collect(java.util.stream.Collectors.joining(" / "));
         var tokens = new ArrayList<String>();
         if (target != null) tokens.add(target.label());
         else if (!sources.isEmpty()) tokens.add(String.join("、", sources.stream().map(source -> source.label).collect(java.util.stream.Collectors.toList())));

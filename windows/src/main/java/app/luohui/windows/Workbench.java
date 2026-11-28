@@ -1756,29 +1756,38 @@ public final class Workbench {
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
+        boolean scoped = query.usesTargets();
+        boolean changes = query.usesActivity();
         for (Item item : inbox.items()) {
             var point = point(item);
             indexed.put(item.id(), point);
             if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), item.evidence().getFirst().key()));
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time(),
-                            query.target() == null ? java.util.Map.of() : AgendaSource.receipts(source.provenance(), source.time()))).toList();
+                            scoped ? AgendaSource.receipts(source.provenance(), source.time()) : java.util.Map.of())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample(),
                     item.general().status() == GeneralItems.Status.SOURCE_MISSING,
-                    query.dateBy() == AgendaQuery.DateBy.ACTIVITY ? inbox.activity(item.id()) : List.of()));
+                    changes ? inbox.activity(item.id()) : List.of()));
         }
-        var results = query.find(facts, now, zone);
-        for (var item : results) refs.computeIfPresent(item.id(), (id, ref) -> ref.withActivity(query.activityKey(item, today, zone)));
-        var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList(), query);
+        var results = query.results(facts, now, zone);
+        for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
+        var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull).toList(), query);
         try { inbox.rememberAgenda(query.anchor(today), selection); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
-        add(body, label(query.summary() + " · " + results.size() + " 项", 13, INK, false), 8);
-        JList<String> matches = new JList<>(results.stream().map(item -> {
-            String caption = query.caption(item, indexed.get(item.id()), today, zone);
+        String summary = query.summary() + " · " + results.size() + " 项";
+        if (query.alternatives().isEmpty()) add(body, label(summary, 13, INK, false), 8);
+        else {
+            var description = wrapped(summary, PAPER);
+            description.setColumns(48);
+            add(body, description, 8);
+        }
+        JList<String> matches = new JList<>(results.stream().map(match -> {
+            var item = match.fact();
+            String caption = match.caption(indexed.get(item.id()), today, zone);
             return item.displayTitle() + (caption.isEmpty() ? "" : "   ·   " + caption);
         }).toArray(String[]::new));
         var renderer = new javax.swing.DefaultListCellRenderer();
@@ -1803,7 +1812,7 @@ public final class Workbench {
         if (buttons.get(action).equals("继续问")) SwingUtilities.invokeLater(this::draft);
         if (buttons.get(action).equals("预览规则")) confirmPlan(plan);
         if (buttons.get(action).equals("查看详情") && matches.getSelectedIndex() >= 0) {
-            var ref = refs.get(results.get(matches.getSelectedIndex()).id());
+            var ref = refs.get(results.get(matches.getSelectedIndex()).fact().id());
             if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
         }
