@@ -65,6 +65,7 @@ final class ChaoxingConnect {
     interface Observer {
         void scan(Scan scan);
         void report(Report report);
+        default void catalog(String term, List<String> titles) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
         void state(State state);
         void closed();
@@ -175,7 +176,15 @@ final class ChaoxingConnect {
                     default -> null;
                 };
                 if (state != null) observer.state(state);
-                else if (line.startsWith("CHAO_REPORT\t") && line.length() < 5_000) {
+                else if (line.startsWith("CHAO_CATALOG\t") && line.length() < 90_000) {
+                    var value = new JSONObject(decode(line.substring(13)));
+                    var rows = value.getJSONArray("titles");
+                    if (rows.length() <= 120) {
+                        var titles = new ArrayList<String>();
+                        for (int i = 0; i < rows.length(); i++) titles.add(rows.getString(i));
+                        observer.catalog(field(value, "term", 80), titles);
+                    }
+                } else if (line.startsWith("CHAO_REPORT\t") && line.length() < 5_000) {
                     var value = new JSONObject(decode(line.substring(12)));
                     var names = new ArrayList<String>();
                     var unverified = value.optJSONArray("unverified");

@@ -66,9 +66,16 @@
     if (!roots.length && !listRoute && !courseTab) return null;
 
     let term = '';
+    let currentTerm = false;
     if (campusCatalog) {
         const bodyText = clean(document.body.innerText);
         term = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText)?.[1] || '';
+        if (term) {
+            const dropdown = document.querySelectorAll('#selectddxs .zse_ul a, select option');
+            const available = [...dropdown].filter(option => !option.disabled && semesterPattern.test(clean(option.textContent)));
+            available.sort((left, right) => semesterOrder(right) - semesterOrder(left));
+            currentTerm = available.length > 0 && semesterOrder(available[0]) === semesterOrder({textContent: term});
+        }
         if (!term && /当前展示的是\s*全部课程/.test(bodyText)) {
             const campusSelect = document.querySelector('#selectddxs');
             const campusTrigger = campusSelect?.querySelector('.zse_p');
@@ -142,6 +149,6 @@
     const next = nextButton && urlOf(nextButton);
     const nextPage = next && next.hostname === here.hostname && next.pathname === here.pathname && next.href !== here.href
         ? next.href : '';
-    return {state: 'list', term, empty, courses: courses.slice(0, 100), next: nextPage,
+    return {state: 'list', term, currentTerm, empty, courses: courses.slice(0, 100), next: nextPage,
         partial: courses.length > 100 || candidateCards > courses.length || more && !nextPage};
 })('__LUOHUI_ACTION__')

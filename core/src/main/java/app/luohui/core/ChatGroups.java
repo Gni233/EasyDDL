@@ -15,6 +15,8 @@ import java.util.regex.Pattern;
 public final class ChatGroups {
     private static final Pattern CLAUSES = Pattern.compile("[，,。；;\\r\\n]|以及|并且|[和及](?=\\s*(?:QQ|微信))", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUOTED_TITLE = Pattern.compile("[「『“\"]([^」』”\"\\r\\n]{2,60})[」』”\"]");
+    private static final Pattern QQ_TERM = Pattern.compile(
+            "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期)");
 
     private ChatGroups() {}
 
@@ -79,6 +81,15 @@ public final class ChatGroups {
             String text = key(clause).replace(key(source.label), "");
             if (sourceOf(clause) == source && !text.matches(".*(?:不要|不收|排除).*(?:所有群|全部群).*")
                     && (text.contains("所有群") || text.contains("全部群") || text.contains("不限群"))) return true;
+        }
+        return false;
+    }
+
+    public static boolean currentQqCourses(String instruction) {
+        for (String clause : CLAUSES.split(FeedReader.withoutLinks(instruction))) {
+            if (sourceOf(clause) != Source.QQ) continue;
+            String text = key(clause);
+            if (!text.matches(".*(?:不收|不汇入|取消|不要|排除).*") && QQ_TERM.matcher(text).find()) return true;
         }
         return false;
     }

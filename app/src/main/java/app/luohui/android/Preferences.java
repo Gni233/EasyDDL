@@ -30,7 +30,8 @@ final class Preferences {
                     store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
                     ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
                     ModelRules.decodeWebScopes(store.getString("webScopes", "")),
-                    new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))));
+                    new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))),
+                    store.getBoolean("currentQqCourses", false));
         }
     }
 
@@ -41,6 +42,7 @@ final class Preferences {
                 .putString("keywords", String.join("\n", rule.keywords()))
                 .putString("sourceScopes", ModelRules.encodeScopes(rule))
                 .putString("chatGroups", ModelRules.encodeGroups(rule))
+                .putBoolean("currentQqCourses", rule.currentQqCourses())
                 .putString("webScopes", ModelRules.encodeWebScopes(rule))
                 .putString("verifiedWebsites", String.join("\n", rule.verifiedWebsites()))
                 .putString("webFeeds", String.join("\n", feeds))

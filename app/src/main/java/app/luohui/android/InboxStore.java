@@ -155,6 +155,8 @@ final class InboxStore extends SQLiteOpenHelper {
         if ((candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
+        if (notificationGroup != null && source == Intake.Source.QQ && rule.currentQqCourses()
+                && candidate != null && candidate.kind() == Intake.Kind.HOMEWORK) return Result.IGNORED;
         boolean web = feedKey != null;
         if (candidate == null || !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {

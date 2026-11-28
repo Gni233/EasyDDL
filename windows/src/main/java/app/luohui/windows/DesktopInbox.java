@@ -498,7 +498,8 @@ final class DesktopInbox {
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
                     ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
-                    new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))));
+                    new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
+                    Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -550,6 +551,7 @@ final class DesktopInbox {
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
+        values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
         put(values, "feeds", newFeeds.size());
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));

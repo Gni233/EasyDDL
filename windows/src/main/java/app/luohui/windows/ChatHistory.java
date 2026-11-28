@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
@@ -42,7 +43,8 @@ final class ChatHistory {
     record Query(String term, boolean homework) {}
 
     record Plan(String scope, List<Query> terms, boolean usedModel, long retryModelAfter) {
-        boolean matches(Rule rule, String course) { return scope.equals(scopeOf(rule, course)); }
+        boolean matches(Rule rule, String course) { return matches(rule, course, null); }
+        boolean matches(Rule rule, String course, CourseRoster roster) { return scope.equals(scopeOf(rule, course, roster)); }
     }
 
     record Pass(LocalDate through, String since, int next, List<Integer> depths) {
@@ -64,7 +66,10 @@ final class ChatHistory {
         Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, "", -1, false); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
         boolean due(Rule rule, String course, long now) {
-            if (plan == null || !plan.matches(rule, course)) return true;
+            return due(rule, course, null, now);
+        }
+        boolean due(Rule rule, String course, CourseRoster roster, long now) {
+            if (plan == null || !plan.matches(rule, course, roster)) return true;
             long allowed = nextCheckAt > 0 ? nextCheckAt : checkedAt + INTERVAL;
             return allowed <= now || allowed > now + INTERVAL;
         }
@@ -75,9 +80,14 @@ final class ChatHistory {
     private ChatHistory() {}
 
     static String scopeOf(Rule rule, String course) {
+        return scopeOf(rule, course, null);
+    }
+
+    private static String scopeOf(Rule rule, String course, CourseRoster roster) {
         return "4\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
-                + (course.isBlank() ? "" : "\nQQ课程=" + course);
+                + (course.isBlank() ? "" : "\nQQ课程=" + course)
+                + (rule.currentQqCourses() ? "\nQQ本学期=" + (roster == null ? "" : CourseProgress.hash(roster.scope())) : "");
     }
 
     static Saved read(Path file) {
@@ -98,7 +108,7 @@ final class ChatHistory {
             var bindings = new LinkedHashMap<String, String>();
             var ambiguous = new HashSet<String>();
             var missing = new HashSet<String>();
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 120; i++) {
                 String requested = values.getProperty("group." + i, "");
                 if (requested.isEmpty()) continue;
                 String title = values.getProperty("title." + i, "");
@@ -187,20 +197,25 @@ final class ChatHistory {
     }
 
     static Plan plan(DesktopModel model, Channel channel, Rule rule, String course, Plan cached, long now) throws InterruptedException {
-        if (cached != null && cached.matches(rule, course) && cached.usedModel()) return cached;
+        return plan(model, channel, rule, course, null, cached, now);
+    }
+
+    private static Plan plan(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, Plan cached, long now) throws InterruptedException {
+        if (cached != null && cached.matches(rule, course, roster) && cached.usedModel()) return cached;
         var suggestions = new DesktopModel.SearchTerms(List.of(), List.of());
         boolean configured = false;
         try {
             var configuration = model.configuration();
             configured = configuration.configured();
-            if (cached != null && cached.matches(rule, course) && (now < cached.retryModelAfter() || !configured)) return cached;
+            if (cached != null && cached.matches(rule, course, roster) && (now < cached.retryModelAfter() || !configured)) return cached;
             if (configured) suggestions = model.chatSearchTerms(configuration, channel.label, rule, course);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unavailable) {
             // Use the confirmed intake rule when the model is temporarily unavailable.
         }
-        return buildPlan(rule, course, suggestions, configured, now);
+        var plan = buildPlan(rule, course, suggestions, configured, now);
+        return new Plan(scopeOf(rule, course, roster), plan.terms(), plan.usedModel(), plan.retryModelAfter());
     }
 
     static Plan buildPlan(Rule rule, String course, DesktopModel.SearchTerms suggestions, boolean configured, long now) {
@@ -242,7 +257,12 @@ final class ChatHistory {
 
     static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, ZoneId zone, Saved saved,
                      HomeworkPatterns.Rules learned, boolean automatic) throws Exception {
-        Plan plan = plan(model, channel, rule, course, saved.plan(), System.currentTimeMillis());
+        return sync(model, channel, rule, course, null, zone, saved, learned, automatic);
+    }
+
+    static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
+                     HomeworkPatterns.Rules learned, boolean automatic) throws Exception {
+        Plan plan = plan(model, channel, rule, course, roster, saved.plan(), System.currentTimeMillis());
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
         boolean homework = rule.kinds().contains(Kind.HOMEWORK);
@@ -260,18 +280,22 @@ final class ChatHistory {
         if (automatic) searchSince = pass.since();
         String commandName = channel == Channel.QQ ? "qq-history" : "wechat-history";
         String protocol = channel.name();
-        List<String> requests = rule.groups(channel.source);
+        boolean courseScoped = channel == Channel.QQ && rule.currentQqCourses();
+        var jobs = automatic ? List.of(plan.terms().get(pass.next())) : plan.terms();
+        boolean checksCourseGroups = courseScoped && jobs.stream().anyMatch(Query::homework);
+        List<String> requests = courseScoped ? roster == null ? List.of() : roster.names() : rule.groups(channel.source);
         var names = new LinkedHashMap<String, String>();
         for (String request : requests) names.put(ChatGroups.key(request), request);
         var existing = new LinkedHashMap<String, String>();
-        names.keySet().forEach(key -> { if (saved.bindings().containsKey(key)) existing.put(key, saved.bindings().get(key)); });
+        if (!courseScoped || samePlan) names.keySet().forEach(key -> { if (saved.bindings().containsKey(key)) existing.put(key, saved.bindings().get(key)); });
         var selection = new ArrayList<String>();
+        if (courseScoped) selection.add("current:" + (roster == null ? "" : roster.term()));
         for (var request : names.entrySet()) {
+            if (courseScoped && !checksCourseGroups) break;
             selection.add(request.getValue());
-            selection.add(existing.getOrDefault(request.getKey(), ""));
+            selection.add(courseScoped ? "" : existing.getOrDefault(request.getKey(), ""));
         }
         String scope = Base64.getEncoder().encodeToString(String.join("\n", selection).getBytes(StandardCharsets.UTF_8));
-        var jobs = automatic ? List.of(plan.terms().get(pass.next())) : plan.terms();
         var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchDates(jobs, searchSince),
                 requests.isEmpty() && jobs.stream().allMatch(Query::homework) ? course : "", scope,
                 Integer.toString(automatic ? pass.depths().get(pass.next()) : MAX_DEPTH)));
@@ -293,10 +317,12 @@ final class ChatHistory {
                 } else if (fields[0].equals(protocol + "_GROUP") && fields.length == 3) {
                     String name = ChatGroups.key(text(fields[1]));
                     String title = text(fields[2]);
-                    String expected = ChatGroups.key(existing.getOrDefault(name, name));
-                    boolean qualified = channel == Channel.QQ && !existing.containsKey(name);
+                    String expected = ChatGroups.key(courseScoped ? name : existing.getOrDefault(name, name));
+                    boolean qualified = channel == Channel.QQ && (courseScoped || !existing.containsKey(name));
+                    String submittedTitle = ChatGroups.key(title);
                     if (names.containsKey(name) && validTitle(title)
-                            && (qualified ? ChatGroups.key(title).contains(expected) : ChatGroups.key(title).equals(expected))) {
+                            && (qualified ? submittedTitle.contains(expected) || courseScoped && expected.equals("c语言") && submittedTitle.contains("c程序设计")
+                            : submittedTitle.equals(expected))) {
                         String previous = confirmed.putIfAbsent(name, title);
                         if (previous != null && !ChatGroups.key(previous).equals(ChatGroups.key(title))) ambiguous.add(name);
                     }
@@ -315,22 +341,25 @@ final class ChatHistory {
             if (capture.isAlive()) capture.destroy();
         }
         ambiguous.forEach(confirmed::remove);
+        if (checksCourseGroups && state.equals("DONE")) existing.clear();
         existing.putAll(confirmed);
         var allowed = new HashSet<String>();
         confirmed.values().forEach(title -> allowed.add(ChatGroups.key(title)));
-        partial |= confirmed.size() < requests.size();
+        partial |= courseScoped ? checksCourseGroups && (confirmed.isEmpty() || !ambiguous.isEmpty()) : confirmed.size() < requests.size();
         long newest = samePlan ? saved.newest() : 0;
         for (var fields : received) {
             Input input = message(fields, channel, rule, requests.isEmpty() ? course : "", zone, homeworkSince, learned);
-            if (input != null && (requests.isEmpty() || allowed.contains(ChatGroups.key(input.origin())))) {
+            if (input != null && (courseScoped ? input.chosen() != Kind.HOMEWORK || allowed.contains(ChatGroups.key(input.origin()))
+                    : requests.isEmpty() || allowed.contains(ChatGroups.key(input.origin())))) {
                 messages.add(input);
                 newest = Math.max(newest, input.time());
             }
         }
-        long lastCheck = state.equals("DONE") ? System.currentTimeMillis() : saved.lastCheck(rule, course);
+        long lastCheck = state.equals("DONE") ? System.currentTimeMillis() : samePlan ? saved.checkedAt() : 0;
         boolean complete = state.equals("DONE") && !partial;
         if (automatic) {
             if (state.equals("DONE")) pass = pass.record(complete, true);
+            else if (courseScoped && state.equals("GROUP_SCOPE_PENDING")) pass = pass.record(false, false);
             if (homework && homeworkCovered(plan, pass)) covered = pass.through();
             if (pass.finished() == plan.terms().size()) {
                 pass = null;
@@ -340,7 +369,7 @@ final class ChatHistory {
             pass = null;
         }
         var missing = new HashSet<String>();
-        if (state.equals("DONE") || state.equals("GROUP_SCOPE_PENDING")) {
+        if ((!courseScoped || checksCourseGroups) && (state.equals("DONE") || state.equals("GROUP_SCOPE_PENDING"))) {
             missing.addAll(names.keySet());
         } else {
             names.keySet().stream().filter(saved.ambiguous()::contains).filter(name -> !confirmed.containsKey(name)).forEach(ambiguous::add);

@@ -66,7 +66,7 @@ public final class Intake {
 
     public record Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
                        List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
-                       Map<String, Scope> webScopes, Set<String> verifiedWebsites) {
+                       Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses) {
         public Rule {
             sources = sources.clone();
             kinds = kinds.clone();
@@ -85,11 +85,20 @@ public final class Intake {
             chatGroups = Collections.unmodifiableMap(groups);
             webScopes = Collections.unmodifiableMap(new LinkedHashMap<>(webScopes));
             verifiedWebsites = Collections.unmodifiableSet(new LinkedHashSet<>(verifiedWebsites));
+            Scope qq = scopes.get(Source.QQ);
+            currentQqCourses &= sources.contains(Source.QQ) && (qq == null ? kinds : qq.kinds).contains(Kind.HOMEWORK)
+                    && !groups.containsKey(Source.QQ);
             for (var entry : scopes.entrySet()) {
                 if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                    List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
+                    Map<String, Scope> webScopes, Set<String> verifiedWebsites) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, verifiedWebsites, false);
         }
 
         public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
@@ -122,7 +131,8 @@ public final class Intake {
             Scope scope = scopes.get(source);
             return new Rule(EnumSet.of(source), scope == null ? kinds : scope.kinds, reminderHours, notifyChanges,
                     scope == null ? keywords : scope.keywords, Collections.emptyMap(),
-                    chatGroups.containsKey(source) ? Collections.singletonMap(source, groups(source)) : Collections.emptyMap());
+                    chatGroups.containsKey(source) ? Collections.singletonMap(source, groups(source)) : Collections.emptyMap(),
+                    Collections.emptyMap(), Collections.emptySet(), currentQqCourses && source == Source.QQ);
         }
 
         public Rule forWeb(String address) {
@@ -137,11 +147,11 @@ public final class Intake {
         }
 
         Rule withWebScopes(Map<String, Scope> web) {
-            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites);
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites, currentQqCourses);
         }
 
         Rule withVerifiedWebsites(Set<String> websites) {
-            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites);
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites, currentQqCourses);
         }
 
         public Rule keepWebScopes(List<String> addresses) {
@@ -156,7 +166,15 @@ public final class Intake {
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
             boolean sameScope = sources.equals(selected) && kinds.equals(types) && keywords.equals(words);
             return new Rule(selected, types, hours, changes, words, sameScope ? scopes : Collections.emptyMap(),
-                    updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites);
+                    updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites, currentQqCourses);
+        }
+
+        Rule withChatSelection(Rule previous, Map<Source, List<String>> changes, String instruction) {
+            boolean automatic = ChatGroups.currentQqCourses(instruction) && !changes.containsKey(Source.QQ);
+            if (automatic) changes.put(Source.QQ, Collections.emptyList());
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes,
+                    previous.updatedGroups(sources, changes), webScopes, verifiedWebsites,
+                    automatic || previous.currentQqCourses && !changes.containsKey(Source.QQ));
         }
 
         Map<Source, List<String>> updatedGroups(EnumSet<Source> selected, Map<Source, List<String>> changes) {
@@ -174,7 +192,8 @@ public final class Intake {
                 String name = source == Source.IMPORT ? (webScopes.isEmpty() ? "网页 / 导入" : "网页 / 导入默认范围") : source.label;
                 return name + " · " + effective.kinds.stream().map(kind -> kind.label).collect(Collectors.joining("、"))
                         + (effective.keywords.isEmpty() ? "" : " · " + String.join("、", effective.keywords))
-                        + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」");
+                        + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」")
+                        + (effective.currentQqCourses ? " · 作业按本学期课程群自动匹配" : "");
             }).collect(Collectors.toList());
         }
 
@@ -258,7 +277,7 @@ public final class Intake {
                 allKinds ? EnumSet.allOf(Kind.class) : kinds.isEmpty() ? current.kinds : kinds,
                 disableReminder ? 0 : hours,
                 change ? !phrase.matches(".*(?:不|关闭)(?:发送)?(?:改期|延期).*") : current.notifyChanges,
-                words, scopes, current.updatedGroups(selected, ChatGroups.localChanges(instruction)));
+                words, scopes).withChatSelection(current, ChatGroups.localChanges(instruction), instruction);
         return WebIntake.bind(current, proposed, instruction, Collections.emptyMap());
     }
 

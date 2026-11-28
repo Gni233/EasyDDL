@@ -720,6 +720,7 @@ public final class MainActivity extends Activity {
             String coverage = !selected ? "未纳入当前汇入规则"
                     : received == 0 ? "等待匹配通知" : "最近收录 " + Reminders.date(received);
             if (selected && !rule.groups(source).isEmpty()) coverage += " · 需通知提供群标识";
+            if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += " · 本学期课程群自动核对可在 Windows 使用";
             ui.add(capture, ui.text(source.label + " · " + coverage, 13, Paper.INK, false), 4);
         }
         LinearLayout captureButtons = ui.row();
@@ -797,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.10", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.12", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1006,7 +1007,8 @@ public final class MainActivity extends Activity {
         }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var plan = initial.connections();
-        String summary = ruleSummary(initial.rule()) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
+        String summary = ruleSummary(initial.rule()) + (initial.rule().currentQqCourses() ? "\n\n本学期 QQ 课程群自动核对可在 Windows 使用。" : "")
+                + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview())
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
@@ -1310,7 +1312,7 @@ public final class MainActivity extends Activity {
 
     private String ruleSummary(Intake.Rule rule) {
         String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses()) {
             return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
         }
         var sources = new ArrayList<String>();

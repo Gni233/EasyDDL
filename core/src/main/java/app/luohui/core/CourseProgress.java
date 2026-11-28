@@ -99,6 +99,7 @@ public final class CourseProgress {
 
     public static String scope(Intake.Rule rule) {
         var courses = rule.forSource(Intake.Source.CHAOXING);
-        return courses.sources() + "\n" + courses.kinds() + "\n" + String.join("\n", courses.keywords());
+        return courses.sources() + "\n" + courses.kinds() + "\n" + String.join("\n", courses.keywords())
+                + (rule.currentQqCourses() ? "\n本学期QQ课程群" : "");
     }
 }

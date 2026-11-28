@@ -50,6 +50,7 @@ public final class ModelRules {
             For "QQ assignments and WeChat event registrations", set scopes.QQ kinds to HOMEWORK and scopes.WECHAT kinds to EVENT.
             For common rules, use an empty scopes object. If an existing source scope is unaffected, keep it.
             chatGroups is an object with optional QQ and WECHAT keys, each with an array of up to eight group names.
+            For an unnamed current-semester QQ course-group homework request (本学期 QQ 课程群作业), include QQ and HOMEWORK, omit chatGroups.QQ, and do not turn the semester into a keyword. The app matches verified course names locally. A specifically named group or course still belongs in chatGroups.QQ.
             Add or replace a key when the user explicitly names a group or the course used to identify that group. Copy the exact words from the instruction without adding "group" or a semester. For "只收 QQ 的 C 语言课程群作业", use chatGroups.QQ ["C 语言"] and empty topic keywords. For "只收微信里摄影主题的报名", use topic keywords and omit chatGroups.WECHAT.
             Omit a key when that group restriction is unchanged. Use [] for a source only when the user explicitly requests all its groups.
             Keep current settings for aspects the user did not mention.
@@ -73,6 +74,7 @@ public final class ModelRules {
         base.put("keywords", new JSONArray(current.keywords()));
         base.put("scopes", scopeObject(current.scopes()));
         base.put("chatGroups", groupObject(current));
+        base.put("currentQqCourses", current.currentQqCourses());
         JSONArray messages = new JSONArray();
         var addresses = FeedReader.mentionedAddresses(instruction);
         var targets = PublicSources.requested(instruction);
@@ -133,14 +135,16 @@ public final class ModelRules {
                 if (names.isEmpty()) {
                     if (ChatGroups.allGroups(source, instruction)) changes.put(source, names);
                 } else if (names.stream().allMatch(name -> ChatGroups.mentioned(source, name, instruction))) {
+                    if (source == Intake.Source.QQ && ChatGroups.currentQqCourses(instruction) && names.stream().allMatch(name ->
+                            ChatGroups.key(name).matches("(?:(?:本|这|当前)学期)?(?:的?qq)?的?(?:(?:课程|上课|教学)?群聊?|课程|作业)?"))) continue;
                     changes.put(source, names);
                 } else if (!names.equals(current.groups(source))) {
                     throw new IllegalArgumentException("请用汇入要求中的群名生成规则。");
                 }
             }
         }
-        var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes,
-                current.updatedGroups(sources, changes));
+        var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, keywords(values.getJSONArray("keywords")), scopes)
+                .withChatSelection(current, changes, instruction);
         var web = new LinkedHashMap<Integer, Intake.Scope>();
         if (values.has("webScopes")) {
             var selected = values.getJSONObject("webScopes");

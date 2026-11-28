@@ -312,6 +312,7 @@ internal sealed class ChaoxingWindow : Form
             if (!background) await RememberSession();
             if (catalog.empty)
             {
+                if (catalog.currentTerm && !catalog.partial) SendCatalog(provider, catalog.term, new string[0]);
                 status.Text = "当前课程平台显示暂无课程。";
                 SendReport(provider, catalog.term, 0, 0, catalog.partial, new List<string>());
                 return;
@@ -320,6 +321,7 @@ internal sealed class ChaoxingWindow : Form
             var available = new Dictionary<string, CourseLink>(StringComparer.Ordinal);
             var seenPages = new HashSet<string>(StringComparer.Ordinal);
             string term = catalog.term;
+            bool currentTerm = catalog.currentTerm;
             bool partial = false;
             for (int page = 0; page < 10 && catalog != null; page++)
             {
@@ -342,8 +344,11 @@ internal sealed class ChaoxingWindow : Form
                     return next != null && next.state == "list" ? next : null;
                 });
                 if (catalog == null || catalog.state != "list") { partial = true; break; }
+                currentTerm &= catalog.currentTerm && term == catalog.term;
             }
 
+            if (currentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title)))
+                SendCatalog(provider, term, available.Values.Select(course => course.title).ToArray());
             string catalogKey = partial ? null : Hash(provider + "\n" + (term ?? "") + "\n" +
                 string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
             int checkedCourses = 0;
@@ -416,6 +421,12 @@ internal sealed class ChaoxingWindow : Form
         }
         var result = new { provider = provider, term = term ?? "", scanned = scanned, total = total, partial = partial, unverified = names };
         EndScan("CHAO_REPORT\t" + Encode(json.Serialize(result)));
+    }
+
+    private void SendCatalog(string provider, string term, string[] titles)
+    {
+        if (provider != "UCAS") return;
+        Console.WriteLine("CHAO_CATALOG\t" + Encode(json.Serialize(new { term = term, titles = titles })));
     }
 
     private async Task RememberSession()
@@ -578,6 +589,7 @@ internal sealed class ChaoxingWindow : Form
         public bool partial { get; set; }
         public string next { get; set; }
         public CourseLink[] courses { get; set; }
+        public bool currentTerm { get; set; }
     }
 
     private sealed class CourseLink

@@ -43,12 +43,15 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private async Task<int> Search(IntPtr main, ChatHistoryDates.SearchTerm[] terms)
     {
         if (!await Focus(main)) return State("FOCUS");
-        var roster = scope.Restricted ? await ResolveScope(main) :
+        bool coursework = terms.Any(term => term.Since.HasValue);
+        bool general = terms.Any(term => !term.Since.HasValue);
+        var roster = scope.CourseScoped && !coursework ? new HashSet<string>() : scope.Restricted || scope.CourseScoped ? await ResolveScope(main) :
             course.Length == 0 ? await ReadRoster(main) : new HashSet<string>((await SearchGroups(main, courseQuery)).Select(Compact), StringComparer.OrdinalIgnoreCase);
-        if (!scope.Restricted && roster.Count == 0 && course.Length != 0 && CanContinue()) roster = await ReadRoster(main);
+        var broad = scope.CourseScoped && general ? await ReadRoster(main) : roster;
+        if (!scope.Restricted && !scope.CourseScoped && roster.Count == 0 && course.Length != 0 && CanContinue()) roster = await ReadRoster(main);
         if (!CanContinue()) return State("INTERRUPTED");
-        if (scope.Restricted && roster.Count == 0) return State("GROUP_SCOPE_PENDING");
-        if (roster.Count == 0) return State(course.Length == 0 ? "GROUPS_UNAVAILABLE" : "COURSE_NOT_FOUND");
+        if ((scope.Restricted || scope.CourseScoped && !general) && roster.Count == 0) return State("GROUP_SCOPE_PENDING");
+        if (broad.Count == 0 && roster.Count == 0) return State(course.Length == 0 ? "GROUPS_UNAVAILABLE" : "COURSE_NOT_FOUND");
 
         var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int candidates = 0;
@@ -56,6 +59,8 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         IntPtr window = FindWindow(SearchTitle, "QQ");
         foreach (var term in terms)
         {
+            var allowed = scope.CourseScoped && !term.Since.HasValue ? broad : roster;
+            if (allowed.Count == 0) { partial = true; continue; }
             IntPtr active = window == IntPtr.Zero ? main : window;
             if (!CanContinue()) return State("INTERRUPTED");
             if (!await Focus(active)) return State("FOCUS");
@@ -82,7 +87,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                 }
                 var viewport = Rectangle.Intersect(Bounds(window), ElementBounds(left));
                 if (viewport.IsEmpty) { partial = true; break; }
-                var rows = FindGroups(left, viewport, roster);
+                var rows = FindGroups(left, viewport, allowed);
                 int before = inspected.Count;
                 foreach (var row in rows)
                 {
@@ -103,13 +108,14 @@ internal sealed class QqSearchReader : ChatWindowInteraction
                         candidates++;
                     }
                 }
-                if (inspected.Count > roomLimit || ((scope.Restricted || course.Length != 0) && inspected.Count >= roster.Count)) break;
+                bool restricted = scope.CourseScoped ? term.Since.HasValue : scope.Restricted || course.Length != 0;
+                if (inspected.Count > roomLimit || restricted && inspected.Count >= allowed.Count) break;
                 if (page == listPages - 1) { partial = true; break; }
                 if (!Scroll(window, Center(viewport), -360)) return State("INTERRUPTED");
                 await Task.Delay(240);
                 var next = LeftResults(window);
                 if (next == null) break;
-                var nextGroups = FindGroups(next, viewport, roster);
+                var nextGroups = FindGroups(next, viewport, allowed);
                 if (inspected.Count == before && nextGroups.Count > 0 && nextGroups.All(row => inspected.Contains(Compact(row.Title)))) break;
             }
         }
@@ -122,11 +128,20 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private async Task<HashSet<string>> ResolveScope(IntPtr main)
     {
         var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = scope.CourseScoped && scope.Restricted ? await ReadRoster(main) : null;
         foreach (var request in scope.Requests)
         {
             if (!CanContinue()) break;
-            var visible = await SearchGroups(main, request.PreviousTitle.Length == 0 ? request.Name : request.PreviousTitle);
-            var candidates = ChatGroupScope.Candidates(request, visible, true);
+            string query = request.PreviousTitle.Length == 0 ? request.Name : request.PreviousTitle;
+            if (current != null)
+            {
+                var known = scope.CourseCandidates(request, current);
+                if (known.Length > 1) ChatGroupScope.Ambiguous("QQ", request);
+                if (known.Length != 1) continue;
+                query = known[0];
+            }
+            var visible = await SearchGroups(main, query);
+            var candidates = scope.CourseScoped ? scope.CourseCandidates(request, visible) : ChatGroupScope.Candidates(request, visible, true);
             if (candidates.Length > 1) ChatGroupScope.Ambiguous("QQ", request);
             if (candidates.Length != 1) continue;
             matches.Add(Compact(candidates[0]));

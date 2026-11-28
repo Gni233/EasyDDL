@@ -15,14 +15,24 @@ internal sealed class ChatGroupScope
 
     internal readonly List<Request> Requests = new List<Request>();
     internal bool Restricted { get { return Requests.Count > 0; } }
+    internal readonly string CourseTerm;
+    internal bool CourseScoped { get { return CourseTerm != null; } }
 
     internal ChatGroupScope(string encoded)
     {
         if (encoded.Length == 0) return;
-        if (encoded.Length > 10000) throw new ArgumentException("Invalid group scope");
+        if (encoded.Length > 160000) throw new ArgumentException("Invalid group scope");
         var entries = Encoding.UTF8.GetString(Convert.FromBase64String(encoded)).Split('\n');
-        if (entries.Length % 2 != 0 || entries.Length > 16) throw new ArgumentException("Invalid group scope");
-        for (int i = 0; i < entries.Length; i += 2)
+        int start = 0;
+        if (entries[0].StartsWith("current:", StringComparison.Ordinal))
+        {
+            CourseTerm = entries[0].Substring(8);
+            if (CourseTerm != "" && !Regex.IsMatch(CourseTerm, @"^20\d{2}-20\d{2}[秋春夏冬]季学期$"))
+                throw new ArgumentException("Invalid academic term");
+            start = 1;
+        }
+        if ((entries.Length - start) % 2 != 0 || entries.Length - start > (CourseScoped ? 240 : 16)) throw new ArgumentException("Invalid group scope");
+        for (int i = start; i < entries.Length; i += 2)
         {
             if (!Valid(entries[i], 60) || (entries[i + 1].Length > 0 && !Valid(entries[i + 1], 200)))
                 throw new ArgumentException("Invalid group title");
@@ -43,6 +53,21 @@ internal sealed class ChatGroupScope
         var exact = titles.Where(title => Valid(title, 200) && Key(title) == expected).Take(2).ToArray();
         return exact.Length > 0 || !allowQualified || request.PreviousTitle.Length > 0 ? exact :
             titles.Where(title => Valid(title, 200) && Key(title).Contains(expected)).Take(2).ToArray();
+    }
+
+    internal string[] CourseCandidates(Request request, IEnumerable<string> titles)
+    {
+        string course = Key(request.Name);
+        var term = Regex.Match(CourseTerm ?? "", @"^(20\d{2})-(20\d{2})([秋春夏冬])季学期$");
+        if (!term.Success) return new string[0];
+        string season = term.Groups[3].Value;
+        string year = term.Groups[season == "春" || season == "夏" ? 2 : 1].Value;
+        string academic = "(?:" + Regex.Escape(CourseTerm) + "|" + year + "年?" + season + "(?:季|季学期)?|" + year.Substring(2) + "年?" + season + "(?:季|季学期)?)";
+        const string punctuation = @"[-_·:()【】\[\]]*";
+        string name = course == "c语言" ? "c(?:语言(?:程序设计(?:基础)?)?|程序设计(?:基础)?)" : Regex.Escape(course);
+        string group = "(?:教学群|课程群|作业群|班级群|群)?";
+        var expected = new Regex("^(?:" + academic + punctuation + ")?" + name + group + "(?:" + punctuation + academic + @"\)?)?$");
+        return titles.Where(title => Valid(title, 200) && expected.IsMatch(Key(title))).Take(2).ToArray();
     }
 
     internal static void Bind(string protocol, Request request, string title)
