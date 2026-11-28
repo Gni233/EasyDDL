@@ -344,7 +344,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.4", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.5", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -868,7 +868,7 @@ public final class Workbench {
         JPanel form = column(PAPER);
         add(form, label("说一句你想跟进的信息", 13, MAROON, true), 6);
         add(form, scroll(instruction), 5);
-        add(form, label("例如：QQ 收我的作业，微信收活动报名。", 12, MUTED, false), 4);
+        add(form, label("例如：QQ 收作业，跟进国科大官方公告。", 12, MUTED, false), 4);
         add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
         add(form, label("模型只接收这段要求和当前汇入规则。", 12, MUTED, false), 0);
         String[] buttons = config.configured() ? new String[]{"用模型生成", "本地生成", "取消"} : new String[]{"本地生成", "取消"};
@@ -930,12 +930,12 @@ public final class Workbench {
 
     private void confirmRule(Rule proposal, String instruction) {
         var connections = SubscriptionConnections.afterConfirmation(inbox.rule(), proposal, instruction);
-        var addresses = connections.web() ? FeedReader.mentionedAddresses(instruction) : List.<String>of();
         List<String> feeds;
-        try { feeds = FeedReader.addAddresses(inbox.feeds(), addresses); }
+        try { feeds = FeedReader.addAddresses(inbox.feeds(), connections.feedAddresses()); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        String preview = describe(proposal, true) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后检查网页更新\n" + String.join("\n", addresses));
-        var summary = area(preview, 4);
+        String preview = describe(proposal, true) + (connections.feedAddresses().isEmpty() ? "" :
+                "\n\n网页汇入 · 确认后读取\n" + connections.feedPreview());
+        var summary = area(preview, Math.min(12, 4 + connections.feedAddresses().size() * 3));
         summary.setEditable(false);
         if (ask("确认汇入范围", scroll(summary), "开始汇入")) saveRule(proposal, feeds, () -> {
             var qq = chatSettings.get(Channel.QQ);

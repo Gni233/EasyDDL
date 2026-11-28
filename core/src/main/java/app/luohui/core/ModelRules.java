@@ -21,6 +21,8 @@ public final class ModelRules {
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
             A request for general public announcements (通知公告) can include homework, signup notices and reference items. Apply any requested type restriction.
+            Named public sources supplied below by the app use IMPORT when requested. A publisher or repository name identifies the source and is not a keyword.
+            A repository's release announcements use REFERENCE. When the user names a public source without a topic filter, use empty keywords for that source.
             If the user says 只 or 仅 to restrict sources or kinds, omit the other sources or kinds from the draft.
             reminderHours is an integer from 0 to 168; 0 disables deadline reminders. notifyChanges is a boolean.
             keywords is an array of up to eight strings to match literally in a conversation title or message.
@@ -53,7 +55,12 @@ public final class ModelRules {
         base.put("scopes", scopeObject(current.scopes()));
         base.put("chatGroups", groupObject(current));
         JSONArray messages = new JSONArray();
-        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + "\nCurrent subscription: " + base));
+        var namedFeeds = new ArrayList<String>();
+        for (var target : PublicSources.requested(instruction)) {
+            if (!target.label().isEmpty()) namedFeeds.add(target.label());
+        }
+        String known = namedFeeds.isEmpty() ? "" : "\nPublic sources explicitly named in this request: " + new JSONArray(namedFeeds);
+        messages.put(new JSONObject().put("role", "system").put("content", INSTRUCTIONS + known + "\nCurrent subscription: " + base));
         messages.put(new JSONObject().put("role", "user").put("content", FeedReader.modelInstruction(instruction)));
         return jsonRequest(model, messages, 1400);
     }

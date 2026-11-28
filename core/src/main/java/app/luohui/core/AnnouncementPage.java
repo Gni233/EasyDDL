@@ -22,6 +22,7 @@ final class AnnouncementPage {
     private static final int MAX_LINKS = 1_500;
     private static final int MAX_ROWS = 40;
     private static final int MAX_ROW_DEPTH = 6;
+    private static final URI UCAS_NOTICES = URI.create(PublicSources.UCAS_NOTICES);
     private static final String REMOVED = "nav, aside, footer, [role=banner], [role=navigation], [role=contentinfo], "
             + "script, style, template, noscript, [hidden], [aria-hidden=true]";
     private static final String DATE_MARKERS = "time, [itemprop=datePublished], [data-published], .date, .pub-date, .publish-date, .pubDate";
@@ -46,6 +47,11 @@ final class AnnouncementPage {
         if (origin.isEmpty()) origin = page.getHost();
         Element body = document.body();
         if (body == null) return new Listing(Collections.emptyList(), "");
+        if (UCAS_NOTICES.equals(first)) {
+            // This publisher puts its primary notice list inside an aside.
+            Element notices = body.selectFirst("aside.gp-subRight");
+            if (notices != null) notices.tagName("main");
+        }
         body.select(REMOVED).remove();
         Element main = body.selectFirst("main, [role=main]");
         Element scope = main == null ? body : main;

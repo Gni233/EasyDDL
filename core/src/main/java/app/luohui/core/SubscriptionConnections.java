@@ -4,19 +4,31 @@ import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
 
-public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress) {
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public record SubscriptionConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
+                                      List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
 
     public static SubscriptionConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
         String text = Intake.normalize(FeedReader.withoutLinks(instruction));
         boolean scopeChanged = !previous.sources().equals(applied.sources()) || !previous.kinds().equals(applied.kinds())
                 || !previous.keywords().equals(applied.keywords()) || !previous.scopes().equals(applied.scopes());
-        boolean campusNamed = text.contains("国科大") || text.contains("ucas");
+        boolean campusNamed = false;
+        for (String clause : PublicSources.clauses(text)) {
+            if ((clause.contains("国科大") || clause.contains("ucas")) && PublicSources.namedClause(clause).isEmpty()) {
+                campusNamed = true;
+                break;
+            }
+        }
         boolean chaoxingNamed = text.contains("学习通") || text.contains("超星");
         boolean courseNamed = campusNamed || chaoxingNamed || text.contains("课程平台");
-        boolean chatNamed = text.contains("qq") || text.contains("微信");
+        boolean chatNamed = Intake.QQ_SOURCE.matcher(text).find() || text.contains("微信");
+        var requestedFeeds = PublicSources.requested(instruction);
         boolean webNamed = text.contains("网页") || text.contains("网站") || text.contains("rss") || text.contains("atom")
-                || !FeedReader.mentionedAddresses(instruction).isEmpty();
+                || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
         boolean usesNotifications = sources.contains(Source.QQ) || sources.contains(Source.WECHAT) || sources.contains(Source.CHAOXING);
@@ -34,6 +46,15 @@ public record SubscriptionConnections(boolean notifications, Course course, bool
 
         boolean web = sources.contains(Source.IMPORT) && (webNamed || scopeChanged || allSourcesNamed);
         boolean needsAddress = web && (webNamed || allSourcesNamed || !previous.sources().contains(Source.IMPORT));
-        return new SubscriptionConnections(notifications, course, web, needsAddress);
+        var addresses = new ArrayList<String>();
+        var previews = new ArrayList<String>();
+        if (web) {
+            for (var target : requestedFeeds) {
+                addresses.add(target.address());
+                previews.add(target.preview());
+            }
+        }
+        return new SubscriptionConnections(notifications, course, web, needsAddress && addresses.isEmpty(),
+                Collections.unmodifiableList(addresses), String.join("\n\n", previews));
     }
 }

@@ -767,7 +767,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.4", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.5", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -872,7 +872,7 @@ public final class MainActivity extends Activity {
 
     private void instructionDialog() {
         LinearLayout content = dialogContent();
-        EditText input = field("例如：只收微信的报名通知，截止前两天提醒我", "", 3);
+        EditText input = field("例如：微信收报名，跟进北大教务部公告", "", 3);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1_000)});
         ui.add(content, input, 0);
         boolean modelConfigured = !model.configuration().url().isEmpty();
@@ -932,11 +932,10 @@ public final class MainActivity extends Activity {
 
     private void confirmRule(Intake.Rule proposal, String instruction) {
         var plan = SubscriptionConnections.afterConfirmation(preferences.rule(), proposal, instruction);
-        var addresses = plan.web() ? FeedReader.mentionedAddresses(instruction) : Collections.<String>emptyList();
         List<String> feeds;
-        try { feeds = FeedReader.addAddresses(preferences.webFeeds(), addresses); }
+        try { feeds = FeedReader.addAddresses(preferences.webFeeds(), plan.feedAddresses()); }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
-        String summary = ruleSummary(proposal) + (addresses.isEmpty() ? "" : "\n\n网页地址 · 确认后检查网页更新\n" + String.join("\n", addresses));
+        String summary = ruleSummary(proposal) + (plan.feedAddresses().isEmpty() ? "" : "\n\n网页汇入 · 确认后读取\n" + plan.feedPreview());
         new AlertDialog.Builder(this).setTitle("确认汇入范围").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     applyRule(proposal, plan.notifications(), feeds);

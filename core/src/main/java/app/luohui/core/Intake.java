@@ -10,6 +10,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -160,6 +161,7 @@ public final class Intake {
     private static final Pattern REMINDER = Pattern.compile("(?:提前|截止(?:时间)?前|到期前)\\s*([0-9一二两三四五六七八九十]{1,4})\\s*(个?小时|天|日)");
     private static final Pattern KEYWORDS = Pattern.compile("(?:关键词|包含)\\s*[：:]?\\s*[「“\"]?([^，,。；;」”\"]+)");
     private static final Pattern EXCLUSION = Pattern.compile("不收|不要收|排除|屏蔽");
+    static final Pattern QQ_SOURCE = Pattern.compile("(?<![a-z0-9_./-])qq(?![a-z0-9_./-])");
 
     private Intake() {}
 
@@ -187,10 +189,14 @@ public final class Intake {
             hours = number(reminder.group(1)) * (reminder.group(2).contains("小时") ? 1 : 24);
             if (hours < 1 || hours > 168) throw new IllegalArgumentException("提醒时间支持 1 小时至 7 天。");
         }
-        List<String> words = clearKeywords ? Collections.emptyList() : hasKeywords ? keywords(wordGroup.group(1)) : current.keywords;
+        boolean namedWeb = Arrays.stream(PublicSources.clauses(phrase))
+                .anyMatch(clause -> !PublicSources.namedClause(clause).isEmpty());
+        boolean clearInheritedWords = clearKeywords || namedWeb && sources.equals(EnumSet.of(Source.IMPORT));
+        List<String> words = clearInheritedWords ? Collections.emptyList() : current.keywords;
+        if (hasKeywords) words = keywords(wordGroup.group(1));
         EnumSet<Source> selected = allSources ? EnumSet.allOf(Source.class) : sources.isEmpty() ? current.sources : sources;
         Map<Source, Scope> scopes = Collections.emptyMap();
-        if (!allSources && !allKinds && sources.size() > 1) scopes = clauseScopes(phrase, sources, kinds, words);
+        if (!allSources && !allKinds && sources.size() > 1) scopes = clauseScopes(phrase, sources, kinds, words, !hasKeywords);
         if (kinds.isEmpty() && !allKinds && !hasKeywords && !clearKeywords) {
             scopes = new EnumMap<>(Source.class);
             for (Source source : selected) if (current.scopes.containsKey(source)) scopes.put(source, current.scopes.get(source));
@@ -205,17 +211,26 @@ public final class Intake {
     private static EnumSet<Source> mentionedSources(String phrase) {
         EnumSet<Source> sources = EnumSet.noneOf(Source.class);
         String text = FeedReader.withoutLinks(phrase);
-        if (text.contains("qq")) sources.add(Source.QQ);
+        if (QQ_SOURCE.matcher(text).find()) sources.add(Source.QQ);
         if (text.contains("微信")) sources.add(Source.WECHAT);
         if (text.contains("学习通") || text.contains("超星") || text.contains("国科大在线")) sources.add(Source.CHAOXING);
         if (text.contains("导入") || text.contains("分享") || text.contains("rss") || text.contains("atom")
-                || text.contains("网页") || text.contains("网站") || !FeedReader.mentionedAddresses(phrase).isEmpty()) {
+                || text.contains("网页") || text.contains("网站") || !PublicSources.requested(phrase).isEmpty()) {
             sources.add(Source.IMPORT);
         }
         return sources;
     }
 
     private static EnumSet<Kind> mentionedKinds(String phrase) {
+        EnumSet<Kind> kinds = literalKinds(FeedReader.withoutLinks(phrase));
+        for (String clause : PublicSources.clauses(phrase)) {
+            if (!literalKinds(FeedReader.withoutLinks(clause)).isEmpty()) continue;
+            for (var target : PublicSources.namedClause(clause)) kinds.addAll(target.defaultKinds());
+        }
+        return kinds;
+    }
+
+    private static EnumSet<Kind> literalKinds(String phrase) {
         EnumSet<Kind> kinds = EnumSet.noneOf(Kind.class);
         if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
         if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
@@ -223,16 +238,18 @@ public final class Intake {
         return kinds;
     }
 
-    private static Map<Source, Scope> clauseScopes(String phrase, EnumSet<Source> sources, EnumSet<Kind> kinds, List<String> words) {
+    private static Map<Source, Scope> clauseScopes(String phrase, EnumSet<Source> sources, EnumSet<Kind> kinds, List<String> words,
+                                                  boolean resetNamedWebKeywords) {
         Map<Source, Scope> scopes = new EnumMap<>(Source.class);
-        for (String clause : phrase.split("[，,、。；;]|以及|并且|[和及](?=\\s*(?:qq|微信|学习通|超星|国科大在线|网页|网站))")) {
+        for (String clause : PublicSources.clauses(phrase)) {
             var from = mentionedSources(clause);
             var types = mentionedKinds(clause);
             if (from.size() != 1 || types.isEmpty()) continue;
             Source source = from.iterator().next();
             Scope before = scopes.get(source);
             if (before != null) types.addAll(before.kinds);
-            scopes.put(source, new Scope(types, words));
+            boolean namedWeb = source == Source.IMPORT && resetNamedWebKeywords && !PublicSources.namedClause(clause).isEmpty();
+            scopes.put(source, new Scope(types, namedWeb ? Collections.emptyList() : words));
         }
         var covered = EnumSet.noneOf(Kind.class);
         for (Scope scope : scopes.values()) covered.addAll(scope.kinds);
