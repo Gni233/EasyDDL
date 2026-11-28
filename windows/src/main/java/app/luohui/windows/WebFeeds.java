@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.FeedDiscovery;
+import app.luohui.core.AnnouncementHistory;
 
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
@@ -12,10 +13,14 @@ import java.util.Locale;
 final class WebFeeds {
     private WebFeeds() {}
 
-    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements) {}
+    record Loaded(String address, List<DesktopInbox.Input> entries, int announcements, AnnouncementHistory.Progress history) {}
 
     static Loaded load(String input, String resolved, long now) throws Exception {
-        var loaded = FeedDiscovery.load(input, resolved, now, target -> {
+        return load(input, resolved, null, null, now);
+    }
+
+    static Loaded load(String input, String resolved, AnnouncementHistory.Progress history, AnnouncementHistory.Scope scope, long now) throws Exception {
+        var loaded = FeedDiscovery.load(input, resolved, history, scope, now, target -> {
             var proxy = configuredProxy(target);
             var url = target.toURL();
             return (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
@@ -24,7 +29,7 @@ final class WebFeeds {
                 .map(entry -> new DesktopInbox.Input(DesktopInbox.Channel.WEB, entry.origin(), entry.body(), entry.time(),
                         null, false, entry.key(), null, entry.feed()))
                 .toList();
-        return new Loaded(loaded.address(), entries, loaded.announcementList() ? entries.size() : -1);
+        return new Loaded(loaded.address(), entries, loaded.announcementList() ? entries.size() : -1, loaded.history());
     }
 
     private static Proxy configuredProxy(URI target) {

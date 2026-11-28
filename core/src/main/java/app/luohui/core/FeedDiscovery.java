@@ -9,6 +9,12 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
@@ -22,12 +28,12 @@ public final class FeedDiscovery {
     @FunctionalInterface
     public interface Connections { HttpURLConnection open(URI address) throws IOException; }
 
-    public record Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList) {}
+    public record Loaded(String address, List<FeedReader.Entry> entries, boolean announcementList, AnnouncementHistory.Progress history) {}
 
     private record Page(URI address, FeedReader.Reply reply) {
         Loaded feed(long now) throws Exception {
             var parsed = FeedReader.parseFeed(reply.body(), address, now, true);
-            return new Loaded(parsed.address().toString(), parsed.entries(), false);
+            return new Loaded(parsed.address().toString(), parsed.entries(), false, null);
         }
 
         Document document() throws IOException {
@@ -38,11 +44,22 @@ public final class FeedDiscovery {
             } catch (IllegalArgumentException unsupported) { }
             return Jsoup.parse(new ByteArrayInputStream(reply.body()), encoding, address.toString());
         }
+
+        boolean looksHtml() throws IOException {
+            byte[] body = reply.body();
+            return reply.html() || new String(body, 0, Math.min(512, body.length), StandardCharsets.UTF_8)
+                    .toLowerCase(Locale.ROOT).contains("html");
+        }
     }
 
     private FeedDiscovery() {}
 
     public static Loaded load(String input, String resolved, long now, Connections connections) throws Exception {
+        return load(input, resolved, null, null, now, connections);
+    }
+
+    public static Loaded load(String input, String resolved, AnnouncementHistory.Progress savedHistory,
+                              AnnouncementHistory.Scope scope, long now, Connections connections) throws Exception {
         URI source = FeedReader.address(input);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
         URI saved = resolved == null ? null : sameSite(source, source, resolved);
@@ -55,12 +72,11 @@ public final class FeedDiscovery {
             }
         }
         Page page = fetch(source, source, connections, deadline);
-        byte[] bytes = page.reply().body();
+        page.reply().body();
         if (!page.reply().html()) {
             try { return page.feed(now); }
             catch (FeedReader.FeedException invalid) {
-                if (!new String(bytes, 0, Math.min(512, bytes.length), StandardCharsets.UTF_8)
-                        .toLowerCase(Locale.ROOT).contains("html")) throw invalid;
+                if (!page.looksHtml()) throw invalid;
             }
         }
         Document document = page.document();
@@ -75,19 +91,116 @@ public final class FeedDiscovery {
                 brokenFeed = invalid;
             }
         }
-        var entries = AnnouncementPage.read(document, page.address(), now);
-        if (!entries.isEmpty()) return new Loaded(source.toString(), entries, true);
+        var next = scope == null ? null : AnnouncementHistory.next(document, page.address(), page.address());
+        var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now);
+        if (!listing.entries().isEmpty()) {
+            if (scope == null) return new Loaded(source.toString(), listing.entries(), true, null);
+            return backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline);
+        }
         if (brokenFeed != null) throw brokenFeed;
         throw new FeedReader.FeedException("该网页未提供可读取的更新源或公告列表。");
     }
 
+    private static Loaded backfill(URI source, URI first, AnnouncementPage.Listing listing, AnnouncementHistory.Next next,
+                                   AnnouncementHistory.Progress previous, AnnouncementHistory.Scope scope, long now,
+                                   Connections connections, long deadline) throws Exception {
+        var entries = new LinkedHashMap<String, FeedReader.Entry>();
+        for (var entry : listing.entries()) entries.putIfAbsent(entry.key(), entry);
+        String firstKey = AnnouncementHistory.pageKey(first);
+        String firstContent = AnnouncementHistory.contentKey(listing.entries());
+        String head = FeedChecks.key(listing.shape() + "\n" + firstKey + "\n" + firstContent + "\n" + next);
+        var seen = new LinkedHashSet<String>();
+        seen.add(firstKey);
+        seen.add(firstContent);
+        int pages = 1;
+        URI cursor = next.url();
+        AnnouncementHistory.Stop stop = completed(next);
+        String issue = "";
+        if (previous != null && previous.scope().equals(scope.key()) && previous.head().equals(head)) {
+            if (previous.stop() != AnnouncementHistory.Stop.MORE) return new Loaded(source.toString(), listing.entries(), true, previous);
+            URI saved = sameSite(first, first, previous.next());
+            if (saved != null && AnnouncementHistory.sameList(first, saved)) {
+                seen.addAll(previous.seen());
+                pages = previous.pages();
+                cursor = saved;
+            }
+        }
+
+        var zone = ZoneId.systemDefault();
+        long recent = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
+        if (scope.homeworkOnly() && listing.entries().stream().allMatch(entry -> entry.time() < recent)) {
+            cursor = null;
+            stop = AnnouncementHistory.Stop.AGE;
+        }
+        for (int requests = 1; cursor != null && requests < AnnouncementHistory.PAGES_PER_REFRESH; requests++) {
+            if (seen.contains(AnnouncementHistory.pageKey(cursor))) {
+                cursor = null;
+                stop = AnnouncementHistory.Stop.UNVERIFIED;
+                issue = "下一页入口重复";
+                break;
+            }
+            if (pages >= AnnouncementHistory.MAX_PAGES) {
+                cursor = null;
+                stop = AnnouncementHistory.Stop.LIMIT;
+                break;
+            }
+            try {
+                Page loaded = fetch(source, cursor, connections, deadline, first);
+                if (!loaded.looksHtml()) throw new FeedReader.FeedException("后续页未返回公告网页。");
+                Document html = loaded.document();
+                next = AnnouncementHistory.next(html, first, loaded.address());
+                var rows = AnnouncementPage.read(html, loaded.address(), first, listing.shape(), now).entries();
+                if (rows.isEmpty()) throw new FeedReader.FeedException("后续页的公告结构待核对。");
+                String key = AnnouncementHistory.pageKey(loaded.address());
+                String content = AnnouncementHistory.contentKey(rows);
+                if (seen.contains(key) || seen.contains(content)) {
+                    cursor = null;
+                    stop = AnnouncementHistory.Stop.UNVERIFIED;
+                    issue = "后续页重复显示已核对的内容";
+                    break;
+                }
+                seen.add(key);
+                seen.add(content);
+                pages++;
+                for (var entry : rows) entries.putIfAbsent(entry.key(), entry);
+                cursor = next.url();
+                stop = completed(next);
+                if (cursor != null && pages >= AnnouncementHistory.MAX_PAGES) {
+                    cursor = null;
+                    stop = AnnouncementHistory.Stop.LIMIT;
+                } else if (scope.homeworkOnly() && rows.stream().allMatch(entry -> entry.time() < recent)) {
+                    cursor = null;
+                    stop = AnnouncementHistory.Stop.AGE;
+                }
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
+            } catch (Exception unavailable) {
+                issue = FeedReader.describeFailure(unavailable);
+                break;
+            }
+        }
+        if (cursor != null) stop = AnnouncementHistory.Stop.MORE;
+        var progress = new AnnouncementHistory.Progress(scope.key(), head, new ArrayList<>(seen),
+                cursor == null ? "" : cursor.toString(), pages, stop, issue);
+        return new Loaded(source.toString(), Collections.unmodifiableList(new ArrayList<>(entries.values())), true, progress);
+    }
+
+    private static AnnouncementHistory.Stop completed(AnnouncementHistory.Next next) {
+        return next.uncertain() ? AnnouncementHistory.Stop.UNVERIFIED : AnnouncementHistory.Stop.END;
+    }
+
     private static Page fetch(URI source, URI address, Connections connections, long deadline) throws Exception {
+        return fetch(source, address, connections, deadline, null);
+    }
+
+    private static Page fetch(URI source, URI address, Connections connections, long deadline, URI list) throws Exception {
         for (int redirects = 0; ; redirects++) {
             var reply = FeedReader.download(connections.open(address), WEB_TYPES, deadline);
             int status = reply.status();
             if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) return new Page(address, reply);
             URI next = sameSite(source, address, reply.location());
             if (next == null) throw new FeedReader.FeedException("地址跳转到其他站点或非 HTTPS 页面，请填写最终的 HTTPS 地址。");
+            if (list != null && !AnnouncementHistory.sameList(list, next)) throw new FeedReader.FeedException("后续页跳出了原公告列表。");
             if (redirects >= 3 || next.equals(address)) throw new FeedReader.FeedException("网页源跳转次数过多。");
             address = next;
         }

@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.FeedChecks;
+import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedReader;
 import app.luohui.core.Intake;
@@ -113,21 +114,26 @@ public final class WebFeedJob extends JobService {
     private void refresh(Network network) throws Exception {
         var preferences = new Preferences(this);
         var sources = preferences.webFeeds();
+        var scope = AnnouncementHistory.Scope.of(preferences.rule());
         var resolved = checks(this).resolved(sources);
+        var histories = checks(this).histories(sources);
         var results = new LinkedHashMap<String, FeedChecks.Result>();
         try (var inbox = new InboxStore(this)) {
             for (String source : sources) {
                 if (Thread.currentThread().isInterrupted() || !preferences.rule().sources().contains(Intake.Source.IMPORT)) return;
                 try {
-                    var loaded = FeedDiscovery.load(source, resolved.get(source), System.currentTimeMillis(), address ->
-                            (HttpURLConnection) (network == null ? address.toURL().openConnection() : network.openConnection(address.toURL())));
+                    var loaded = FeedDiscovery.load(source, resolved.get(source), histories.get(source), scope,
+                            System.currentTimeMillis(), address -> (HttpURLConnection) (network == null
+                                    ? address.toURL().openConnection() : network.openConnection(address.toURL())));
+                    if (!scope.equals(AnnouncementHistory.Scope.of(preferences.rule()))) return;
                     if (!preferences.webFeeds().contains(source)) continue;
                     for (var entry : loaded.entries()) {
                         if (Thread.currentThread().isInterrupted()) return;
                         if (!preferences.webFeeds().contains(source)) break;
                         inbox.captureFeed(entry);
                     }
-                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcementList() ? loaded.entries().size() : -1));
+                    results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcementList() ? loaded.entries().size() : -1,
+                            loaded.history()));
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;
@@ -136,7 +142,7 @@ public final class WebFeedJob extends JobService {
                 }
             }
         }
-        if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
+        if (Thread.currentThread().isInterrupted() || results.isEmpty() || !scope.equals(AnnouncementHistory.Scope.of(preferences.rule()))) return;
         checks(this).record(preferences.webFeeds(), results, System.currentTimeMillis());
         InboxStore.changed();
     }

@@ -37,14 +37,15 @@ final class AnnouncementPage {
     private record Link(Element element, String address, String key, String title) {}
     private record Group(Element parent, String tag) {}
     private record Row(Link link, long published, String summary) {}
+    record Listing(List<FeedReader.Entry> entries, String shape) {}
 
     private AnnouncementPage() {}
 
-    static List<FeedReader.Entry> read(Document document, URI page, long now) {
+    static Listing read(Document document, URI page, URI first, String expectedShape, long now) {
         String origin = shorten(document.title().trim(), 180);
         if (origin.isEmpty()) origin = page.getHost();
         Element body = document.body();
-        if (body == null) return Collections.emptyList();
+        if (body == null) return new Listing(Collections.emptyList(), "");
         body.select(REMOVED).remove();
         Element main = body.selectFirst("main, [role=main]");
         Element scope = main == null ? body : main;
@@ -85,13 +86,21 @@ final class AnnouncementPage {
             }
         }
         Map<String, Row> best = Collections.emptyMap();
-        for (var group : groups.values()) if (group.size() > best.size()) best = group;
-        if (best.size() < 2) return Collections.emptyList();
+        String shape = "";
+        for (var group : groups.entrySet()) {
+            String candidate = shape(group.getKey());
+            if (group.getValue().size() > best.size() && (expectedShape == null || expectedShape.equals(candidate))) {
+                best = group.getValue();
+                shape = candidate;
+            }
+        }
+        if (best.size() < (expectedShape == null ? 2 : 1)) return new Listing(Collections.emptyList(), "");
 
         var rows = new ArrayList<>(best.values());
         rows.sort(Comparator.comparingLong(Row::published).reversed());
         var entries = new ArrayList<FeedReader.Entry>();
-        String list = current == null ? GeneralItems.origin(page.toString()) : current;
+        String listingAddress = GeneralItems.linkKey(first.toString());
+        String list = listingAddress == null ? GeneralItems.origin(first.toString()) : listingAddress;
         for (Row row : rows.subList(0, Math.min(MAX_ROWS, rows.size()))) {
             Link link = row.link();
             String bodyText = link.title() + (row.summary().isEmpty() ? "" : "\n" + row.summary()) + "\n" + link.address();
@@ -100,7 +109,18 @@ final class AnnouncementPage {
             var evidence = new GeneralItems.Feed(FeedChecks.key("announcement:" + link.key()), "", false);
             entries.add(new FeedReader.Entry(origin, bodyText, row.published(), fingerprint, evidence));
         }
-        return Collections.unmodifiableList(entries);
+        return new Listing(Collections.unmodifiableList(entries), shape);
+    }
+
+    private static String shape(Group group) {
+        var shape = new StringBuilder(group.tag());
+        Element parent = group.parent();
+        for (int depth = 0; parent != null && depth < 3; depth++, parent = parent.parent()) {
+            var classes = new ArrayList<>(parent.classNames());
+            Collections.sort(classes);
+            shape.append('/').append(parent.normalName()).append('#').append(parent.id()).append('.').append(String.join(".", classes));
+        }
+        return FeedChecks.key(shape.toString());
     }
 
     private static String title(Element anchor) {

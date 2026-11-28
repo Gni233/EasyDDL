@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
@@ -343,7 +344,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.1", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.2", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1690,6 +1691,7 @@ public final class Workbench {
             if (requested) status.setText(feeds.isEmpty() ? "还没有添加网页源。" : "当前规则未包含网页来源。");
             return;
         }
+        var scope = AnnouncementHistory.Scope.of(inbox.rule());
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
@@ -1699,11 +1701,12 @@ public final class Workbench {
                 ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
                 var checks = new LinkedHashMap<String, FeedChecks.Result>();
                 var resolved = feedChecks.resolved(feeds);
+                var histories = feedChecks.histories(feeds);
                 for (String feed : feeds) {
                     try {
-                        var loaded = WebFeeds.load(feed, resolved.get(feed), System.currentTimeMillis());
+                        var loaded = WebFeeds.load(feed, resolved.get(feed), histories.get(feed), scope, System.currentTimeMillis());
                         entries.addAll(loaded.entries());
-                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements()));
+                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history()));
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         break;
@@ -1720,7 +1723,7 @@ public final class Workbench {
                 try {
                     Sync result = get();
                     apply(() -> {
-                        if (!feeds.equals(inbox.feeds())) {
+                        if (!feeds.equals(inbox.feeds()) || !scope.equals(AnnouncementHistory.Scope.of(inbox.rule()))) {
                             refreshFeeds(true);
                             return;
                         }
