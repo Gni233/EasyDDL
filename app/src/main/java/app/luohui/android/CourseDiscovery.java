@@ -323,14 +323,14 @@ final class CourseDiscovery {
     }
 
     private boolean foundAssignment(CourseSync.Imported imported) {
-        boolean completed = imported.completed().contains(assignmentKey);
-        boolean reopened = imported.reopened().contains(assignmentKey);
+        boolean completed = CourseLinks.matchesAssignment(assignmentKey, imported.completed());
+        boolean reopened = CourseLinks.matchesAssignment(assignmentKey, imported.reopened());
         if (completed || reopened) {
             CourseSync.reconcile(owner, completed ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
                     reopened ? java.util.Set.of(assignmentKey) : java.util.Set.of(), saved -> {
                         if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
                     });
-        } else if (imported.pending().contains(assignmentKey)) finish(State.READY);
+        } else if (CourseLinks.matchesAssignment(assignmentKey, imported.pending())) finish(State.READY);
         else return false;
         return true;
     }
@@ -339,7 +339,7 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         navigation++;
         if (!complete) submitted.clear();
-        submitted.removeAll(pending);
+        submitted.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
         if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
         else CourseSync.reconcile(owner, new HashSet<>(submitted), new HashSet<>(reopened), saved -> {
             if (!closed) settleCourse(complete && saved);

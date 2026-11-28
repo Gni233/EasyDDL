@@ -181,6 +181,9 @@ final class InboxStore extends SQLiteOpenHelper {
         String period = platform ? "" : date + '\n';
         String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + text);
         String group = candidate.key() == null ? null : scope + candidate.key();
+        boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
+        String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
+        if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
         if (GeneralItems.supported(candidate.kind())) {
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule);
@@ -193,18 +196,19 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) known = existing.getLong(0);
             }
             if (known != null && !platform) return new Result(known, false, false);
-            Entry previous = group == null ? null : find(database, "item_key", group);
+            Entry keyed = group == null ? null : find(database, "item_key", group);
+            Entry previous = keyed;
             if (known != null) previous = find(database, "id", Long.toString(known));
-            else if (!demo && candidate.kind() == Intake.Kind.HOMEWORK) {
-                Entry matching = findHomework(database, sender, text, candidate, learned, timestamp);
-                if (matching != null) previous = matching;
+            else if (liveHomework && (assignment == null || keyed == null
+                    || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
+                previous = findHomework(database, sender, text, candidate, group, learned, timestamp);
             }
             if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK) {
                 previous = findByLink(database, candidate.kind(), demo, candidate.link());
             }
             ContentValues values = new ContentValues();
             if (previous == null) {
-                values.put("item_key", group);
+                values.put("item_key", keyed == null ? group : null);
                 values.put("kind", candidate.kind().name());
                 values.put("title", candidate.title());
                 values.put("due", candidate.isChange() ? null : candidate.due());
@@ -223,7 +227,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
                 values.put("updated", Math.max(timestamp, previous.updated()));
                 if (platform) values.put("title", candidate.title());
-                if (candidate.link() != null && (previous.link() == null || platform || canUpdateDue && CourseLinks.assignmentKey(previous.link()) == null)) values.put("link", candidate.link());
+                boolean newSubmission = assignment != null && CourseLinks.assignmentKey(previous.link()) == null;
+                if (candidate.link() != null && (previous.link() == null || platform || newSubmission
+                        || canUpdateDue && CourseLinks.assignmentKey(previous.link()) == null)) values.put("link", candidate.link());
                 if (canUpdateDue || platform && isNewer && candidate.due() != null
                         || previous.due() == null && candidate.due() != null && !candidate.isChange()) {
                     values.put("due", candidate.due());
@@ -343,17 +349,20 @@ final class InboxStore extends SQLiteOpenHelper {
         }
     }
 
-    private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, HomeworkPatterns.Rules learned, long now) {
+    private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, String group,
+                               HomeworkPatterns.Rules learned, long now) {
         String link = CourseLinks.assignmentKey(incoming.link());
+        if (link == null && Intake.assignmentLinks(body).size() > 1) return null;
         Set<String> shaped = learned.keys(body);
         String title = taskTitle(incoming.title());
         String course = taskTitle(context);
-        if (link == null && (course.length() < 3 || shaped.isEmpty() && title.length() < 3)) return null;
+        var sections = homeworkSections(context, body);
+        if (link == null && group == null && (course.length() < 3 || shaped.isEmpty() && title.length() < 3)) return null;
         long matched = -1;
         int strongest = 0;
         var identical = new HashSet<Long>();
         try (Cursor cursor = db.rawQuery("""
-                SELECT entries.id, entries.title, entries.link, evidence.context, evidence.body
+                SELECT entries.id, entries.title, entries.link, evidence.context, evidence.body, entries.item_key, entries.updated
                 FROM entries JOIN evidence ON evidence.entry_id = entries.id
                 WHERE entries.kind = 'HOMEWORK' AND entries.demo = 0 AND entries.updated > ?
                 ORDER BY entries.updated DESC LIMIT 500
@@ -363,10 +372,15 @@ final class InboxStore extends SQLiteOpenHelper {
                 String oldCourse = taskTitle(cursor.getString(3));
                 int score = 0;
                 if (link != null && oldLink != null) {
-                    if (link.equals(oldLink)) score = 4;
-                } else if (course.length() >= 3 && oldCourse.length() >= 3 && (course.contains(oldCourse) || oldCourse.contains(course))) {
-                    if (title.equals(taskTitle(cursor.getString(1))) && title.length() >= 3) score = 3;
-                    else if (shaped.stream().anyMatch(learned.keys(cursor.getString(4))::contains)) score = 2;
+                    int match = CourseLinks.assignmentMatch(link, oldLink);
+                    if (match > 0) score = 4 + match;
+                } else if (Math.abs(cursor.getLong(6) - now) <= 135L * 24 * HOUR
+                        && !HomeworkPatterns.differentSections(sections, homeworkSections(cursor.getString(3), cursor.getString(4)))) {
+                    if (group != null && group.equals(cursor.getString(5))) score = 4;
+                    else if (course.length() >= 3 && oldCourse.length() >= 3 && (course.contains(oldCourse) || oldCourse.contains(course))) {
+                        if (title.equals(taskTitle(cursor.getString(1))) && title.length() >= 3) score = 3;
+                        else if (shaped.stream().anyMatch(learned.keys(cursor.getString(4))::contains)) score = 2;
+                    }
                 }
                 if (score == 0) continue;
                 if (score > strongest) { strongest = score; matched = cursor.getLong(0); identical.clear(); }
@@ -374,6 +388,11 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         return matched >= 0 && identical.size() == 1 ? find(db, "id", Long.toString(matched)) : null;
+    }
+
+    private static Set<String> homeworkSections(String context, String body) {
+        String firstLine = body.split("[\\r\\n]", 2)[0];
+        return HomeworkPatterns.sections(context + '\n' + firstLine);
     }
 
     private static String taskTitle(String text) {
@@ -506,9 +525,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static WorkDetail workDetail(SQLiteDatabase database, long id, String key) {
-        try (var row = database.rawQuery("SELECT overview,prompts,attachments FROM work_details WHERE entry_id = ? AND assignment_key = ?",
-                new String[]{Long.toString(id), key})) {
-            return row.moveToFirst() ? new WorkDetail(row.getString(0), row.getString(1), row.getString(2)) : null;
+        try (var row = database.rawQuery("SELECT overview,prompts,attachments,assignment_key FROM work_details WHERE entry_id = ?",
+                new String[]{Long.toString(id)})) {
+            return row.moveToFirst() && CourseLinks.assignmentMatch(key, row.getString(3)) > 0
+                    ? new WorkDetail(row.getString(0), row.getString(1), row.getString(2)) : null;
         }
     }
 
@@ -522,15 +542,16 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
-                if (!key.equals(CourseLinks.assignmentKey(entry.link()))) continue;
-                var old = workDetail(database, entry.id(), key);
+                String entryKey = CourseLinks.assignmentKey(entry.link());
+                if (CourseLinks.assignmentMatch(key, entryKey) == 0) continue;
+                var old = workDetail(database, entry.id(), entryKey);
                 var detail = new WorkDetail(summary.isEmpty() && old != null ? old.overview() : summary,
                         questions.isEmpty() && old != null ? old.prompts() : questions,
                         files.isEmpty() && old != null ? old.attachments() : files);
                 if (detail.equals(old)) continue;
                 var values = new ContentValues();
                 values.put("entry_id", entry.id());
-                values.put("assignment_key", key);
+                values.put("assignment_key", entryKey);
                 values.put("overview", detail.overview());
                 values.put("prompts", detail.prompts());
                 values.put("attachments", detail.attachments());
@@ -554,8 +575,8 @@ final class InboxStore extends SQLiteOpenHelper {
             for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (key == null) continue;
-                boolean reopen = reopened.contains(key);
-                boolean submitted = !reopen && completed.contains(key);
+                boolean reopen = CourseLinks.matchesAssignment(key, reopened);
+                boolean submitted = !reopen && CourseLinks.matchesAssignment(key, completed);
                 if (!submitted && !(reopen && entry.submitted()) || submitted && entry.submitted()) continue;
                 var values = new ContentValues();
                 values.put("done", submitted ? 1 : 0);

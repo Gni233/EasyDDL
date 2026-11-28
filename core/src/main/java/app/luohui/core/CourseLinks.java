@@ -2,7 +2,10 @@ package app.luohui.core;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 public final class CourseLinks {
     public static final String CHAOXING = "https://i.chaoxing.com/";
@@ -82,20 +85,68 @@ public final class CourseLinks {
                 || !url.getPath().toLowerCase(Locale.ROOT).matches(".*?/(?:work|homework)/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)/?")) return null;
         String host = url.getHost().toLowerCase(Locale.ROOT);
         var values = new ArrayList<String>();
+        var identifiers = new HashMap<String, String>();
         boolean identified = false;
         for (String field : url.getRawQuery().split("&")) {
             int separator = field.indexOf('=');
             if (separator == -1) continue;
             String name = field.substring(0, separator).toLowerCase(Locale.ROOT);
             String value = field.substring(separator + 1);
-            if (!value.matches("[a-zA-Z0-9_-]{1,100}")) continue;
             if (name.matches("workid|answerid|workanswerid|workrelationid|homeworkid")) identified = true;
             else if (!name.matches("courseid|clazzid|classid")) continue;
+            if (!value.matches("[a-zA-Z0-9_-]{1,100}")) return null;
+            String fieldName = name.equals("clazzid") ? "classid" : name;
+            String previous = identifiers.putIfAbsent(fieldName, value);
+            if (previous != null && !previous.equals(value)) return null;
             values.add(name + '=' + value);
         }
         if (!identified || host.startsWith("passport") || host.startsWith("sso.") || host.startsWith("cas.")) return null;
         values.sort(String::compareTo);
         return host + '|' + String.join("&", values);
+    }
+
+    /** Returns a higher score for identical identifiers than for a verified variant of the same assignment. */
+    public static int assignmentMatch(String leftKey, String rightKey) {
+        if (leftKey == null || rightKey == null) return 0;
+        if (leftKey.equals(rightKey)) return 2;
+        int separator = leftKey.indexOf('|');
+        if (separator < 1 || rightKey.indexOf('|') != separator || !leftKey.regionMatches(0, rightKey, 0, separator)) return 0;
+        var left = assignmentFields(leftKey.substring(separator + 1));
+        var right = assignmentFields(rightKey.substring(separator + 1));
+        if (left.isEmpty() || right.isEmpty()) return 0;
+        if (left.equals(right)) return 2;
+        for (var field : left.entrySet()) {
+            String other = right.get(field.getKey());
+            if (other != null && !other.equals(field.getValue())) return 0;
+        }
+        if (!shared(left, right, "courseid")) return 0;
+        boolean sameClass = shared(left, right, "classid");
+        boolean sameWork = shared(left, right, "workid") || shared(left, right, "homeworkid");
+        boolean sameCourseRecord = shared(left, right, "workrelationid") || shared(left, right, "answerid")
+                || shared(left, right, "workanswerid");
+        return sameCourseRecord || sameWork && sameClass ? 1 : 0;
+    }
+
+    public static boolean matchesAssignment(String key, Collection<String> references) {
+        return key != null && (references.contains(key) || references.stream().anyMatch(reference -> assignmentMatch(key, reference) > 0));
+    }
+
+    private static Map<String, String> assignmentFields(String query) {
+        var fields = new HashMap<String, String>();
+        for (String term : query.split("&")) {
+            int divider = term.indexOf('=');
+            if (divider < 1) return java.util.Collections.emptyMap();
+            String name = term.substring(0, divider);
+            String value = term.substring(divider + 1);
+            String previous = fields.putIfAbsent(name.equals("clazzid") ? "classid" : name, value);
+            if (previous != null && !previous.equals(value)) return java.util.Collections.emptyMap();
+        }
+        return fields;
+    }
+
+    private static boolean shared(Map<String, String> left, Map<String, String> right, String field) {
+        String value = left.get(field);
+        return value != null && value.equals(right.get(field));
     }
 
     private static URI https(String value) {

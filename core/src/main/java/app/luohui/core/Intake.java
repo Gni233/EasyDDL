@@ -375,6 +375,11 @@ public final class Intake {
             if (changed && (DEADLINE.matcher(text).find() || SIGNUP_CHANGE.matcher(text).find())) due = deadline(dateText, received, zone);
             else if (!changed) due = eventDeadline(text, received, zone);
         }
+        if (kind == Kind.HOMEWORK) {
+            var assignments = assignmentLinks(body);
+            if (assignments.size() > 1) link = null;
+            else if (!assignments.isEmpty()) link = assignments.get(0);
+        }
         String subject = itemTitle(text);
         String key = identity(kind, text, subject, context, link);
         return new Candidate(kind, subject, key, link, due, changed);
@@ -394,6 +399,18 @@ public final class Intake {
             }
         }
         return null;
+    }
+
+    public static List<String> assignmentLinks(String body) {
+        var links = new ArrayList<String>();
+        var matches = URL.matcher(body);
+        while (matches.find()) {
+            String address = matches.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
+            String key = CourseLinks.assignmentKey(address);
+            if (key == null) continue;
+            if (links.stream().noneMatch(existing -> CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(existing)) > 0)) links.add(address);
+        }
+        return links;
     }
 
     private static String itemTitle(String text) {

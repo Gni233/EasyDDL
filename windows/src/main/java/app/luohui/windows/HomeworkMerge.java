@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -52,7 +53,7 @@ final class HomeworkMerge {
             } else if (notice.signatures.size() > 1) {
                 var targets = new LinkedHashSet<Work>();
                 for (String signature : notice.signatures) {
-                    Work single = new Work(notice.item, notice.courses, Set.of(signature), notice.links, Set.of(), "");
+                    Work single = new Work(notice.item, notice.courses, Set.of(signature), notice.links, Set.of(), notice.sections, "");
                     Work target = uniqueMatch(single, assignments, true);
                     if (target != null) targets.add(target);
                 }
@@ -87,7 +88,17 @@ final class HomeworkMerge {
     }
 
     private static int score(Work left, Work right, boolean platform) {
-        if (!left.links.isEmpty() && !right.links.isEmpty()) return intersects(left.links, right.links) ? 100 : 0;
+        if (!left.links.isEmpty() && !right.links.isEmpty()) {
+            int best = 0;
+            for (String link : left.links) {
+                int match = 0;
+                for (String other : right.links) match = Math.max(match, CourseLinks.assignmentMatch(link, other));
+                if (match == 0) return 0;
+                best = Math.max(best, match);
+            }
+            return 100 + best;
+        }
+        if (HomeworkPatterns.differentSections(left.sections, right.sections)) return 0;
         if (Math.abs(left.item.updated() - right.item.updated()) > SAME_TERM) return 0;
         String title = right.title;
         boolean exactTitle = title.length() >= 5 && title.equals(left.title);
@@ -142,14 +153,20 @@ final class HomeworkMerge {
         var courses = new LinkedHashSet<String>();
         var identities = new LinkedHashSet<String>();
         var links = new LinkedHashSet<String>();
+        var sections = new LinkedHashSet<String>();
         var learnedKeys = new LinkedHashSet<>(learned.keys(item.title()));
         addLink(links, item.link());
         Set<String> titleSignatures = signatures(item.title());
         for (Evidence source : item.evidence()) {
             if (platform && source.channel() != Channel.CHAOXING) continue;
             addCourse(courses, source.origin(), platform);
+            sections.addAll(HomeworkPatterns.sections(source.origin()));
             var tag = COURSE_TAG.matcher(source.body());
-            if (tag.find()) addCourse(courses, tag.group(1) == null ? tag.group(2) : tag.group(1), platform);
+            if (tag.find()) {
+                String course = tag.group(1) == null ? tag.group(2) : tag.group(1);
+                addCourse(courses, course, platform);
+                sections.addAll(HomeworkPatterns.sections(course));
+            }
             if (titleSignatures.isEmpty()) identities.addAll(signatures(source.body()));
             if (!platform && !source.approximate()) learnedKeys.addAll(learned.keys(source.body()));
             addLink(links, source.link());
@@ -157,12 +174,12 @@ final class HomeworkMerge {
             while (candidates.find()) addLink(links, Intake.extractLink(candidates.group()));
         }
         if (!titleSignatures.isEmpty()) identities.addAll(titleSignatures);
-        return new Work(item, courses, identities, links, learnedKeys, compact(item.title()));
+        return new Work(item, courses, identities, links, learnedKeys, sections, compact(item.title()));
     }
 
     private static void addLink(Set<String> links, String link) {
-        String address = ChaoxingConnect.assignmentAddress(link);
-        if (address != null) links.add(address);
+        String key = CourseLinks.assignmentKey(link);
+        if (key != null) links.add(key);
     }
 
     private static void addCourse(Set<String> labels, String context, boolean platform) {
@@ -198,5 +215,5 @@ final class HomeworkMerge {
 
     private static String compact(String value) { return Intake.normalize(value).replaceAll("[^\\p{L}\\p{N}]", ""); }
 
-    private record Work(Item item, Set<String> courses, Set<String> signatures, Set<String> links, Set<String> learnedKeys, String title) {}
+    private record Work(Item item, Set<String> courses, Set<String> signatures, Set<String> links, Set<String> learnedKeys, Set<String> sections, String title) {}
 }

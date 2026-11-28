@@ -150,14 +150,14 @@ final class ChaoxingConnect {
         boolean pending = false;
         for (int i = 0; i < Math.min(300, rows.length()); i++) {
             var row = rows.optJSONObject(i);
-            if (row == null || !key.equals(CourseLinks.assignmentKey(row.optString("url")))) continue;
+            if (row == null || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(row.optString("url"))) == 0) continue;
             String state = row.optString("status");
             if (state.equals("可补交") || state.equals("待重做")) return false;
             pending |= OPEN_STATES.contains(state);
         }
         var completed = page.optJSONArray("completed");
         if (!pending && completed != null) for (int i = 0; i < Math.min(300, completed.length()); i++) {
-            if (key.equals(CourseLinks.assignmentKey(completed.optString(i)))) return true;
+            if (CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(completed.optString(i))) > 0) return true;
         }
         return null;
     }
@@ -280,7 +280,8 @@ final class ChaoxingConnect {
                         identity + '\n' + body, detail));
             }
         }
-        for (Input pending : inputs.values()) completed.remove(CourseLinks.assignmentKey(pending.courseWork().link()));
+        var pending = inputs.values().stream().map(input -> CourseLinks.assignmentKey(input.courseWork().link())).filter(java.util.Objects::nonNull).toList();
+        completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
         return new Scan(List.copyOf(inputs.values()), Set.copyOf(completed), List.copyOf(courses), inspected, skipped, partial || skipped > 0);
     }
 
@@ -304,7 +305,7 @@ final class ChaoxingConnect {
             String path = uri.getRawPath();
             String lowerPath = path.toLowerCase(Locale.ROOT);
             if (lowerPath.matches(".*(?:login|signin|captcha|passport).*")) return null;
-            if (assignment && !lowerPath.matches(".*?/(?:work|homework)/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)/?")) return null;
+            if (assignment && CourseLinks.assignmentKey(input) == null) return null;
             Map<String, String> identifiers = new LinkedHashMap<>();
             String query = uri.getRawQuery();
             if (query != null) {

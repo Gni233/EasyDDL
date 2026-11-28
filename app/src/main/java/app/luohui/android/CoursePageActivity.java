@@ -101,7 +101,7 @@ public final class CoursePageActivity extends Activity {
                 if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
                 importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
-                        && assignmentKey.equals(CourseLinks.assignmentKey(url))) readWorkDetail(url, pageGeneration, 0);
+                        && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
                 if (connecting) discoverAfterLogin(url, 0);
                 if (refreshEntry && discovery == null) startDiscovery(false);
             }

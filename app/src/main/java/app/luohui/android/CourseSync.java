@@ -230,7 +230,6 @@ final class CourseSync {
                 String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
                 if (title.isEmpty() || !OPEN.contains(status)) { partial = true; continue; }
                 if (key != null) {
-                    completed.remove(key);
                     pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
@@ -256,6 +255,7 @@ final class CourseSync {
                         && !status.equals("可补交") && !status.equals("待重做")) continue;
                 if (inbox.captureCourse(course, body, now).added()) added++;
             }
+            completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
             if (reconcile) inbox.reconcileCourse(completed, reopened);
         }
         return new Imported(added, partial, completed, pending, reopened);

@@ -16,11 +16,26 @@ public final class HomeworkPatterns {
     private static final Pattern ANNOUNCEMENT = Pattern.compile("群公告|截止|截至|作业(?:要求|布置|提交|题目|如下|内容|[：:])|交作业|提交(?:到|至|前)|请.{0,20}(?:提交|完成|上交|补交)|可(?:以)?补交|开放补交|第.{1,8}次作业|必做|作业安排|作业范围|共.{1,5}题");
     private static final Pattern QUESTION = Pattern.compile("请问|我想问|问一下|怎么(?:办|交|提交|补交)|什么情况|有人知道|还有什么办法|(?:能否|是否|还能|可以).{0,8}补交[吗么？?]");
     private static final Pattern EXPLICIT_ASSIGNMENT = Pattern.compile("^\\s*(?:【群公告】|群公告[：:])|作业(?:已经|现已|已)(?:发布|布置)|作业(?:要求|题目|如下|范围)[：:]|请查收.{0,20}作业");
+    private static final Pattern SECTION = Pattern.compile("(?:第)?(?<![a-z0-9])([a-z]{1,2}|[0-9]{1,4}|[一二两三四五六七八九十零〇]{1,4})\\s*(?:教学)?班(?=$|[\\s群课程作教实的\\p{Punct}】）])");
 
     public static boolean question(String body) { return QUESTION.matcher(body).find(); }
 
     public static boolean announcement(String body) {
         return ANNOUNCEMENT.matcher(body).find() && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
+    }
+
+    public static Set<String> sections(String value) {
+        var sections = new LinkedHashSet<String>();
+        var matcher = SECTION.matcher(Intake.normalize(value));
+        while (matcher.find()) {
+            String label = matcher.group(1);
+            sections.add(label.matches("[a-z]+") ? label : Integer.toString(ordinal(label)));
+        }
+        return sections;
+    }
+
+    public static boolean differentSections(Set<String> left, Set<String> right) {
+        return !left.isEmpty() && !right.isEmpty() && Collections.disjoint(left, right);
     }
 
     private static final String COUNT = "{n}";

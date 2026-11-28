@@ -288,7 +288,15 @@ final class DesktopInbox {
                         || old.evidence.stream().anyMatch(item -> actionKey.equals(GeneralItems.linkKey(item.link)))) ? 2
                         : old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
-            } else if (sameItem(old, identity, candidate.link()) || sameItem(old, noticeIdentity, null) || sameItem(old, legacyIdentity, null)) {
+            } else if (!old.sample && old.kind == Kind.HOMEWORK) {
+                String known = CourseLinks.assignmentKey(old.link);
+                String incoming = CourseLinks.assignmentKey(candidate.link());
+                int strength = known != null && incoming != null ? CourseLinks.assignmentMatch(known, incoming)
+                        : old.identity != null && old.identity.startsWith("live:chaoxing:")
+                        && (old.identity.equals(identity) || old.identity.equals(noticeIdentity) || old.identity.equals(legacyIdentity)) ? 2 : 0;
+                if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
+                else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
+            } else if (sameItem(old, identity, candidate.link())) {
                 linkedIndex = i;
             }
         }
@@ -375,11 +383,6 @@ final class DesktopInbox {
     }
 
     private static boolean sameItem(Item old, String identity, String incoming) {
-        if (old.kind == Kind.HOMEWORK && !old.sample) {
-            if (identity != null && identity.startsWith("live:chaoxing:") && identity.equals(old.identity)) return true;
-            String target = ChaoxingConnect.assignmentAddress(incoming);
-            return target != null && target.equals(ChaoxingConnect.assignmentAddress(old.link));
-        }
         if (identity != null && identity.equals(old.identity)) return true;
         if (incoming == null || !incoming.equals(old.link)) return false;
         String address = URI.create(incoming).getPath();
@@ -405,8 +408,8 @@ final class DesktopInbox {
             if (item.sample || item.kind != Kind.HOMEWORK) return item;
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) return item;
-            if (reopened.contains(key)) return item.submitted ? withDone(item, false, false, now) : item;
-            return completed.contains(key) ? withDone(item, true, true, now) : item;
+            if (CourseLinks.matchesAssignment(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;
+            return CourseLinks.matchesAssignment(key, completed) ? withDone(item, true, true, now) : item;
         }).toList();
         if (updated.equals(items)) return false;
         commit(updated, rule, feeds, nextId);
