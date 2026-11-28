@@ -184,6 +184,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
         }
         if (AgendaQuery.reads(text)) {
+            var source = SourceAlias.search(text, before);
+            if (source != null) {
+                var query = AgendaQuery.local(source.filters()).scoped(source.target());
+                return new InstructionPlan(before, null, "", null, original, null, null, query, null);
+            }
             return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text), null);
         }
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
@@ -222,6 +227,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (followUp != null) return new InstructionPlan(before, null, "", null, original, null, null, followUp, null);
         var parts = split(text);
         if (parts.clauses.size() == 1) {
+            var source = SourceAlias.search(parts.clauses.get(0), before);
+            if (source != null) {
+                var query = scopedQuery(name, source, before.memory, complete);
+                return new InstructionPlan(before, null, "", null, original, null, null, query, null);
+            }
             var activity = AgendaQuery.simpleActivity(parts.clauses.get(0));
             if (activity != null) return new InstructionPlan(before, null, "", null, original, null, null, activity, null);
         }
@@ -303,9 +313,23 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (intakeParts.isEmpty() && itemParts.isEmpty() && website == null && group == null && !context.isEmpty()) {
                 queryText += "，" + String.join("，", context);
             }
-            query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
+            var source = SourceAlias.search(queryText, before);
+            if (source != null) query = scopedQuery(name, source, memory, complete);
+            else {
+                query = AgendaQuery.response(complete.run(AgendaQuery.request(name, queryText, java.time.LocalDate.now(), memory, previous)));
+                if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scoped(previous.target());
+            }
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+    }
+
+    private static AgendaQuery scopedQuery(String model, SourceAlias.Search source, InstructionMemory memory, Complete complete) throws Exception {
+        AgendaQuery query;
+        try { query = AgendaQuery.local(source.filters()); }
+        catch (IllegalArgumentException moreSpecific) {
+            query = AgendaQuery.response(complete.run(AgendaQuery.request(model, source.filters(), java.time.LocalDate.now(), memory, null)));
+        }
+        return query.scoped(source.target());
     }
 
     private static JSONArray route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,
@@ -340,6 +364,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var target = edit.binding();
             if (target.source() == Intake.Source.IMPORT) {
                 var known = RememberedWebsite.named(before, target.name());
+                if (before.intake.calendarFeed(known.address())) {
+                    throw new IllegalArgumentException("这个来源按日历汇入，请从网页与日历管理对应来源。");
+                }
                 var scope = compiler.compile(edit, known.currentScope(before.intake));
                 if (scope.kinds().equals(java.util.EnumSet.of(Intake.Kind.SCHEDULE))) {
                     throw new IllegalArgumentException("仅日程的地址用于日历接入。要连接日历，请在汇入中附上日历地址。");

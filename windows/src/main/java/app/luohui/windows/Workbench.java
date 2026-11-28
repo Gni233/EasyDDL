@@ -18,6 +18,7 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -1655,7 +1656,8 @@ public final class Workbench {
             indexed.put(item.id(), point);
             if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), item.evidence().getFirst().key()));
             var origins = item.evidence().stream().filter(source -> !source.approximate())
-                    .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
+                    .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time(),
+                            query.target() == null ? java.util.Map.of() : AgendaSource.receipts(source.provenance(), source.time()))).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                     item.completedAt(), item.done(), item.submitted(),
@@ -1680,7 +1682,7 @@ public final class Workbench {
         matches.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         matches.setSelectedIndex(0);
         matches.setVisibleRowCount(Math.min(12, results.size()));
-        if (results.isEmpty()) add(body, label("没有符合条件的已收录事项。", 13, MUTED, false), 0);
+        if (results.isEmpty()) add(body, label(query.emptyText(facts), 13, MUTED, false), 0);
         else add(body, scroll(matches), 0);
         var buttons = new ArrayList<String>();
         if (!results.isEmpty()) buttons.add("查看详情");

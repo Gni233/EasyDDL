@@ -27,7 +27,6 @@ public record RememberedWebsite(String address, String label, String identity) {
         if (matches.size() != 1) throw new IllegalArgumentException("网页「" + label + "」"
                 + (matches.isEmpty() ? "当前没有可核对的网页源。" : "对应多个网页源，请在记忆里写明具体栏目。"));
         var match = matches.entrySet().iterator().next();
-        if (before.intake().calendarFeed(match.getKey())) throw new IllegalArgumentException("这个来源按日历汇入，请从网页与日历管理对应来源。");
         return new RememberedWebsite(match.getKey(), match.getValue(), id(match.getKey()));
     }
 

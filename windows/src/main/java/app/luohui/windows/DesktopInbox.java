@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
@@ -103,9 +104,18 @@ final class DesktopInbox {
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
     record WorkDetail(String overview, String prompts, String attachments) {}
-    record Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate) {
+    record Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate, String provenance) {
+        Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate) {
+            this(channel, origin, body, time, link, key, approximate, "");
+        }
+
         boolean copiedFromWechat() {
             return channel == Channel.WECHAT && digest("live:" + ChatHistory.evidenceKey("wechat-copy", origin, body, time)).equals(key);
+        }
+
+        Evidence withSource(String source, long received) {
+            String updated = AgendaSource.withReceipt(provenance, time, source, received);
+            return provenance.equals(updated) ? this : new Evidence(channel, origin, body, time, link, key, approximate, updated);
         }
     }
     record Item(long id, Kind kind, String title, String identity, Long due, String link, long updated,
@@ -511,7 +521,9 @@ final class DesktopInbox {
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
-        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false);
+        String sourceKey = input.sample ? "" : input.channel == Channel.WEB ? AgendaSource.websiteKey(input.webAddress)
+                : rawKey.startsWith("qq-history:") || rawKey.startsWith("wechat-copy:") ? AgendaSource.groupKey(input.channel.source, origin) : "";
+        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false).withSource(sourceKey, input.time);
         var published = !input.sample && input.channel == Channel.WEB ? SignupMatch.incoming(input.feed, body, input.time, zone) : null;
         var forwarded = !input.sample && input.feed == null && candidate.kind() == Kind.EVENT && !candidate.isChange()
                 && signupChat(source) ? SignupMatch.forwarded(body, candidate.due(), candidate.link(), input.time, zone) : null;
@@ -524,10 +536,22 @@ final class DesktopInbox {
         boolean reobservedCourse = false;
         for (int i = 0; i < working.size(); i++) {
             Item old = working.get(i);
-            if (old.evidence.stream().anyMatch(evidence -> key.equals(evidence.key)
-                    || general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY)
-                    && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
-                    && evidence.origin.equals(origin))) {
+            boolean legacyWeb = general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY);
+            var knownEvidence = old.evidence.stream().filter(evidence -> key.equals(evidence.key)
+                    || legacyWeb && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
+                    && evidence.origin.equals(origin)).findFirst().orElse(null);
+            if (knownEvidence != null) {
+                boolean provenanceChanged = false;
+                if (!sourceKey.isEmpty() && (!automatic || routingRule.accepts(parsingSource, candidate.kind(), origin, body, old.title))) {
+                    var updated = knownEvidence.withSource(sourceKey, input.time);
+                    if (updated != knownEvidence) {
+                        var sources = new ArrayList<>(old.evidence);
+                        sources.set(sources.indexOf(knownEvidence), updated);
+                        old = withEvidence(old, sources);
+                        working.set(i, old);
+                        provenanceChanged = true;
+                    }
+                }
                 signupReplay = published != null && old.general.matches(input.feed) && published.equals(publishedSignup(old, published.key()))
                         && published.form().equals(GeneralItems.linkKey(old.link));
                 if (general && input.feed != null && (old.general.equals(GeneralItems.State.EMPTY)
@@ -546,7 +570,7 @@ final class DesktopInbox {
                             return new Result(old.id, false, false, true);
                         }
                     }
-                    return new Result(old.id, false, false);
+                    return new Result(old.id, false, false, provenanceChanged);
                 }
                 // A course can move the deadline back to a value previously seen in the same assignment.
                 linkedIndex = i;
@@ -645,6 +669,12 @@ final class DesktopInbox {
         return new Result(old.id, true, amend);
     }
 
+    private static Item withEvidence(Item item, List<Evidence> sources) {
+        return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
+                item.attention, item.sample, item.amended, item.remindedFor, List.copyOf(sources), item.workDetail,
+                item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+    }
+
     private Item refreshCountdown(Item item, Evidence incoming) {
         var sources = new ArrayList<>(item.evidence);
         for (int i = 0; i < sources.size(); i++) {
@@ -652,9 +682,7 @@ final class DesktopInbox {
             if (!incoming.key.equals(previous.key) || !HomeworkDates.newerCountdown(previous.body, previous.time,
                     incoming.body, incoming.time, zone)) continue;
             sources.set(i, incoming);
-            return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
-                    item.attention, item.sample, item.amended, item.remindedFor, List.copyOf(sources),
-                    item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+            return withEvidence(item, sources);
         }
         return item;
     }
@@ -1100,7 +1128,12 @@ final class DesktopInbox {
                     String key = values.getProperty(e + "key");
                     boolean approximate = yes(values, e + "approximate") || channel == Channel.WECHAT && digest("live:"
                             + ChatHistory.evidenceKey("wechat-history", origin, body, time)).equals(key);
-                    sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate));
+                    String provenance = values.getProperty(e + "provenance", "");
+                    if (provenance.isEmpty() && !approximate && ChatGroups.supports(channel.source)
+                            && digest("live:" + ChatHistory.evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, time)).equals(key)) {
+                        provenance = AgendaSource.groupKey(channel.source, origin);
+                    }
+                    sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate, provenance));
                 }
                 saved.add(new Item(number(values, p + "id"), Kind.valueOf(values.getProperty(p + "kind")),
                         values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
@@ -1298,6 +1331,7 @@ final class DesktopInbox {
             put(values, e + "time", source.time);
             put(values, e + "link", source.link);
             put(values, e + "key", source.key);
+            if (!source.provenance.isEmpty()) put(values, e + "provenance", source.provenance);
             if (source.approximate) put(values, e + "approximate", true);
         }
     }

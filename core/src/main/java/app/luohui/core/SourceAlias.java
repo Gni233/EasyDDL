@@ -19,6 +19,10 @@ record SourceAlias(String alias, Intake.Source source, String name) {
             + "关键词|不限关键词|不限制关键词|清除关键词|去掉(?:关键词|排除词)|(?:新增|添加|增加|加上)(?:关键词|排除词)|排除|屏蔽)";
     private static final Pattern CONTINUATION = Pattern.compile("^\\s*(?:并且|并|同时|另外)?\\s*(?:关键词|不限关键词|不限制关键词|取消关键词限制|"
             + "清除关键词|(?:新增|添加|增加|加上)(?:关键词|排除词)|(?:去掉|移除|删除|清空|清除)排除词|排除|屏蔽|包含)");
+    private static final String QUERY_PREFIX = "(?:(?:请|帮我|我想|查一下|查一查|查查|查看|看看|列出|给我看|"
+            + "今天|昨天|明天|本周|这周|下周|最近(?:[七7]天)?|还有哪些|有哪些|还有什么|有什么)\\s*)*";
+    private static final String QUERY_REST = "(?:有|还有|还剩|哪些|什么|发生了|今天|昨天|明天|这周|本周|下周|最近|"
+            + "待办|待处理|已|还没|未|所有|全部|作业|报名|资料|日程|事项|新收录|刚收录|过期|逾期|截止|[？?。！!]|$)";
 
     record Edit(SourceAlias binding, int start, int end, List<String> filters) {
         boolean covers(int index) { return start <= index && index < end; }
@@ -26,15 +30,33 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         String modelText() { return String.join("，", filters); }
     }
 
-    static List<Edit> edits(List<String> clauses, InstructionMemory memory) {
-        if (memory.notes().isEmpty()) return List.of();
-        var aliases = new LinkedHashSet<SourceAlias>();
-        for (String note : memory.notes()) {
-            var direct = NOTE.matcher(normalized(note));
-            var reverse = REVERSE.matcher(normalized(note));
-            if (direct.matches()) add(aliases, direct.group(1), direct.group(2), direct.group(3));
-            else if (reverse.matches()) add(aliases, reverse.group(3), reverse.group(1), reverse.group(2));
+    record Search(AgendaSource target, String filters) {}
+
+    static Search search(String text, InstructionPlan.Snapshot before) {
+        if (!AgendaQuery.reads(text)) return null;
+        String input = normalized(text);
+        SourceAlias found = null;
+        String query = "";
+        for (var alias : bindings(before.memory())) {
+            var match = Pattern.compile("^(" + QUERY_PREFIX + ")(?:来自|从)?\\s*" + alias.subject()
+                    + "\\s*(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")", IGNORE_CASE).matcher(input);
+            if (!match.find()) continue;
+            if (found != null && !found.sameTarget(alias)) throw ambiguous(alias.alias);
+            found = alias;
+            query = match.group(1) + input.substring(match.end());
         }
+        if (found == null) return null;
+        if (found.source == Intake.Source.IMPORT) {
+            var site = RememberedWebsite.named(before, found.name);
+            return new Search(new AgendaSource(ItemRules.Source.WEB, AgendaSource.websiteKey(site.address()), site.label()), query);
+        }
+        String name = RememberedGroup.configuredName(before.intake(), found.source, found.name);
+        return new Search(new AgendaSource(ItemRules.Source.valueOf(found.source.name()), AgendaSource.groupKey(found.source, name),
+                found.source.label + "群「" + name + "」"), query);
+    }
+
+    static List<Edit> edits(List<String> clauses, InstructionMemory memory) {
+        var aliases = bindings(memory);
         if (aliases.isEmpty()) return List.of();
         var commands = new ArrayList<Edit>();
         for (int index = 0; index < clauses.size(); index++) {
@@ -45,7 +67,7 @@ record SourceAlias(String alias, Intake.Source source, String name) {
                 var match = alias.command().matcher(clause);
                 if (!match.matches()) continue;
                 if (found != null && !found.sameTarget(alias)) {
-                    throw new IllegalArgumentException("简称「" + alias.alias + "」在记忆里指向多个来源，请写明全名或更新记忆。");
+                    throw ambiguous(alias.alias);
                 }
                 found = alias;
                 filter = match.group(1);
@@ -68,6 +90,21 @@ record SourceAlias(String alias, Intake.Source source, String name) {
             index = end - 1;
         }
         return List.copyOf(commands);
+    }
+
+    private static Set<SourceAlias> bindings(InstructionMemory memory) {
+        var aliases = new LinkedHashSet<SourceAlias>();
+        for (String note : memory.notes()) {
+            var direct = NOTE.matcher(normalized(note));
+            var reverse = REVERSE.matcher(normalized(note));
+            if (direct.matches()) add(aliases, direct.group(1), direct.group(2), direct.group(3));
+            else if (reverse.matches()) add(aliases, reverse.group(3), reverse.group(1), reverse.group(2));
+        }
+        return aliases;
+    }
+
+    private static IllegalArgumentException ambiguous(String alias) {
+        return new IllegalArgumentException("简称「" + alias + "」在记忆里指向多个来源，请写明全名或更新记忆。");
     }
 
     private static boolean continuation(String clause) {
@@ -102,11 +139,14 @@ record SourceAlias(String alias, Intake.Source source, String name) {
                 : ChatGroups.key(name).equals(ChatGroups.key(other.name)));
     }
 
-    private Pattern command() {
+    private String subject() {
         String literal = Pattern.quote(alias);
-        String subject = "(?:「" + literal + "」|『" + literal + "』|“" + literal + "”|\"" + literal + "\"|" + literal + ")";
+        return "(?:「" + literal + "」|『" + literal + "』|“" + literal + "”|\"" + literal + "\"|" + literal + ")";
+    }
+
+    private Pattern command() {
         return Pattern.compile("^\\s*(?:(?:并且|并|同时|另外|然后|再)\\s*)?(?:(?:请(?:帮我)?|帮我)\\s*)?(?:(?:以后|今后)\\s*)?(?:(?:把|将|让)\\s*)?"
-                + subject + "\\s*(?:这边|那边)?\\s*(?:以后|今后)?\\s*(?:的)?\\s*:?\\s*(" + FILTER + ".*)$", IGNORE_CASE);
+                + subject() + "\\s*(?:这边|那边)?\\s*(?:以后|今后)?\\s*(?:的)?\\s*:?\\s*(" + FILTER + ".*)$", IGNORE_CASE);
     }
 
     private static String normalized(String text) { return Normalizer.normalize(text, Normalizer.Form.NFKC).strip(); }

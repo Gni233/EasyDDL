@@ -31,6 +31,12 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         return matches.get(0);
     }
 
+    static String configuredName(Rule rule, Source source, String name) {
+        return configured(rule).stream().filter(target -> target.source == source && ChatGroups.key(target.group).equals(ChatGroups.key(name)))
+                .map(RememberedGroup::group).findFirst().orElseThrow(() -> new IllegalArgumentException(source.label + "群「" + name
+                        + "」当前没有可核对的汇入范围。"));
+    }
+
     static RememberedGroup resolve(InstructionPlan.Snapshot before, String instruction) {
         var available = configured(before.intake());
         var turns = before.memory().turns();

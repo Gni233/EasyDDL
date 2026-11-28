@@ -6,6 +6,7 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -942,7 +943,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.66", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.67", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1646,7 +1647,8 @@ public final class MainActivity extends Activity {
             var origins = new ArrayList<AgendaQuery.Origin>();
             for (var record : originals) {
                 var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
-                origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp()));
+                origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp(),
+                        query.target() == null ? java.util.Map.of() : AgendaSource.receipts(record.provenance(), record.timestamp())));
             }
             facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
                     title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
@@ -1666,7 +1668,7 @@ public final class MainActivity extends Activity {
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
         if (results.isEmpty()) {
-            ui.add(pane, ui.text("没有符合条件的已收录事项。", 14, Paper.INK, false), 9);
+            ui.add(pane, ui.text(query.emptyText(facts), 14, Paper.INK, false), 9);
             builder.show();
             return;
         }
