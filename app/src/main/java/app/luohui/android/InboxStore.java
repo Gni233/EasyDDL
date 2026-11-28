@@ -8,6 +8,8 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.ItemRules;
+import app.luohui.core.CourseRoster;
+import app.luohui.core.ReminderSchedule;
 
 import android.content.ContentValues;
 import android.content.Context;
@@ -507,11 +509,29 @@ final class InboxStore extends SQLiteOpenHelper {
         return query(PENDING_REMINDERS, new String[]{Long.toString(now)}, "due ASC");
     }
 
-    Long nextReminderDue(long now) {
-        try (Cursor cursor = getReadableDatabase().query("entries", new String[]{"due"}, PENDING_REMINDERS,
-                new String[]{Long.toString(now)}, null, null, "due ASC", "1")) {
-            return cursor.moveToFirst() ? cursor.getLong(0) : null;
+    Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) {
+        if (!settings.rules().hasReminderRules()) {
+            try (Cursor cursor = getReadableDatabase().query("entries", new String[]{"due"}, PENDING_REMINDERS,
+                    new String[]{Long.toString(now)}, null, null, "due ASC", "1")) {
+                return cursor.moveToFirst() ? ReminderSchedule.at(cursor.getLong(0), settings.defaultMinutes()) : null;
+            }
         }
+        Long first = null;
+        for (var entry : pendingReminders(now)) {
+            Long at = reminderAt(entry, settings, roster);
+            if (at != null && (first == null || at < first)) first = at;
+        }
+        return first;
+    }
+
+    Long reminderAt(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster) {
+        if (entry.due() == null) return null;
+        int minutes = settings.defaultMinutes();
+        if (settings.rules().hasReminderRules()) {
+            var date = Instant.ofEpochMilli(entry.due()).atZone(ZoneId.systemDefault()).toLocalDate();
+            minutes = settings.rules().reminderMinutes(itemFacts(entry, roster, date), minutes);
+        }
+        return ReminderSchedule.at(entry.due(), minutes);
     }
 
     Entry find(long id) {
@@ -597,6 +617,21 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         return records;
+    }
+
+    ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date) {
+        var sources = java.util.EnumSet.noneOf(ItemRules.Source.class);
+        String course = "";
+        String rosterCourse = "";
+        for (var evidence : evidence(item.id())) {
+            sources.add(evidence.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(evidence.source().name()));
+            if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
+            if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {
+                String match = roster.courseForGroup(evidence.context());
+                if (match != null) rosterCourse = match;
+            }
+        }
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
     }
 
     HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers) {

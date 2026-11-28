@@ -9,6 +9,8 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
+import app.luohui.core.CourseRoster;
+import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
@@ -153,6 +155,22 @@ final class DesktopInbox {
         var proof = item.evidence.stream().filter(source -> !source.approximate)
                 .map(source -> new HomeworkDates.Evidence(source.body, source.time, ItemRules.Source.valueOf(source.channel.name()))).toList();
         return HomeworkDates.resolve(proof, item.workDetail == null ? null : item.workDetail.overview, item.updated, zone, markers);
+    }
+
+    ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        String course = "";
+        String rosterCourse = "";
+        for (var source : item.evidence()) {
+            if (source.approximate()) continue;
+            sources.add(ItemRules.Source.valueOf(source.channel().name()));
+            if (source.channel() == Channel.CHAOXING && course.isEmpty()) course = ItemRules.course(source.origin());
+            if (roster != null && source.channel() == Channel.QQ && rosterCourse.isEmpty()) {
+                String match = roster.courseForGroup(source.origin());
+                if (match != null) rosterCourse = match;
+            }
+        }
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
     }
 
     List<Evidence> previousWechatRecognition() {
@@ -565,15 +583,32 @@ final class DesktopInbox {
     }
 
     List<Item> dueReminders(long now) throws IOException {
-        if (rule.reminderHours() <= 0) return List.of();
+        boolean scoped = itemRules.hasReminderRules();
+        if (!scoped && rule.reminderHours() <= 0) return List.of();
+        var roster = scoped ? CourseRoster.read(directory(), now) : null;
         List<Item> due = items.stream().filter(item -> !item.done && !item.sample && !item.attention && item.due != null
-                && visible(item)
-                && now < item.due && now >= item.due - rule.reminderHours() * HOUR
-                && !Objects.equals(item.remindedFor, item.due)).toList();
+                && visible(item) && now < item.due && !Objects.equals(item.remindedFor, item.due)).filter(item -> {
+            Long at = reminderAt(item, roster, scoped);
+            return at != null && now >= at;
+        }).toList();
         if (due.isEmpty()) return due;
         List<Item> checked = items.stream().map(item -> due.contains(item) ? withReminder(item) : item).toList();
         commit(checked, rule, feeds, nextId);
         return due;
+    }
+
+    Long reminderAt(Item item, CourseRoster roster) {
+        return reminderAt(item, roster, itemRules.hasReminderRules());
+    }
+
+    private Long reminderAt(Item item, CourseRoster roster, boolean scoped) {
+        if (item.due() == null) return null;
+        int minutes = rule.reminderHours() * 60;
+        if (scoped) {
+            var date = Instant.ofEpochMilli(item.due()).atZone(zone).toLocalDate();
+            minutes = itemRules.reminderMinutes(itemFacts(item, roster, date), minutes);
+        }
+        return ReminderSchedule.at(item.due(), minutes);
     }
 
     private static Item withReminder(Item item) {

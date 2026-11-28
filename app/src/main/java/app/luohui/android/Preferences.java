@@ -21,6 +21,9 @@ final class Preferences {
     private static final Object WEB_SETTINGS = new Object();
     private final SharedPreferences store;
     record RuleEdit(Intake.Rule before, Intake.Rule after) {}
+    record ReminderSettings(int defaultMinutes, ItemRules rules) {
+        boolean enabled() { return defaultMinutes > 0 || rules.hasReminderRules(); }
+    }
 
     Preferences(Context context) {
         // Use the existing file so upgrades keep the user's intake settings.
@@ -44,6 +47,12 @@ final class Preferences {
     int reminderHours() { return store.getInt("reminderHours", 24); }
 
     ItemRules itemRules() { return ItemRules.stored(store.getString("itemRules", "")); }
+
+    ReminderSettings reminderSettings() {
+        synchronized (WEB_SETTINGS) {
+            return new ReminderSettings(reminderHours() * 60, itemRules());
+        }
+    }
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 

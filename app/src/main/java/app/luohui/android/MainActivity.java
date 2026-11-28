@@ -421,7 +421,7 @@ public final class MainActivity extends Activity {
 
     private HomeworkDates.Date recoverDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
         if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
-        return store.homeworkDate(item, rules.rules().isEmpty() ? Collections.emptyList() : rules.deadlineMarkers(itemFacts(item, roster, null)));
+        return store.homeworkDate(item, rules.rules().isEmpty() ? Collections.emptyList() : rules.deadlineMarkers(store.itemFacts(item, roster, null)));
     }
 
     private Timeline.Point point(InboxStore.Entry item) {
@@ -435,24 +435,9 @@ public final class MainActivity extends Activity {
         return date == null ? item.due() : Long.valueOf(date.order(ZoneId.systemDefault()));
     }
 
-    private ItemRules.Facts itemFacts(InboxStore.Entry item, CourseRoster roster, LocalDate date) {
-        var sources = EnumSet.noneOf(ItemRules.Source.class);
-        String course = "";
-        String rosterCourse = "";
-        for (var evidence : store.evidence(item.id())) {
-            sources.add(evidence.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(evidence.source().name()));
-            if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
-            if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {
-                String match = roster.courseForGroup(evidence.context());
-                if (match != null) rosterCourse = match;
-            }
-        }
-        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
-    }
-
     private ItemRules.Facts itemFacts(InboxStore.Entry item, CourseRoster roster) {
         var point = point(item);
-        return itemFacts(item, roster, point.deadline() ? point.day() : null);
+        return store.itemFacts(item, roster, point.deadline() ? point.day() : null);
     }
 
     private ItemRules.Display display(InboxStore.Entry item) {
@@ -709,9 +694,8 @@ public final class MainActivity extends Activity {
         if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.OTHER ? "事项时间  " : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
-            int hours = preferences.rule().reminderHours();
-            long reminderAt = entry.due() - hours * InboxStore.HOUR;
-            if (hours > 0 && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
+            Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
+            if (reminderAt != null && !entry.attention() && !entry.done() && reminderAt > System.currentTimeMillis()) {
                 String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
                 ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
             }
@@ -911,7 +895,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.32", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.33", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1077,7 +1061,7 @@ public final class MainActivity extends Activity {
         for (var item : store.all()) if (!item.done()) {
             facts.add(itemFacts(item, roster));
             var date = recoverDate(item, draft, roster);
-            after.add(itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
+            after.add(store.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
         }
         return draft.preview(current, facts, after);
     }
@@ -1214,6 +1198,7 @@ public final class MainActivity extends Activity {
                             if (isDestroyed() || isFinishing()) return;
                             if (!applied) { toast("规则设置已变化，请重新生成。"); return; }
                             if (setup == null) {
+                                Reminders.schedule(this);
                                 render(true);
                                 toast("事项规则已应用。");
                                 return;
@@ -1544,7 +1529,7 @@ public final class MainActivity extends Activity {
     }
 
     private String ruleSummary(Intake.Rule rule) {
-        String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
+        String timing = rule.reminderHours() == 0 ? "默认关闭截止提醒" : "默认提前 " + rule.reminderHours() + " 小时提醒";
         if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses() || !rule.chatAdditions().isEmpty()) {
             return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
         }

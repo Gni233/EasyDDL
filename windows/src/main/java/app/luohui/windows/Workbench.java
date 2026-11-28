@@ -372,7 +372,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.32", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.33", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -567,7 +567,7 @@ public final class Workbench {
 
     private HomeworkDates.Date recoverDate(Item item, ItemRules rules, CourseRoster roster) {
         if (item.kind() != Kind.HOMEWORK || item.due() != null || item.sample()) return null;
-        return inbox.homeworkDate(item, rules.rules().isEmpty() ? List.of() : rules.deadlineMarkers(itemFacts(item, roster, null)));
+        return inbox.homeworkDate(item, rules.rules().isEmpty() ? List.of() : rules.deadlineMarkers(inbox.itemFacts(item, roster, null)));
     }
 
     private Timeline.Point point(Item item) {
@@ -580,25 +580,9 @@ public final class Workbench {
         return date == null ? item.due() : Long.valueOf(date.order(zone));
     }
 
-    private ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
-        var sources = EnumSet.noneOf(ItemRules.Source.class);
-        String course = "";
-        String rosterCourse = "";
-        for (var source : item.evidence()) {
-            if (source.approximate()) continue;
-            sources.add(ItemRules.Source.valueOf(source.channel().name()));
-            if (source.channel() == Channel.CHAOXING && course.isEmpty()) course = ItemRules.course(source.origin());
-            if (roster != null && source.channel() == Channel.QQ && rosterCourse.isEmpty()) {
-                String match = roster.courseForGroup(source.origin());
-                if (match != null) rosterCourse = match;
-            }
-        }
-        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
-    }
-
     private ItemRules.Facts itemFacts(Item item, CourseRoster roster) {
         var point = point(item);
-        return itemFacts(item, roster, point.deadline() ? point.day() : null);
+        return inbox.itemFacts(item, roster, point.deadline() ? point.day() : null);
     }
 
     private ItemRules.Display display(Item item) {
@@ -780,9 +764,8 @@ public final class Workbench {
             if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
                 add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
-                int hours = inbox.rule().reminderHours();
-                long reminderAt = item.due() - hours * DesktopInbox.HOUR;
-                if (hours > 0 && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
+                Long reminderAt = inbox.reminderAt(item, itemRoster);
+                if (reminderAt != null && !item.done() && !item.attention() && reminderAt > System.currentTimeMillis()) {
                     add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
                 }
             } else if (!cancelled && recoveredDate(item) != null) {
@@ -1023,7 +1006,7 @@ public final class Workbench {
         var after = new ArrayList<ItemRules.Facts>();
         for (Item item : pending) {
             var date = recoverDate(item, draft, roster);
-            after.add(itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
+            after.add(inbox.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
         }
         return draft.preview(current, samples, after);
     }
@@ -1168,6 +1151,7 @@ public final class Workbench {
             if (setup == null) {
                 render(selected);
                 status.setText("事项规则已应用。");
+                reminders();
                 return;
             }
             ruleSaved(plan.before().intake(), setup.rule(), stopping, stopping ? null : () -> {
@@ -2149,7 +2133,7 @@ public final class Workbench {
     private void reminders() {
         apply(() -> {
             var due = inbox.dueReminders(System.currentTimeMillis());
-            for (Item item : due) notice(item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止", item.title() + " · " + date(item.due()));
+            for (Item item : due) notice(item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止", title(item) + " · " + date(item.due()));
         });
     }
 
@@ -2190,7 +2174,7 @@ public final class Workbench {
     }
 
     private static String describe(Rule rule, boolean detailed) {
-        String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
+        String offset = rule.reminderHours() == 0 ? "默认关闭截止提醒" : "默认提前 " + rule.reminderHours() + " 小时提醒";
         if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses() || !rule.chatAdditions().isEmpty()) {
             String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
             return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;

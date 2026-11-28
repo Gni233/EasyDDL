@@ -15,9 +15,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final String GUIDANCE = """
             Classify every numbered clause of an instruction to a personal information organizer. Output one JSON object
             with a "routes" array with exactly one string per clause, in order:
-            INTAKE for collecting information, changing source/group/site scope, reminders, or stopping collection.
+            INTAKE for collecting information, changing source/group/site scope, changing the global default reminder, or stopping collection.
             ITEMS for rules about already collected or future items, such as title formatting, order, or phrases
-            that mark a homework deadline. Merely mentioning a source when ordering titles does not request collection.
+            that mark a homework deadline. Reminder settings for a named category, source, course, or previously mentioned subset
+            belong to ITEMS. Merely mentioning a source when ordering items or changing its reminder does not request collection.
             BOTH only if a clause explicitly requests both intake and item rules.
             CONTEXT only for supporting words unrelated to any additional requested action. Preserve the reach of
             pronouns such as 它们: clauses that order a prior target still belong to ITEMS.
@@ -32,9 +33,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["所有作业标题用学科：作业"] => {"routes":["ITEMS"]}.
             Example ["把微信的作业排前面"] => {"routes":["ITEMS"]}.
             Example ["汇入国科大在线作业","提前一小时提醒"] => {"routes":["INTAKE","INTAKE"]}.
+            Example ["QQ作业提前两小时提醒","微信报名提前半小时提醒"] => {"routes":["ITEMS","ITEMS"]}.
+            Example ["汇入QQ作业","只给这类作业提前一小时提醒"] => {"routes":["INTAKE","ITEMS"]}.
+            Example ["把默认提醒改为提前两小时"] => {"routes":["INTAKE"]}.
+            Example ["所有事项都别发截止提醒"] => {"routes":["ITEMS"]}.
             """;
     private static final Pattern ITEM_WORDS = Pattern.compile("标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排在|往前排|排前面|排后面|排到|排序|靠前|靠后|事项规则|截止提示语"
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
+    private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
+            + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
     private static final Pattern JOIN = Pattern.compile("(?:并|并且|同时|另外|然后|再)(?:把|将|让)");
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
 
@@ -96,7 +103,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
         try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original); }
         catch (IllegalArgumentException item) {
-            if (ITEM_WORDS.matcher(text).find()) throw item;
+            if (ITEM_WORDS.matcher(text).find()
+                    || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
             return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original);
         }
     }
