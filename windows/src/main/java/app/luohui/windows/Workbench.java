@@ -13,6 +13,8 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaReminder;
+import app.luohui.core.AgendaSelection;
+import app.luohui.core.AgendaStatus;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -374,7 +376,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.39", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.40", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -796,7 +798,7 @@ public final class Workbench {
                 add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
             }
             JPanel actions = row(SURFACE, FlowLayout.LEFT);
-            if (!cancelled) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            if (!cancelled && !item.submitted()) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
                 var menu = new JPopupMenu();
@@ -1115,7 +1117,8 @@ public final class Workbench {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.reminder() != null) showAgendaReminder(plan.reminder());
+        if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
+        else if (plan.action() instanceof AgendaStatus edit) showAgendaStatus(edit);
         else if (plan.query() != null) showAgenda(plan);
         else confirmPlan(plan);
     }
@@ -1128,12 +1131,12 @@ public final class Workbench {
         var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
         var roster = CourseRoster.read(inbox.directory(), now);
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
-        var refs = new LinkedHashMap<Long, AgendaReminder.Ref>();
+        var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         for (Item item : inbox.items()) {
             var point = point(item);
             indexed.put(item.id(), point);
-            if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaReminder.Ref(item.id(), item.evidence().getFirst().key()));
+            if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), item.evidence().getFirst().key()));
             var origins = item.evidence().stream().filter(source -> !source.approximate())
                     .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time())).toList();
             facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
@@ -1141,7 +1144,7 @@ public final class Workbench {
                     item.general().status() == GeneralItems.Status.CANCELLED, item.sample()));
         }
         var results = query.find(facts, now, zone);
-        var selection = new AgendaReminder.Selection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
+        var selection = new AgendaSelection(results.stream().map(item -> refs.get(item.id())).filter(java.util.Objects::nonNull).toList());
         try { inbox.rememberAgenda(query.anchor(today), selection); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
@@ -1179,24 +1182,43 @@ public final class Workbench {
 
     private void showAgendaReminder(AgendaReminder edit) {
         var selection = inbox.agendaSelection();
-        if (selection == null) { error(AgendaReminder.MISSING_SELECTION); return; }
+        if (selection == null) { error(AgendaSelection.MISSING); return; }
         long now = System.currentTimeMillis();
         var targets = selection.refs().stream().map(ref -> inbox.reminderTarget(ref, now)).filter(edit::applies).toList();
         if (targets.isEmpty()) { error("上次查到的事项中没有需要修改且截止时间明确的待办。"); return; }
-        var body = column(PAPER);
-        add(body, label(edit.description() + " · " + targets.size() + " 项", 14, INK, true), 8);
-        String listing = targets.stream().map(target -> title(inbox.item(target.ref().id())) + " · 截止 " + date(target.due()))
-                .collect(java.util.stream.Collectors.joining("\n"));
-        JTextArea lines = area(listing, Math.min(10, targets.size()));
-        lines.setEditable(false);
-        lines.setCaretPosition(0);
-        add(body, scroll(lines), 0);
-        if (!ask("设置事项提醒", body, "应用提醒")) return;
+        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id())) + " · 截止 " + date(target.due())).toList();
+        if (!previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒")) return;
         apply(() -> {
-            if (!inbox.applyReminder(targets, edit)) { error(AgendaReminder.STALE); return; }
+            if (!inbox.applyReminder(targets, edit)) { error(AgendaSelection.STALE); return; }
             render(selected);
             status.setText("已更新 " + targets.size() + " 项提醒");
         });
+    }
+
+    private void showAgendaStatus(AgendaStatus edit) {
+        var selection = inbox.agendaSelection();
+        if (selection == null) { error(AgendaSelection.MISSING); return; }
+        var targets = selection.refs().stream().map(inbox::statusTarget).filter(edit::applies).toList();
+        if (targets.isEmpty()) { error("上次查询的结果中没有可「" + edit.description() + "」的事项。"); return; }
+        var rows = targets.stream().map(target -> title(inbox.item(target.ref().id()))
+                + (target.due() == null ? "" : " · " + date(target.due())) + (target.sample() ? " · 示例" : "")).toList();
+        if (!previewAgendaAction("处理事项", edit.description(), rows, edit.description())) return;
+        apply(() -> {
+            if (!inbox.applyStatus(targets, edit)) { error(AgendaSelection.STALE); return; }
+            dayFilter = null;
+            render(-1);
+            status.setText(edit.applied(targets.size()));
+        });
+    }
+
+    private boolean previewAgendaAction(String heading, String description, List<String> rows, String confirm) {
+        var body = column(PAPER);
+        add(body, label(description + " · " + rows.size() + " 项", 14, INK, true), 8);
+        JTextArea lines = area(String.join("\n", rows), Math.min(10, rows.size()));
+        lines.setEditable(false);
+        lines.setCaretPosition(0);
+        add(body, scroll(lines), 0);
+        return ask(heading, body, confirm);
     }
 
     private void stopChatRule() {

@@ -9,6 +9,8 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
+import app.luohui.core.AgendaSelection;
+import app.luohui.core.AgendaStatus;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.ReminderSchedule;
 
@@ -654,20 +656,35 @@ final class InboxStore extends SQLiteOpenHelper {
         return HomeworkDates.resolve(proof, detail == null ? null : detail.overview(), item.updated(), ZoneId.systemDefault(), markers);
     }
 
-    AgendaReminder.Target reminderTarget(AgendaReminder.Ref ref, long now) {
+    AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
         return reminderTarget(getReadableDatabase(), ref, now);
     }
 
-    private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaReminder.Ref ref, long now) {
-        String id = Long.toString(ref.id());
-        var entry = find(database, "id", id);
+    private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaSelection.Ref ref, long now) {
+        var entry = rememberedEntry(database, ref);
         if (entry == null || entry.done() || entry.demo() || entry.attention() || entry.due() == null || entry.due() <= now
                 || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
+        return new AgendaReminder.Target(ref, entry.due(), entry.reminderOverride(), entry.title(), entry.kind());
+    }
+
+    AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
+        return statusTarget(getReadableDatabase(), ref);
+    }
+
+    private AgendaStatus.Target statusTarget(SQLiteDatabase database, AgendaSelection.Ref ref) {
+        var entry = rememberedEntry(database, ref);
+        if (entry == null || entry.submitted() || entry.general().status() == GeneralItems.Status.CANCELLED) return null;
+        return new AgendaStatus.Target(ref, entry.kind(), entry.title(), entry.done(), entry.completedAt(), entry.updated(), entry.due(), entry.demo());
+    }
+
+    private Entry rememberedEntry(SQLiteDatabase database, AgendaSelection.Ref ref) {
+        String id = Long.toString(ref.id());
+        var entry = find(database, "id", id);
+        if (entry == null) return null;
         try (var proof = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ? AND entry_id = ?",
                 new String[]{ref.evidenceKey(), id})) {
-            if (!proof.moveToFirst()) return null;
+            return proof.moveToFirst() ? entry : null;
         }
-        return new AgendaReminder.Target(ref, entry.due(), entry.reminderOverride(), entry.title(), entry.kind());
     }
 
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) {
@@ -690,6 +707,24 @@ final class InboxStore extends SQLiteOpenHelper {
         return true;
     }
 
+    boolean applyStatus(List<AgendaStatus.Target> targets, AgendaStatus edit) {
+        if (targets.isEmpty()) return false;
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            for (var target : targets) if (!edit.applies(target) || !target.equals(statusTarget(database, target.ref()))) return false;
+            var values = manualStatus(edit.done());
+            for (var target : targets) database.update("entries", values, "id = ?", new String[]{Long.toString(target.ref().id())});
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        if (edit.done()) for (var target : targets) Reminders.dismiss(context, target.ref().id());
+        changed();
+        Reminders.schedule(context);
+        return true;
+    }
+
     boolean markReminded(Entry entry) {
         ContentValues values = new ContentValues();
         values.put("remind_sent_due", entry.due());
@@ -704,18 +739,21 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void setDone(long id, boolean done) {
-        ContentValues values = new ContentValues();
-        values.put("done", done ? 1 : 0);
-        values.put("submitted", 0);
-        if (done) values.put("completed_at", System.currentTimeMillis());
-        else values.putNull("completed_at");
-        int changed = getWritableDatabase().update("entries", values,
-                "id = ? AND done <> ? AND (general_state IS NULL OR general_state NOT LIKE ?)",
+        int updated = getWritableDatabase().update("entries", manualStatus(done),
+                "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR general_state NOT LIKE ?)",
                 new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED"});
-        if (changed == 0) return;
+        if (updated == 0) return;
         if (done) Reminders.dismiss(context, id);
         changed();
         Reminders.schedule(context);
+    }
+
+    private static ContentValues manualStatus(boolean done) {
+        ContentValues values = new ContentValues();
+        values.put("done", done ? 1 : 0);
+        if (done) values.put("completed_at", System.currentTimeMillis());
+        else values.putNull("completed_at");
+        return values;
     }
 
     WorkDetail workDetail(Entry entry) {

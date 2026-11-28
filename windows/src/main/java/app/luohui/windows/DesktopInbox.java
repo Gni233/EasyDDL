@@ -3,6 +3,8 @@ package app.luohui.windows;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaReminder;
+import app.luohui.core.AgendaSelection;
+import app.luohui.core.AgendaStatus;
 import app.luohui.core.FeedReader;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
@@ -110,7 +112,7 @@ final class DesktopInbox {
     private ItemRules itemRules = ItemRules.empty();
     private InstructionMemory instructionMemory = InstructionMemory.empty();
     private AgendaQuery recentAgenda;
-    private AgendaReminder.Selection agendaSelection;
+    private AgendaSelection agendaSelection;
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private List<Item> items = List.of();
     private Rule rule = Rule.defaults();
@@ -191,9 +193,9 @@ final class DesktopInbox {
     }
 
     AgendaQuery recentAgenda() { return recentAgenda; }
-    AgendaReminder.Selection agendaSelection() { return agendaSelection; }
+    AgendaSelection agendaSelection() { return agendaSelection; }
 
-    void rememberAgenda(AgendaQuery query, AgendaReminder.Selection selection) throws IOException {
+    void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws IOException {
         if (!query.equals(recentAgenda) || !selection.equals(agendaSelection)) {
             commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, query, selection);
         }
@@ -554,14 +556,17 @@ final class DesktopInbox {
     }
 
     void setDone(long id, boolean done) throws IOException {
-        replace(id, item -> withDone(item, done, false, System.currentTimeMillis()));
+        var item = item(id);
+        if (item == null || item.submitted || item.done == done || item.general.status() == GeneralItems.Status.CANCELLED) return;
+        replace(id, previous -> withDone(previous, done, false, System.currentTimeMillis()));
     }
 
     private static Item withDone(Item item, boolean done, boolean submitted, long now) {
         if (item.general.status() == GeneralItems.Status.CANCELLED) return item;
         if (item.done == done && item.submitted == submitted) return item;
+        Long reminded = !done && item.submitted ? null : item.remindedFor;
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link,
-                item.updated, done, item.attention, item.sample, item.amended, done ? item.remindedFor : null, item.evidence,
+                item.updated, done, item.attention, item.sample, item.amended, reminded, item.evidence,
                 item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted, item.general, item.reminderOverride);
     }
 
@@ -598,12 +603,36 @@ final class DesktopInbox {
         commit(items.stream().filter(item -> item.id != id).toList(), rule, feeds, nextId);
     }
 
-    AgendaReminder.Target reminderTarget(AgendaReminder.Ref ref, long now) {
-        var item = item(ref.id());
+    AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
+        var item = rememberedItem(ref);
         if (item == null || item.done || item.sample || item.attention || item.due == null || item.due <= now
-                || item.general.status() == GeneralItems.Status.CANCELLED || !visible(item)
-                || item.evidence.stream().noneMatch(evidence -> ref.evidenceKey().equals(evidence.key))) return null;
+                || item.general.status() == GeneralItems.Status.CANCELLED) return null;
         return new AgendaReminder.Target(ref, item.due, item.reminderOverride, item.title, item.kind);
+    }
+
+    AgendaStatus.Target statusTarget(AgendaSelection.Ref ref) {
+        var item = rememberedItem(ref);
+        if (item == null || item.submitted || item.general.status() == GeneralItems.Status.CANCELLED) return null;
+        return new AgendaStatus.Target(ref, item.kind, item.title, item.done, item.completedAt, item.updated, item.due, item.sample);
+    }
+
+    private Item rememberedItem(AgendaSelection.Ref ref) {
+        var item = item(ref.id());
+        return item != null && visible(item) && item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key))
+                ? item : null;
+    }
+
+    boolean applyStatus(List<AgendaStatus.Target> targets, AgendaStatus edit) throws IOException {
+        if (targets.isEmpty()) return false;
+        var ids = new java.util.HashSet<Long>();
+        for (var target : targets) {
+            if (!edit.applies(target) || !target.equals(statusTarget(target.ref()))) return false;
+            ids.add(target.ref().id());
+        }
+        long now = System.currentTimeMillis();
+        var updated = items.stream().map(item -> ids.contains(item.id) ? withDone(item, edit.done(), false, now) : item).toList();
+        commit(updated, rule, feeds, nextId);
+        return true;
     }
 
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) throws IOException {
@@ -694,7 +723,7 @@ final class DesktopInbox {
             if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
             instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
             recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));
-            if (recentAgenda != null) agendaSelection = AgendaReminder.Selection.stored(values.getProperty("agenda.results", ""));
+            if (recentAgenda != null) agendaSelection = AgendaSelection.stored(values.getProperty("agenda.results", ""));
             rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
                     integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
                     ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
@@ -748,7 +777,7 @@ final class DesktopInbox {
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
-                        AgendaReminder.Selection selection) throws IOException {
+                        AgendaSelection selection) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         Properties values = new Properties();
         values.setProperty("format", "1");

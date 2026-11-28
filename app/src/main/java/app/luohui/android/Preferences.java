@@ -2,7 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AgendaQuery;
-import app.luohui.core.AgendaReminder;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.FeedReader;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
@@ -90,9 +90,9 @@ final class Preferences {
     }
 
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
-    AgendaReminder.Selection agendaSelection() { return AgendaReminder.Selection.stored(store.getString("agendaSelection", "")); }
+    AgendaSelection agendaSelection() { return AgendaSelection.stored(store.getString("agendaSelection", "")); }
 
-    void rememberAgenda(AgendaQuery query, AgendaReminder.Selection selection) throws Exception {
+    void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws Exception {
         synchronized (WEB_SETTINGS) {
             if (!query.equals(recentAgenda()) || !selection.equals(agendaSelection())) {
                 store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.json().toString()).apply();
