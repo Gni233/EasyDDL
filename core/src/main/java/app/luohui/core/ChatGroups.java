@@ -17,10 +17,30 @@ public final class ChatGroups {
     private static final Pattern QUOTED_TITLE = Pattern.compile("[「『“\"]([^」』”\"\\r\\n]{2,60})[」』”\"]");
     private static final Pattern QQ_TERM = Pattern.compile(
             "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期)");
+    private static final Pattern APPEND = Pattern.compile("^\\s*(?:(?:请|帮我)\\s*)?(?:再|也|另外|另|顺便|还)\\s*(?:帮我\\s*)?(?:收|汇入)|^\\s*(?:请\\s*)?(?:追加|新增|加上)");
+
+    public record Addition(Source source, List<String> groups, Intake.Scope scope) {
+        public Addition {
+            groups = names(groups);
+            if (!supports(source) || groups.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
+        }
+    }
 
     private ChatGroups() {}
 
     public static boolean supports(Source source) { return source == Source.QQ || source == Source.WECHAT; }
+
+    static boolean adding(String instruction) {
+        String text = FeedReader.withoutLinks(instruction);
+        return APPEND.matcher(text).find() && text.contains("群")
+                && (Intake.QQ_SOURCE.matcher(Intake.normalize(text)).find() || text.contains("微信"));
+    }
+
+    public static boolean allowsGroup(Intake.Rule rule, Source source, String group) {
+        var names = rule.groups(source);
+        return names.isEmpty() || group != null && !group.isBlank()
+                && names.stream().anyMatch(name -> key(name).equals(key(group)));
+    }
 
     public static String key(String value) {
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);

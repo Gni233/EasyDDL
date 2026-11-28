@@ -63,7 +63,11 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
+                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule chatRoute) {
+        Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
+              CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
+            this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, null);
+        }
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {
             this(channel, origin, body, time, chosen, sample, key, null, null);
         }
@@ -73,6 +77,10 @@ final class DesktopInbox {
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
               CourseWork courseWork, GeneralItems.Feed feed) {
             this(channel, origin, body, time, chosen, sample, key, courseWork, feed, null);
+        }
+
+        Input withChatRoute(Rule route) {
+            return new Input(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, route);
         }
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
@@ -243,6 +251,10 @@ final class DesktopInbox {
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
+        if (input.chatRoute != null) {
+            if (!rule.chatRoutes(parsingSource).contains(input.chatRoute)) return Result.skipped();
+            routingRule = input.chatRoute;
+        }
         var candidate = candidate(input, parsingSource, origin, body);
         boolean topicArticle = GeneralItems.topicArticle(input.feed);
         if (automatic && !topicArticle && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
@@ -567,7 +579,7 @@ final class DesktopInbox {
                     new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
                     Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
                     Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
-                    Intake.keywords(values.getProperty("rule.topicKeywords", "")));
+                    Intake.keywords(values.getProperty("rule.topicKeywords", "")), ModelRules.decodeChatAdditions(values.getProperty("rule.chatAdditions", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -619,6 +631,7 @@ final class DesktopInbox {
         put(values, "rule.topicKeywords", String.join("\n", newRule.topicKeywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));
         put(values, "rule.chatGroups", ModelRules.encodeGroups(newRule));
+        put(values, "rule.chatAdditions", ModelRules.encodeChatAdditions(newRule));
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));

@@ -296,6 +296,11 @@ final class ChatHistory {
 
     static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
                      HomeworkPatterns.Rules learned, boolean automatic) throws Exception {
+        return sync(model, channel, rule, course, roster, zone, saved, learned, automatic, false);
+    }
+
+    static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
+                     HomeworkPatterns.Rules learned, boolean automatic, boolean exactGroupNames) throws Exception {
         Plan plan = plan(model, channel, rule, course, roster, saved.plan(), System.currentTimeMillis());
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
@@ -321,13 +326,16 @@ final class ChatHistory {
         var names = new LinkedHashMap<String, String>();
         for (String request : requests) names.put(ChatGroups.key(request), request);
         var existing = new LinkedHashMap<String, String>();
-        if (!courseScoped || samePlan) names.keySet().forEach(key -> { if (saved.bindings().containsKey(key)) existing.put(key, saved.bindings().get(key)); });
+        if (!courseScoped || samePlan) names.keySet().forEach(key -> {
+            String bound = saved.bindings().get(key);
+            if (bound != null && (!exactGroupNames || key.equals(ChatGroups.key(bound)))) existing.put(key, bound);
+        });
         var selection = new ArrayList<String>();
         if (courseScoped) selection.add("current:" + (roster == null ? "" : roster.term()));
         for (var request : names.entrySet()) {
             if (courseScoped && !checksCourseGroups) break;
             selection.add(request.getValue());
-            selection.add(courseScoped ? "" : existing.getOrDefault(request.getKey(), ""));
+            selection.add(courseScoped ? "" : exactGroupNames ? request.getValue() : existing.getOrDefault(request.getKey(), ""));
         }
         String scope = Base64.getEncoder().encodeToString(String.join("\n", selection).getBytes(StandardCharsets.UTF_8));
         var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchDates(jobs, searchSince),
@@ -354,7 +362,7 @@ final class ChatHistory {
                     String name = ChatGroups.key(text(fields[1]));
                     String title = text(fields[2]);
                     String expected = ChatGroups.key(courseScoped ? name : existing.getOrDefault(name, name));
-                    boolean qualified = channel == Channel.QQ && (courseScoped || !existing.containsKey(name));
+                    boolean qualified = channel == Channel.QQ && !exactGroupNames && (courseScoped || !existing.containsKey(name));
                     String submittedTitle = ChatGroups.key(title);
                     if (names.containsKey(name) && validTitle(title)
                             && (qualified ? submittedTitle.contains(expected) || courseScoped && expected.equals("c语言") && submittedTitle.contains("c程序设计")
@@ -401,7 +409,7 @@ final class ChatHistory {
             if (input != null && !unclearWechatRooms.contains(ChatGroups.key(input.origin()))
                     && (courseScoped ? input.chosen() != Kind.HOMEWORK || allowed.contains(ChatGroups.key(input.origin()))
                     : requests.isEmpty() || allowed.contains(ChatGroups.key(input.origin())))) {
-                messages.add(input);
+                messages.add(input.withChatRoute(rule));
                 newest = Math.max(newest, input.time());
             }
         }

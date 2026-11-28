@@ -152,21 +152,19 @@ final class InboxStore extends SQLiteOpenHelper {
         Preferences preferences = new Preferences(context);
         var rule = preferences.rule();
         if (webAddress != null) rule = rule.forWeb(webAddress);
-        if (notificationGroup != null && !rule.groups(source).isEmpty() && rule.groups(source).stream()
-                .noneMatch(group -> ChatGroups.key(group).equals(ChatGroups.key(notificationGroup)))) {
-            return Result.IGNORED;
-        }
         var learned = preferences.homeworkPatterns();
         boolean learnedNotice = chosen == null && learned.recognizes(text) && !HomeworkPatterns.question(text);
         if (!topicArticle && (candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
-        if (!topicArticle && chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
+        if (notificationGroup != null && ChatGroups.supports(source)) {
+            var selected = notificationRoute(rule, source, notificationGroup, sender, text, timestamp, zone, conversation, candidate);
+            if (selected == null) return Result.IGNORED;
+            rule = selected.rule();
+            candidate = selected.candidate();
+        } else if (!topicArticle && chosen == null && !platform && !demo && (feedKey != null || source != Intake.Source.IMPORT)) {
             candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
         }
-        if (notificationGroup != null && source == Intake.Source.QQ && rule.currentQqCourses()
-                && candidate != null && candidate.kind() == Intake.Kind.HOMEWORK
-                && (conversation == null || !QqCourseGroups.verified(context, conversation))) return Result.IGNORED;
         boolean web = feedKey != null;
         if (candidate == null || !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
@@ -254,6 +252,24 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         afterCapture(result, demo, false);
         return result;
+    }
+
+    private record NotificationRoute(Intake.Rule rule, Intake.Candidate candidate) {}
+
+    private NotificationRoute notificationRoute(Intake.Rule full, Intake.Source source, String group, String sender, String body,
+                                                long timestamp, ZoneId zone, QqCourseGroups.Observation conversation,
+                                                Intake.Candidate recognized) {
+        NotificationRoute related = null;
+        for (var route : full.chatRoutes(source)) {
+            if (!ChatGroups.allowsGroup(route, source, group)) continue;
+            var candidate = Intake.applyTopic(route, source, sender, body, timestamp, zone, recognized);
+            if (candidate == null || !route.kinds().contains(candidate.kind())) continue;
+            if (route.currentQqCourses() && candidate.kind() == Intake.Kind.HOMEWORK
+                    && (conversation == null || !QqCourseGroups.verified(context, conversation))) continue;
+            if (route.accepts(source, candidate.kind(), sender, body)) return new NotificationRoute(route, candidate);
+            if (related == null && GeneralItems.supported(candidate.kind())) related = new NotificationRoute(route, candidate);
+        }
+        return related;
     }
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,

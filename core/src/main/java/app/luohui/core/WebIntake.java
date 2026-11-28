@@ -71,6 +71,6 @@ final class WebIntake {
         scopes.putAll(rule.scopes());
         scopes.put(Source.IMPORT, new Scope(defaults.kinds(), words, excluded, topics));
         return new Rule(rule.sources(), rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(),
-                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(), rule.topicKeywords());
+                scopes, rule.chatGroups(), rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(), rule.topicKeywords(), rule.chatAdditions());
     }
 }

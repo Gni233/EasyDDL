@@ -84,7 +84,7 @@ public final class NotificationCapture extends NotificationListenerService {
         };
         if (source == null) return;
         Preferences preferences = new Preferences(this);
-        if (!preferences.capturing() || !preferences.rule().sources().contains(source)) return;
+        if (!preferences.capturing() || !preferences.rule().usesSource(source)) return;
 
         Notification notification = posted.getNotification();
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0 || notification.extras == null) return;

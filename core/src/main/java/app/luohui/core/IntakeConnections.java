@@ -49,8 +49,9 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                 || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
-        boolean usesNotifications = sources.contains(Source.QQ) || sources.contains(Source.WECHAT) || sources.contains(Source.CHAOXING);
-        boolean notifications = usesNotifications && (scopeChanged || chatNamed || courseNamed || allSourcesNamed);
+        boolean usesNotifications = applied.usesSource(Source.QQ) || applied.usesSource(Source.WECHAT) || applied.usesSource(Source.CHAOXING);
+        boolean notifications = usesNotifications && (scopeChanged || chatNamed || courseNamed || allSourcesNamed
+                || !previous.chatAdditions().equals(applied.chatAdditions()));
 
         Course course = Course.NONE;
         Rule newCourse = applied.forSource(Source.CHAOXING);

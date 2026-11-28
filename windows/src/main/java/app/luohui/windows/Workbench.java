@@ -355,7 +355,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.20", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.22", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1139,7 +1139,7 @@ public final class Workbench {
     }
 
     private void learnHomework() {
-        if (learning || modelBusy || runningChat != null || !inbox.rule().kinds().contains(Kind.HOMEWORK) || System.currentTimeMillis() < nextLearning) return;
+        if (learning || modelBusy || runningChat != null || !inbox.rule().includesKind(Kind.HOMEWORK) || System.currentTimeMillis() < nextLearning) return;
         var corpus = inbox.homeworkCorpus();
         if (!corpus.usable() || corpus.fingerprint().equals(inbox.homeworkPatterns().fingerprint())) return;
         DesktopModel.Configuration configuration;
@@ -1172,29 +1172,36 @@ public final class Workbench {
     }
 
     private void manageChat(Channel chat) {
-        Rule rule = inbox.rule().forSource(chat.source);
-        if (rule.sources().isEmpty()) {
+        var routes = inbox.rule().chatRoutes(chat.source);
+        if (routes.isEmpty()) {
             if (ask(chat.label + "群聊", "当前汇入规则尚未加入" + chat.label + "。", "设置汇入")) draft();
             return;
         }
         ChatSettings settings = chatSettings.get(chat);
+        Rule rule = routes.getFirst();
+        var saved = settings.coverage(rule, inbox.rule().forSource(chat.source));
         boolean enabled = settings.automatic();
         String course = settings.course(rule);
         CourseRoster roster = currentCourseRoster(rule);
-        boolean current = settings.saved.plan() != null && settings.saved.plan().matches(rule, course, roster);
-        long last = current ? settings.saved.checkedAt() : 0;
+        boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
+        long last = current ? saved.checkedAt() : 0;
         var groups = new ArrayList<String>();
         for (String requested : rule.groups(chat.source)) {
             String key = ChatGroups.key(requested);
-            String title = settings.saved.bindings().get(key);
-            if (settings.saved.ambiguous().contains(key)) groups.add(requested + " · 有同名或多个匹配");
-            else if (title != null && settings.saved.missing().contains(key)) groups.add(title + " · 等待重新核对");
+            String title = saved.bindings().get(key);
+            if (saved.ambiguous().contains(key)) groups.add(requested + " · 有同名或多个匹配");
+            else if (title != null && saved.missing().contains(key)) groups.add(title + " · 等待重新核对");
             else if (title != null) groups.add(title + " · 曾从客户端确认");
             else groups.add(requested + " · 等待客户端确认");
         }
         if (rule.currentQqCourses() && current && roster != null) {
-            groups.addAll(new java.util.TreeSet<>(settings.saved.bindings().values()));
-            if (!settings.saved.ambiguous().isEmpty()) groups.add("部分课程找到多个群，等待明确匹配。");
+            groups.addAll(new java.util.TreeSet<>(saved.bindings().values()));
+            if (!saved.ambiguous().isEmpty()) groups.add("部分课程找到多个群，等待明确匹配。");
+        }
+        for (var extra : routes.subList(1, routes.size())) {
+            var coverage = settings.coverage(extra, inbox.rule().forSource(chat.source));
+            groups.add(String.join("、", extra.groups(chat.source)) + " · "
+                    + (coverage.checkedAt() > 0 ? "上次补查 " + date(coverage.checkedAt()) : "等待补查"));
         }
         String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
                 + "\n轻松汇会在电脑空闲时补查，本轮结束后每隔 30 分钟复查。"
@@ -1202,13 +1209,13 @@ public final class Workbench {
                 + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
                 + (rule.currentQqCourses() ? roster == null ? "\n等待从国科大在线核对本学期课程目录。" : "\n核对学期 · " + roster.term() : "")
                 + (groups.isEmpty() ? "" : "\n" + String.join("\n", groups))
-                + (current && settings.saved.newest() > 0 ? "\n最近收录的消息时间 · " + date(settings.saved.newest()) : "")
-                + (current && settings.saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + settings.saved.coveredThrough() : "")
-                + (current && settings.saved.pass() != null ? "\n本轮搜索已查完 " + settings.saved.pass().finished() + "/"
-                + settings.saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
-                + (current && settings.saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
-                + (current && settings.saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
-                + (current && settings.saved.wechatCoverage() != null ? "\n" + settings.saved.wechatCoverage().summary() : "")
+                + (current && saved.newest() > 0 ? "\n最近收录的消息时间 · " + date(saved.newest()) : "")
+                + (current && saved.coveredThrough() != null ? "\n最近一次完整的作业补查 · " + saved.coveredThrough() : "")
+                + (current && saved.pass() != null ? "\n本轮搜索已查完 " + saved.pass().finished() + "/"
+                + saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
+                + (current && saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
+                + (current && saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
+                + (current && saved.wechatCoverage() != null ? "\n" + saved.wechatCoverage().summary() : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty() && !rule.currentQqCourses();
@@ -1245,14 +1252,15 @@ public final class Workbench {
     private void updateChatStatuses() {
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         chatPanels.forEach((chat, panel) -> {
-            Rule rule = inbox.rule().forSource(chat.source);
-            panel.refresh().setEnabled(!rule.sources().isEmpty() && runningChat == null);
-            if (rule.sources().isEmpty()) {
+            var routes = inbox.rule().chatRoutes(chat.source);
+            panel.refresh().setEnabled(!routes.isEmpty() && runningChat == null);
+            if (routes.isEmpty()) {
                 panel.status().setText("未纳入当前汇入规则");
                 return;
             }
+            Rule rule = routes.getFirst();
             var settings = chatSettings.get(chat);
-            var saved = settings.saved;
+            var saved = settings.coverage(rule, inbox.rule().forSource(chat.source));
             String course = settings.course(rule);
             CourseRoster roster = currentCourseRoster(rule);
             boolean current = saved.plan() != null && saved.plan().matches(rule, course, roster);
@@ -1276,6 +1284,7 @@ public final class Workbench {
                 }
             }
             if (!rule.groups(chat.source).isEmpty()) lines.add("按指定群聊补收");
+            if (routes.size() > 1) lines.add("分开补查 " + routes.size() + " 个群聊范围");
             if (rule.currentQqCourses()) lines.add(roster == null ? "等待国科大在线课程目录" : roster.term() + " · 自动匹配课程群"
                     + (current ? " · 已确认 " + saved.bindings().size() + " 个" : ""));
             panel.status().setText(String.join("\n", lines));
@@ -1314,21 +1323,25 @@ public final class Workbench {
             if (manual) status.setText("群聊补查正在运行…");
             return;
         }
-        Rule current = inbox.rule().forSource(chat.source);
-        if (!current.sources().contains(chat.source)) return;
+        Rule base = inbox.rule().forSource(chat.source);
         ChatSettings settings = chatSettings.get(chat);
-        var saved = settings.saved;
+        if (!manual && !settings.automatic()) return;
+        long now = System.currentTimeMillis();
+        var next = inbox.rule().chatRoutes(chat.source).stream().map(route -> new ChatCheck(route, settings.fileFor(route, base),
+                        settings.coverage(route, base), settings.course(route), currentCourseRoster(route)))
+                .filter(check -> manual || check.saved().due(check.rule(), check.course(), check.roster(), now))
+                .min(java.util.Comparator.comparingLong(check -> manual ? check.saved().checkedAt() : check.saved().nextCheckAt())).orElse(null);
+        if (next == null) return;
+        Rule current = next.rule();
+        var saved = next.saved();
         var learned = inbox.homeworkPatterns();
-        String course = settings.course(current);
-        CourseRoster roster = currentCourseRoster(current);
-        if (!manual && (!settings.automatic() || !saved.due(current, course, roster, System.currentTimeMillis()))) return;
         runningChat = chat;
         settings.failed = false;
         updateChatStatuses();
         if (manual) status.setText("正在查找" + chat.label + "群消息…");
         new SwingWorker<ChatHistory.Scan, Void>() {
             @Override protected ChatHistory.Scan doInBackground() throws Exception {
-                return ChatHistory.sync(model, chat, current, course, roster, zone, saved, learned, !manual);
+                return ChatHistory.sync(model, chat, current, next.course(), next.roster(), zone, saved, learned, !manual, !current.equals(base));
             }
 
             @Override protected void done() {
@@ -1336,15 +1349,14 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     ChatHistory.Scan scan = get();
-                    Rule latest = inbox.rule().forSource(chat.source);
                     var updated = scan.progress();
-                    if (!latest.sources().contains(chat.source) || !updated.plan().matches(latest, settings.course(latest), currentCourseRoster(latest))
+                    if (!inbox.rule().chatRoutes(chat.source).contains(current)
+                            || !updated.plan().matches(current, settings.course(current), currentCourseRoster(current))
                             || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
                     if (!updated.equals(saved)) {
-                        ChatHistory.save(settings.planFile, updated);
-                        settings.saved = updated;
+                        settings.record(next.path(), updated);
                     }
                     if (imported > 0) render(selected);
                     if (manual) status.setText(chat.label + " · " + switch (scan.state()) {
@@ -1370,12 +1382,15 @@ public final class Workbench {
         return rule.currentQqCourses() ? CourseRoster.read(inbox.directory(), System.currentTimeMillis()) : null;
     }
 
+    private record ChatCheck(Rule rule, Path path, ChatHistory.Saved saved, String course, CourseRoster roster) {}
+
     private static final class ChatSettings {
         private final Path planFile;
         private final Path preferenceFile;
         private final Path notificationFlag;
         private final Path courseFile;
         private ChatHistory.Saved saved;
+        private final java.util.Map<Path, ChatHistory.Saved> extraCoverage = new java.util.HashMap<>();
         private Boolean preference;
         private boolean failed;
         private String course = "";
@@ -1401,6 +1416,22 @@ public final class Workbench {
 
         boolean automatic() { return preference != null ? preference : Files.isRegularFile(notificationFlag); }
         String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) && rule.groups(Source.QQ).isEmpty() && !rule.currentQqCourses() ? course : ""; }
+
+        Path fileFor(Rule route, Rule base) {
+            if (route.equals(base)) return planFile;
+            return planFile.resolveSibling(planFile.getFileName() + "." + CourseProgress.hash(ChatHistory.scopeOf(route, "")));
+        }
+
+        ChatHistory.Saved coverage(Rule route, Rule base) {
+            Path file = fileFor(route, base);
+            return file.equals(planFile) ? saved : extraCoverage.computeIfAbsent(file, ChatHistory::read);
+        }
+
+        void record(Path file, ChatHistory.Saved value) throws IOException {
+            ChatHistory.save(file, value);
+            if (file.equals(planFile)) saved = value;
+            else extraCoverage.put(file, value);
+        }
 
         void setCourse(String value) throws IOException {
             Files.writeString(courseFile, value);
@@ -1665,6 +1696,7 @@ public final class Workbench {
         JTextField excluded = new JTextField(String.join("、", current.excludedKeywords()), 32);
         JTextField hours = new JTextField(Integer.toString(current.reminderHours()), 6);
         JCheckBox change = new JCheckBox("确认改期后提醒", current.notifyChanges());
+        JCheckBox clearAdditions = new JCheckBox("清除追加的群聊范围");
         add(panel, label("来源", 13, MAROON, true), 4);
         add(panel, sources, 8);
         add(panel, label("类型", 13, MAROON, true), 4);
@@ -1676,6 +1708,7 @@ public final class Workbench {
         add(panel, label("提前多少小时提醒（0 表示关闭）", 13, MAROON, true), 4);
         add(panel, hours, 7);
         add(panel, change, 0);
+        if (!current.chatAdditions().isEmpty()) add(panel, clearAdditions, 0);
         while (ask("编辑汇入规则", panel, "保存规则")) {
             try {
                 EnumSet<Source> sourceValues = EnumSet.noneOf(Source.class);
@@ -1685,9 +1718,10 @@ public final class Workbench {
                 if (sourceValues.isEmpty() || kindValues.isEmpty()) throw new IllegalArgumentException("请至少保留一个来源和类型。");
                 int value = Integer.parseInt(hours.getText().trim());
                 if (value < 0 || value > 168) throw new NumberFormatException();
-                saveRule(inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(),
-                                Intake.keywords(keywords.getText()), Intake.keywords(excluded.getText())),
-                        inbox.feeds(), inbox.pendingWebsites(), null);
+                var updated = inbox.rule().editCommon(sourceValues, kindValues, value, change.isSelected(),
+                        Intake.keywords(keywords.getText()), Intake.keywords(excluded.getText()));
+                if (clearAdditions.isSelected()) updated = updated.withChatAdditions(List.of());
+                saveRule(updated, inbox.feeds(), inbox.pendingWebsites(), null);
                 return;
             } catch (NumberFormatException invalid) {
                 error("请输入 0 到 168 小时。");
@@ -1702,7 +1736,7 @@ public final class Workbench {
             boolean courseScopeChanged = !CourseProgress.scope(inbox.rule()).equals(CourseProgress.scope(proposal));
             inbox.saveRule(proposal, feeds, waiting);
             for (var chat : chatSettings.entrySet()) {
-                if (chat.getValue().preference == null && proposal.sources().contains(chat.getKey().source)) chat.getValue().setAutomatic(true);
+                if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
             }
             render(selected);
             status.setText("汇入规则已更新。");
@@ -1949,7 +1983,7 @@ public final class Workbench {
 
     private static String describe(Rule rule, boolean detailed) {
         String offset = rule.reminderHours() == 0 ? "关闭截止提醒" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses() || !rule.chatAdditions().isEmpty()) {
             String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
             return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;
         }

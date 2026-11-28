@@ -704,7 +704,7 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.text("汇入状态", 19, Paper.INK, true), 0);
         LinearLayout capture = ui.panel(Paper.SURFACE);
         ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
-        boolean configured = rule.sources().stream().anyMatch(source -> source != Intake.Source.IMPORT);
+        boolean configured = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING).stream().anyMatch(rule::usesSource);
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
         boolean connected = NotificationCapture.isConnected();
@@ -715,11 +715,11 @@ public final class MainActivity extends Activity {
                 : "已接入 · 等待系统提供通知正文";
         ui.add(capture, ui.text(captureState, 13, Paper.MUTED, false), 4);
         for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
-            boolean selected = rule.sources().contains(source);
+            boolean selected = rule.usesSource(source);
             long received = preferences.lastNotification(source);
             String coverage = !selected ? "未纳入当前汇入规则"
                     : received == 0 ? "等待匹配通知" : "最近收录 " + Reminders.date(received);
-            if (selected && !rule.groups(source).isEmpty()) coverage += " · 需通知提供群标识";
+            if (selected && rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
             if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
             ui.add(capture, ui.text(source.label + " · " + coverage, 13, Paper.INK, false), 4);
         }
@@ -798,7 +798,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.20", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.22", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
@@ -1162,6 +1162,8 @@ public final class MainActivity extends Activity {
         ui.add(content, excluded, 0);
         CheckBox changed = check("确认改期后提醒", current.notifyChanges());
         ui.add(content, changed, 3);
+        CheckBox clearAdditions = check("清除追加的群聊范围", false);
+        if (!current.chatAdditions().isEmpty()) ui.add(content, clearAdditions, 3);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑汇入规则").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -1184,7 +1186,7 @@ public final class MainActivity extends Activity {
             try {
                 var filter = Intake.keywords(keywords.getText().toString());
                 var exclusions = Intake.keywords(excluded.getText().toString());
-                var edit = preferences.editCommon(sources, kinds, offset, changed.isChecked(), filter, exclusions);
+                var edit = preferences.editCommon(sources, kinds, offset, changed.isChecked(), filter, exclusions, clearAdditions.isChecked());
                 dialog.dismiss();
                 ruleChanged(edit.before(), edit.after());
             } catch (IllegalArgumentException invalid) {
@@ -1321,7 +1323,7 @@ public final class MainActivity extends Activity {
 
     private String ruleSummary(Intake.Rule rule) {
         String timing = rule.reminderHours() == 0 ? "截止提醒已关闭" : "提前 " + rule.reminderHours() + " 小时提醒";
-        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses()) {
+        if (!rule.scopes().isEmpty() || !rule.chatGroups().isEmpty() || !rule.webScopes().isEmpty() || rule.currentQqCourses() || !rule.chatAdditions().isEmpty()) {
             return String.join("\n", rule.sourceSummaries()) + "\n" + timing + (rule.notifyChanges() ? " · 改期提醒" : "");
         }
         var sources = new ArrayList<String>();

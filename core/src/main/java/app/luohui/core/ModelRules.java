@@ -66,12 +66,25 @@ public final class ModelRules {
             For "只汇入网页的公开资料，跟进网页源", use sources ["IMPORT"], kinds ["REFERENCE"], and no topic keywords.
             The only addresses allowed are in webSuggestions. Do not output tools, credentials, or commentary.
             """;
+    private static final String ADDITION_INSTRUCTIONS = """
+            Return one JSON object containing an additions array. The user is appending specific QQ or WeChat groups. Keep all previously confirmed settings out of the response.
+            Each addition has source (QQ or WECHAT), groups (one to eight exact group names copied from the user's request), kinds (HOMEWORK, EVENT, REFERENCE, OTHER), keywords (literal positive filters), and optional excludedKeywords and topicKeywords.
+            Separate groups with different filters into distinct additions. Write group names as the user gave them. For a custom notice, use OTHER and literal topicKeywords specific to the request, not guessed group names or generic words such as 通知.
+            Example for 再收 QQ 群「机房协作」的设备维护通知:
+            {"additions":[{"source":"QQ","groups":["机房协作"],"kinds":["OTHER"],"keywords":[],"topicKeywords":["设备维护"]}]}
+            Return an empty additions array when the group is not named clearly. Only output JSON.
+            """;
 
     private ModelRules() {}
 
     public record Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions) {}
 
     public static JSONObject request(String model, String instruction, Intake.Rule current) throws Exception {
+        if (ChatGroups.adding(instruction)) {
+            var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", ADDITION_INSTRUCTIONS))
+                    .put(new JSONObject().put("role", "user").put("content", FeedReader.withoutLinks(instruction)));
+            return jsonRequest(model, messages, 800);
+        }
         JSONObject base = new JSONObject();
         base.put("sources", enumArray(current.sources()));
         base.put("kinds", enumArray(current.kinds()));
@@ -124,6 +137,12 @@ public final class ModelRules {
     public static JSONObject object(String content) throws Exception { return new JSONObject(objectText(content)); }
 
     public static Draft content(String content, Intake.Rule current, String instruction) throws Exception {
+        if (ChatGroups.adding(instruction)) {
+            var items = object(content).getJSONArray("additions");
+            var additions = additions(items, instruction);
+            if (additions.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
+            return new Draft(current.appendChat(additions), List.of());
+        }
         JSONObject values = draftObject(content);
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
         EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
@@ -225,6 +244,41 @@ public final class ModelRules {
         if (rule.chatGroups().isEmpty()) return "";
         try { return groupObject(rule).toString(); }
         catch (Exception invalid) { throw new IllegalArgumentException("无法保存群聊范围。", invalid); }
+    }
+
+    public static String encodeChatAdditions(Intake.Rule rule) {
+        if (rule.chatAdditions().isEmpty()) return "";
+        try {
+            var array = new JSONArray();
+            for (var addition : rule.chatAdditions()) {
+                array.put(scopeObject(addition.scope()).put("source", addition.source().name()).put("groups", new JSONArray(addition.groups())));
+            }
+            return array.toString();
+        } catch (Exception invalid) { throw new IllegalArgumentException("无法保存追加群聊范围。", invalid); }
+    }
+
+    public static List<ChatGroups.Addition> decodeChatAdditions(String stored) {
+        if (stored.isBlank()) return List.of();
+        try { return additions(new JSONArray(stored), null); }
+        catch (Exception invalid) { throw new IllegalArgumentException("无法读取追加群聊范围。", invalid); }
+    }
+
+    private static List<ChatGroups.Addition> additions(JSONArray values, String instruction) throws Exception {
+        if (values.length() > 16) throw new IllegalArgumentException("最多保存 16 条追加群聊范围。");
+        var result = new ArrayList<ChatGroups.Addition>();
+        for (int index = 0; index < values.length(); index++) {
+            var value = values.getJSONObject(index);
+            var source = Intake.Source.valueOf(value.getString("source"));
+            var groups = new ArrayList<String>();
+            var names = value.getJSONArray("groups");
+            for (int group = 0; group < names.length(); group++) groups.add(names.getString(group));
+            if (instruction != null && groups.stream().anyMatch(name -> !ChatGroups.mentioned(source, name, instruction))) {
+                throw new IllegalArgumentException("请用追加要求中写明的群名。");
+            }
+            var scope = instruction == null ? readScope(value) : draftScope(value, null, instruction, source, null);
+            result.add(new ChatGroups.Addition(source, groups, scope));
+        }
+        return List.copyOf(result);
     }
 
     private static JSONObject groupObject(Intake.Rule rule) throws Exception {
