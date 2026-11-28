@@ -12,6 +12,7 @@ import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.HomeworkPatterns;
 
 import android.Manifest;
 import android.app.Activity;
@@ -146,7 +147,6 @@ public final class MainActivity extends Activity {
         } else {
             handleIntent(getIntent());
         }
-        render(false);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -169,9 +169,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        Reminders.schedule(this);
-        WebFeedJob.schedule(this, false);
         render(true);
+        Reminders.restore(this);
         learnHomework();
         main.removeCallbacks(courseTick);
         main.post(courseTick);
@@ -800,18 +799,31 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.24", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.25", 12, Paper.MUTED, false), 14);
     }
 
     private void learnHomework() {
-        if (learning || System.currentTimeMillis() < learnAfter || model.configuration().url().isEmpty()) return;
-        var corpus = store.homeworkCorpus();
-        if (!corpus.usable() || preferences.homeworkPatterns().fingerprint().equals(corpus.fingerprint())) return;
+        if (learning || System.currentTimeMillis() < learnAfter) return;
         learning = true;
+        var context = getApplicationContext();
         executor.execute(() -> {
-            try { preferences.saveHomeworkPatterns(model.learnHomework(corpus)); }
-            catch (Exception unavailable) { System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName()); }
-            finally { main.post(() -> { learning = false; learnAfter = System.currentTimeMillis() + 10 * 60_000; }); }
+            boolean attempted = false;
+            try {
+                if (model.configuration().url().isEmpty()) return;
+                HomeworkPatterns.Corpus corpus;
+                try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
+                if (!corpus.usable() || preferences.homeworkPatterns().fingerprint().equals(corpus.fingerprint())) return;
+                attempted = true;
+                preferences.saveHomeworkPatterns(model.learnHomework(corpus));
+            } catch (Exception unavailable) {
+                System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName());
+            } finally {
+                boolean trained = attempted;
+                main.post(() -> {
+                    learning = false;
+                    if (trained) learnAfter = System.currentTimeMillis() + 10 * 60_000;
+                });
+            }
         });
     }
 

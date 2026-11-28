@@ -11,53 +11,97 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class Reminders extends BroadcastReceiver {
     static final String OPEN_ENTRY = "entry_id";
     private static final String ALARM = "app.luohui.android.REMINDER";
     private static final String CHANNEL = "reminders";
     private static final DateTimeFormatter DISPLAY_DATE = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm", Locale.SIMPLIFIED_CHINESE);
+    private static final ExecutorService SCHEDULER = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean ALARM_UPDATE_QUEUED = new AtomicBoolean();
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (ALARM.equals(intent.getAction())) {
-            long now = System.currentTimeMillis();
-            int hours = new Preferences(context).rule().reminderHours();
-            if (hours > 0 && enabled(context)) {
-                try (InboxStore store = new InboxStore(context)) {
-                    for (InboxStore.Entry entry : store.pendingReminders(now)) {
-                        if (entry.due() - hours * InboxStore.HOUR > now) break;
-                        if (post(context, entry, entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止", false)) {
-                            store.markReminded(entry.id(), entry.due());
-                        }
-                    }
+        String action = intent.getAction();
+        boolean alarm = ALARM.equals(action);
+        if (!alarm && !Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
+        Context app = context.getApplicationContext();
+        PendingResult pending = goAsync();
+        SCHEDULER.execute(() -> {
+            try {
+                refreshSchedules(app, alarm);
+            } finally {
+                pending.finish();
+            }
+        });
+    }
+
+    static void restore(Context context) {
+        Context app = context.getApplicationContext();
+        SCHEDULER.execute(() -> refreshSchedules(app, false));
+    }
+
+    static void schedule(Context context) {
+        Context app = context.getApplicationContext();
+        if (!ALARM_UPDATE_QUEUED.compareAndSet(false, true)) return;
+        SCHEDULER.execute(() -> {
+            ALARM_UPDATE_QUEUED.set(false);
+            rescheduleAlarm(app);
+        });
+    }
+
+    private static void refreshSchedules(Context context, boolean alarm) {
+        try {
+            if (alarm) notifyDue(context);
+            else WebFeedJob.schedule(context, false);
+        } catch (RuntimeException failure) {
+            Log.w("Luohui", "Background scheduling failed: " + failure.getClass().getSimpleName());
+        } finally {
+            rescheduleAlarm(context);
+        }
+    }
+
+    private static void notifyDue(Context context) {
+        int hours = new Preferences(context).reminderHours();
+        if (hours <= 0 || !enabled(context)) return;
+        long now = System.currentTimeMillis();
+        try (InboxStore store = new InboxStore(context)) {
+            for (InboxStore.Entry entry : store.pendingReminders(now)) {
+                if (entry.due() - hours * InboxStore.HOUR > now) break;
+                if (!post(context, entry, entry.kind() == Intake.Kind.OTHER ? "事项时间将至" : "即将截止", false)) continue;
+                boolean recorded = false;
+                try {
+                    recorded = store.markReminded(entry.id(), entry.due());
+                } finally {
+                    if (!recorded) context.getSystemService(NotificationManager.class).cancel("due:" + entry.id(), 1);
                 }
             }
         }
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
-            WebFeedJob.schedule(context, false);
-        }
-        schedule(context);
     }
 
-    static synchronized void schedule(Context context) {
-        AlarmManager alarms = context.getSystemService(AlarmManager.class);
-        PendingIntent pending = PendingIntent.getBroadcast(context, 100, new Intent(context, Reminders.class).setAction(ALARM),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        alarms.cancel(pending);
-        int hours = new Preferences(context).rule().reminderHours();
-        if (hours == 0 || !enabled(context)) return;
-        long now = System.currentTimeMillis();
-        try (InboxStore store = new InboxStore(context)) {
-            var reminders = store.pendingReminders(now);
-            if (!reminders.isEmpty()) {
-                long trigger = Math.max(now + 1_000L, reminders.get(0).due() - hours * InboxStore.HOUR);
-                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pending);
+    private static void rescheduleAlarm(Context context) {
+        try {
+            int hours = new Preferences(context).reminderHours();
+            Long due = null;
+            long now = System.currentTimeMillis();
+            if (hours > 0 && enabled(context)) {
+                try (InboxStore store = new InboxStore(context)) { due = store.nextReminderDue(now); }
             }
+            AlarmManager alarms = context.getSystemService(AlarmManager.class);
+            PendingIntent pending = PendingIntent.getBroadcast(context, 100, new Intent(context, Reminders.class).setAction(ALARM),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            if (due == null) alarms.cancel(pending);
+            else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1_000L, due - hours * InboxStore.HOUR), pending);
+        } catch (RuntimeException failure) {
+            Log.w("Luohui", "Reminder scheduling failed: " + failure.getClass().getSimpleName());
         }
     }
 

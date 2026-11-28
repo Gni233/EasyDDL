@@ -27,7 +27,7 @@ final class Preferences {
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
             return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
-                    fromMask(Intake.Kind.class, store.getInt("kinds", -1)), store.getInt("reminderHours", 24),
+                    fromMask(Intake.Kind.class, store.getInt("kinds", -1)), reminderHours(),
                     store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
                     ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
                     ModelRules.decodeWebScopes(store.getString("webScopes", "")),
@@ -36,6 +36,10 @@ final class Preferences {
                     Intake.keywords(store.getString("topicKeywords", "")), ModelRules.decodeChatAdditions(store.getString("chatAdditions", "")));
         }
     }
+
+    int reminderHours() { return store.getInt("reminderHours", 24); }
+
+    boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
     private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting) {
         rule = rule.keepWebScopes(feeds);

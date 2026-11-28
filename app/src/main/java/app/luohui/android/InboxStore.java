@@ -31,6 +31,8 @@ final class InboxStore extends SQLiteOpenHelper {
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
     private static final String ENTRY_COLUMNS =
             "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state";
+    private static final String PENDING_REMINDERS =
+            "done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
                  boolean demo, String link, Long reminderSentFor, boolean changed, Long completedAt, boolean submitted,
@@ -484,8 +486,14 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     List<Entry> pendingReminders(long now) {
-        return query("done = 0 AND demo = 0 AND attention = 0 AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)",
-                new String[]{Long.toString(now)}, "due ASC");
+        return query(PENDING_REMINDERS, new String[]{Long.toString(now)}, "due ASC");
+    }
+
+    Long nextReminderDue(long now) {
+        try (Cursor cursor = getReadableDatabase().query("entries", new String[]{"due"}, PENDING_REMINDERS,
+                new String[]{Long.toString(now)}, null, null, "due ASC", "1")) {
+            return cursor.moveToFirst() ? cursor.getLong(0) : null;
+        }
     }
 
     Entry find(long id) {
@@ -573,11 +581,11 @@ final class InboxStore extends SQLiteOpenHelper {
         return records;
     }
 
-    void markReminded(long id, long due) {
+    boolean markReminded(long id, long due) {
         ContentValues values = new ContentValues();
         values.put("remind_sent_due", due);
-        getWritableDatabase().update("entries", values, "id = ? AND due = ?",
-                new String[]{Long.toString(id), Long.toString(due)});
+        return getWritableDatabase().update("entries", values, "id = ? AND due = ? AND " + PENDING_REMINDERS,
+                new String[]{Long.toString(id), Long.toString(due), Long.toString(System.currentTimeMillis())}) == 1;
     }
 
     void setDone(long id, boolean done) {

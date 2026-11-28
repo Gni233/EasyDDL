@@ -59,7 +59,7 @@ public final class WebFeedJob extends JobService {
     private static boolean scheduleFeeds(Context context, boolean immediate) {
         var scheduler = context.getSystemService(JobScheduler.class);
         var preferences = new Preferences(context);
-        if (!preferences.rule().sources().contains(Intake.Source.IMPORT) || preferences.webFeeds().isEmpty()) {
+        if (!preferences.includesWeb() || preferences.webFeeds().isEmpty()) {
             scheduler.cancel(PERIODIC);
             scheduler.cancel(IMMEDIATE);
             return false;
@@ -76,7 +76,7 @@ public final class WebFeedJob extends JobService {
     static boolean scheduleVerification(Context context, boolean replace) {
         var scheduler = context.getSystemService(JobScheduler.class);
         var preferences = new Preferences(context);
-        var candidate = preferences.rule().sources().contains(Intake.Source.IMPORT)
+        var candidate = preferences.includesWeb()
                 ? PendingWebsites.next(preferences.pendingWebsites()) : null;
         var existing = scheduler.getPendingJob(VERIFY);
         if (candidate == null) {
@@ -146,7 +146,7 @@ public final class WebFeedJob extends JobService {
         if (id != VERIFY) return false;
         var preferences = new Preferences(this);
         String candidate = parameters.getExtras().getString(CANDIDATE);
-        return preferences.rule().sources().contains(Intake.Source.IMPORT) && preferences.pendingWebsites().stream()
+        return preferences.includesWeb() && preferences.pendingWebsites().stream()
                 .anyMatch(item -> item.id().equals(candidate) && item.nextCheck() >= 0);
     }
 
