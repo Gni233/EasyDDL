@@ -153,13 +153,14 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     private boolean combined() { return !alternatives.isEmpty(); }
 
-    private List<AgendaQuery> filtersInOrder() { return combined() ? alternatives : List.of(this); }
+    List<AgendaQuery> filtersInOrder() { return combined() ? alternatives : List.of(this); }
 
     public boolean usesActivity() { return filtersInOrder().stream().anyMatch(filter -> filter.dateBy == DateBy.ACTIVITY); }
     public boolean usesTargets() { return filtersInOrder().stream().anyMatch(filter -> filter.target != null); }
 
-    private static AgendaQuery union(List<AgendaQuery> filters) {
+    static AgendaQuery union(List<AgendaQuery> filters) {
         var distinct = filters.stream().distinct().collect(java.util.stream.Collectors.toList());
+        if (distinct.size() > MAX_ALTERNATIVES) throw new IllegalArgumentException("一次可查询最多 " + MAX_ALTERNATIVES + " 组条件。");
         if (distinct.size() == 1) return distinct.get(0);
         return new AgendaQuery(Set.of(), Set.of(), List.of(), Status.ALL, Period.ANY, DateBy.DEADLINE, null, null, Set.of(), null, distinct);
     }
@@ -183,9 +184,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (previous == null) throw new IllegalArgumentException("请先查一次事项，例如「这周还有哪些作业」，再接着问。");
         String value = match.group(2);
         Period period = namedPeriod(value);
-        if (period != null) return union(previous.filtersInOrder().stream().map(filter -> new AgendaQuery(filter.kinds, filter.sources,
-                filter.keywords, filter.status, period, filter.dateBy, null, null, filter.activityTypes, filter.target))
-                .collect(java.util.stream.Collectors.toList()));
+        if (period != null) return previous.withPeriod(period, null, null);
         var events = types(value);
         if (!events.isEmpty()) {
             var matching = previous.filtersInOrder().stream().filter(filter -> filter.dateBy == DateBy.ACTIVITY)
@@ -209,13 +208,23 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return union(matching);
     }
 
-    private AgendaQuery withStatus(Status next) {
-        if (alternatives.stream().anyMatch(filter -> filter.period == Period.OVERDUE && next != Status.OPEN)) {
+    AgendaQuery withStatus(Status next) {
+        var filters = filtersInOrder();
+        if (filters.stream().anyMatch(filter -> filter.period == Period.OVERDUE && next != Status.OPEN)) {
             throw new IllegalArgumentException("逾期范围针对待处理事项，请说明这次要查询的日期。");
         }
-        return union(alternatives.stream().map(filter -> new AgendaQuery(filter.kinds, filter.sources, filter.keywords,
+        return union(filters.stream().map(filter -> new AgendaQuery(filter.kinds, filter.sources, filter.keywords,
                 next, filter.period, filter.dateBy, filter.from, filter.through, filter.activityTypes, filter.target))
                 .collect(java.util.stream.Collectors.toList()));
+    }
+
+    AgendaQuery withPeriod(Period next, LocalDate start, LocalDate end) {
+        if (combined()) return union(alternatives.stream().map(filter -> filter.withPeriod(next, start, end))
+                .collect(java.util.stream.Collectors.toList()));
+        if (next == Period.OVERDUE && (status != Status.OPEN || dateBy != DateBy.DEADLINE)) {
+            throw new IllegalArgumentException("逾期范围针对按截止时间查的待处理事项。");
+        }
+        return new AgendaQuery(kinds, sources, keywords, status, next, dateBy, start, end, activityTypes, target);
     }
 
     private boolean acceptsPlatform(ItemRules.Source platform) {
@@ -252,7 +261,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return previous.isEmpty() || !next.isEmpty() && previous.containsAll(next);
     }
 
-    private static Period namedPeriod(String value) {
+    static Period namedPeriod(String value) {
         return switch (value) {
             case "过期", "逾期" -> Period.OVERDUE;
             case "今天" -> Period.TODAY;
@@ -266,7 +275,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         };
     }
 
-    private static Status namedStatus(String value) {
+    static Status namedStatus(String value) {
         return switch (value) {
             case "已提交" -> Status.SUBMITTED;
             case "日历未显示", "从日历消失" -> Status.SOURCE_MISSING;

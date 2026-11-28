@@ -18,6 +18,7 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
+import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
@@ -1181,6 +1182,14 @@ public final class Workbench {
                         showSavedQueries();
                         return;
                     }
+                    var snapshot = inbox.ruleSnapshot();
+                    var edit = SavedQueryEdit.read(text, snapshot.memory());
+                    if (edit != null) {
+                        if (remote) startModelDraft(() -> edit.propose(query -> model.instructionPlan(config, query, snapshot, null)),
+                                updated -> previewSavedQuery(edit.previous(), updated), () -> composeDraft(target, scope, text));
+                        else previewSavedQuery(edit.previous(), edit.propose(query -> InstructionPlan.local(query, snapshot)));
+                        return;
+                    }
                     if (InstructionMemory.readsNotes(text)) {
                         instructionMemory(() -> {});
                         return;
@@ -1679,6 +1688,16 @@ public final class Workbench {
         } else if (ask(SavedAgendaQuery.REMOVE, wrapped(selected.caption(), PAPER), "移除")) {
             editAgendaQuery(selected, null);
         }
+    }
+
+    private void previewSavedQuery(SavedAgendaQuery previous, SavedAgendaQuery updated) {
+        if (previous.equals(updated)) {
+            status.setText(SavedQueryEdit.UNCHANGED);
+            return;
+        }
+        var description = wrapped(updated.replacement(previous), PAPER);
+        description.setColumns(48);
+        if (ask(SavedQueryEdit.PREVIEW, description, SavedQueryEdit.APPLY)) editAgendaQuery(previous, updated);
     }
 
     private void editAgendaQuery(SavedAgendaQuery previous, SavedAgendaQuery updated) {

@@ -6,6 +6,7 @@ import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
+import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSource;
@@ -947,7 +948,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.78", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.79", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1317,6 +1318,12 @@ public final class MainActivity extends Activity {
                 return () -> () -> saveAgendaQuery(recent.template(), savedName);
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
+            var snapshot = preferences.ruleSnapshot();
+            var edit = SavedQueryEdit.read(text, snapshot.memory());
+            if (edit != null) return () -> {
+                var updated = edit.propose(query -> remote ? model.instructionPlan(query, snapshot, null) : InstructionPlan.local(query, snapshot));
+                return () -> previewSavedQuery(edit.previous(), updated);
+            };
             if (InstructionMemory.readsNotes(text)) return () -> () -> instructionMemory(() -> {});
             var note = InstructionMemory.noteEdit(text);
             if (note != null && (!remote || !note.forget() || preferences.ruleSnapshot().memory().notes().contains(note.note()))) {
@@ -1958,6 +1965,16 @@ public final class MainActivity extends Activity {
                 toast(message != null ? message : updated == null ? SavedAgendaQuery.REMOVED : SavedAgendaQuery.SAVED);
             });
         });
+    }
+
+    private void previewSavedQuery(SavedAgendaQuery previous, SavedAgendaQuery updated) {
+        if (previous.equals(updated)) {
+            toast(SavedQueryEdit.UNCHANGED);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(SavedQueryEdit.PREVIEW).setMessage(updated.replacement(previous))
+                .setNegativeButton("取消", null)
+                .setPositiveButton(SavedQueryEdit.APPLY, (dialog, which) -> editAgendaQuery(previous, updated, null)).show();
     }
 
     private void editInstructionMemory(InstructionMemory.NoteEdit edit) {

@@ -16,6 +16,7 @@ public record SavedAgendaQuery(String name, AgendaQuery query) {
     public static final String SAVED = "已保存常用查询。";
     public static final String REMOVED = "已移除常用查询。";
     public static final String STALE = "这条常用查询已变化，请打开最新内容后再试。";
+    static final String NOT_FOUND = "找不到这条常用查询，可在「汇入 → 记忆」查看。";
     public static final String REPLACE = "替换常用查询";
     public static final String REMOVE = "移除常用查询";
     static final int LIMIT = 12;
@@ -46,7 +47,7 @@ public record SavedAgendaQuery(String name, AgendaQuery query) {
         var name = InstructionMemory.unquote(match.group(2));
         var saved = memory.savedQuery(name);
         if (saved == null && match.group(1) != null) {
-            throw new IllegalArgumentException("找不到这条常用查询，可在「汇入 → 记忆」查看。");
+            throw new IllegalArgumentException(NOT_FOUND);
         }
         return saved;
     }
