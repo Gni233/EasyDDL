@@ -12,6 +12,7 @@ import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.ScopeAdjustment;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -127,6 +128,10 @@ final class DesktopModel {
 
     InstructionPlan instructionPlan(Configuration config, String text, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
         return InstructionPlan.model(config.model(), text, before, previous, request -> complete(config, request));
+    }
+
+    InstructionPlan adjustScope(Configuration config, InstructionPlan.Snapshot before, ScopeAdjustment.Target target, String text) throws Exception {
+        return ScopeAdjustment.model(config.model(), before, target, text, request -> complete(config, request));
     }
 
     DeadlineEdit deadline(Configuration config, String text, long now, ZoneId zone) throws Exception {

@@ -11,6 +11,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.FeedReader;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
@@ -1326,15 +1327,16 @@ public final class Workbench {
         if (choice == 2 && found) {
             var ref = inbox.itemRef(result.storedIds().getFirst());
             if (ref != null) openAnswerDetails(ref, null);
-        } else if (choice == 2 && missing) SwingUtilities.invokeLater(() -> composeDraft(null, null, "汇入" + sample.source().label + "的"));
+        } else if (choice == 2 && missing) SwingUtilities.invokeLater(() -> editProbeScope(sample, result.match(), null, -1));
     }
 
     private IntakeProbe.Report probe(IntakeProbe.Sample sample) {
-        var found = inbox.findOriginal(sample);
-        var rule = inbox.rule();
-        var patterns = inbox.homeworkPatterns();
-        long now = System.currentTimeMillis();
-        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, inbox.feeds(), patterns, now, zone);
+        return probe(sample, inbox.rule(), inbox.feeds(), inbox.homeworkPatterns(), System.currentTimeMillis(), inbox.findOriginal(sample));
+    }
+
+    private IntakeProbe.Report probe(IntakeProbe.Sample sample, Rule rule, List<String> feeds, HomeworkPatterns.Rules patterns,
+                                     long now, List<Long> found) {
+        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, feeds, patterns, now, zone);
         if (!found.isEmpty()) return new IntakeProbe.Report(null, found, List.of());
         var chat = Channel.valueOf(sample.source().name());
         var source = chat.source;
@@ -1371,6 +1373,45 @@ public final class Workbench {
         }
         notes.add("这里核对群聊补查的筛选规则。实际收录还取决于客户端是否读到这条消息。");
         return new IntakeProbe.Report(result, List.of(), notes);
+    }
+
+    private void editProbeScope(IntakeProbe.Sample sample, IntakeProbe.Match match, String draft, int previous) {
+        var before = inbox.ruleSnapshot();
+        try {
+            var targets = ScopeAdjustment.Target.forSample(sample, match, before);
+            var config = model.configuration();
+            var body = column(PAPER);
+            var selected = new JComboBox<>(targets.stream().map(ScopeAdjustment.Target::choice).toArray(String[]::new));
+            if (targets.size() == 1) add(body, wrapped(targets.getFirst().choice(), PAPER), 7);
+            else {
+                selected.setSelectedIndex(previous >= 0 && previous < targets.size() ? previous : -1);
+                add(body, selected, 7);
+            }
+            var input = area(draft != null ? draft : targets.size() == 1 ? ScopeAdjustment.suggestion(match, targets.getFirst()) : "", 3);
+            input.setColumns(37);
+            add(body, scroll(input), 5);
+            add(body, label(ScopeAdjustment.EXAMPLE, 12, MUTED, false), 3);
+            while (ask(ScopeAdjustment.EDIT, body, "预览规则")) {
+                int index = selected.getSelectedIndex();
+                if (index < 0) { error("这个群有多个范围，请选择要修改的一条。"); continue; }
+                String text = input.getText().strip();
+                if (text.isEmpty() || text.length() > 500) { error("请输入 1 至 500 字的范围调整要求。"); continue; }
+                var target = targets.get(index);
+                Runnable retry = () -> editProbeScope(sample, match, text, index);
+                InstructionPlan plan;
+                try {
+                    plan = ScopeAdjustment.local(before, target, text);
+                } catch (IllegalArgumentException invalid) {
+                    error(invalid.getMessage());
+                    continue;
+                }
+                if (plan != null) confirmPlan(plan, sample);
+                else if (config.configured()) startModelDraft(config, () -> model.adjustScope(config, before, target, text),
+                        ready -> confirmPlan(ready, sample), retry);
+                else { error(ScopeAdjustment.LOCAL_HELP); continue; }
+                return;
+            }
+        } catch (IllegalArgumentException | IOException unavailable) { error(unavailable.getMessage()); }
     }
 
     private void addCoverage(JPanel body, String name, String text, String label, Runnable open) {
@@ -1696,6 +1737,10 @@ public final class Workbench {
     }
 
     private void confirmPlan(InstructionPlan plan) {
+        confirmPlan(plan, null);
+    }
+
+    private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
         if (!inbox.ruleSnapshot().equals(plan.before())) { error("规则设置已变化，请重新生成。"); return; }
         IntakeConnections.Setup setup;
         try { setup = plan.prepare(); }
@@ -1711,13 +1756,41 @@ public final class Workbench {
                     "\n该群使用专属范围。该平台缺少群名的通知改由群聊补收核对。" : "";
             sections.add("群聊汇入\n" + plan.group().preview() + hint);
         }
+        IntakeProbe.Report original = null;
+        boolean sampleMatches = true;
+        if (plan.adjustment() != null) {
+            var adjustment = plan.adjustment();
+            sections.add(adjustment.preview());
+            var target = adjustment.target();
+            if (!target.group().isEmpty() && setup.rule().hasExclusiveChatScope(target.source())
+                    && !plan.before().intake().hasExclusiveChatScope(target.source())) {
+                sections.add("该群使用专属范围。该平台缺少群名的通知改由群聊补收核对。");
+            }
+            long now = System.currentTimeMillis();
+            var patterns = inbox.homeworkPatterns();
+            original = probe(sample, plan.before().intake(), plan.before().feeds(), patterns, now, List.of());
+            var proposed = probe(sample, setup.rule(), setup.feeds(), patterns, now, List.of());
+            sampleMatches = proposed.match().included();
+            sections.add(adjustment.samplePreview(original, proposed));
+        }
         if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         String preview = String.join("\n\n", sections);
         var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));
         summary.setEditable(false);
-        if (!ask(heading, scroll(summary), "应用")) return;
+        if (plan.adjustment() == null) {
+            if (!ask(heading, scroll(summary), "应用")) return;
+        } else {
+            var buttons = new String[]{"应用", "继续修改", "取消"};
+            int option = JOptionPane.showOptionDialog(frame, scroll(summary), heading, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                    null, buttons, buttons[sampleMatches ? 0 : 1]);
+            if (option == 1) {
+                var match = original.match();
+                SwingUtilities.invokeLater(() -> editProbeScope(sample, match, plan.requirement(), plan.adjustment().target().index()));
+            }
+            if (option != 0) return;
+        }
         apply(() -> {
             if (!inbox.applyPlan(plan, setup)) { error("规则设置已变化，请重新生成。"); return; }
             if (setup == null) {

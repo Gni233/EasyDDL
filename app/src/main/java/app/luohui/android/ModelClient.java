@@ -8,6 +8,7 @@ import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.ScopeAdjustment;
 import java.time.ZoneId;
 
 import android.content.Context;
@@ -83,6 +84,11 @@ final class ModelClient {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return InstructionPlan.model(settings.model(), instruction, before, previous, request -> complete(settings, request.toString()));
+    }
+
+    InstructionPlan adjustScope(InstructionPlan.Snapshot before, ScopeAdjustment.Target target, String text) throws Exception {
+        var settings = configuration();
+        return ScopeAdjustment.model(settings.model(), before, target, text, request -> complete(settings, request.toString()));
     }
 
     DeadlineEdit deadline(String instruction, long now, ZoneId zone) throws Exception {

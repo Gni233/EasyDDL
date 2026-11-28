@@ -10,7 +10,8 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
-                              RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action) {
+                              RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
+                              ScopeAdjustment adjustment) {
     public static final String ITEMS_PREFIX = "事项规则：";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
@@ -67,13 +68,23 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         this(before, intake, intakeText, items, "", null, null, null, null);
     }
 
+    public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
+                           RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action) {
+        this(before, intake, intakeText, items, requirement, website, group, query, action, null);
+    }
+
+    static InstructionPlan adjustScope(Snapshot before, ScopeAdjustment adjustment, String instruction) {
+        return new InstructionPlan(before, null, "", null, instruction, null, null, null, null, adjustment);
+    }
+
     public interface Complete { String run(JSONObject request) throws Exception; }
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
-    public boolean hasRuleChanges() { return intake != null || website != null || group != null || changesItems(); }
+    public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
     public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null; }
 
     public IntakeConnections.Setup prepare() {
+        if (adjustment != null) return adjustment.prepare(before);
         var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
         if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();
@@ -93,6 +104,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public InstructionMemory remember(IntakeConnections.Setup setup) {
+        if (adjustment != null) {
+            return before.memory.remember(requirement, "汇入范围 · " + adjustment.target().label() + " · " + adjustment.after().summary(),
+                    adjustment.websiteMemory(), adjustment.groupMemory(setup.rule()));
+        }
         var notes = new ArrayList<String>();
         if (setup != null) {
             if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());

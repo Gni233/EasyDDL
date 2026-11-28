@@ -24,6 +24,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
@@ -939,7 +940,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.60", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.61", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1420,8 +1421,73 @@ public final class MainActivity extends Activity {
                 if (ref == null) toast(AgendaItemQuery.UNAVAILABLE); else openAnswerDetails(ref, null);
             });
         } else if (report.storedIds().isEmpty()) dialog.setPositiveButton("调整汇入范围", (window, action) ->
-                composeInstruction(null, null, "汇入" + sample.source().label + "的"));
+                editProbeScope(sample, report.match(), null, -1));
         dialog.show();
+    }
+
+    private void editProbeScope(IntakeProbe.Sample sample, IntakeProbe.Match match, String draft, int previous) {
+        var before = preferences.ruleSnapshot();
+        List<ScopeAdjustment.Target> targets;
+        try { targets = ScopeAdjustment.Target.forSample(sample, match, before); }
+        catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
+        var content = dialogContent();
+        var selected = new android.widget.Spinner(this);
+        if (targets.size() == 1) ui.add(content, ui.text(targets.get(0).choice(), 14, Paper.INK, false), 0);
+        else {
+            var labels = new ArrayList<String>();
+            labels.add("选择要修改的一条范围");
+            targets.forEach(target -> labels.add(target.choice()));
+            var adapter = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            selected.setAdapter(adapter);
+            if (previous >= 0 && previous < targets.size()) selected.setSelection(previous + 1);
+            ui.add(content, selected, 0);
+        }
+        var input = field(ScopeAdjustment.EXAMPLE, draft != null ? draft : targets.size() == 1 ? ScopeAdjustment.suggestion(match, targets.get(0)) : "", 3);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});
+        ui.add(content, input, 5);
+        var dialog = new AlertDialog.Builder(this).setTitle(ScopeAdjustment.EDIT).setView(content)
+                .setNegativeButton("取消", null).setPositiveButton("预览规则", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int index = targets.size() == 1 ? 0 : selected.getSelectedItemPosition() - 1;
+            if (index < 0) { toast("这个群有多个范围，请选择要修改的一条。"); return; }
+            String text = input.getText().toString().strip();
+            if (text.isEmpty()) { input.setError("请输入范围调整要求。"); return; }
+            var target = targets.get(index);
+            InstructionPlan plan;
+            try {
+                plan = ScopeAdjustment.local(before, target, text);
+            } catch (IllegalArgumentException invalid) {
+                input.setError(invalid.getMessage());
+                return;
+            }
+            if (plan != null) {
+                dialog.dismiss();
+                confirmPlan(plan, sample);
+                return;
+            }
+            if (model.configuration().url().isEmpty()) { input.setError(ScopeAdjustment.LOCAL_HELP); return; }
+            var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            button.setEnabled(false);
+            button.setText("正在理解");
+            executor.execute(() -> {
+                try {
+                    var ready = model.adjustScope(before, target, text);
+                    main.post(() -> {
+                        if (isDestroyed() || !dialog.isShowing()) return;
+                        dialog.dismiss();
+                        confirmPlan(ready, sample);
+                    });
+                } catch (Exception retry) {
+                    main.post(() -> {
+                        if (isDestroyed() || !dialog.isShowing()) return;
+                        button.setEnabled(true);
+                        button.setText("预览规则");
+                        input.setError(instructionError(retry));
+                    });
+                }
+            });
+        });
     }
 
     private void addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
@@ -1734,6 +1800,10 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmPlan(InstructionPlan plan) {
+        confirmPlan(plan, null);
+    }
+
+    private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
         if (!preferences.ruleSnapshot().equals(plan.before())) { toast("规则设置已变化，请重新生成。"); return; }
         IntakeConnections.Setup setup;
         try { setup = plan.prepare(); }
@@ -1749,11 +1819,27 @@ public final class MainActivity extends Activity {
                     "\n该群使用专属范围。该平台通过带群标识的通知汇入。" : "";
             sections.add("群聊汇入\n" + plan.group().preview() + hint);
         }
+        IntakeProbe.Report original = null;
+        if (plan.adjustment() != null) {
+            var adjustment = plan.adjustment();
+            sections.add(adjustment.preview());
+            var target = adjustment.target();
+            if (!target.group().isEmpty() && setup.rule().hasExclusiveChatScope(target.source())
+                    && !plan.before().intake().hasExclusiveChatScope(target.source())) {
+                sections.add("该群使用专属范围。该平台通过带群标识的通知汇入。");
+            }
+            long now = System.currentTimeMillis();
+            var zone = ZoneId.systemDefault();
+            var patterns = preferences.homeworkPatterns();
+            original = store.probe(sample, plan.before().intake(), plan.before().feeds(), patterns, now, zone, List.of());
+            var proposed = store.probe(sample, setup.rule(), setup.feeds(), patterns, now, zone, List.of());
+            sections.add(adjustment.samplePreview(original, proposed));
+        }
         if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
-        new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
-                .setNegativeButton("取消", null).setPositiveButton("应用", (dialog, which) -> executor.execute(() -> {
+        var dialog = new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
+                .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> executor.execute(() -> {
                     try {
                         boolean applied = preferences.applyPlan(plan, setup);
                         main.post(() -> {
@@ -1771,7 +1857,13 @@ public final class MainActivity extends Activity {
                     } catch (Exception invalid) {
                         main.post(() -> { if (!isDestroyed() && !isFinishing()) toast("无法保存规则，请重试。"); });
                     }
-                })).show();
+                }));
+        if (original != null) {
+            var match = original.match();
+            dialog.setNeutralButton("继续修改", (window, action) ->
+                    editProbeScope(sample, match, plan.requirement(), plan.adjustment().target().index()));
+        }
+        dialog.show();
     }
 
     private void ruleChanged(Intake.Rule previous, Intake.Rule proposal) {

@@ -66,7 +66,7 @@ public record RememberedWebsite(String address, String label, String identity) {
         return new ArrayList<>(ids);
     }
 
-    private static String id(String address) { return CourseProgress.hash("web-source\n" + address); }
+    static String id(String address) { return CourseProgress.hash("web-source\n" + address); }
 
     private static IllegalArgumentException identify() {
         return new IllegalArgumentException("记忆里没有能核对的这个网页。请写明发布方和栏目，或附上地址。");

@@ -398,10 +398,13 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     IntakeProbe.Report probe(IntakeProbe.Sample sample, Preferences preferences, long now, ZoneId zone) {
-        var found = findOriginal(sample, zone);
-        var rule = preferences.rule();
         var patterns = preferences.homeworkPatterns();
-        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, preferences.webFeeds(), patterns, now, zone);
+        return probe(sample, preferences.rule(), preferences.webFeeds(), patterns, now, zone, findOriginal(sample, zone));
+    }
+
+    IntakeProbe.Report probe(IntakeProbe.Sample sample, Intake.Rule rule, List<String> feeds, HomeworkPatterns.Rules patterns,
+                             long now, ZoneId zone, List<Long> found) {
+        if (!sample.source().chat()) return IntakeProbe.textual(sample, found, rule, feeds, patterns, now, zone);
         if (!found.isEmpty()) return new IntakeProbe.Report(null, found, List.of());
         var source = sample.source().intake;
         String origin = sample.origin();

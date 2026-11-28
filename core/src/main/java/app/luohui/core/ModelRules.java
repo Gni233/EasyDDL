@@ -381,7 +381,7 @@ public final class ModelRules {
 
     static JSONObject sourceScopeRequest(String model, String instruction, Intake.Scope current) throws Exception {
         String guidance = """
-                Update the filters of one website or chat group already chosen by the app. Output only one JSON object
+                Update the filters of one source, website, or chat group already chosen by the app. Output only one JSON object
                 with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER, SCHEDULE), keywords (up to eight literal inclusion words),
                 optional excludedKeywords and topicKeywords. Keep existing filters unless the current instruction changes them.
                 If the user asks for 只收报名, set kinds to ["EVENT"]. If the user asks to remove keyword restrictions, set keywords to [].
