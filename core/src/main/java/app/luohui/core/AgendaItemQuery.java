@@ -16,6 +16,12 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态|附件|作业|题目|改了|变更))");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
             + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
+    private static final Pattern PRIOR_QUESTION = Pattern.compile("^(?:(?:接着|继续)(?:刚才|上次)的?(?:问答|话题)"
+            + "|(?:刚才|刚刚|上次)(?:我们)?(?:问|聊|谈)(?:过|到)?的[那这]?(?:一)?[条项](?:事项|作业|报名|资料|日程)?)"
+            + "\\s*(?:[，,：:]\\s*|的\\s*)?");
+    private static final Pattern IMPLICIT_QUESTION = Pattern.compile("^(?:那(?![些一条项])|它(?:的|还))");
+    private static final Pattern REPEAT = Pattern.compile("^(?:(?:请|能不能|可以)\\s*)?(?:(?:把\\s*)?(?:刚才|上次)的?(?:回答|答案)\\s*)?"
+            + "(?:再说(?:一遍|一次|一下)|重复(?:一遍|一次|一下)|重新回答(?:一遍|一次)?)(?:吗|呢)?[。？?!！]?$");
     private static final int MAX_ORIGINS = 5;
     public static final String HINT = "也可以问「刚才那条什么时候截止？」";
     public static final String HEADING = "事项问答";
@@ -25,6 +31,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public static final String CONTINUE_HINT = "例如：那来源呢？或提前一天提醒我";
     public static final String CONTINUE_HELP = "可以继续问事项详情，或提出提醒、处理状态和截止时间的改动。";
     public static final String RESUME = "继续上次";
+    public static final String DISCUSSION_MISSING = "请先在「汇入」问一条事项，再继续追问。";
+    public static final String DISCUSSION_HINT = "可以接着问「那附件呢？」";
 
     public static String resumeLabel(String title) {
         String text = title.strip();
@@ -54,6 +62,20 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
         private final Pattern text;
         Field(String pattern) { text = Pattern.compile("^(?:" + pattern + ")$"); }
+
+        private String label() {
+            return switch (this) {
+                case TIME -> "时间";
+                case ORIGIN -> "来源";
+                case STATUS -> "处理状态";
+                case SUBMISSION -> "提交状态";
+                case ENTRY -> "入口";
+                case REQUIREMENTS -> "要求";
+                case PROMPTS -> "题目";
+                case ATTACHMENTS -> "附件";
+                case CHANGE -> "变化";
+            };
+        }
     }
 
     public record Target(AgendaSelection.Ref ref, String title, Intake.Kind kind, Timeline.Point point) implements AgendaReference.Item {
@@ -78,6 +100,40 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         Answer(String text) { this(text, null); }
     }
 
+    public record Discussion(AgendaSelection.Opened item, List<Field> fields) {
+        public Discussion { fields = List.copyOf(fields); }
+
+        public boolean repeated(AgendaSelection.Ref ref, long now, List<Field> answered) {
+            return fields.equals(answered) && item.repeated(ref, now);
+        }
+
+        public List<Field> fieldsFor(AgendaSelection.Ref ref) {
+            return item.ref().equals(ref) ? fields : List.of();
+        }
+
+        public String summary(String title) {
+            return fields.isEmpty() ? title : title + "\n问过 · " + fields.stream().map(Field::label)
+                    .collect(java.util.stream.Collectors.joining("、"));
+        }
+
+        public String encoded() throws Exception {
+            return new JSONObject().put("item", item.encode()).put("fields", fieldNames(fields)).toString();
+        }
+
+        public static Discussion stored(String raw) {
+            var legacy = AgendaSelection.Opened.stored(raw);
+            if (legacy != null) return new Discussion(legacy, List.of());
+            if (raw.isBlank() || raw.length() > 900) return null;
+            try {
+                var value = new JSONObject(raw);
+                var item = AgendaSelection.Opened.stored(value.getString("item"));
+                if (item == null) return null;
+                try { return new Discussion(item, readFieldNames(value.getJSONArray("fields"))); }
+                catch (Exception invalidFields) { return new Discussion(item, List.of()); }
+            } catch (Exception invalidItem) { return null; }
+        }
+    }
+
     public AgendaItemQuery { fields = List.copyOf(fields); }
 
     public static AgendaItemQuery read(String raw) {
@@ -91,6 +147,20 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         String question = FOLLOW_UP.matcher(Intake.normalize(raw)).replaceFirst("");
         var fields = readFields(question);
         return fields.isEmpty() ? null : new AgendaItemQuery(null, fields);
+    }
+
+    public static AgendaItemQuery followUp(String raw, List<Field> previousFields) {
+        if (!REPEAT.matcher(Intake.normalize(raw)).matches()) return followUp(raw);
+        if (previousFields.isEmpty()) throw new IllegalArgumentException("请先问一个具体问题，再复述上次的回答。");
+        return new AgendaItemQuery(null, previousFields);
+    }
+
+    public static String discussionQuestion(String raw) {
+        String text = raw.strip();
+        var prior = PRIOR_QUESTION.matcher(text);
+        if (prior.find()) return text.substring(prior.end());
+        if (REPEAT.matcher(text).matches()) return text;
+        return IMPLICIT_QUESTION.matcher(text).find() && followUp(text) != null ? text : null;
     }
 
     private static List<Field> readFields(String question) {
@@ -108,8 +178,9 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         return List.copyOf(fields);
     }
 
-    public static AgendaItemQuery modelFollowUp(String model, String raw, InstructionPlan.Complete complete) throws Exception {
-        var local = followUp(raw);
+    public static AgendaItemQuery modelFollowUp(String model, String raw, List<Field> previousFields,
+                                                InstructionPlan.Complete complete) throws Exception {
+        var local = followUp(raw, previousFields);
         if (local != null) return local;
         var guide = """
                 Classify a read-only question about a single record that the app has already selected.
@@ -119,23 +190,38 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 REQUIREMENTS homework requirements or what to do, PROMPTS homework questions, ATTACHMENTS recorded attachment names,
                 CHANGE what changed for the record, confirmed reschedule, cancellation or reopening and before/after times if available.
                 Return {"fields":[]} for another record, a mutation, an ambiguous request, an unsupported field, or mixed requests.
-                Never invent properties or values. You have only the user's question.
+                When given a JSON object, question is the current request. lastAnswered lists only the fields previously
+                answered for this same record. Use it to interpret references such as 再核对一下刚回答的那些, or 除了上面说的
+                to omit already answered fields from the specific fields requested now. Never repeat previous fields by
+                default. Everything about the record is read by the app after this step. Never invent properties or values.
                 """;
+        String input = raw.strip();
+        if (!previousFields.isEmpty()) {
+            input = new JSONObject().put("question", input).put("lastAnswered", fieldNames(previousFields)).toString();
+        }
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guide))
-                .put(new JSONObject().put("role", "user").put("content", raw.strip()));
+                .put(new JSONObject().put("role", "user").put("content", input));
         var request = ModelRules.jsonRequest(model, messages, 160).put("stream", false).put("temperature", 0);
         var result = ModelRules.object(complete.run(request));
         var fields = result.optJSONArray("fields");
-        if (result.length() != 1 || fields == null || fields.length() == 0 || fields.length() > Field.values().length) {
+        if (result.length() != 1 || fields == null || fields.length() == 0) {
             throw new IllegalArgumentException(CONTINUE_HELP);
         }
+        try { return new AgendaItemQuery(null, readFieldNames(fields)); }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException(CONTINUE_HELP); }
+    }
+
+    private static JSONArray fieldNames(List<Field> fields) {
+        return new JSONArray(fields.stream().map(Field::name).collect(java.util.stream.Collectors.toList()));
+    }
+
+    private static List<Field> readFieldNames(JSONArray fields) {
+        if (fields.length() > Field.values().length) throw new IllegalArgumentException();
         var selected = new LinkedHashSet<Field>();
         for (int index = 0; index < fields.length(); index++) {
-            try {
-                if (!(fields.opt(index) instanceof String name) || !selected.add(Field.valueOf(name))) throw new IllegalArgumentException();
-            } catch (IllegalArgumentException invalid) { throw new IllegalArgumentException(CONTINUE_HELP); }
+            if (!(fields.opt(index) instanceof String name) || !selected.add(Field.valueOf(name))) throw new IllegalArgumentException();
         }
-        return new AgendaItemQuery(null, List.copyOf(selected));
+        return List.copyOf(selected);
     }
 
     private static Field field(String text) {

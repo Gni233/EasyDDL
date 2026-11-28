@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AnnouncementHistory;
@@ -97,14 +98,29 @@ final class Preferences {
     AgendaQuery recentAgenda() { return AgendaQuery.stored(store.getString("recentAgenda", "")); }
     AgendaSelection agendaSelection() { return AgendaSelection.stored(store.getString("agendaSelection", "")); }
     AgendaSelection.Opened recentlyOpened() { return rememberedItem("recentlyOpened"); }
-    AgendaSelection.Opened recentlyDiscussed() { return rememberedItem("recentlyDiscussed"); }
+    AgendaSelection.Opened recentlyDiscussed() {
+        var discussion = discussion();
+        return discussion == null ? null : discussion.item();
+    }
+
+    AgendaItemQuery.Discussion discussion() {
+        return AgendaItemQuery.Discussion.stored(store.getString("recentlyDiscussed", ""));
+    }
 
     private AgendaSelection.Opened rememberedItem(String key) {
         return AgendaSelection.Opened.stored(store.getString(key, ""));
     }
 
     void rememberOpened(AgendaSelection.Ref ref, long now) { rememberItem("recentlyOpened", ref, now); }
-    void rememberDiscussed(AgendaSelection.Ref ref, long now) { rememberItem("recentlyDiscussed", ref, now); }
+    void rememberDiscussed(AgendaSelection.Ref ref, long now, List<AgendaItemQuery.Field> fields) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var previous = discussion();
+            if (previous == null || !previous.repeated(ref, now, fields)) {
+                var next = new AgendaItemQuery.Discussion(new AgendaSelection.Opened(ref, now), fields);
+                store.edit().putString("recentlyDiscussed", next.encoded()).apply();
+            }
+        }
+    }
 
     private void rememberItem(String key, AgendaSelection.Ref ref, long now) {
         if (ref == null) return;

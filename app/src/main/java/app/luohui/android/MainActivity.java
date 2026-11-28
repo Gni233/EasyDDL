@@ -1213,6 +1213,10 @@ public final class MainActivity extends Activity {
             options.addView(itemHint);
             var previous = preferences.recentlyDiscussed();
             var discussed = discussedItem(previous);
+            String idleHint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
+                    "常见查询和基本规则在本机处理。复杂要求使用模型。";
+            var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
+                    12, Paper.MUTED, false);
             var resume = discussed == null ? null : ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, view -> {
                 if (!previous.equals(preferences.recentlyDiscussed()) || discussedItem(previous) == null) {
                     view.setVisibility(View.GONE);
@@ -1225,6 +1229,7 @@ public final class MainActivity extends Activity {
             });
             ui.marginButton(options, ui.button("记忆", false, () -> instructionMemory(() -> {
                 if (resume != null) resume.setVisibility(View.GONE);
+                hint.setText(idleHint);
             })));
             if (resume != null) {
                 resume.setSingleLine(true);
@@ -1236,10 +1241,7 @@ public final class MainActivity extends Activity {
                 options.addView(resume, params);
             }
             ui.add(content, options, 5);
-            String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
-                    "常见查询和基本规则在本机处理。复杂要求使用模型。";
-            if (openedItem() != null) hint = AgendaItemQuery.HINT;
-            ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
+            ui.add(content, hint, 6);
         }
         dialog.show();
         int localButton = modelConfigured ? AlertDialog.BUTTON_NEUTRAL : AlertDialog.BUTTON_POSITIVE;
@@ -1327,7 +1329,24 @@ public final class MainActivity extends Activity {
         if (coverage != null) return () -> () -> showSourceCoverage(coverage);
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
-        var more = scope == null ? null : AgendaItemQuery.followUp(text);
+        String resumedText = target == null && scope == null ? AgendaItemQuery.discussionQuestion(text) : null;
+        var discussion = preferences.discussion();
+        if (resumedText != null) {
+            if (discussion == null || discussedItem(discussion.item()) == null) {
+                throw new IllegalArgumentException(AgendaItemQuery.DISCUSSION_MISSING);
+            }
+            var ref = discussion.item().ref();
+            var more = AgendaItemQuery.followUp(resumedText, discussion.fields());
+            if (more != null) return () -> () -> showItemAnswer(more, ref);
+            if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+            return () -> {
+                var read = model.itemQuestion(resumedText, discussion.fields());
+                return () -> showItemAnswer(read, ref);
+            };
+        }
+        var previousFields = discussion == null || !discussion.item().recent(now)
+                ? List.<AgendaItemQuery.Field>of() : discussion.fieldsFor(scope);
+        var more = scope == null ? null : AgendaItemQuery.followUp(text, previousFields);
         if (more != null) {
             if (store.rememberedEntry(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
             return () -> () -> showItemAnswer(more, scope);
@@ -1359,7 +1378,7 @@ public final class MainActivity extends Activity {
             if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
             if (store.rememberedEntry(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
             return () -> {
-                var read = model.itemQuestion(text);
+                var read = model.itemQuestion(text, previousFields);
                 return () -> showItemAnswer(read, scope);
             };
         }
@@ -1577,7 +1596,8 @@ public final class MainActivity extends Activity {
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
         var facts = store.answer(question, ref, preferences);
         if (facts == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-        preferences.rememberDiscussed(facts.ref(), System.currentTimeMillis());
+        try { preferences.rememberDiscussed(facts.ref(), System.currentTimeMillis(), question.fields()); }
+        catch (Exception unavailable) { toast("暂无法保存这次问答的事项。"); }
         var content = dialogContent();
         ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
@@ -1843,8 +1863,10 @@ public final class MainActivity extends Activity {
         var memory = preferences.ruleSnapshot().memory();
         var previous = preferences.recentAgenda();
         var opened = openedItem();
-        var discussed = discussedItem(preferences.recentlyDiscussed());
-        String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
+        var discussion = preferences.discussion();
+        var discussed = discussion == null ? null : discussedItem(discussion.item());
+        String summary = memory.summary(previous, opened == null ? "" : title(opened),
+                discussed == null ? "" : discussion.summary(title(discussed)));
         var body = dialogContent();
         var text = ui.text(summary, 14, Paper.INK, false);
         text.setTextIsSelectable(true);

@@ -157,8 +157,8 @@ final class DesktopModel {
         return action.model(config.model(), request -> complete(config, request));
     }
 
-    AgendaItemQuery itemQuestion(Configuration config, String question) throws Exception {
-        return AgendaItemQuery.modelFollowUp(config.model(), question, request -> complete(config, request));
+    AgendaItemQuery itemQuestion(Configuration config, String question, List<AgendaItemQuery.Field> previousFields) throws Exception {
+        return AgendaItemQuery.modelFollowUp(config.model(), question, previousFields, request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

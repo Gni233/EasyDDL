@@ -1130,6 +1130,7 @@ public final class Workbench {
             options.add(itemHint);
             var previous = inbox.recentlyDiscussed();
             var discussed = discussedItem(previous);
+            var hint = label(discussed == null ? idleIntakeHint() : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
             var resume = discussed == null ? null : button(AgendaItemQuery.resumeLabel(title(discussed)), false, event -> {
                 if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
                     ((java.awt.Component) event.getSource()).setVisible(false);
@@ -1142,14 +1143,14 @@ public final class Workbench {
             });
             options.add(button("记忆", false, event -> instructionMemory(() -> {
                 if (resume != null) resume.setVisible(false);
+                hint.setText(idleIntakeHint());
             })));
             if (resume != null) {
                 resume.setToolTipText(title(discussed));
                 options.add(resume);
             }
             add(form, options, 0);
-            add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT,
-                    12, MUTED, false), 4);
+            add(form, hint, 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("常见查询和基本规则在本机处理。复杂要求使用模型。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
@@ -1200,7 +1201,18 @@ public final class Workbench {
                     showSourceCoverage(coverage);
                     return;
                 }
-                var more = scope == null ? null : AgendaItemQuery.followUp(text);
+                Runnable retry = () -> composeDraft(target, scope, text);
+                String resumedText = target == null && scope == null ? AgendaItemQuery.discussionQuestion(text) : null;
+                if (resumedText != null) {
+                    var previous = inbox.recentlyDiscussed();
+                    if (discussedItem(previous) == null) throw new IllegalArgumentException(AgendaItemQuery.DISCUSSION_MISSING);
+                    askAboutItem(resumedText, previous.ref(), now, remote, config, retry);
+                    return;
+                }
+                var discussion = inbox.discussion();
+                var previousFields = discussion == null || !discussion.item().recent(now)
+                        ? List.<AgendaItemQuery.Field>of() : discussion.fieldsFor(scope);
+                var more = scope == null ? null : AgendaItemQuery.followUp(text, previousFields);
                 if (more != null) {
                     showItemAnswer(more, scope);
                     return;
@@ -1210,7 +1222,6 @@ public final class Workbench {
                     presentItemQuery(question, inbox.questionTargets(question, now));
                     return;
                 }
-                Runnable retry = () -> composeDraft(target, scope, text);
                 var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
                 if (action != null) {
                     var items = inbox.itemTargets(action, scope, now);
@@ -1229,7 +1240,7 @@ public final class Workbench {
                 } else if (scope != null) {
                     if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
                     if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
-                    startModelDraft(() -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope), retry);
+                    startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, scope), retry);
                 } else {
                     var current = inbox.ruleSnapshot();
                     var previous = inbox.recentAgenda();
@@ -1241,6 +1252,21 @@ public final class Workbench {
                 error(invalid.getMessage());
             }
         }
+    }
+
+    private String idleIntakeHint() {
+        return inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT;
+    }
+
+    private void askAboutItem(String text, AgendaSelection.Ref ref, long now, boolean remote,
+                              DesktopModel.Configuration config, Runnable retry) {
+        var discussion = inbox.discussion();
+        var previousFields = discussion == null || !discussion.item().recent(now)
+                ? List.<AgendaItemQuery.Field>of() : discussion.fieldsFor(ref);
+        var local = AgendaItemQuery.followUp(text, previousFields);
+        if (local != null) showItemAnswer(local, ref);
+        else if (remote) startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, ref), retry);
+        else throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {
@@ -1464,7 +1490,7 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var facts = inbox.answer(question, ref, now);
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-        try { inbox.rememberDiscussed(facts.ref(), now); }
+        try { inbox.rememberDiscussed(facts.ref(), now, question.fields()); }
         catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
         var answers = question.answer(facts, zone);
         var message = agendaItemTitle(facts) + "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
@@ -1574,7 +1600,8 @@ public final class Workbench {
         var previous = inbox.recentAgenda();
         var opened = inbox.openedItem(System.currentTimeMillis());
         var discussed = discussedItem(inbox.recentlyDiscussed());
-        String summary = memory.summary(previous, opened == null ? "" : title(opened), discussed == null ? "" : title(discussed));
+        String summary = memory.summary(previous, opened == null ? "" : title(opened),
+                discussed == null ? "" : inbox.discussion().summary(title(discussed)));
         JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
         text.setEditable(false);
         var choices = new ArrayList<String>();

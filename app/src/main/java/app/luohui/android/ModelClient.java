@@ -24,6 +24,7 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.List;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -122,10 +123,10 @@ final class ModelClient {
         return action.model(settings.model(), request -> complete(settings, request.toString()));
     }
 
-    AgendaItemQuery itemQuestion(String question) throws Exception {
+    AgendaItemQuery itemQuestion(String question, List<AgendaItemQuery.Field> previousFields) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return AgendaItemQuery.modelFollowUp(settings.model(), question, request -> complete(settings, request.toString()));
+        return AgendaItemQuery.modelFollowUp(settings.model(), question, previousFields, request -> complete(settings, request.toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {
