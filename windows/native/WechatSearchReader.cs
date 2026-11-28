@@ -64,8 +64,12 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
     private async Task<int> ScanWindows(ChatHistoryDates.SearchTerm[] terms, IntPtr main, IntPtr window, ClipboardBorrow clipboard)
     {
         var groups = new HashSet<string>(StringComparer.Ordinal);
+        var unverifiedGroups = new HashSet<string>(StringComparer.Ordinal);
+        var repeatedNames = new HashSet<string>(StringComparer.Ordinal);
         var ambiguous = new HashSet<ChatGroupScope.Request>();
+        var submitted = new HashSet<string>(StringComparer.Ordinal);
         int candidates = 0;
+        int unreadCount = 0;
         int attempts = 0;
         int copyLimit = Math.Min(120, 16 * depth);
         bool partial = false;
@@ -130,6 +134,12 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             var chats = Catalog(await Read(window, menu));
             if (chats.Count == 0) { partial = true; continue; }
             partial |= chats.Count > 7 || columns.Any(l => l.Compact.Contains("查看更多"));
+            var repeated = new HashSet<string>(chats.GroupBy(chat => ChatGroupScope.Key(chat.Title))
+                .Where(titles => titles.Count() > 1).Select(titles => titles.Key), StringComparer.Ordinal);
+            unverifiedGroups.UnionWith(repeated);
+            foreach (string name in repeated)
+                if (repeatedNames.Add(name)) Console.WriteLine("WECHAT_ROOM_UNCLEAR\t" + ChatHistoryDates.Encode(name));
+            partial |= repeated.Count > 0;
             var accepted = new Dictionary<Chat, List<ChatGroupScope.Request>>();
             foreach (var request in scope.Requests)
             {
@@ -141,48 +151,61 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
                 if (!accepted.TryGetValue(room, out requests)) accepted.Add(room, requests = new List<ChatGroupScope.Request>());
                 requests.Add(request);
             }
-            if (scope.Restricted) chats = chats.Where(accepted.ContainsKey).ToList();
+            chats = chats.Where(chat => !repeatedNames.Contains(ChatGroupScope.Key(chat.Title)) && (!scope.Restricted || accepted.ContainsKey(chat))).ToList();
             foreach (var chat in chats.Take(7))
             {
                 if (!Click(window, chat.Position)) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
                 await Task.Delay(610);
                 if (!IsActive(window)) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
                 var panel = Rectangle.FromLTRB(split + 4, bounds.Top + bounds.Height / 4, bounds.Right - 6, bounds.Bottom - 4);
-                var messages = new List<Message>();
+                var heading = Rectangle.FromLTRB(panel.Left, bounds.Top + 18, panel.Right, panel.Top);
+                bool groupHeader = WechatAccessibility.GroupHeader(window, heading, chat.Title);
                 var originals = new List<Message>();
+                var unread = new HashSet<string>(StringComparer.Ordinal);
+                var views = new HashSet<string>(StringComparer.Ordinal);
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 bool reachedStart = false;
                 for (int page = 0; page < depth; page++)
                 {
                     var slice = Messages(await Read(window, panel), panel, today);
-                    int before = seen.Count;
+                    if (slice.Count == 0) { partial = true; break; }
+                    if (!views.Add(string.Join("\n", slice.Select(Locator)))) break;
                     foreach (Message message in slice)
                     {
-                        string key = ChatHistoryDates.WireTime(message.Time) + "\n" + Regex.Replace(message.Body, @"\s+", "");
-                        if (!seen.Add(key)) continue;
-                        messages.Add(message);
-                        if (message.Body.Length < 4 || (since.HasValue && message.Time.Date < since.Value)) continue;
+                        string key = Locator(message);
+                        bool known = seen.Add(key);
+                        if (since.HasValue && message.Time.Date < since.Value) continue;
+                        if (!known && !unread.Contains(key)) continue;
+                        if (message.Position.IsEmpty) { unread.Add(key); continue; }
                         if (attempts >= copyLimit) { partial = true; break; }
                         if (!CanContinue() || !IsActive(window) || !clipboard.Available) { Console.WriteLine("WECHAT_STATE\tINTERRUPTED"); return 0; }
+                        string accessible = WechatAccessibility.TextAt(window, message.Position, panel);
+                        string author = WechatAccessibility.TextAt(window, message.AuthorPosition, panel) ?? message.Author;
                         attempts++;
                         string copy = await CopyOriginal(window, message.Position, clipboard);
-                        if (string.IsNullOrWhiteSpace(copy)) { partial = true; continue; }
-                        originals.Add(new Message { Time = message.Time, Body = copy });
+                        if (!WechatMessageText.MatchesOriginal(message.Body, accessible, copy)) { unread.Add(key); continue; }
+                        unread.Remove(key);
+                        originals.Add(new Message { Time = message.Time, Body = copy, Author = author });
                     }
                     reachedStart = since.HasValue && ChatHistoryDates.ReachedStart(slice.Select(message => message.Time.Date).ToArray(), since.Value);
-                    if (reachedStart || attempts >= copyLimit || seen.Count == before || seen.Count >= chat.More || page == depth - 1) break;
+                    if (reachedStart || attempts >= copyLimit || seen.Count >= chat.More || page == depth - 1) break;
                     if (!Scroll(window, new Point(panel.Left + panel.Width * 3 / 4, panel.Top + panel.Height / 2))) break;
                     await Task.Delay(420);
                 }
-                bool verified = messages.Any(message => message.Body.Contains("群公告")) ||
-                    messages.Where(message => message.Author.Length >= 2).Select(message => message.Author).Distinct().Count() >= 3;
-                if (!verified) { partial = true; continue; }
-                groups.Add(Regex.Replace(chat.Title, @"\s+", ""));
+                unreadCount += unread.Count;
+                partial |= unread.Count > 0;
+                string room = ChatGroupScope.Key(chat.Title);
+                bool verified = groupHeader || originals.Any(message => WechatMessageText.GroupAnnouncement(message.Body)) ||
+                    originals.Where(message => message.Author.Length >= 2).Select(message => ChatGroupScope.Key(message.Author)).Distinct().Count() >= 3;
+                if (!verified) { unverifiedGroups.Add(room); partial = true; continue; }
+                groups.Add(room);
+                unverifiedGroups.Remove(room);
                 if (scope.Restricted)
                     foreach (var request in accepted[chat]) ChatGroupScope.Bind("WECHAT", request, chat.Title);
-                partial |= !reachedStart && chat.More > messages.Count;
+                partial |= !reachedStart && chat.More > seen.Count;
                 foreach (var message in originals)
                 {
+                    if (!submitted.Add(room + "\n" + ChatHistoryDates.WireTime(message.Time) + "\n" + message.Body)) continue;
                     Console.WriteLine("WECHAT_MSG\t{0}\t{1}\t{2}", ChatHistoryDates.Encode(chat.Title), ChatHistoryDates.Encode(ChatHistoryDates.WireTime(message.Time)), ChatHistoryDates.Encode(message.Body));
                     candidates++;
                 }
@@ -191,8 +214,17 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             if (attempts >= copyLimit) break;
         }
         if (!CanContinue()) Console.WriteLine("WECHAT_STATE\tINTERRUPTED");
-        else Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);
+        else
+        {
+            Console.WriteLine("WECHAT_COVERAGE\t{0}\t{1}\t{2}", candidates, unreadCount, unverifiedGroups.Count);
+            Console.WriteLine("WECHAT_DONE\t{0}\t{1}\t{2}", groups.Count, candidates, partial ? 1 : 0);
+        }
         return 0;
+    }
+
+    private static string Locator(Message message)
+    {
+        return ChatHistoryDates.WireTime(message.Time) + "\n" + message.Author + "\n" + Regex.Replace(message.Body, @"\s+", "");
     }
 
     private async Task<string> CopyOriginal(IntPtr window, Point point, ClipboardBorrow clipboard)
@@ -200,13 +232,21 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         if (!Click(window, point, true)) return null;
         await Task.Delay(130);
         var area = Rectangle.Intersect(Bounds(window), Rectangle.FromLTRB(point.X - 230, point.Y - 290, point.X + 270, point.Y + 320));
-        var lines = await Read(window, area);
-        var copy = lines.FirstOrDefault(row => row.Compact == "复制" && lines.Any(neighbor =>
-            Math.Abs(neighbor.Left - row.Left) < 34 && Math.Abs(neighbor.Top - row.Top) < 125 &&
-            (neighbor.Compact == "放大阅读" || neighbor.Compact == "搜一搜" || neighbor.Compact == "定位到聊天位置")));
-        if (copy == null || !clipboard.Available || !Click(window, copy.Center))
+        if (!CanContinue() || !IsActive(window)) return null;
+        Point? target = WechatAccessibility.CopyMenu(window, area);
+        bool menuVisible = target.HasValue;
+        if (!target.HasValue)
         {
-            if (lines.Any(row => row.Compact == "复制" || row.Compact == "定位到聊天位置" || row.Compact == "放大阅读")) Escape(window);
+            var lines = await Read(window, area);
+            var matches = lines.Where(row => row.Compact == "复制" && lines.Any(neighbor =>
+                Math.Abs(neighbor.Left - row.Left) < 34 && Math.Abs(neighbor.Top - row.Top) < 125 &&
+                (neighbor.Compact == "放大阅读" || neighbor.Compact == "搜一搜" || neighbor.Compact == "定位到聊天位置"))).ToArray();
+            if (matches.Length == 1) target = matches[0].Center;
+            menuVisible = lines.Any(row => row.Compact == "复制" || row.Compact == "定位到聊天位置" || row.Compact == "放大阅读");
+        }
+        if (!target.HasValue || !clipboard.Available || !Click(window, target.Value))
+        {
+            if (menuVisible) Escape(window);
             return null;
         }
         for (int attempt = 0; attempt < 10; attempt++)
@@ -261,7 +301,8 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
             var bodyLines = lines.Where(line => line.Top > date.Top + 8 && line.Top < stop && line.Left < panel.Left + panel.Width * 2 / 3).ToArray();
             var body = bodyLines.Select(line => Regex.Replace(line.Text, @"\s*定位到聊天位置\s*(?:预览)?\s*$", "").Trim()).Where(line => line.Length > 0);
             string content = string.Join("\n", body);
-            result.Add(new Message { Author = author, Time = dates[i].Time, Body = content, Position = bodyLines.Length == 0 ? Point.Empty : bodyLines[0].Center });
+            result.Add(new Message { Author = author, Time = dates[i].Time, Body = content,
+                Position = bodyLines.Length == 0 ? Point.Empty : bodyLines[0].Center, AuthorPosition = sameRow == null ? Point.Empty : sameRow.Center });
         }
         return result;
     }
@@ -328,7 +369,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         internal Point Center { get { return new Point((Left + Right) / 2, (Top + Bottom) / 2); } }
     }
     private sealed class Chat { internal string Title; internal Point Position; internal int More; }
-    private sealed class Message { internal string Author, Body; internal DateTime Time; internal Point Position; }
+    private sealed class Message { internal string Author, Body; internal DateTime Time; internal Point Position, AuthorPosition; }
     private sealed class MessageHeader { internal Line Line; internal DateTime Time; internal int Start; }
 
 }

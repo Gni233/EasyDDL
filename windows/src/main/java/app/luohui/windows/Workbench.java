@@ -355,7 +355,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.12", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.14", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -1207,6 +1207,7 @@ public final class Workbench {
                 + settings.saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
                 + (current && settings.saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
                 + (current && settings.saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
+                + (current && settings.saved.wechatCoverage() != null ? "\n" + settings.saved.wechatCoverage().summary() : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty() && !rule.currentQqCourses();
@@ -1264,6 +1265,7 @@ public final class Workbench {
                 if (saved.checkedAt() > 0) lines.add("上次检查 " + date(saved.checkedAt())
                         + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
                         + (saved.lastPartial() ? " · 部分历史待核对" : ""));
+                if (saved.wechatCoverage() != null) lines.add(saved.wechatCoverage().summary());
                 if (saved.pass() != null) lines.add("本轮已核对 " + saved.pass().finished() + "/" + saved.pass().depths().size() + " 个关键词");
                 if (saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
                 long now = System.currentTimeMillis();

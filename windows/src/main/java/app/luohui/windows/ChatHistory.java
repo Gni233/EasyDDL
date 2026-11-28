@@ -63,7 +63,12 @@ final class ChatHistory {
     }
 
     record Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
-                 long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial) {
+                 long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial,
+                 WechatCoverage wechatCoverage) {
+        Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
+              long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial) {
+            this(plan, checkedAt, bindings, ambiguous, missing, newest, coveredThrough, pass, nextCheckAt, state, checkedGroups, lastPartial, null);
+        }
         Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, "", -1, false); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
         boolean due(Rule rule, String course, long now) {
@@ -73,6 +78,23 @@ final class ChatHistory {
             if (plan == null || !plan.matches(rule, course, roster)) return true;
             long allowed = nextCheckAt > 0 ? nextCheckAt : checkedAt + INTERVAL;
             return allowed <= now || allowed > now + INTERVAL;
+        }
+    }
+
+    record WechatCoverage(int originals, int unread, int unclearRooms) {
+        static WechatCoverage parse(String originals, String unread, String unclearRooms) {
+            try {
+                return new WechatCoverage(Integer.parseInt(originals), Integer.parseInt(unread), Integer.parseInt(unclearRooms));
+            } catch (IllegalArgumentException invalid) { return null; }
+        }
+
+        WechatCoverage {
+            if (originals < 0 || unread < 0 || unclearRooms < 0) throw new IllegalArgumentException("Invalid WeChat coverage");
+        }
+
+        String summary() {
+            return "最近读取原文 " + originals + " 条" + (unread == 0 ? "" : " · " + unread + " 条原文待核对")
+                    + (unclearRooms == 0 ? "" : " · " + unclearRooms + " 个会话待确认");
         }
     }
 
@@ -133,7 +155,8 @@ final class ChatHistory {
             return new Saved(plan, Long.parseLong(values.getProperty("checkedAt", "0")), Map.copyOf(bindings), Set.copyOf(ambiguous), Set.copyOf(missing),
                     Long.parseLong(values.getProperty("newest", "0")), covered.isBlank() ? null : LocalDate.parse(covered), pass,
                     Long.parseLong(values.getProperty("nextCheckAt", "0")), values.getProperty("state", ""),
-                    Integer.parseInt(values.getProperty("checkedGroups", "-1")), Boolean.parseBoolean(values.getProperty("lastPartial")));
+                    Integer.parseInt(values.getProperty("checkedGroups", "-1")), Boolean.parseBoolean(values.getProperty("lastPartial")),
+                    WechatCoverage.parse(values.getProperty("wechat.originals"), values.getProperty("wechat.unread"), values.getProperty("wechat.unclearRooms")));
         } catch (IOException | IllegalArgumentException | DateTimeException invalid) {
             return new Saved(null, 0);
         }
@@ -169,6 +192,11 @@ final class ChatHistory {
         values.setProperty("state", saved.state());
         values.setProperty("checkedGroups", Integer.toString(saved.checkedGroups()));
         values.setProperty("lastPartial", Boolean.toString(saved.lastPartial()));
+        if (saved.wechatCoverage() != null) {
+            values.setProperty("wechat.originals", Integer.toString(saved.wechatCoverage().originals()));
+            values.setProperty("wechat.unread", Integer.toString(saved.wechatCoverage().unread()));
+            values.setProperty("wechat.unclearRooms", Integer.toString(saved.wechatCoverage().unclearRooms()));
+        }
         if (saved.pass() != null) {
             var pass = saved.pass();
             values.setProperty("pass.through", pass.through().toString());
@@ -306,6 +334,8 @@ final class ChatHistory {
         var received = new ArrayList<String[]>();
         var confirmed = new LinkedHashMap<String, String>();
         var ambiguous = new HashSet<String>();
+        var unclearWechatRooms = new HashSet<String>();
+        WechatCoverage wechatCoverage = null;
         int groups = 0;
         boolean partial = true;
         String state = "ERROR";
@@ -330,6 +360,11 @@ final class ChatHistory {
                 } else if (fields[0].equals(protocol + "_AMBIGUOUS") && fields.length == 2) {
                     String name = ChatGroups.key(text(fields[1]));
                     if (names.containsKey(name)) ambiguous.add(name);
+                } else if (channel == Channel.WECHAT && fields[0].equals("WECHAT_ROOM_UNCLEAR") && fields.length == 2 && line.length() < 1500) {
+                    String room = text(fields[1]);
+                    if (validTitle(room)) unclearWechatRooms.add(ChatGroups.key(room));
+                } else if (channel == Channel.WECHAT && fields[0].equals("WECHAT_COVERAGE") && fields.length == 4) {
+                    wechatCoverage = WechatCoverage.parse(fields[1], fields[2], fields[3]);
                 } else if (fields[0].equals(protocol + "_DONE") && fields.length == 4) {
                     groups = Integer.parseInt(fields[1]);
                     partial = !fields[3].equals("0");
@@ -341,16 +376,25 @@ final class ChatHistory {
         } finally {
             if (capture.isAlive()) capture.destroy();
         }
+        if (!unclearWechatRooms.isEmpty()) {
+            for (String name : names.keySet()) {
+                String bound = confirmed.getOrDefault(name, existing.get(name));
+                if (bound != null && unclearWechatRooms.contains(ChatGroups.key(bound))) ambiguous.add(name);
+            }
+        }
         ambiguous.forEach(confirmed::remove);
+        confirmed.entrySet().removeIf(entry -> unclearWechatRooms.contains(ChatGroups.key(entry.getValue())));
         if (checksCourseGroups && state.equals("DONE")) existing.clear();
         existing.putAll(confirmed);
         var allowed = new HashSet<String>();
         confirmed.values().forEach(title -> allowed.add(ChatGroups.key(title)));
         partial |= courseScoped ? checksCourseGroups && (confirmed.isEmpty() || !ambiguous.isEmpty()) : confirmed.size() < requests.size();
+        partial |= !unclearWechatRooms.isEmpty() || wechatCoverage != null && (wechatCoverage.unread() > 0 || wechatCoverage.unclearRooms() > 0);
         long newest = samePlan ? saved.newest() : 0;
         for (var fields : received) {
             Input input = message(fields, channel, rule, requests.isEmpty() ? course : "", zone, homeworkSince, learned);
-            if (input != null && (courseScoped ? input.chosen() != Kind.HOMEWORK || allowed.contains(ChatGroups.key(input.origin()))
+            if (input != null && !unclearWechatRooms.contains(ChatGroups.key(input.origin()))
+                    && (courseScoped ? input.chosen() != Kind.HOMEWORK || allowed.contains(ChatGroups.key(input.origin()))
                     : requests.isEmpty() || allowed.contains(ChatGroups.key(input.origin())))) {
                 messages.add(input);
                 newest = Math.max(newest, input.time());
@@ -383,8 +427,9 @@ final class ChatHistory {
                 ? INTERVAL : FOLLOW_UP);
         int checkedGroups = state.equals("DONE") ? groups : samePlan ? saved.checkedGroups() : -1;
         boolean lastPartial = state.equals("DONE") ? partial : samePlan && saved.lastPartial();
+        if (!state.equals("DONE")) wechatCoverage = samePlan ? saved.wechatCoverage() : null;
         var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
-                pass, nextCheck, state, checkedGroups, lastPartial);
+                pass, nextCheck, state, checkedGroups, lastPartial, wechatCoverage);
         return new Scan(List.copyOf(messages), groups, partial, state, progress);
     }
 

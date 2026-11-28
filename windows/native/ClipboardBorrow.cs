@@ -74,6 +74,7 @@ internal sealed class ClipboardBorrow : IDisposable
                 int length = (int)Math.Min(GlobalSize(handle).ToUInt64() / 2, 12001);
                 string body = Marshal.PtrToStringUni(text, length);
                 int end = body.IndexOf('\0');
+                if (end < 0 && length >= 12001) return "";
                 return (end < 0 ? body : body.Substring(0, end)).Trim();
             }
             finally { GlobalUnlock(handle); }
