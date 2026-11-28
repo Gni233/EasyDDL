@@ -213,7 +213,7 @@ final class CourseSync {
         }
         var rows = page.optJSONArray("rows");
         String list = page.optString("listUrl");
-        if (!list.equals(page.optString("page")) || !CourseLinks.assignmentList(list)) list = null;
+        if (!CourseLinks.sameAssignmentList(page.optString("page"), list)) list = null;
         long now = System.currentTimeMillis();
         int added = 0;
         boolean partial = page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty();

@@ -432,7 +432,7 @@ final class CourseDiscovery {
                       const value = read(w);
                       if (value && (value.rows ? value.inspected || value.empty :
                           value.state !== 'list' || value.empty || value.courses?.length)) {
-                        return value.rows ? {...value, listUrl: w.location.href} : value;
+                        return value;
                       }
                       for (let i = 0; i < Math.min(w.frames.length, 16); i++) {
                         const child = walk(w.frames[i], depth + 1);

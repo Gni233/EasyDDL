@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.4.24'
+$version = '0.4.27'
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -143,7 +143,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
 $zip = Join-Path $build "qingsonghui-win-x64-$version.zip"
 Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Destination $appDir
+[xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
+$packageManifest.Package.Identity.Version = "$version.0"
+$packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
 & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
 if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
 $msix = Join-Path $build "qingsonghui-win-notifications-x64-$version.msix"

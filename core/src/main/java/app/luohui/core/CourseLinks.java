@@ -64,6 +64,13 @@ public final class CourseLinks {
                 .matches(".*?/(?:work|homework)/(?:studentworklist|worklist|work-list|getworklist|listwork|list)(?:[./].*)?");
     }
 
+    public static boolean sameAssignmentList(String reference, String observed) {
+        if (!assignmentList(reference) || !assignmentList(observed)) return false;
+        var left = URI.create(reference);
+        var right = URI.create(observed);
+        return left.getHost().equalsIgnoreCase(right.getHost()) && left.getRawPath().equals(right.getRawPath());
+    }
+
     public static boolean catalogPage(String address) {
         URI url = https(address);
         return url != null && studyPage(address) && url.getPath().toLowerCase(Locale.ROOT)

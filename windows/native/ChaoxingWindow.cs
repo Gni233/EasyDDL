@@ -533,6 +533,7 @@ internal sealed class ChaoxingWindow : Form
         var batch = new AssignmentBatch();
         var nextPages = new HashSet<string>(StringComparer.Ordinal);
         var targets = new Dictionary<string, string>(StringComparer.Ordinal);
+        var lists = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (string result in await Evaluate(script))
         {
             var page = json.Deserialize<Dictionary<string, object>>(result);
@@ -546,12 +547,15 @@ internal sealed class ChaoxingWindow : Form
             page.Remove("next");
             batch.Partial |= (bool)page["more"] || (int)page["skipped"] > 0;
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
+            string list = (int)page["inspected"] == 0 ? null : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
+            page.Remove("listUrl");
             foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
             {
+                string reference = row["url"] as string;
+                if (list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
                 object full;
                 if (!row.TryGetValue("launchUrl", out full)) continue;
                 row.Remove("launchUrl");
-                string reference = row["url"] as string;
                 if (!string.IsNullOrWhiteSpace(reference) && full is string) targets[reference] = (string)full;
             }
             batch.Pages.Add(json.Serialize(page));
@@ -559,6 +563,7 @@ internal sealed class ChaoxingWindow : Form
         batch.Partial |= nextPages.Count > 1;
         batch.Next = nextPages.Count == 1 ? nextPages.First() : null;
         workLinks.Save(targets);
+        workLinks.SaveLists(lists);
         return batch.Pages.Count == 0 ? null : batch;
     }
 

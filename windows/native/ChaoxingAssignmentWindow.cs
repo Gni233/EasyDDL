@@ -12,6 +12,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Label state = new Label { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(10) };
     private string previousDetail;
+    private bool closeWithoutCheck;
 
     internal static int Open(string profile, string reference)
     {
@@ -54,12 +55,17 @@ internal sealed class ChaoxingAssignmentWindow : Form
     {
         try { await Task.Run(() => Console.In.ReadLine()); }
         catch (IOException) { }
-        if (!IsDisposed) Close();
+        if (!IsDisposed)
+        {
+            closeWithoutCheck = true;
+            Close();
+        }
     }
 
     private async Task LoadAssignment(string profile, string reference)
     {
-        string signed = new ChaoxingWorkLinks(Path.GetDirectoryName(profile)).Resolve(reference);
+        var workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
+        string signed = workLinks.Resolve(reference);
         if (signed == null)
         {
             state.Text = "作业入口需要刷新。返回轻松汇，打开课程平台同步一次。";
@@ -70,7 +76,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected) return null;
-            return {page: list.page, completed: list.completed, rows: list.rows.map(({url, status}) => ({url, status}))};
+            const address = new URL(list.page);
+            return {page: address.origin + address.pathname, completed: list.completed, rows: list.rows.map(({url, status}) => ({url, status}))};
         })()";
         await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
         if (IsDisposed) return;
@@ -78,25 +85,42 @@ internal sealed class ChaoxingAssignmentWindow : Form
         view.Settings.AreDevToolsEnabled = false;
         view.Settings.AreHostObjectsAllowed = false;
         view.Settings.IsWebMessageEnabled = false;
+        bool returning = false;
+        bool openedAssignment = false;
+        Uri receiptPage = null;
+        ulong? receiptNavigation = null;
+        var receiptLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args) { args.Cancel = true; };
         view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
         {
             Uri uri;
+            if (returning)
+            {
+                args.Cancel = receiptPage == null || !Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || receiptPage.AbsoluteUri != uri.AbsoluteUri;
+                if (!args.Cancel) receiptNavigation = args.NavigationId;
+                else if (receiptNavigation == args.NavigationId) receiptLoaded.TrySetResult(false);
+                return;
+            }
             if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri)) return;
             args.Cancel = true;
             string secure = ChaoxingNavigation.SecureTarget(args.Uri);
             if (secure != null && Uri.TryCreate(secure, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri))
-                BeginInvoke(new Action(delegate { if (!IsDisposed) view.Navigate(secure); }));
+                BeginInvoke(new Action(delegate { if (!IsDisposed && !returning) view.Navigate(secure); }));
         };
         view.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args)
         {
             Uri uri;
-            args.Handled = !args.IsUserInitiated || !Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || !ChaoxingWorkLinks.IsProvider(uri);
+            args.Handled = returning || !args.IsUserInitiated || !Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || !ChaoxingWorkLinks.IsProvider(uri);
         };
         bool signedInAgain = false;
         bool continued = false;
         view.NavigationCompleted += async delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
         {
+            if (returning)
+            {
+                if (receiptNavigation == args.NavigationId) receiptLoaded.TrySetResult(args.IsSuccess);
+                return;
+            }
             if (!args.IsSuccess || IsDisposed) return;
             Uri uri;
             if (!Uri.TryCreate(view.Source, UriKind.Absolute, out uri)) return;
@@ -113,12 +137,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 return;
             }
             bool workPage = ChaoxingWorkLinks.IsWorkPage(uri);
+            openedAssignment |= workPage && ChaoxingWorkLinks.SameWork(reference, uri.AbsoluteUri, false);
             try
             {
-                for (int attempt = 0; attempt < 6 && !IsDisposed && view.Source == uri.AbsoluteUri; attempt++)
+                for (int attempt = 0; attempt < 6 && !IsDisposed && !returning && view.Source == uri.AbsoluteUri; attempt++)
                 {
                     string detail = await view.ExecuteScriptAsync(workPage ? detailScript : statusScript);
-                    if (IsDisposed || view.Source != uri.AbsoluteUri) return;
+                    if (IsDisposed || returning || view.Source != uri.AbsoluteUri) return;
                     if (detail != "null")
                     {
                         if (!workPage)
@@ -141,6 +166,53 @@ internal sealed class ChaoxingAssignmentWindow : Form
             }
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }
+        };
+        Func<Task> checkReturnedAssignment = async delegate
+        {
+            try
+            {
+                receiptPage = await workLinks.ReceiptList(view, reference);
+                if (receiptPage == null || IsDisposed) return;
+                view.NavigateWithWebResourceRequest(view.Environment.CreateWebResourceRequest(receiptPage.AbsoluteUri, "GET", null,
+                    "Cache-Control: no-cache\r\nPragma: no-cache\r\n"));
+                if (!await receiptLoaded.Task) return;
+                for (int attempt = 0; attempt < 6 && !IsDisposed && view.Source == receiptPage.AbsoluteUri; attempt++)
+                {
+                    string result = await view.ExecuteScriptAsync(statusScript);
+                    if (IsDisposed || view.Source != receiptPage.AbsoluteUri) return;
+                    if (result != "null")
+                    {
+                        Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(result)));
+                        return;
+                    }
+                    await Task.Delay(500);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidOperationException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+        };
+        FormClosing += async delegate(object sender, FormClosingEventArgs args)
+        {
+            if (closeWithoutCheck || !openedAssignment || args.CloseReason != CloseReason.UserClosing) return;
+            args.Cancel = true;
+            if (returning) return;
+            returning = true;
+            Hide();
+            await Task.Yield();
+            try
+            {
+                await Task.WhenAny(checkReturnedAssignment(), Task.Delay(8000));
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    closeWithoutCheck = true;
+                    Close();
+                }
+            }
         };
         view.Navigate(signed);
         Console.WriteLine("WORK_READY");

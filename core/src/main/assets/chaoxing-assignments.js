@@ -114,6 +114,6 @@
                 target.search !== here.search) targets.add(target.href);
         } catch (_) { /* Ignore navigation outside the assignment list. */ }
     }
-    return {course, page: page.href, inspected, skipped, empty, more: more || nextLinks.length > 0,
+    return {course, page: page.href, listUrl: here.href, inspected, skipped, empty, more: more || nextLinks.length > 0,
         next: targets.size === 1 ? [...targets][0] : '', rows, completed};
 })()
