@@ -232,9 +232,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 var query = scopedQuery(name, source, before.memory, complete);
                 return new InstructionPlan(before, null, "", null, original, null, null, query, null);
             }
-            var activity = AgendaQuery.simpleActivity(parts.clauses.get(0));
-            if (activity != null) return new InstructionPlan(before, null, "", null, original, null, null, activity, null);
+            var query = AgendaQuery.completeLocal(text);
+            if (query != null) return new InstructionPlan(before, null, "", null, original, null, null, query, null);
+            if (ItemRules.recognizesLocal(text)) {
+                return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null, null);
+            }
         }
+        var common = CommonIntake.draft(text, before.intake);
+        if (common != null) return new InstructionPlan(before, common, text, null, original, null, null, null, null);
         var memory = before.memory;
         var aliases = SourceAlias.edits(parts.clauses, memory);
         var routes = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);

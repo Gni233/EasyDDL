@@ -1155,7 +1155,7 @@ public final class Workbench {
             add(form, label(inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT,
                     12, MUTED, false), 4);
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
-            if (config.configured()) add(form, label("模型会参考已保存的记忆和规则。", 12, MUTED, false), 0);
+            if (config.configured()) add(form, label("常见查询和基本规则在本机处理。复杂要求使用模型。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
         String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
         String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
@@ -1207,7 +1207,7 @@ public final class Workbench {
                 var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
                 if (action != null) {
                     var items = inbox.itemTargets(action, scope, now);
-                    if (remote) startModelDraft(config, () -> model.itemAction(config, action), edit -> presentItemAction(items, edit), retry);
+                    if (remote) startModelDraft(() -> model.itemAction(config, action), edit -> presentItemAction(items, edit), retry);
                     else presentItemAction(items, action.local());
                     return;
                 }
@@ -1216,17 +1216,17 @@ public final class Workbench {
                         : followUp.resolve(scope, inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
                 if (targets != null) {
                     var phrase = followUp == null ? text : followUp.phrase();
-                    if (remote) startModelDraft(config, () -> model.deadline(config, phrase, now, zone),
+                    if (remote) startModelDraft(() -> model.deadline(config, phrase, now, zone),
                             edit -> presentDeadline(targets, edit), retry);
                     else presentDeadline(targets, DeadlineEdit.local(phrase, now, zone));
                 } else if (scope != null) {
                     if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
                     if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
-                    startModelDraft(config, () -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope), retry);
+                    startModelDraft(() -> model.itemQuestion(config, text), query -> showItemAnswer(query, scope), retry);
                 } else {
                     var current = inbox.ruleSnapshot();
                     var previous = inbox.recentAgenda();
-                    if (remote) startModelDraft(config, () -> model.instructionPlan(config, text, current, previous), this::presentPlan, retry);
+                    if (remote) startModelDraft(() -> model.instructionPlan(config, text, current, previous), this::presentPlan, retry);
                     else presentPlan(InstructionPlan.local(text, current, previous));
                 }
                 return;
@@ -1431,7 +1431,7 @@ public final class Workbench {
                     continue;
                 }
                 if (plan != null) confirmPlan(plan, sample);
-                else if (config.configured()) startModelDraft(config, () -> model.adjustScope(config, before, target, text),
+                else if (config.configured()) startModelDraft(() -> model.adjustScope(config, before, target, text),
                         ready -> confirmPlan(ready, sample), retry);
                 else { error(ScopeAdjustment.LOCAL_HELP); continue; }
                 return;
@@ -1599,10 +1599,10 @@ public final class Workbench {
         }
     }
 
-    private <T> void startModelDraft(DesktopModel.Configuration configuration, java.util.concurrent.Callable<T> read,
+    private <T> void startModelDraft(java.util.concurrent.Callable<T> read,
                                      java.util.function.Consumer<T> show, Runnable onFailure) {
         modelBusy = true;
-        status.setText("正在等待 " + configuration.model() + " 理解要求…");
+        status.setText("正在理解要求…");
         new SwingWorker<T, Void>() {
             @Override protected T doInBackground() throws Exception {
                 return read.call();

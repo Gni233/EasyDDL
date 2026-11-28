@@ -944,7 +944,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.68", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.69", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1215,7 +1215,7 @@ public final class MainActivity extends Activity {
             }
             ui.add(content, options, 5);
             String hint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
-                    "模型会参考已保存的记忆和规则。";
+                    "常见查询和基本规则在本机处理。复杂要求使用模型。";
             if (openedItem() != null) hint = AgendaItemQuery.HINT;
             ui.add(content, ui.text(hint, 12, Paper.MUTED, false), 6);
         }

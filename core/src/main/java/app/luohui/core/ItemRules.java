@@ -230,11 +230,20 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         catch (Exception invalid) { return empty(); }
     }
 
+    private static final Pattern LOCAL_CLEAR = Pattern.compile("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则[。!]?");
+    private static final Pattern LOCAL_TITLE = Pattern.compile("(?:(?:我想|请)?把)?(?:所有|全部)?(作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
+            + "(?:学科|课程):(?:作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
+
+    static boolean recognizesLocal(String instruction) {
+        String value = Intake.normalize(instruction).replaceAll("\\s+", "");
+        var title = LOCAL_TITLE.matcher(value);
+        return LOCAL_CLEAR.matcher(value).matches() || title.matches() && title.group(1) != null;
+    }
+
     public static ItemRules local(String instruction, ItemRules current) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
-        if (value.matches("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则")) return empty();
-        if (value.matches("(?:(?:我想|请)?把)?(?:所有|全部)?(?:作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
-                + "(?:学科|课程):(?:作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$")) {
+        if (LOCAL_CLEAR.matcher(value).matches()) return empty();
+        if (LOCAL_TITLE.matcher(value).matches()) {
             Rule rule = new Rule(Intake.Kind.HOMEWORK, null, "", null, "{course}：{title}", null, "", null);
             var rows = new ArrayList<>(current.rules);
             rows.remove(rule);
