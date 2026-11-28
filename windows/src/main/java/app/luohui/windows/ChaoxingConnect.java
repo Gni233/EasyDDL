@@ -2,6 +2,8 @@ package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CoursePreviews;
+import app.luohui.core.WorkBrief;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -68,6 +70,8 @@ final class ChaoxingConnect {
         void report(Report report);
         default void catalog(String term, List<String> titles) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
+        default void preview(List<CoursePreviews.Candidate> candidates, Consumer<List<String>> reply) { reply.accept(List.of()); }
+        default void previewResult(String reference, WorkBrief work) {}
         void state(State state);
         void closed();
     }
@@ -200,6 +204,18 @@ final class ChaoxingConnect {
                 } else if (line.startsWith("CHAO_DONE\t")) {
                     observer.scan(scan(pages, line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
                     pages.clear();
+                } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
+                    try { previewOffer(current, observer, line); }
+                    catch (IllegalArgumentException | org.json.JSONException ignored) { }
+                } else if (line.startsWith("CHAO_PREVIEW_RESULT\t") && line.length() < 350_000) {
+                    try {
+                        var values = new org.json.JSONArray(decode(line.substring("CHAO_PREVIEW_RESULT\t".length())));
+                        if (values.length() <= CoursePreviews.LIMIT) for (int i = 0; i < values.length(); i++) {
+                            var row = values.optJSONObject(i);
+                            var work = CoursePreviews.read(row);
+                            if (work != null) observer.previewResult(row.optString("reference"), work);
+                        }
+                    } catch (IllegalArgumentException | org.json.JSONException ignored) { }
                 } else if (line.startsWith("CHAO_COURSE\t") && line.length() < 190) {
                     var fields = line.split("\t");
                     if (fields.length == 4 && CourseProgress.validKey(fields[2]) && CourseProgress.validKey(fields[3])) {
@@ -225,6 +241,29 @@ final class ChaoxingConnect {
             }
             if (owned) observer.closed();
         }
+    }
+
+    private static void previewOffer(Process current, Observer observer, String line) {
+        var fields = line.split("\t", 3);
+        if (fields.length != 3 || !fields[1].matches("[0-9]{1,9}")) return;
+        var offered = new org.json.JSONArray(decode(fields[2]));
+        if (offered.length() > 300) return;
+        var candidates = new ArrayList<CoursePreviews.Candidate>();
+        for (int i = 0; i < offered.length(); i++) {
+            var row = offered.optJSONObject(i);
+            if (row == null) continue;
+            var checked = CoursePreviews.candidate(row.optString("reference"), row.optString("url"));
+            if (checked != null) candidates.add(checked);
+        }
+        observer.preview(candidates, allowed -> {
+            var selected = new org.json.JSONArray(allowed);
+            String encoded = Base64.getEncoder().encodeToString(selected.toString().getBytes(StandardCharsets.UTF_8));
+            try {
+                var pipe = current.getOutputStream();
+                pipe.write(("CHAO_PREVIEW_ALLOW\t" + fields[1] + "\t" + encoded + "\n").getBytes(StandardCharsets.UTF_8));
+                pipe.flush();
+            } catch (IOException ignored) { }
+        });
     }
 
     private static void closeInput(Process current) {

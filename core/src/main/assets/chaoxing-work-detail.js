@@ -1,12 +1,34 @@
 (() => {
-    if (!/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(location.pathname)) return null;
-    const shell = document.querySelector('.detailsHead, .work-detail, .workDetail');
-    const prompts = [...document.querySelectorAll('.questionLi .mark_name, .question-stem')];
+    const preview = typeof luohuiWorkPreview !== 'undefined' ? luohuiWorkPreview : null;
+    const root = preview ? preview.root : document;
+    const path = preview ? new URL(preview.url).pathname : location.pathname;
+    if (!/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(path)) return null;
+    const shell = root.querySelector('.detailsHead, .work-detail, .workDetail');
+    const prompts = [...root.querySelectorAll('.questionLi .mark_name, .question-stem')];
     if (!shell && !prompts.length) return null;
 
-    const visible = element => element.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]') &&
-        getComputedStyle(element).visibility === 'visible';
-    const text = element => (element?.innerText || '').trim();
+    const hidden = '[hidden], [aria-hidden="true"], script, style, template, noscript' + (preview ? ', .hidden, .d-none' : '');
+    const visible = element => {
+        if (element.closest(hidden)) return false;
+        if (!preview) return element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
+        for (let node = element; node; node = node.parentElement) {
+            if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return false;
+        }
+        return true;
+    };
+    const detachedText = element => {
+        let value = '';
+        for (const node of element.childNodes) {
+            if (node.nodeType === 3) value += node.textContent;
+            else if (node.nodeType === 1 && visible(node)) {
+                if (node.tagName === 'BR') value += '\n';
+                else if (/^(P|DIV|LI|TR|H[1-6])$/.test(node.tagName)) value += '\n' + detachedText(node) + '\n';
+                else value += detachedText(node);
+            }
+        }
+        return value;
+    };
+    const text = element => (preview ? detachedText(element).replace(/[\t ]+/g, ' ').replace(/\n\s*\n/g, '\n') : element.innerText || '').trim();
     const overview = [...(shell?.querySelectorAll('.infoHead, .work-description, .work-requirements') || [])]
         .filter(visible).map(text).filter(Boolean).join('\n').slice(0, 3000);
     const sections = prompts.filter(visible).slice(0, 60).map(element => {
@@ -15,8 +37,8 @@
         const graphics = images ? `\n含 ${images} 张图片，可在作答页查看。` : '';
         return (words + graphics).trim();
     }).filter(Boolean).join('\n\n').slice(0, 18000);
-    const attachments = [...new Set([shell, ...prompts].filter(Boolean).flatMap(root =>
-        [...root.querySelectorAll('a[href]')].filter(link => visible(link) &&
+    const attachments = [...new Set([shell, ...prompts].filter(Boolean).flatMap(container =>
+        [...container.querySelectorAll('a[href]')].filter(link => visible(link) &&
             (link.hasAttribute('download') || /附件|下载|\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|txt)$/i.test(text(link))))
             .map(text).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
     return {overview, prompts: sections, attachments};

@@ -12,6 +12,7 @@ import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.ItemRules;
 import app.luohui.core.AgendaReminder;
@@ -1002,6 +1003,22 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void saveWorkDetail(String key, String overview, String prompts, String attachments) {
+        saveWorkDetail(key, overview, prompts, attachments, null);
+    }
+
+    boolean needsWorkPreview(long id, String key) {
+        var entry = find(id);
+        if (entry == null || entry.done() || entry.demo() || entry.submitted() || entry.kind() != Intake.Kind.HOMEWORK
+                || !key.equals(CourseLinks.assignmentKey(entry.link()))) return false;
+        var current = workDetail(entry);
+        return current == null || !CoursePreviews.available(new WorkBrief(current.overview(), current.prompts(), current.attachments()), entry.title());
+    }
+
+    void saveWorkPreview(long id, String key, WorkBrief work) {
+        saveWorkDetail(key, work.overview(), work.prompts(), work.attachments(), id);
+    }
+
+    private void saveWorkDetail(String key, String overview, String prompts, String attachments, Long onlyId) {
         String summary = trim(overview, 3000);
         String questions = trim(prompts, 18_000);
         String files = trim(attachments, 3000);
@@ -1010,10 +1027,15 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean updated = false;
         database.beginTransaction();
         try {
-            for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
+            var entries = onlyId == null ? query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")
+                    : query("id = ? AND kind = 'HOMEWORK' AND done = 0 AND demo = 0 AND submitted = 0 AND link IS NOT NULL",
+                            new String[]{onlyId.toString()}, "id");
+            for (var entry : entries) {
                 String entryKey = CourseLinks.assignmentKey(entry.link());
                 if (CourseLinks.assignmentMatch(key, entryKey) == 0) continue;
                 var old = workDetail(database, entry.id(), entryKey);
+                if (onlyId != null && (!key.equals(entryKey) || !CoursePreviews.available(new WorkBrief(summary, questions, files), entry.title())
+                        || old != null && CoursePreviews.available(new WorkBrief(old.overview(), old.prompts(), old.attachments()), entry.title()))) continue;
                 var detail = new WorkDetail(summary.isEmpty() && old != null ? old.overview() : summary,
                         questions.isEmpty() && old != null ? old.prompts() : questions,
                         files.isEmpty() && old != null ? old.attachments() : files);

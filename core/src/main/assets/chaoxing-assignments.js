@@ -40,19 +40,38 @@
         return result;
     };
     const page = route(here);
+    const assignmentIdentity = url => {
+        const query = new URL(url).searchParams;
+        query.delete('cpi');
+        query.sort();
+        return query.toString();
+    };
     const assignmentLink = row => {
         const declaredTarget = row.matches('li[data][onclick]') && /^\s*goTask\(this\)\s*;?\s*$/.test(row.getAttribute('onclick'))
             ? row.getAttribute('data') : '';
         const anchors = [row.closest('a[href]'), ...row.querySelectorAll('a[href]')].filter(link => link && visible(link));
+        let primary;
+        const previews = new Map();
         for (const address of [declaredTarget, ...anchors.map(link => link.href)].filter(Boolean)) {
             let url;
             try { url = new URL(address, here); } catch (_) { continue; }
             if (url.protocol === 'http:' && !url.port) url.protocol = 'https:';
             if (!isChaoxing(url) || !/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(url.pathname)) continue;
             const safe = route(url);
-            if (workIds.some(key => safe.searchParams.has(key))) return {url: safe.href, launchUrl: url.href};
+            if (!workIds.some(key => safe.searchParams.has(key))) continue;
+            if (!primary) primary = {url: safe.href, launchUrl: url.href};
+            if (address !== declaredTarget && url.origin === here.origin &&
+                /\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(url.pathname)) {
+                const identity = assignmentIdentity(safe.href);
+                const candidates = previews.get(identity) || new Set();
+                candidates.add(safe.href);
+                previews.set(identity, candidates);
+            }
         }
-        return {url: ''};
+        if (!primary) return {url: ''};
+        const matching = previews.get(assignmentIdentity(primary.url));
+        if (matching?.size === 1 && new URL(primary.url).origin === here.origin) primary.previewUrl = [...matching][0];
+        return primary;
     };
     const rowOf = node => {
         for (let row = node.parentElement, level = 0; row && level < 6 && row !== document.body; row = row.parentElement, level++) {

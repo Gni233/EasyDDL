@@ -17,6 +17,7 @@ import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -79,6 +80,7 @@ import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.Set;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
@@ -191,6 +193,7 @@ public final class Workbench {
     private JDialog settingsWindow;
     private JDialog connectionsWindow;
     private CourseRun courseRun;
+    private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
     private Provider queuedCourseWindow;
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
@@ -387,7 +390,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows 0.4.49", 11, MUTED, false), 0);
+        add(setup, label("轻松汇 · Windows 0.4.50", 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -2051,9 +2054,39 @@ public final class Workbench {
                 @Override public void scan(ChaoxingConnect.Scan scan) {
                     onCourseEvent(run, () -> {
                         run.lastBatchStored = false;
+                        run.batchItems = Map.of();
+                        run.approvedPreviews = Map.of();
                         run.partial |= scan.partial();
-                        receiveCourseScan(scan, run.background);
+                        run.batchItems = receiveCourseScan(scan, run.background);
                         run.lastBatchStored = !scan.partial();
+                    });
+                }
+
+                @Override public void preview(List<CoursePreviews.Candidate> candidates, java.util.function.Consumer<List<String>> reply) {
+                    SwingUtilities.invokeLater(() -> {
+                        if (courseRun != run || run.cancelled || !frame.isDisplayable()
+                                || !run.scope.equals(CourseProgress.scope(inbox.rule()))) { reply.accept(List.of()); return; }
+                        var approved = new LinkedHashMap<String, Long>();
+                        long now = System.currentTimeMillis();
+                        for (var candidate : candidates) {
+                            if (approved.size() >= CoursePreviews.LIMIT) break;
+                            String key = CourseLinks.assignmentKey(candidate.reference());
+                            Long id = run.batchItems.get(key);
+                            if (id != null && inbox.needsWorkPreview(id, key)
+                                    && previewAttempts.reserve(candidate, now)) {
+                                approved.put(candidate.reference(), id);
+                            }
+                        }
+                        run.approvedPreviews = approved;
+                        reply.accept(List.copyOf(approved.keySet()));
+                    });
+                }
+
+                @Override public void previewResult(String reference, WorkBrief work) {
+                    onCourseEvent(run, () -> {
+                        Long id = run.approvedPreviews.get(reference);
+                        if (id != null && run.scope.equals(CourseProgress.scope(inbox.rule()))
+                                && inbox.saveWorkPreview(id, CourseLinks.assignmentKey(reference), work)) render(selected);
                     });
                 }
 
@@ -2179,6 +2212,8 @@ public final class Workbench {
         final boolean background;
         final String scope;
         final EnumSet<Provider> freshJournals = EnumSet.noneOf(Provider.class);
+        Map<String, Long> batchItems = Map.of();
+        Map<String, Long> approvedPreviews = Map.of();
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 
@@ -2189,8 +2224,8 @@ public final class Workbench {
         }
     }
 
-    private void receiveCourseScan(ChaoxingConnect.Scan scan, boolean background) throws IOException {
-        if (!frame.isDisplayable()) return;
+    private Map<String, Long> receiveCourseScan(ChaoxingConnect.Scan scan, boolean background) throws IOException {
+        if (!frame.isDisplayable()) return Map.of();
         var results = inbox.capture(scan.inputs());
         Item before = inbox.item(selected);
         var reopened = new java.util.HashSet<String>();
@@ -2217,6 +2252,12 @@ public final class Workbench {
             for (var result : results) if (result.changed()) notice("截止时间已更新", inbox.item(result.id()).title());
         }
         if (added > 0) reminders();
+        var references = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < results.size(); i++) {
+            var key = CourseLinks.assignmentKey(scan.inputs().get(i).courseWork().link());
+            if (key != null && results.get(i).id() >= 0) references.put(key, results.get(i).id());
+        }
+        return references;
     }
 
     private void editRule() {

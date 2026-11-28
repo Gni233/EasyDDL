@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
+import app.luohui.core.CoursePreviews;
 import app.luohui.android.CourseSync.Report;
 import app.luohui.android.CourseSync.State;
 
@@ -44,6 +45,7 @@ final class CourseDiscovery {
     private final String catalogScript;
     private final String workTabScript;
     private final String assignmentsScript;
+    private final String previewScript;
     private final CourseProgress journal;
     private final String scope;
     private final boolean resume;
@@ -67,6 +69,7 @@ final class CourseDiscovery {
     private int checked;
     private int added;
     private int navigation;
+    private int remainingPreviews = CoursePreviews.LIMIT;
     private boolean loading;
     private boolean partial;
     private boolean currentTerm = true;
@@ -91,6 +94,8 @@ final class CourseDiscovery {
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
         workTabScript = frames(raw.replace("__LUOHUI_ACTION__", "work"), false);
         assignmentsScript = frames(CourseSync.asset(owner, "chaoxing-assignments.js"), true);
+        previewScript = CourseSync.asset(owner, "chaoxing-work-previews.js")
+                .replace("__LUOHUI_PREVIEW_DETAIL__", CourseSync.asset(owner, "chaoxing-work-detail.js"));
         parent = owner.findViewById(android.R.id.content);
         view = new WebView(owner);
         view.setAlpha(0f);
@@ -309,16 +314,58 @@ final class CourseDiscovery {
             pending.addAll(imported.pending());
             reopened.addAll(imported.reopened());
             String next = data.optString("next");
-            if (!next.isEmpty()) {
-                if (assignmentPages.size() < 9 && provider.accepts(next) && CourseLinks.assignmentList(next)
-                        && !next.equals(view.getUrl()) && assignmentPages.add(next)) {
-                    navigate(next, Step.ASSIGNMENTS);
-                    return;
-                }
-                coursePartial = true;
+            if (targeted) finishAssignmentPage(next);
+            else collectPreviews(imported.previews(), () -> finishAssignmentPage(next));
+        });
+    }
+
+    private void finishAssignmentPage(String next) {
+        if (!next.isEmpty()) {
+            if (assignmentPages.size() < 9 && provider.accepts(next) && CourseLinks.assignmentList(next)
+                    && !next.equals(view.getUrl()) && assignmentPages.add(next)) {
+                navigate(next, Step.ASSIGNMENTS);
+                return;
             }
-            if (targeted) finish(State.UNAVAILABLE);
-            else finishCourse(!coursePartial);
+            coursePartial = true;
+        }
+        if (assignmentKey != null) finish(State.UNAVAILABLE);
+        else finishCourse(!coursePartial);
+    }
+
+    private void collectPreviews(List<CourseSync.Preview> candidates, Runnable next) {
+        var approved = new ArrayList<CourseSync.Preview>();
+        var requests = new org.json.JSONArray();
+        long now = System.currentTimeMillis();
+        try {
+            if (scope.equals(CourseProgress.scope(new Preferences(owner).rule()))) {
+                for (var preview : candidates) {
+                    if (remainingPreviews == 0) break;
+                    if (!CourseSync.PREVIEW_ATTEMPTS.reserve(preview.candidate(), now)) continue;
+                    approved.add(preview);
+                    requests.put(preview.candidate().json());
+                    remainingPreviews--;
+                }
+            }
+        } catch (org.json.JSONException invalid) { next.run(); return; }
+        if (approved.isEmpty()) { next.run(); return; }
+        var script = frames(previewScript.replace("__LUOHUI_PREVIEW_REQUESTS__", requests.toString()), false);
+        int page = navigation;
+        main.postDelayed(() -> { if (!closed && navigation == page) next.run(); }, 8_000);
+        pollPreviews(script, approved, page, SystemClock.elapsedRealtime() + 8_000, next);
+    }
+
+    private void pollPreviews(String script, List<CourseSync.Preview> approved, int page, long until, Runnable next) {
+        if (closed || navigation != page) return;
+        if (SystemClock.elapsedRealtime() >= until) { next.run(); return; }
+        view.evaluateJavascript(script, raw -> {
+            if (closed || navigation != page) return;
+            var result = object(raw);
+            if (result != null && result.optJSONArray("results") != null) {
+                CourseSync.savePreviews(owner, scope, approved, result);
+                next.run();
+            } else if (result != null && result.optBoolean("pending")) {
+                main.postDelayed(() -> pollPreviews(script, approved, page, until, next), 350);
+            } else next.run();
         });
     }
 

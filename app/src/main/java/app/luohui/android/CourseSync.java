@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake;
 
@@ -20,6 +21,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
@@ -35,6 +38,7 @@ final class CourseSync {
     private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
             "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
+    static final CoursePreviews.Attempts PREVIEW_ATTEMPTS = new CoursePreviews.Attempts();
     private final SharedPreferences values;
     private final Context context;
 
@@ -156,7 +160,8 @@ final class CourseSync {
                 && (page.optInt("inspected") > 0 || page.optBoolean("empty"));
     }
 
-    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened) {}
+    record Preview(long id, CoursePreviews.Candidate candidate) {}
+    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened, List<Preview> previews) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
@@ -196,16 +201,42 @@ final class CourseSync {
         });
     }
 
+    static void savePreviews(Context context, String scope, List<Preview> approved, JSONObject result) {
+        var responses = result.optJSONArray("results");
+        if (responses == null || responses.length() > CoursePreviews.LIMIT) return;
+        var application = context.getApplicationContext();
+        WRITER.execute(() -> {
+            var rule = new Preferences(application).rule();
+            if (!enabled(rule) || !scope.equals(CourseProgress.scope(rule))) return;
+            try (var inbox = new InboxStore(application)) {
+                for (int i = 0; i < responses.length(); i++) {
+                    var row = responses.optJSONObject(i);
+                    if (row == null) continue;
+                    var work = CoursePreviews.read(row);
+                    if (work == null) continue;
+                    String reference = row.optString("reference", "");
+                    for (var preview : approved) if (reference.equals(preview.candidate().reference())) {
+                        inbox.saveWorkPreview(preview.id(), CourseLinks.assignmentKey(reference), work);
+                        break;
+                    }
+                }
+            } catch (RuntimeException unavailable) {
+                System.err.println("Course preview unavailable: " + unavailable.getClass().getSimpleName());
+            }
+        });
+    }
+
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                       boolean includeOpen, boolean respectRule, boolean reconcile) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
-            return new Imported(0, true, java.util.Collections.emptySet(), java.util.Collections.emptySet(), java.util.Collections.emptySet());
+            return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of());
         }
         String course = page.optString("course").trim();
         if (course.isEmpty()) course = courseName;
         final var completed = new HashSet<String>();
         final var pending = new HashSet<String>();
         final var reopened = new HashSet<String>();
+        final var previews = new ArrayList<Preview>();
         var positives = page.optJSONArray("completed");
         if (positives != null) for (int i = 0; i < Math.min(300, positives.length()); i++) {
             String address = positives.optString(i);
@@ -250,12 +281,17 @@ final class CourseSync {
                         && !status.equals("可补交") && !status.equals("待重做")) continue;
                 String clock = row.optString("timeText").trim();
                 String evidence = HomeworkDates.hasCountdown(clock) ? body + "\n" + clock + "（抓取时）" : body;
-                if (inbox.captureCourse(course, evidence, observed).added()) added++;
+                var captured = inbox.captureCourse(course, evidence, observed);
+                if (captured.added()) added++;
+                var preview = CoursePreviews.candidate(address, row.optString("previewUrl"));
+                if (preview != null && captured.id() >= 0 && inbox.needsWorkPreview(captured.id(), key)) {
+                    previews.add(new Preview(captured.id(), preview));
+                }
             }
             completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
             if (reconcile) inbox.reconcileCourse(completed, reopened);
         }
         CourseTargetStore.remember(context, provider, targets, now);
-        return new Imported(added, partial, completed, pending, reopened);
+        return new Imported(added, partial, completed, pending, reopened, List.copyOf(previews));
     }
 }

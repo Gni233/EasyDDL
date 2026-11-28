@@ -28,6 +28,7 @@ internal sealed class ChaoxingWindow : Form
     private readonly Timer timer = new Timer { Interval = 800 };
     private readonly string script;
     private readonly string courseScript;
+    private readonly string previewScript;
     private readonly ChaoxingWorkLinks workLinks;
     private readonly bool background;
     private readonly string resumeCatalog;
@@ -42,6 +43,9 @@ internal sealed class ChaoxingWindow : Form
     private string blockedHost;
     private string lastUpgrade;
     private bool ending;
+    private int previewBudget = 3;
+    private int previewRequest;
+    private TaskCompletionSource<string[]> previewReply;
 
     protected override bool ShowWithoutActivation { get { return background; } }
 
@@ -68,6 +72,8 @@ internal sealed class ChaoxingWindow : Form
         }
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
+        previewScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-previews.js"), Encoding.UTF8)
+            .Replace("__LUOHUI_PREVIEW_DETAIL__", File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8));
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
         Text = "轻松汇 · 学习通网页";
         StartPosition = FormStartPosition.CenterScreen;
@@ -234,7 +240,21 @@ internal sealed class ChaoxingWindow : Form
     private async void CloseWithParentPipe()
     {
         // Closing the input pipe lets the browser profile finish shutting down normally.
-        try { await Task.Run(() => Console.In.ReadLine()); }
+        try
+        {
+            while (!ending && !IsDisposed)
+            {
+                string line = await Task.Run(() => Console.In.ReadLine());
+                if (line == null) break;
+                var fields = line.Split('\t');
+                if (previewReply == null || fields.Length != 3 || fields[0] != "CHAO_PREVIEW_ALLOW" ||
+                    fields[1] != previewRequest.ToString(System.Globalization.CultureInfo.InvariantCulture) || fields[2].Length > 12000) continue;
+                try { previewReply.TrySetResult(json.Deserialize<string[]>(Encoding.UTF8.GetString(Convert.FromBase64String(fields[2])))); }
+                catch (ArgumentException) { previewReply.TrySetResult(new string[0]); }
+                catch (FormatException) { previewReply.TrySetResult(new string[0]); }
+                catch (InvalidOperationException) { previewReply.TrySetResult(new string[0]); }
+            }
+        }
         catch (IOException) { }
         if (!IsDisposed)
         {
@@ -307,6 +327,7 @@ internal sealed class ChaoxingWindow : Form
 
             syncAfterLogin = false;
             Console.WriteLine("CHAO_SCANNING");
+            previewBudget = 3;
             authenticatedSession = true;
             string provider = IsUcasHost(browser.Source.IdnHost) ? "UCAS" : "CHAOXING";
             if (!background) await RememberSession();
@@ -383,6 +404,7 @@ internal sealed class ChaoxingWindow : Form
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
                 Emit(pages.Pages, pages.Partial);
+                await CollectPreviews(pages);
                 if (pages.Partial || frames.Count > 24) { partial = true; failedCourses.Add(course.title); }
                 else if (catalogKey != null) Console.WriteLine("CHAO_COURSE\t{0}\t{1}\t{2}", provider, catalogKey, entry.Key);
             }
@@ -517,6 +539,7 @@ internal sealed class ChaoxingWindow : Form
                 break;
             }
             batch.Pages.AddRange(page.Pages);
+            foreach (var pair in page.Previews) batch.Previews[pair.Key] = pair.Value;
             batch.Partial |= page.Partial;
             if (string.IsNullOrWhiteSpace(page.Next)) return batch;
             if (pageIndex == 9 || !targets.Add(page.Next) || !await Navigate(page.Next))
@@ -552,6 +575,14 @@ internal sealed class ChaoxingWindow : Form
             foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
             {
                 string reference = row["url"] as string;
+                object preview;
+                if (row.TryGetValue("previewUrl", out preview))
+                {
+                    string address = preview as string;
+                    if (!string.IsNullOrWhiteSpace(reference) && IsOfficial(address, false) &&
+                        ChaoxingWorkLinks.SameWork(reference, address, false)) batch.Previews[reference] = address;
+                    row.Remove("previewUrl");
+                }
                 if (list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
                 object full;
                 if (!row.TryGetValue("launchUrl", out full)) continue;
@@ -573,6 +604,42 @@ internal sealed class ChaoxingWindow : Form
         Console.WriteLine("CHAO_DONE\t{0}", partial || frames.Count > 24 ? "1" : "0");
     }
 
+    private async Task CollectPreviews(AssignmentBatch batch)
+    {
+        if (previewBudget == 0 || batch.Previews.Count == 0 || ending || IsDisposed) return;
+        try
+        {
+            var offered = batch.Previews.Take(300).Select(pair => new { reference = pair.Key, url = pair.Value }).ToArray();
+            var reply = new TaskCompletionSource<string[]>();
+            previewReply = reply;
+            Console.WriteLine("CHAO_PREVIEW_SELECT\t{0}\t{1}", ++previewRequest, Encode(json.Serialize(offered)));
+            var ready = await Task.WhenAny(reply.Task, Task.Delay(2200)) == reply.Task ? await reply.Task : null;
+            if (ready == null || ready.Length == 0 || ending || IsDisposed) return;
+            var requests = ready.Distinct().Where(reference => batch.Previews.ContainsKey(reference)).Take(previewBudget)
+                .Select(reference => new { reference = reference, url = batch.Previews[reference] }).ToArray();
+            if (requests.Length == 0) return;
+            previewBudget -= requests.Length;
+            string script = previewScript.Replace("__LUOHUI_PREVIEW_REQUESTS__", json.Serialize(requests));
+            for (int poll = 0; poll < 24 && !ending && !IsDisposed; poll++)
+            {
+                var evaluation = Evaluate(script, true);
+                if (await Task.WhenAny(evaluation, Task.Delay(1000)) != evaluation) return;
+                var answers = await evaluation;
+                if (answers.Count == 0) return;
+                var value = json.Deserialize<Dictionary<string, object>>(answers[0]);
+                object results;
+                if (value != null && value.TryGetValue("results", out results))
+                {
+                    Console.WriteLine("CHAO_PREVIEW_RESULT\t" + Encode(json.Serialize(results)));
+                    return;
+                }
+                await Task.Delay(350);
+            }
+        }
+        catch (Exception) { /* The assignment list has already been delivered. */ }
+        finally { previewReply = null; }
+    }
+
     private static string Hash(string value)
     {
         using (var sha = SHA256.Create())
@@ -582,6 +649,7 @@ internal sealed class ChaoxingWindow : Form
     private sealed class AssignmentBatch
     {
         internal readonly List<string> Pages = new List<string>();
+        internal readonly Dictionary<string, string> Previews = new Dictionary<string, string>(StringComparer.Ordinal);
         internal string Next;
         internal bool Partial;
     }
@@ -621,6 +689,11 @@ internal sealed class ChaoxingWindow : Form
                 return;
             }
             Emit(results.Pages, results.Partial);
+            if (requested)
+            {
+                previewBudget = 3;
+                await CollectPreviews(results);
+            }
             status.Text = "已将当前页面的扫描结果交给轻松汇。可打开下一门课继续补扫。";
         }
         catch (Exception)

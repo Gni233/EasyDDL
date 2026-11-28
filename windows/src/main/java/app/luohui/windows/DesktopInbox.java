@@ -6,6 +6,7 @@ import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -653,6 +654,25 @@ final class DesktopInbox {
         if (old == null) return;
         Item refreshed = withCourseDetail(old, detail);
         if (!refreshed.equals(old)) replace(id, ignored -> refreshed);
+    }
+
+    boolean needsWorkPreview(long id, String key) {
+        var item = item(id);
+        if (item == null || item.done || item.submitted || item.sample || item.kind != Kind.HOMEWORK
+                || !key.equals(CourseLinks.assignmentKey(item.link))) return false;
+        var work = item.workDetail;
+        return work == null || !CoursePreviews.available(new WorkBrief(work.overview, work.prompts, work.attachments), item.title);
+    }
+
+    boolean saveWorkPreview(long id, String key, WorkBrief detail) throws IOException {
+        if (!needsWorkPreview(id, key)) return false;
+        var item = item(id);
+        if (!CoursePreviews.available(detail, item.title)) return false;
+        var old = item.workDetail;
+        setWorkDetail(id, new WorkDetail(detail.overview().isEmpty() && old != null ? old.overview : detail.overview(),
+                detail.prompts().isEmpty() && old != null ? old.prompts : detail.prompts(),
+                detail.attachments().isEmpty() && old != null ? old.attachments : detail.attachments()));
+        return true;
     }
 
     private Item withCourseDetail(Item item, WorkDetail detail) {
