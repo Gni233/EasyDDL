@@ -149,7 +149,16 @@ public final class CourseLinks {
         String key = assignmentKey(address);
         int separator = key == null ? -1 : key.indexOf('|');
         if (separator < 1) return null;
-        var fields = assignmentFields(key.substring(separator + 1));
+        return courseTarget(assignmentFields(key.substring(separator + 1)));
+    }
+
+    static String listCourseTarget(String address) {
+        if (!assignmentList(address)) return null;
+        String query = URI.create(address).getRawQuery();
+        return query == null ? null : courseTarget(assignmentFields(query));
+    }
+
+    private static String courseTarget(Map<String, String> fields) {
         String course = fields.get("courseid");
         String section = fields.get("classid");
         return course == null || section == null ? course : course + '/' + section;

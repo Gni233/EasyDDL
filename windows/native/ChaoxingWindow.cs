@@ -440,7 +440,7 @@ internal sealed class ChaoxingWindow : Form
                 if (ending || IsDisposed) return;
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
-                Emit(pages, statusOnly);
+                Emit(pages, statusOnly, course.scope);
                 if (!statusOnly) await CollectPreviews(pages);
                 if (pages.Partial || frames.Count > 24) { partial = true; failedCourses.Add(course.title); }
                 else if (catalogKey != null) Console.WriteLine("CHAO_COURSE\t{0}\t{1}\t{2}", provider, catalogKey, entry.Key);
@@ -695,12 +695,12 @@ internal sealed class ChaoxingWindow : Form
         return batch.Pages.Count == 0 ? null : batch;
     }
 
-    private void Emit(AssignmentBatch results, bool statusOnly = false)
+    private void Emit(AssignmentBatch results, bool statusOnly = false, string course = null)
     {
         foreach (string result in results.Pages) Console.WriteLine("CHAO_PAGE\t" + Encode(result));
         bool missing = results.MissingPages || frames.Count > 24;
-        Console.WriteLine("CHAO_DONE\t{0}\t{1}\t{2}", results.Partial || missing ? "1" : "0", missing ? "1" : "0",
-            statusOnly ? "review" : "intake");
+        Console.WriteLine("CHAO_DONE\t{0}\t{1}\t{2}\t{3}", results.Partial || missing ? "1" : "0", missing ? "1" : "0",
+            statusOnly ? "review" : "intake", course == null ? "" : course);
     }
 
     private async Task CollectPreviews(AssignmentBatch batch)

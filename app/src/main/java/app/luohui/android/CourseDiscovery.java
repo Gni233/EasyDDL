@@ -73,6 +73,8 @@ final class CourseDiscovery {
     private final HashSet<String> reopened = new HashSet<>();
     private final List<CourseBackfill.Work> courseRows = new ArrayList<>();
     private final List<CourseBackfill.Work> backfill = new ArrayList<>();
+    private final List<String> courseLists = new ArrayList<>();
+    private final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
     private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
@@ -385,6 +387,12 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
+        if (!targeted) {
+            String list = data.optString("page");
+            courseLists.add(list);
+            var read = CourseBackfill.classRead(provider, courses.get(courseIndex).target(), List.of(list), List.of(), false);
+            if (read != null && read.conflicting()) { finishCourse(false, false); return; }
+        }
         if (targeted && !receiptFromFirstPage) {
             String previous = data.optString("previous");
             if (!previous.isEmpty() || data.optBoolean("earlier")) {
@@ -509,12 +517,22 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         navigation++;
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
-        var verifiedRows = complete && covered && !courseBackfillIncomplete
-                ? CourseBackfill.confirmed(courseRows, confirmed, pending) : List.<CourseBackfill.Work>of();
+        boolean completeClass = complete && covered && !courseBackfillIncomplete;
+        var verifiedRows = completeClass ? CourseBackfill.confirmed(courseRows, confirmed, pending) : List.<CourseBackfill.Work>of();
+        var classRead = CourseBackfill.classRead(provider, courses.get(courseIndex).target(), courseLists,
+                completeClass ? verifiedRows : courseRows, completeClass);
+        classCoverage.add(classRead);
+        if (classRead != null && classRead.conflicting()) {
+            backfillIncomplete = true;
+            settleCourse(false);
+            return;
+        }
         backfill.addAll(verifiedRows);
         var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
-        if (confirmed.isEmpty() && reopened.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, limited, !reviewedCourses.isEmpty(), verifiedRows, saved -> {
+        var canReopen = complete && covered ? reopened.stream().filter(key -> !CourseLinks.matchesAssignment(key, submitted))
+                .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
+        if (confirmed.isEmpty() && canReopen.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete);
+        else CourseSync.reconcile(context, confirmed, canReopen, provider, scope, limited, !reviewedCourses.isEmpty(), verifiedRows, saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -557,6 +575,7 @@ final class CourseDiscovery {
         pending.clear();
         reopened.clear();
         courseRows.clear();
+        courseLists.clear();
         courseBackfillIncomplete = false;
         coursePartial = false;
         courseUnresolved = false;
@@ -582,9 +601,10 @@ final class CourseDiscovery {
         if (current) {
             sync.record(provider, report, scope);
             if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
-            if (!rosterOnly && state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete
-                    && backfill.stream().anyMatch(CourseBackfill.Work::canBind)) {
-                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, List.copyOf(backfill), roster, () -> {
+            boolean completeRun = state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete;
+            var rows = completeRun ? List.copyOf(backfill) : classCoverage.rows();
+            if (!rosterOnly && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
+                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun, () -> {
                     saveRoster();
                     result.accept(report);
                 });

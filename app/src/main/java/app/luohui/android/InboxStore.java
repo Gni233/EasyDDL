@@ -2270,6 +2270,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     int bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups) {
+        return bindCourseBackfill(rows, checkedGroups, true);
+    }
+
+    int bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) {
         var database = getWritableDatabase();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
@@ -2286,7 +2290,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             items.forEach(item -> current.put(item.id(), item));
             var candidates = backfillLocals(items, checkedGroups, cutoff);
-            for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
+            for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
                 var notice = current.get(binding.getKey());
                 if (notice == null) continue;
                 var work = binding.getValue();

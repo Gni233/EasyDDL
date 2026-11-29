@@ -178,7 +178,7 @@ final class HomeworkMerge {
     }
 
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
-                                         ZoneId zone, long now, Map<String, String> checkedGroups) {
+                                         ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
                 && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(false, Map.of());
@@ -187,7 +187,7 @@ final class HomeworkMerge {
         var candidates = backfillLocals(items, learned, cutoff, checkedGroups);
         var transfers = new LinkedHashMap<Long, Long>();
         boolean changed = false;
-        for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
+        for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
             var notice = current.get(binding.getKey());
             if (notice == null) continue;
             var work = binding.getValue();

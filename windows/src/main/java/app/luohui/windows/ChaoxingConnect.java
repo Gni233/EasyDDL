@@ -68,7 +68,7 @@ final class ChaoxingConnect {
     enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
     record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial,
                 Set<String> reportedCompleted, Set<String> pending, boolean covered, boolean statusOnly,
-                List<CourseBackfill.Work> backfill) {}
+                List<CourseBackfill.Work> backfill, CourseBackfill.ClassRead classRead) {}
 
     interface Observer {
         void scan(Scan scan);
@@ -243,7 +243,8 @@ final class ChaoxingConnect {
                     String[] fields = line.split("\t");
                     boolean partial = unmatchedPage || fields.length < 2 || !"0".equals(fields[1]);
                     boolean pagesMissing = unmatchedPage || (fields.length < 3 ? partial : !"0".equals(fields[2]));
-                    observer.scan(scan(pages, partial, pagesMissing, fields.length > 3 && "review".equals(fields[3]), System.currentTimeMillis()));
+                    observer.scan(scan(pages, partial, pagesMissing, fields.length > 3 && "review".equals(fields[3]),
+                            provider, fields.length > 4 ? fields[4] : null, System.currentTimeMillis()));
                     pages.clear();
                     unmatchedPage = false;
                 } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
@@ -321,10 +322,11 @@ final class ChaoxingConnect {
     }
 
     static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, long now) {
-        return scan(pages, partial, pagesMissing, false, now);
+        return scan(pages, partial, pagesMissing, false, null, null, now);
     }
 
-    private static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, boolean statusOnly, long now) {
+    private static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, boolean statusOnly,
+                             Provider selected, String catalogClass, long now) {
         Map<String, Input> inputs = new LinkedHashMap<>();
         Set<String> completed = new LinkedHashSet<>();
         Set<String> explicit = new LinkedHashSet<>();
@@ -386,9 +388,15 @@ final class ChaoxingConnect {
         }
         partial |= pagesMissing || skipped > 0;
         var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
+        var verified = backfillCovered && !partial ? CourseBackfill.confirmed(backfill, submitted, pending) : null;
+        var classRead = selected == null ? null : CourseBackfill.classRead(selected.core(), catalogClass,
+                pages.stream().map(page -> page.optString("page")).toList(), verified == null ? backfill : verified, verified != null);
+        boolean conflicting = classRead != null && classRead.conflicting();
+        if (conflicting) return new Scan(List.of(), new CourseSubmission(Set.of()), List.copyOf(courses), inspected, skipped, true,
+                Set.of(), Set.of(), false, statusOnly, null, classRead);
         return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial,
                 Set.copyOf(completed), Set.copyOf(pending), !pagesMissing, statusOnly,
-                backfillCovered && !partial ? CourseBackfill.confirmed(backfill, submitted, pending) : null);
+                verified, classRead);
     }
 
     private static boolean readAssignmentKeys(JSONObject page, String field, Set<String> target) {

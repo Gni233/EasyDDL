@@ -74,12 +74,15 @@ public final class CourseBackfillCases {
         var named = local(6, "双缝实验数据拟合", null, deadline, COURSE + "群", CHAT);
         require(match(List.of(named), List.of(work(49, 39, "双缝实验数据拟合", "已提交"))).containsKey(6L),
                 "same precise date and distinct course and title can confirm a named notice");
+        verifyPartialCoverage(confirmedGroup, named, submitted, otherClass);
         var directProof = HomeworkMatch.describe("改期作业", null, NOW,
                 List.of(new HomeworkMatch.Original(GROUP, "请同学们核对作业入口\n" + submitted.address(), null, false, false)),
                 HomeworkPatterns.Rules.empty());
         var direct = new CourseBackfill.Local(7, null, NOW, directProof, Set.of(CHAT));
         require(match(List.of(direct), List.of(otherClass, submitted)).equals(java.util.Map.of(7L, submitted)),
                 "a unique official link in an original survives a mismatched local date");
+        require(CourseBackfill.match(List.of(direct), List.of(submitted), ZoneOffset.UTC, NOW, false).equals(Map.of(7L, submitted)),
+                "an exact original link can use its already verified complete class within a partial run");
         var earlier = new CourseBackfill.Work(COURSE, submitted.title(), submitted.address(), submitted.status(), "2026-02-01 18:00", NOW);
         require(match(group, List.of(earlier)).isEmpty(), "out-of-window archived deadlines do not bind recent notices");
         var page = new JSONObject().put("closedRows", new JSONArray().put(new JSONObject().put("status", "已提交")
@@ -128,6 +131,27 @@ public final class CourseBackfillCases {
         originals.add(new HomeworkMatch.Original(group, title, null, false, false));
         if (address != null) originals.add(new HomeworkMatch.Original(COURSE, title, address, true, false));
         return new CourseBackfill.Local(id, address, due, HomeworkMatch.describe(title, address, NOW, originals, HomeworkPatterns.Rules.empty()), Set.of(chat));
+    }
+
+    private static void verifyPartialCoverage(List<CourseBackfill.Local> confirmed, CourseBackfill.Local byDate,
+                                              CourseBackfill.Work submitted, CourseBackfill.Work otherClass) {
+        var provider = CourseLinks.Provider.UCAS;
+        String list = "https://mooc.mooc.ucas.edu.cn/work/worklist?courseId=882&clazzId=";
+        var coverage = new CourseBackfill.Coverage();
+        var rows = List.of(submitted, work(49, 39, "双缝实验数据拟合", "已提交"));
+        coverage.add(CourseBackfill.classRead(provider, "882/49", List.of(list + 49, list + "49&page=2"), rows, true));
+        coverage.add(CourseBackfill.classRead(provider, "882/50", List.of(list + 50), List.of(otherClass), false));
+        var local = new java.util.ArrayList<>(confirmed);
+        local.add(byDate);
+        require(coverage.rows().equals(rows) && CourseBackfill.match(local, coverage.rows(), ZoneOffset.UTC, NOW, false)
+                .equals(Map.of(3L, submitted)), "missing class cannot block a verified class, but title and date alone cannot use partial catalog results");
+        require(CourseBackfill.classRead(provider, "882/49", List.of(list + 49, list + 50), rows, true).conflicting()
+                && CourseBackfill.classRead(provider, "882/49", List.of(list + 49), List.of(otherClass), false).conflicting(),
+                "cross-class pages and rows never attest a complete class");
+        var unscoped = CourseBackfill.classRead(provider, "882/49", List.of("https://mooc.mooc.ucas.edu.cn/work/worklist?courseId=882"), rows, true);
+        require(!unscoped.conflicting() && unscoped.rows() == null, "a list without a verified class stays eligible only for full-run matching");
+        coverage.add(CourseBackfill.classRead(provider, "882/49", List.of(list + 49), rows, false));
+        require(coverage.rows().isEmpty(), "another incomplete batch for the same class withholds independent write back");
     }
 
     private static CourseBackfill.Local withConversation(CourseBackfill.Local item, String conversation) {

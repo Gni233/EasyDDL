@@ -3402,6 +3402,7 @@ public final class Workbench {
                         run.partial |= scan.partial();
                         if (catalogOnly) return;
                         run.batchItems = receiveCourseScan(scan, run);
+                        run.classCoverage.add(scan.classRead());
                         if (scan.backfill() != null) {
                             run.backfillCourses++;
                             run.backfill.addAll(scan.backfill());
@@ -3450,14 +3451,8 @@ public final class Workbench {
                     onCourseEvent(run, () -> {
                         run.finished = true;
                         run.message = "";
-                        if (!run.storageFailed && !run.partial && !run.backfillIncomplete && !report.partial()
-                                && report.scanned() == report.total() && report.total() == run.backfillCourses
-                                && run.backfill.stream().anyMatch(CourseBackfill.Work::canBind)
-                                && inbox.bindCourseBackfill(run.backfill, verifiedCourseGroups(run.roster))) {
-                            inbox.recordCourseChecks(run.provider.core(), run.backfill, System.currentTimeMillis());
-                            render(selected);
-                            reminders();
-                        }
+                        saveCourseBackfill(run, !run.partial && !run.backfillIncomplete && !report.partial()
+                                && report.scanned() == report.total() && report.total() == run.backfillCourses);
                         if (run.storageFailed) courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis());
                         else courseSync.record(new ChaoxingConnect.Report(report.provider(), report.term(), report.scanned(),
                                 report.total(), report.partial() || run.partial, report.unverified()), run.scope, System.currentTimeMillis());
@@ -3478,6 +3473,7 @@ public final class Workbench {
                             run.partial = false;
                             run.storageFailed = false;
                             run.backfill.clear();
+                            run.classCoverage.clear();
                             run.backfillCourses = 0;
                             run.backfillIncomplete = false;
                             run.roster = null;
@@ -3516,6 +3512,7 @@ public final class Workbench {
         if (courseRun != run) return;
         courseRun = null;
         if (!frame.isDisplayable()) return;
+        if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveCourseBackfill(run, false));
         if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
         }
@@ -3525,6 +3522,18 @@ public final class Workbench {
         else {
             if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
             updateCourseStatus();
+        }
+    }
+
+    private void saveCourseBackfill(CourseRun run, boolean completeRun) throws IOException {
+        var rows = completeRun ? List.copyOf(run.backfill) : run.classCoverage.rows();
+        run.backfill.clear();
+        run.classCoverage.clear();
+        if (!run.storageFailed && rows.stream().anyMatch(CourseBackfill.Work::canBind)
+                && inbox.bindCourseBackfill(rows, verifiedCourseGroups(run.roster), completeRun)) {
+            inbox.recordCourseChecks(run.provider.core(), rows, System.currentTimeMillis());
+            render(selected);
+            reminders();
         }
     }
 
@@ -3605,6 +3614,7 @@ public final class Workbench {
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         final List<CourseBackfill.Work> backfill = new ArrayList<>();
+        final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
         int backfillCourses;
         boolean backfillIncomplete;
         CourseRoster roster;
@@ -3629,7 +3639,8 @@ public final class Workbench {
         for (var input : scan.inputs()) {
             var work = input.courseWork();
             String key = CourseLinks.assignmentKey(work.link());
-            if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
+            if (!scan.partial() && scan.covered() && key != null && !CourseLinks.matchesAssignment(key, scan.reportedCompleted())
+                    && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
         }
         var confirmed = scan.completed();
         if (statusOnly) {

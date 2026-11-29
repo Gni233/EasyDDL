@@ -310,7 +310,7 @@ final class CourseSync {
     }
 
     static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                   CourseRoster roster, Runnable done) {
+                                   CourseRoster roster, boolean completeRun, Runnable done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
@@ -318,7 +318,7 @@ final class CourseSync {
                 var preferences = new Preferences(application);
                 java.util.function.Supplier<Integer> bind = () -> {
                     int changed = inbox.bindCourseBackfill(rows, provider == Provider.UCAS
-                            ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of());
+                            ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of(), completeRun);
                     if (changed > 0) {
                         try { inbox.recordCourseChecks(provider, rows, System.currentTimeMillis()); }
                         catch (IOException unavailable) { System.err.println("Course check history unavailable"); }

@@ -51,6 +51,26 @@ public final class CourseBackfill {
     }
 
     public record Target(CourseLinks.Provider provider, String course) {}
+    public record ClassRead(Target target, List<Work> rows, boolean conflicting) {}
+
+    public static final class Coverage {
+        private final Map<Target, List<Work>> complete = new LinkedHashMap<>();
+        private final Set<Target> incomplete = new HashSet<>();
+
+        public void add(ClassRead read) {
+            if (read == null) return;
+            if (read.rows == null || read.conflicting) {
+                incomplete.add(read.target);
+                complete.remove(read.target);
+            } else if (!incomplete.contains(read.target)) {
+                complete.computeIfAbsent(read.target, ignored -> new ArrayList<>()).addAll(read.rows);
+            }
+        }
+
+        public List<Work> rows() { return complete.values().stream().flatMap(List::stream).collect(java.util.stream.Collectors.toList()); }
+        public void clear() { complete.clear(); incomplete.clear(); }
+    }
+
     private record ClassEvidence(Target target, boolean conflict) {}
     private record Candidate(Work work, HomeworkMatch.Proof proof, Target scope, Long due) {}
     private CourseBackfill() {}
@@ -89,6 +109,23 @@ public final class CourseBackfill {
         return rows.stream().map(work -> closedStatus(work.status) && (CourseLinks.matchesAssignment(work.key(), pending)
                 || work.submitted() && !completion.matches(work.key())) ? work.unconfirmed() : work)
                 .collect(java.util.stream.Collectors.toList());
+    }
+
+    /** A partial provider run can only bind a class whose selected class and every list page agree. */
+    public static ClassRead classRead(CourseLinks.Provider provider, String catalogClass, List<String> pages, List<Work> rows, boolean complete) {
+        if (catalogClass == null || !catalogClass.matches("[a-zA-Z0-9_-]{1,100}/[a-zA-Z0-9_-]{1,100}")) return null;
+        var selected = new Target(provider, catalogClass);
+        boolean exactLists = !pages.isEmpty();
+        for (String page : pages) {
+            if (!provider.accepts(page)) return new ClassRead(selected, null, true);
+            String observed = CourseLinks.listCourseTarget(page);
+            if (observed != null && !CourseReview.matches(catalogClass, observed)) return new ClassRead(selected, null, true);
+            exactLists &= catalogClass.equals(observed);
+        }
+        if (rows.stream().anyMatch(row -> !selected.equals(target(row.address)))) {
+            return new ClassRead(selected, null, true);
+        }
+        return new ClassRead(selected, exactLists && complete ? List.copyOf(rows) : null, false);
     }
 
     private static Map<String, Map<Target, Set<String>>> anchors(List<Local> local, long cutoff, boolean confirmedOnly) {
@@ -149,6 +186,10 @@ public final class CourseBackfill {
     }
 
     public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now) {
+        return match(local, rows, zone, now, true);
+    }
+
+    public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
         long cutoff = CourseReview.cutoff(now, zone);
         var byChat = anchors(local, cutoff, false);
         var byConfirmedChat = anchors(local, cutoff, true);
@@ -168,7 +209,7 @@ public final class CourseBackfill {
             var evidence = classEvidence(item, byChat, item.chats);
             if (evidence.conflict) continue;
             var scope = evidence.target;
-            if (!item.confirmedChats.isEmpty()) {
+            if (!completeRun || !item.confirmedChats.isEmpty()) {
                 var confirmed = classEvidence(item, byConfirmedChat, item.confirmedChats);
                 if (confirmed.conflict || confirmed.target != null && scope != null && !confirmed.target.equals(scope)) continue;
                 scope = confirmed.target;
@@ -181,7 +222,7 @@ public final class CourseBackfill {
                 boolean dateAgrees = item.due == null || candidate.due == null || sameDay;
                 boolean exactLink = item.proof.links().size() == 1 && CourseLinks.matchesAssignment(candidate.work.key(), item.proof.links());
                 boolean text = dateAgrees && item.proof.links().isEmpty() && (scope == null
-                        ? sameDay && HomeworkMatch.score(item.proof, candidate.proof) >= 45
+                        ? completeRun && sameDay && HomeworkMatch.score(item.proof, candidate.proof) >= 45
                         : scope.equals(candidate.scope) && HomeworkMatch.sameWork(item.proof, candidate.proof));
                 if (!(exactLink || text)) continue;
                 if (match != null && (!CourseLinks.matchesAssignment(candidate.work.key(), Set.of(match.key()))
