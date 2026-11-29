@@ -1,7 +1,9 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake.Kind;
+import app.luohui.core.PaperColors;
 
+import java.awt.AlphaComposite;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -14,6 +16,7 @@ import java.awt.Graphics2D;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
+import java.awt.Toolkit;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.io.IOException;
@@ -29,28 +32,29 @@ import javax.swing.JPanel;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 
 final class Theme {
     private static final BufferedImage BRAND_ICON = loadIcon();
-    static final Color PAPER = new Color(0xf6f0e1);
-    static final Color RAIL = new Color(0xf1ebda);
-    static final Color SURFACE = new Color(0xfcf8ed);
-    static final Color PANEL = new Color(0xede5d1);
-    static final Color SELECTED = new Color(0xe5dbc3);
-    static final Color EDGE = new Color(0xded2b8);
-    static final Color AXIS_LINE = new Color(0xac9b83);
-    static final Color HISTORY_LINE = new Color(0x8d877d);
-    static final Color HISTORY_TEXT = new Color(0x68635b);
-    static final Color INK = new Color(0x251e11);
-    static final Color MUTED = new Color(0x746951);
-    static final Color PEACH = new Color(0x96442b);
-    static final Color MAROON = new Color(0x7c3620);
-    static final Color OCHRE = new Color(0xa8751f);
-    static final Color GREEN = new Color(0x3e8153);
-    static final Color TEAL = new Color(0x3e6b58);
-    static final Color MAUVE = new Color(0x8c5f72);
+    static final Color PAPER = new Color(PaperColors.PAPER);
+    static final Color RAIL = new Color(PaperColors.RAIL);
+    static final Color SURFACE = new Color(PaperColors.SURFACE);
+    static final Color PANEL = new Color(PaperColors.PANEL);
+    static final Color SELECTED = new Color(PaperColors.SELECTED);
+    static final Color EDGE = new Color(PaperColors.EDGE);
+    static final Color AXIS_LINE = new Color(PaperColors.AXIS);
+    static final Color HISTORY_LINE = new Color(PaperColors.PAST);
+    static final Color HISTORY_TEXT = new Color(PaperColors.PAST_TEXT);
+    static final Color INK = new Color(PaperColors.INK);
+    static final Color MUTED = new Color(PaperColors.MUTED);
+    static final Color PEACH = new Color(PaperColors.ACCENT);
+    static final Color MAROON = new Color(PaperColors.ACCENT_DARK);
+    static final Color OCHRE = new Color(PaperColors.OCHRE);
+    static final Color GREEN = new Color(PaperColors.GREEN);
+    static final Color TEAL = new Color(PaperColors.TEAL);
+    static final Color MAUVE = new Color(PaperColors.MAUVE);
 
     private Theme() {}
 
@@ -65,7 +69,7 @@ final class Theme {
             UIManager.put(name + ".background", PAPER);
         }
         UIManager.put("Panel.background", PAPER);
-        UIManager.put("OptionPane.background", PAPER);
+        UIManager.put("OptionPane.background", SURFACE);
         UIManager.put("OptionPane.messageFont", font(14, false));
         UIManager.put("OptionPane.buttonFont", font(13, true));
         UIManager.put("OptionPane.cancelButtonText", "取消");
@@ -94,32 +98,136 @@ final class Theme {
     }
 
     static JButton button(String text, boolean primary, ActionListener action) {
-        JButton button = new JButton(text) {
-            @Override protected void paintComponent(Graphics canvas) {
-                var g = (Graphics2D) canvas.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                Color fill = getBackground();
-                if (getModel().isPressed()) fill = fill.darker();
-                else if (getModel().isRollover() && !primary) fill = PANEL;
-                g.setColor(fill);
-                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
-                g.setColor(hasFocus() ? MAROON : primary ? fill : EDGE);
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
-                g.dispose();
-                super.paintComponent(canvas);
-            }
-        };
+        JButton button = new SurfaceButton(text, primary);
         button.putClientProperty("html.disable", true);
         button.setFont(font(13, true));
         button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        button.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        button.setBorder(BorderFactory.createEmptyBorder(8, 13, 8, 13));
         button.setContentAreaFilled(false);
         button.setOpaque(false);
         button.setFocusPainted(false);
-        button.setForeground(primary ? PAPER : MAROON);
-        button.setBackground(primary ? PEACH : RAIL);
+        button.setForeground(primary ? SURFACE : INK);
+        button.setBackground(primary ? PEACH : SURFACE);
         button.addActionListener(action);
         return button;
+    }
+
+    private static boolean motionEnabled() {
+        return !Boolean.getBoolean("luohui.reduceMotion")
+                && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
+    }
+
+    private static final class SurfaceButton extends JButton {
+        private final boolean primary;
+        private Color from, target, visible;
+        private long started;
+        private final Timer motion = new Timer(15, event -> advance());
+
+        SurfaceButton(String text, boolean primary) {
+            super(text);
+            this.primary = primary;
+            setRolloverEnabled(true);
+            getModel().addChangeListener(event -> feedback());
+        }
+
+        private void feedback() {
+            var next = fill();
+            if (next.equals(target)) return;
+            target = next;
+            if (!isShowing() || !motionEnabled()) {
+                visible = next;
+                motion.stop();
+                repaint();
+                return;
+            }
+            from = visible == null ? getBackground() : visible;
+            visible = from;
+            started = System.nanoTime();
+            motion.restart();
+        }
+
+        private Color fill() {
+            var model = getModel();
+            if (!isEnabled()) return getBackground();
+            if (model.isPressed() && model.isArmed()) return primary ? MAROON : SELECTED;
+            if (model.isRollover()) return primary ? blend(PEACH, MAROON, .45f) : RAIL;
+            return getBackground();
+        }
+
+        private void advance() {
+            float t = Math.min(1, (System.nanoTime() - started) / 110_000_000f);
+            visible = blend(from, target, ease(t));
+            repaint();
+            if (t >= 1 || !isShowing()) motion.stop();
+        }
+
+        @Override public void removeNotify() {
+            motion.stop();
+            target = null;
+            visible = null;
+            super.removeNotify();
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            var g = (Graphics2D) canvas.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            Color fill = motion.isRunning() ? visible : fill();
+            visible = fill;
+            g.setColor(fill);
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
+            g.setColor(hasFocus() ? MAROON : primary ? fill : EDGE);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+            g.dispose();
+            super.paintComponent(canvas);
+        }
+    }
+
+    private static Color blend(Color from, Color to, float t) {
+        return new Color(Math.round(from.getRed() + (to.getRed() - from.getRed()) * t),
+                Math.round(from.getGreen() + (to.getGreen() - from.getGreen()) * t),
+                Math.round(from.getBlue() + (to.getBlue() - from.getBlue()) * t));
+    }
+
+    private static float ease(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+    static class RevealPanel extends JPanel {
+        private float opacity = 1;
+        private long started;
+        private final Timer motion = new Timer(15, event -> advance());
+
+        void reveal() {
+            if (!isShowing() || !motionEnabled()) return;
+            opacity = .78f;
+            started = System.nanoTime();
+            motion.restart();
+            repaint();
+        }
+
+        void settle() {
+            motion.stop();
+            opacity = 1;
+            repaint();
+        }
+
+        private void advance() {
+            float t = Math.min(1, (System.nanoTime() - started) / 145_000_000f);
+            opacity = .78f + .22f * ease(t);
+            repaint();
+            if (t >= 1 || !isShowing()) settle();
+        }
+
+        @Override public void removeNotify() {
+            settle();
+            super.removeNotify();
+        }
+
+        @Override protected void paintChildren(Graphics canvas) {
+            if (opacity >= 1) { super.paintChildren(canvas); return; }
+            var g = (Graphics2D) canvas.create();
+            g.setComposite(AlphaComposite.SrcOver.derive(opacity));
+            super.paintChildren(g);
+            g.dispose();
+        }
     }
 
     static JButton moreButton(ActionListener action) {
@@ -135,26 +243,28 @@ final class Theme {
         return button;
     }
 
+    static void disclosure(JButton button, boolean expanded) {
+        button.setIcon(new Icon() {
+            @Override public int getIconWidth() { return 11; }
+            @Override public int getIconHeight() { return 11; }
+            @Override public void paintIcon(Component owner, Graphics canvas, int x, int y) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setStroke(new java.awt.BasicStroke(1.4f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));
+                g.setColor(MUTED);
+                if (expanded) g.drawPolyline(new int[]{x + 2, x + 5, x + 8}, new int[]{y + 4, y + 7, y + 4}, 3);
+                else g.drawPolyline(new int[]{x + 4, x + 7, x + 4}, new int[]{y + 2, y + 5, y + 8}, 3);
+                g.dispose();
+            }
+        });
+        button.setHorizontalTextPosition(JButton.LEFT);
+        button.setIconTextGap(8);
+    }
+
     static JPanel panel(Color color) {
         JPanel panel = new JPanel(new BorderLayout());
         panel.setBackground(color);
         return panel;
-    }
-
-    static JPanel timelineCard(Color fill, Color outline) {
-        JPanel card = new JPanel(new BorderLayout()) {
-            @Override protected void paintComponent(Graphics canvas) {
-                var g = (Graphics2D) canvas.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(fill);
-                g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
-                g.setColor(outline);
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 14, 14);
-                g.dispose();
-            }
-        };
-        card.setOpaque(false);
-        return card;
     }
 
     static void styleScrollPane(JScrollPane pane) {

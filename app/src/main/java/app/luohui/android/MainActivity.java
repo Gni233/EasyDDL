@@ -49,12 +49,10 @@ import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -242,7 +240,7 @@ public final class MainActivity extends Activity {
         if (settingsOpen || openedId >= 0) {
             settingsOpen = false;
             openedId = -1;
-            render(false);
+            navigate();
         } else {
             super.onBackPressed();
         }
@@ -266,10 +264,17 @@ public final class MainActivity extends Activity {
     }
 
     private void openDetails(long id) {
+        boolean changed = openedId != id || settingsOpen;
         openedId = id;
         settingsOpen = false;
         rememberOpened(id);
+        if (changed) navigate();
+        else render(false);
+    }
+
+    private void navigate() {
         render(false);
+        if (scroll.getChildCount() > 0) ui.reveal(scroll.getChildAt(0), 4);
     }
 
     private void render(boolean keepScroll) {
@@ -288,23 +293,26 @@ public final class MainActivity extends Activity {
         dateLayout = null;
 
         LinearLayout masthead = ui.row();
-        masthead.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(8));
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_luohui);
-        masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)));
-        TextView brand = ui.text("轻松汇", 20, Paper.INK, true);
-        brand.setPadding(ui.dp(9), 0, 0, 0);
-        ui.weight(masthead, brand);
+        masthead.setBackgroundColor(Paper.SURFACE);
+        masthead.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), ui.dp(7));
         if (openedId >= 0) {
+            masthead.addView(ui.button("返回", false, this::onBackPressed));
+            ui.weight(masthead, new View(this));
             addQueryReturn(masthead);
-            ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
-        }
-        else if (!settingsOpen) {
-            ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
-            ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
-                menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
-                menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
-            }));
+        } else {
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.drawable.ic_luohui);
+            masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
+            TextView brand = ui.text("轻松汇", 19, Paper.INK, true);
+            brand.setPadding(ui.dp(8), 0, 0, 0);
+            ui.weight(masthead, brand);
+            if (!settingsOpen) {
+                ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
+                ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
+                    menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
+                    menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
+                }));
+            }
         }
         ui.add(root, masthead, 0);
         ui.line(root, 0);
@@ -314,7 +322,9 @@ public final class MainActivity extends Activity {
         scroll.setClipToPadding(false);
         if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
         LinearLayout contents = ui.column();
-        contents.setPadding(ui.dp(19), ui.dp(18), ui.dp(19), ui.dp(26));
+        boolean reading = openedId >= 0 && !settingsOpen;
+        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
+        if (reading) scroll.setBackgroundColor(Paper.SURFACE);
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         InboxStore.Entry entry = openedId >= 0 ? store.find(openedId) : null;
@@ -334,9 +344,10 @@ public final class MainActivity extends Activity {
         if (openedId < 0) {
             ui.line(root, 0);
             LinearLayout navigation = ui.row();
-            navigation.setPadding(ui.dp(19), ui.dp(7), ui.dp(19), ui.dp(8));
-            ui.weight(navigation, ui.tab("事项", !settingsOpen, () -> { settingsOpen = false; render(false); }));
-            var preferencesButton = ui.tab("设置", settingsOpen, () -> { settingsOpen = true; render(false); });
+            navigation.setBackgroundColor(Paper.SURFACE);
+            navigation.setPadding(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
+            ui.weight(navigation, ui.tab("事项", !settingsOpen, () -> { if (settingsOpen) { settingsOpen = false; navigate(); } }));
+            var preferencesButton = ui.tab("设置", settingsOpen, () -> { if (!settingsOpen) { settingsOpen = true; navigate(); } });
             var settingsLayout = new LinearLayout.LayoutParams(0, -2, 1);
             settingsLayout.leftMargin = ui.dp(8);
             navigation.addView(preferencesButton, settingsLayout);
@@ -378,7 +389,7 @@ public final class MainActivity extends Activity {
         addQueryReturn(searchRow);
         ui.add(body, searchRow, 0);
         LinearLayout axis = ui.row();
-        axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
+        axis.setPadding(0, ui.dp(5), 0, ui.dp(7));
         allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
         axis.addView(allDates);
         dateScroll = new HorizontalScrollView(this) {
@@ -393,7 +404,8 @@ public final class MainActivity extends Activity {
         dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip);
         axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(110), 1));
-        ui.add(body, axis, 11);
+        ui.add(body, axis, 8);
+        ui.line(body, 0);
         timeline = ui.column();
         ui.add(body, timeline, 8);
         renderTimeline();
@@ -623,7 +635,8 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < shown; i++) {
             var item = filtered.get(i);
             var point = point(item);
-            ui.add(timeline, inboxItem(item, point, today), i == 0 ? 0 : 8);
+            if (i > 0) ui.line(timeline, 0);
+            ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
             ui.add(timeline, ui.button("再显示 60 项", false, () -> {
@@ -813,8 +826,7 @@ public final class MainActivity extends Activity {
         ui.add(block, text, 0);
         ui.add(block, caption, 2);
         ui.line(block, 3);
-        block.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b), null,
-                new android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)));
+        block.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, 5));
         block.setContentDescription("打开事项 " + title(item) + "，" + timing);
         block.setTooltipText(title(item));
         block.setFocusable(true);
@@ -823,7 +835,7 @@ public final class MainActivity extends Activity {
             openDetails(item.id());
         });
         addAxisView(block, left + ui.dp(AXIS_DOT + 6), ui.dp(y),
-                2 * dayWidth - ui.dp(AXIS_DOT + 10), ui.dp(rowHeight - 2));
+                2 * dayWidth - ui.dp(AXIS_DOT + 6), ui.dp(rowHeight - 2));
     }
 
     private final class AxisGap extends View {
@@ -852,6 +864,7 @@ public final class MainActivity extends Activity {
         String date = Timeline.label(day.date(), today);
         View marker = new View(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
             @Override protected void onDraw(Canvas canvas) {
                 float x = ui.dp(AXIS_DOT);
                 if (selected || isPressed() || isFocused()) {
@@ -859,8 +872,16 @@ public final class MainActivity extends Activity {
                     canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), ui.dp(20), ui.dp(5), ui.dp(5), paint);
                 }
                 boolean current = day.date().equals(today);
-                paint.setColor(current || selected ? Paper.PEACH : day.count() == 0 ? Paper.HISTORY_LINE : Paper.MUTED);
-                canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 4 : 3), paint);
+                paint.setColor(current || selected ? Paper.PEACH : day.count() == 0 ? Paper.HISTORY_LINE : Paper.AXIS_LINE);
+                if (!current && !selected && day.count() > 0) {
+                    paint.setColor(Paper.BACKGROUND);
+                    canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
+                    paint.setColor(Paper.AXIS_LINE);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(1, ui.dp(1)));
+                    canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
+                    paint.setStyle(Paint.Style.FILL);
+                } else canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 5 : 3), paint);
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
                 paint.setColor(current ? Paper.MAROON : day.count() > 0 ? Paper.INK : Paper.MUTED);
@@ -879,6 +900,7 @@ public final class MainActivity extends Activity {
             dayFilter = day.date().equals(dayFilter) ? null : day.date();
             itemLimit = 60;
             renderTimeline();
+            if (timeline != null) ui.reveal(timeline, 0);
         });
         return marker;
     }
@@ -886,10 +908,9 @@ public final class MainActivity extends Activity {
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
         String change = item.changed() ? "已改期" : item.general().status().label;
         LinearLayout container = ui.column();
-        container.setPadding(ui.dp(13), ui.dp(11), ui.dp(13), ui.dp(11));
-        container.setMinimumHeight(ui.dp(68));
-        container.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2096442b),
-                ui.shape(Paper.SURFACE, Paper.BORDER, 13), null));
+        container.setPadding(ui.dp(5), ui.dp(11), ui.dp(6), ui.dp(10));
+        container.setMinimumHeight(ui.dp(58));
+        container.setBackground(ui.touchSurface(Paper.BACKGROUND, 7));
         String status = dateUnconfirmed(item) ? "待确认" : change;
         TextView title = ui.text(title(item), 16, Paper.INK, true);
         title.setMaxLines(2);
@@ -908,9 +929,9 @@ public final class MainActivity extends Activity {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
-        ui.add(body, ui.text(title(entry), 24, Paper.INK, true), 0);
-        ui.add(body, ui.text(entry.kind().label + (completion.isEmpty() ? "" : " · " + completion) + (entry.demo() ? " · 示例" : ""),
-                13, Paper.MUTED, false), 4);
+        ui.add(body, ui.text(title(entry), 27, Paper.INK, true), 0);
+        String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
+        if (!state.isEmpty()) ui.add(body, ui.text(state, 12, Paper.MUTED, false), 5);
         if (!cancelled && entry.general().allDay() != null) {
             ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, Paper.INK, true), 11);
         } else if (!cancelled && entry.correctedDeadline() != null) {
@@ -1007,12 +1028,31 @@ public final class MainActivity extends Activity {
         List<InboxStore.Evidence> records = store.evidence(entry.id());
         if (records.isEmpty()) return;
         boolean open = expandedOriginals == entry.id();
-        ui.add(body, ui.button((open ? "收起来源原文" : "展开来源原文") + " · " + records.size() + " 条", false, () -> {
-            expandedOriginals = open ? -1 : entry.id();
-            render(true);
-        }), 12);
-        if (!open) return;
+        var originals = ui.column();
+        originals.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (open) fillOriginals(originals, entry, records);
+        ui.line(body, 10);
+        var toggle = ui.button(originalLabel(open, records.size()), false, view -> {
+            boolean expand = originals.getVisibility() != View.VISIBLE;
+            expandedOriginals = expand ? entry.id() : -1;
+            if (expand && originals.getChildCount() == 0) fillOriginals(originals, entry, records);
+            originals.setVisibility(expand ? View.VISIBLE : View.GONE);
+            var control = (Button) view;
+            control.setText(originalLabel(expand, records.size()));
+            ui.disclosure(control, expand);
+            if (expand) ui.reveal(originals, 3);
+            else ui.settle(originals);
+        });
+        ui.disclosure(toggle, open);
+        ui.add(body, toggle, 9);
+        ui.add(body, originals, 0);
+    }
 
+    private static String originalLabel(boolean open, int count) {
+        return (open ? "收起来源原文" : "展开来源原文") + " · " + count + " 条";
+    }
+
+    private void fillOriginals(LinearLayout body, InboxStore.Entry entry, List<InboxStore.Evidence> records) {
         for (InboxStore.Evidence evidence : records) {
             LinearLayout card = ui.panel(Paper.SIDEBAR);
             String label = evidence.web() ? "网页汇入" : evidence.source().label;
@@ -1134,7 +1174,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.99", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.5.1", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1399,6 +1439,7 @@ public final class MainActivity extends Activity {
             ui.add(content, options, 5);
             ui.add(content, hint, 6);
         }
+        if (dialog.getWindow() != null) dialog.getWindow().setWindowAnimations(R.style.IntakeDialogMotion);
         dialog.show();
         int localButton = modelConfigured ? AlertDialog.BUTTON_NEUTRAL : AlertDialog.BUTTON_POSITIVE;
         dialog.getButton(localButton).setOnClickListener(view -> {
