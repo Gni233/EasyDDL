@@ -23,9 +23,11 @@ public final class FeedRefresh {
                     && Objects.equals(name, rule.websiteNames().get(address))
                     && scope.equals(AnnouncementHistory.Scope.forFeed(rule, address));
         }
+
+        String scheduleKey() { return FeedChecks.key(scope.key() + '\n' + verified + '\n' + name); }
     }
 
-    public record Result<T>(Target target, T loaded, String problem) {}
+    public record Result<T>(Target target, T loaded, String problem, boolean retryable) {}
 
     public interface Loader<T> { T read(Target target) throws Exception; }
     public interface Receiver<T> { void accept(Result<T> result) throws InterruptedException; }
@@ -41,9 +43,11 @@ public final class FeedRefresh {
         try {
             var completed = new ExecutorCompletionService<Result<T>>(readers);
             for (var target : targets) completed.submit(() -> {
-                try { return new Result<>(target, loader.read(target), ""); }
+                try { return new Result<>(target, loader.read(target), "", false); }
                 catch (InterruptedException cancelled) { throw cancelled; }
-                catch (Exception unavailable) { return new Result<>(target, null, FeedReader.describeFailure(unavailable)); }
+                catch (Exception unavailable) {
+                    return new Result<>(target, null, FeedReader.describeFailure(unavailable), FeedReader.retryable(unavailable));
+                }
             });
             for (int remaining = targets.size(); remaining > 0; remaining--) receiver.accept(completed.take().get());
         } finally { readers.shutdownNow(); }

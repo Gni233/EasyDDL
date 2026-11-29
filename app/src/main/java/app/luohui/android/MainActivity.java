@@ -2662,9 +2662,8 @@ public final class MainActivity extends Activity {
             ui.add(actions, ui.button("选择课程平台", false, () ->
                     chooseCourse("课程平台", provider -> LinkRouter.connect(this, provider))), 6);
         }
-        if (plan.web()) {
-            if (!preferences.webFeeds().isEmpty()) WebFeedJob.schedule(this, true);
-            else if (plan.needsFeedAddress()) ui.add(actions, ui.button("填写网页源地址", false, this::manageFeeds), 6);
+        if (plan.web() && preferences.webFeeds().isEmpty() && plan.needsFeedAddress()) {
+            ui.add(actions, ui.button("填写网页源地址", false, this::manageFeeds), 6);
         }
         if (plan.needsCalendarAddress()) ui.add(actions, ui.button("填写日历地址", false, () -> {
             dialog.dismiss();

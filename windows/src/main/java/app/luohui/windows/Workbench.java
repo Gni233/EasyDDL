@@ -189,9 +189,9 @@ public final class Workbench {
     private int dateHeight = 70;
     private final DetailViewport details = new DetailViewport();
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
-    private final Timer syncTimer = new Timer(15 * 60_000, event -> {
-        refreshFeeds(false);
+    private final Timer syncTimer = new Timer(3500, event -> {
         checkPendingWebsite();
+        refreshDueFeeds();
     });
     private final Timer reminderTimer = new Timer(30_000, event -> reminders());
     private final Timer chatTimer = new Timer(30_000, event -> refreshChat());
@@ -234,6 +234,7 @@ public final class Workbench {
             updateCourseStatus();
             updateChatStatuses();
             updateWebStatus();
+            scheduleWebRefresh(3500);
         });
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
@@ -333,6 +334,7 @@ public final class Workbench {
         reminderTimer.setInitialDelay(2500);
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
+        syncTimer.setRepeats(false);
         syncTimer.start();
         chatTimer.setInitialDelay(10_000);
         chatTimer.start();
@@ -2565,7 +2567,7 @@ public final class Workbench {
             }), 7);
         }
         if (plan.web()) {
-            if (!inbox.feeds().isEmpty()) refreshFeeds(true);
+            if (!inbox.feeds().isEmpty()) refreshDueFeeds();
             else if (plan.needsFeedAddress()) add(form, button("填写网页源地址", false, event -> manageFeeds()), 7);
         }
         if (plan.needsCalendarAddress()) add(form, button("填写日历地址", false, event -> {
@@ -3796,6 +3798,7 @@ public final class Workbench {
         }
         updateNotificationReplayStatus();
         if (courseScopeChanged) refreshCourses(false);
+        scheduleWebRefresh(3500);
     }
 
     private void manageFeeds() {
@@ -3872,7 +3875,8 @@ public final class Workbench {
                 checkingWebsite = null;
                 if (!frame.isDisplayable()) return;
                 try {
-                    if (inbox.completeWebsite(get(), System.currentTimeMillis())) refreshFeeds(false);
+                    var attempt = get();
+                    if (inbox.completeWebsite(attempt, System.currentTimeMillis())) refreshFeeds(false, List.of(attempt.verified().address()));
                     checkPendingWebsite();
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
@@ -3886,6 +3890,23 @@ public final class Workbench {
 
     private void refreshFeeds(boolean requested) {
         refreshFeeds(requested, inbox.feeds());
+    }
+
+    private void refreshDueFeeds() {
+        if (syncing || !frame.isDisplayable()) return;
+        var due = feedChecks.plan(inbox.feeds(), inbox.rule(), System.currentTimeMillis()).due();
+        if (due.isEmpty()) scheduleWebRefresh(3500);
+        else refreshFeeds(false, due);
+    }
+
+    private void scheduleWebRefresh(int minimumDelay) {
+        if (syncing || !frame.isDisplayable()) return;
+        long now = System.currentTimeMillis();
+        long next = feedChecks.plan(inbox.feeds(), inbox.rule(), now).nextCheck();
+        long delay = next < 0 ? FeedChecks.INTERVAL : Math.min(FeedChecks.INTERVAL, Math.max(minimumDelay, next - now));
+        syncTimer.setRepeats(false);
+        syncTimer.setInitialDelay((int) delay);
+        syncTimer.restart();
     }
 
     private void refreshFeeds(boolean requested, List<String> feeds) {
@@ -3907,11 +3928,13 @@ public final class Workbench {
                     : scope.withFollowedTopics(inbox.followedTopics(target.address(), scope.topicRule())));
         }
         syncing = true;
+        syncTimer.stop();
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
         webRefresh = new SwingWorker<>() {
             private long added;
             private int failed;
+            private boolean storageUnavailable;
 
             @Override protected Void doInBackground() throws Exception {
                 var routes = feedChecks.routes(activeFeeds);
@@ -3934,12 +3957,13 @@ public final class Workbench {
                     try {
                         if (result.loaded() == null) {
                             failed++;
-                            feedChecks.record(configured, Map.of(target.address(), new FeedChecks.Result("", result.problem())),
+                            feedChecks.record(configured, target, new FeedChecks.Result("", result.problem()), result.retryable(),
                                     System.currentTimeMillis());
                         } else {
-                            added += saveWebFeed(configured, target.address(), result.loaded());
+                            added += saveWebFeed(configured, target, result.loaded());
                         }
                     } catch (IOException unavailable) {
+                        storageUnavailable = true;
                         if (result.loaded() != null) failed++;
                     }
                 }
@@ -3961,16 +3985,18 @@ public final class Workbench {
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException failed) {
+                    storageUnavailable = true;
                     if (requested) status.setText("网页源更新失败。");
                 } finally {
                     updateWebStatus();
+                    scheduleWebRefresh(storageUnavailable ? 60_000 : 3500);
                 }
             }
         };
         webRefresh.execute();
     }
 
-    private long saveWebFeed(List<String> configured, String source, WebFeeds.Loaded loaded) throws IOException {
+    private long saveWebFeed(List<String> configured, FeedRefresh.Target target, WebFeeds.Loaded loaded) throws IOException {
         var calendar = loaded.calendar();
         var before = calendar == null ? List.<Item>of() : inbox.items();
         var opened = selected < 0 ? null : inbox.itemRef(selected);
@@ -3989,7 +4015,7 @@ public final class Workbench {
         }
         String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
         var check = new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail);
-        feedChecks.record(configured, Map.of(source, check), System.currentTimeMillis());
+        feedChecks.record(configured, target, check, false, System.currentTimeMillis());
         reminders();
         return added;
     }
