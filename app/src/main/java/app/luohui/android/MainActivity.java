@@ -1134,7 +1134,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.96", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.99", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1596,12 +1596,14 @@ public final class MainActivity extends Activity {
                         () -> composeInstruction(null, null, "汇入" + source.label + "的"));
                 continue;
             }
-            var lines = new ArrayList<String>();
-            lines.add(notificationCoverageState(true, granted, enabled, connected));
-            lines.add(notificationSourceCoverage(source, rule));
-            for (var route : rule.chatRoutes(source)) lines.add(SourceCoverage.chatRange(route, source));
-            lines.add("补收范围限系统仍保留的通知。静音和隐藏正文会影响可收录内容。");
-            addCoverage(content, dialog, source.label, String.join("\n", lines), captureAction, capture);
+            String detail = chatNotificationCoverage(source, rule);
+            if (!(granted && enabled && connected)) {
+                addCoverage(content, dialog, source.label, detail, captureAction, capture);
+            } else {
+                var summary = ui.text(detail, 13, Paper.INK, false);
+                var card = coverageCard(content, source.label, summary);
+                ui.add(card, ui.button("补查保留通知", false, view -> recheckNotifications(source, dialog, summary, view)), 7);
+            }
         }
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
@@ -1629,6 +1631,35 @@ public final class MainActivity extends Activity {
                     List.of(), schedule, Reminders::date)), "管理网页与日历", this::manageFeeds);
         }
         dialog.show();
+    }
+
+    private String chatNotificationCoverage(Intake.Source source, Intake.Rule rule) {
+        if (!rule.usesSource(source)) return "未纳入当前汇入规则";
+        var lines = new ArrayList<String>();
+        lines.add(notificationCoverageState(true, listenerGranted(), preferences.capturing(), NotificationCapture.isConnected()));
+        lines.add(notificationSourceCoverage(source, rule));
+        for (var route : rule.chatRoutes(source)) lines.add(SourceCoverage.chatRange(route, source));
+        lines.add("补收范围限系统仍保留的通知。已清除的消息可分享或粘贴导入。");
+        return String.join("\n", lines);
+    }
+
+    private void recheckNotifications(Intake.Source source, AlertDialog dialog, TextView details, View button) {
+        var rule = preferences.rule();
+        String scope = NotificationReplay.scope(rule, source);
+        long requestedAt = System.currentTimeMillis();
+        button.setEnabled(false);
+        Runnable finished = () -> main.post(() -> {
+            if (isDestroyed() || !dialog.isShowing()) return;
+            var current = preferences.rule();
+            var result = NotificationReplay.checked(getFilesDir().toPath(), current, source);
+            String updated = chatNotificationCoverage(source, current);
+            details.setText(result != null && result.at() >= requestedAt && result.scope().equals(scope)
+                    ? updated : "本次补查未完成\n" + updated);
+            button.setEnabled(current.usesSource(source) && preferences.capturing() && listenerGranted() && NotificationCapture.isConnected());
+        });
+        if (scope.isEmpty() || !preferences.capturing() || !listenerGranted() || !NotificationCapture.recheck(source, scope, finished)) {
+            finished.run();
+        }
     }
 
     private void startIntakeProbe(IntakeProbe.Request request) {
@@ -1760,13 +1791,18 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
-        var card = ui.panel(Paper.SURFACE);
-        ui.add(card, ui.text(name, 16, Paper.INK, true), 0);
-        ui.add(card, ui.text(details, 13, Paper.INK, false), 4);
+        var card = coverageCard(content, name, ui.text(details, 13, Paper.INK, false));
         ui.add(card, ui.button(label, false, () -> {
             dialog.dismiss();
             open.run();
         }), 7);
+        return card;
+    }
+
+    private LinearLayout coverageCard(LinearLayout content, String name, TextView details) {
+        var card = ui.panel(Paper.SURFACE);
+        ui.add(card, ui.text(name, 16, Paper.INK, true), 0);
+        ui.add(card, details, 4);
         ui.add(content, card, 8);
         return card;
     }

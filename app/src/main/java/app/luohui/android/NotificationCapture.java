@@ -70,6 +70,15 @@ public final class NotificationCapture extends NotificationListenerService {
         }
     }
 
+    static boolean recheck(Intake.Source source, String scope, Runnable finished) {
+        var listener = connected;
+        if (listener == null) return false;
+        return listener.enqueue(() -> {
+            try { listener.replay(Map.of(source, scope)); }
+            finally { finished.run(); }
+        });
+    }
+
     private void replay(Map<Intake.Source, String> changed) {
         if (connected != this || !new Preferences(this).capturing()) return;
         StatusBarNotification[] active;
@@ -81,7 +90,8 @@ public final class NotificationCapture extends NotificationListenerService {
             active = null;
             ranking = null;
         }
-        replayRetained(this, changed, active, ranking, () -> connected == this);
+        try { replayRetained(this, changed, active, ranking, () -> connected == this); }
+        catch (RuntimeException unavailable) { Log.w("Luohui", "Could not recheck retained notifications."); }
     }
 
     static void replayRetained(Context context, Map<Intake.Source, String> expected, StatusBarNotification[] active,
@@ -255,9 +265,13 @@ public final class NotificationCapture extends NotificationListenerService {
         }
     }
 
-    private void enqueue(Runnable event) {
-        try { writer.execute(event); }
-        catch (RejectedExecutionException disconnected) { }
+    private boolean enqueue(Runnable event) {
+        try {
+            writer.execute(event);
+            return true;
+        } catch (RejectedExecutionException disconnected) {
+            return false;
+        }
     }
 
     @Override public void onDestroy() {
