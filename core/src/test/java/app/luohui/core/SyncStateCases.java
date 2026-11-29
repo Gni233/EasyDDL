@@ -90,6 +90,38 @@ public final class SyncStateCases {
         require(repo.writes == 2, "offline read does not get mistaken for a missing file");
         repo.offline = false;
         require(SyncExchange.exchange(WORKSPACE, KEY, windows, repo).sameRevision(combined), "reconnect does not lose edits");
+        verifyLocalJournal(baseline);
+    }
+
+    private static void verifyLocalJournal(SyncState.Item baseline) throws Exception {
+        var nativeRules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var localItem = new LocalSync.NativeItem(baseline, null);
+        var local = LocalSync.open(null, WORKSPACE).observe(Map.of(17L, localItem), id -> id, nativeRules);
+        var portableId = local.state().items().keySet().iterator().next();
+        var reopened = LocalSync.open(local.encode(), WORKSPACE);
+        var redirected = reopened.observe(Map.of(23L, localItem), id -> id == 17 ? 23 : id, nativeRules);
+        require(redirected.locations().equals(Map.of(portableId, 23L)) && redirected.state().sameRevision(local.state()),
+                "a native merge redirect retains the portable ID after reload");
+
+        var deadline = new SyncState.Deadline(DUE, null, false);
+        var remote = redirected.state().edit(ANDROID, Map.of(portableId,
+                new SyncState.Item(baseline.summary(), deadline, baseline.completion(), null)), Set.of(), null);
+        var applied = redirected.applied(remote, redirected.locations(), Map.of(23L, localItem), nativeRules);
+        var done = new SyncState.Completion(SyncState.Status.DONE, CAPTURED + 5_000);
+        var nativeEdit = new LocalSync.NativeItem(new SyncState.Item(baseline.summary(), baseline.deadline(), done, null), null);
+        var edited = LocalSync.open(applied.encode(), WORKSPACE).observe(Map.of(23L, nativeEdit), id -> id, nativeRules);
+        var shared = edited.state().items().get(portableId);
+        require(shared.deadline().equals(deadline) && shared.completion().equals(done),
+                "preserving a native source date does not overwrite the agreed date on unrelated edits");
+        require(edited.observe(Map.of(), id -> id, nativeRules).state().isDeleted(portableId),
+                "a disappeared native row exports a tombstone for the same portable ID");
+
+        var schedule = new SyncState.Item(new SyncState.Summary(Intake.Kind.SCHEDULE, baseline.summary().title(), CAPTURED),
+                baseline.deadline(), baseline.completion(), null);
+        var calendar = SyncFields.apply(new LocalSync.Change(baseline, schedule), null, null, GeneralItems.State.EMPTY,
+                false, false, null, false, java.time.ZoneOffset.UTC, CAPTURED);
+        require(baseline.deadline().day().equals(calendar.general().allDay()) && calendar.due() == null,
+                "reclassifying a date-only restored item preserves its day without inventing a clock time");
     }
 
     private static SyncState initial() throws Exception {

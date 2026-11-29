@@ -62,6 +62,20 @@ final class Preferences {
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
+    <T> T withSyncSettings(java.util.concurrent.Callable<T> action) throws Exception {
+        synchronized (WEB_SETTINGS) { return action.call(); }
+    }
+
+    void applySyncRules(app.luohui.core.SyncRules updates) throws Exception {
+        if (updates == null) return;
+        var local = new app.luohui.core.SyncRules(rule(), itemRules());
+        if (updates.equals(local)) return;
+        var editor = ruleEditor(updates.restoreIntake(rule()), false, webFeeds(), pendingWebsites());
+        if (!editor.putString("itemRules", updates.items().json().toString()).commit()) {
+            throw new IllegalStateException("无法保存同步规则。");
+        }
+    }
+
     private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean durable) {
         var edit = ruleEditor(rule, startCapture, feeds, waiting);
         if (!durable) edit.apply();

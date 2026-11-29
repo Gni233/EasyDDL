@@ -8,6 +8,10 @@ import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
+import app.luohui.core.LocalSync;
+import app.luohui.core.SyncFields;
+import app.luohui.core.SyncRules;
+import app.luohui.core.SyncState;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
@@ -47,6 +51,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
@@ -54,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 final class InboxStore extends SQLiteOpenHelper {
@@ -87,7 +93,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Preferences preferences;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 12);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 13);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -120,10 +126,11 @@ final class InboxStore extends SQLiteOpenHelper {
         createEntryReferences(database);
         createActivityHistory(database);
         createAgendaUpdates(database);
+        createSyncJournal(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 12) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 13) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -147,6 +154,129 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 11) database.execSQL("ALTER TABLE evidence ADD COLUMN provenance TEXT");
         if (oldVersion < 12) createAgendaUpdates(database);
+        if (oldVersion < 13) createSyncJournal(database);
+    }
+
+    private static void createSyncJournal(SQLiteDatabase database) {
+        database.execSQL("CREATE TABLE sync_journal (id INTEGER PRIMARY KEY CHECK (id = 1), stored TEXT NOT NULL)");
+    }
+
+    SyncState prepareSync(UUID workspace) throws Exception {
+        return preferences.withSyncSettings(() -> {
+            var database = getWritableDatabase();
+            database.beginTransaction();
+            try {
+                var local = observeSync(database, workspace);
+                saveSync(database, local);
+                database.setTransactionSuccessful();
+                return local.state();
+            } finally { database.endTransaction(); }
+        });
+    }
+
+    SyncState applySync(UUID workspace, SyncState incoming) throws Exception {
+        var dismissed = new ArrayList<Long>();
+        SyncState result = preferences.withSyncSettings(() -> {
+            var database = getWritableDatabase();
+            SyncState merged;
+            database.beginTransaction();
+            try {
+                var local = observeSync(database, workspace);
+                merged = local.state().merge(incoming);
+                var locations = local.locations();
+                locations.entrySet().removeIf(link -> {
+                    if (!merged.isDeleted(link.getKey())) return false;
+                    database.delete("entries", "id = ?", new String[]{Long.toString(link.getValue())});
+                    dismissed.add(link.getValue());
+                    return true;
+                });
+                var before = local.state().items();
+                var zone = ZoneId.systemDefault();
+                long now = System.currentTimeMillis();
+                for (var entry : merged.items().entrySet()) {
+                    var previous = before.get(entry.getKey());
+                    if (entry.getValue().equals(previous)) continue;
+                    Long id = locations.get(entry.getKey());
+                    var current = id == null ? null : find(database, "id", Long.toString(id));
+                    long saved = restoreSync(database, entry.getKey(), current, new LocalSync.Change(previous, entry.getValue()), zone, now);
+                    locations.put(entry.getKey(), saved);
+                    if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
+                }
+                var rules = new SyncRules(preferences.rule(), preferences.itemRules());
+                saveSync(database, local.applied(merged, locations, syncProjection(rules.items()), rules));
+                database.setTransactionSuccessful();
+            } finally { database.endTransaction(); }
+            preferences.applySyncRules(merged.rules());
+            return merged;
+        });
+        for (long id : dismissed) Reminders.dismiss(context, id);
+        changed();
+        Reminders.restore(context);
+        return result;
+    }
+
+    private LocalSync observeSync(SQLiteDatabase database, UUID workspace) throws Exception {
+        String stored = "";
+        try (var rows = database.rawQuery("SELECT stored FROM sync_journal WHERE id = 1", null)) {
+            if (rows.moveToFirst()) stored = rows.getString(0);
+        }
+        var local = LocalSync.open(stored, workspace);
+        var rules = new SyncRules(preferences.rule(), preferences.itemRules());
+        return local.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules);
+    }
+
+    private Map<Long, LocalSync.NativeItem> syncProjection(ItemRules rules) {
+        var result = new HashMap<Long, LocalSync.NativeItem>();
+        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        for (var item : all()) {
+            if (item.demo()) continue;
+            result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
+                    item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(), item.link()));
+        }
+        return result;
+    }
+
+    private static long transferredSyncId(SQLiteDatabase database, long id) {
+        try (var rows = database.rawQuery("SELECT DISTINCT v.entry_id FROM item_merges m JOIN evidence v ON v.fingerprint=m.fingerprint"
+                + " WHERE m.old_id=? LIMIT 2", new String[]{Long.toString(id)})) {
+            if (!rows.moveToFirst()) return id;
+            long destination = rows.getLong(0);
+            return rows.moveToNext() ? id : destination;
+        }
+    }
+
+    private static void saveSync(SQLiteDatabase database, LocalSync journal) throws Exception {
+        var values = new ContentValues();
+        values.put("id", 1);
+        values.put("stored", journal.encode());
+        if (database.replaceOrThrow("sync_journal", null, values) < 0) throw new IllegalStateException("无法保存同步记录。");
+    }
+
+    private long restoreSync(SQLiteDatabase database, UUID portableId, Entry local, LocalSync.Change change, ZoneId zone, long now) {
+        var remote = change.incoming();
+        var summary = remote.summary();
+        var applied = SyncFields.apply(change, local == null ? null : local.due(), local == null ? null : local.localDeadline(),
+                local == null ? GeneralItems.State.EMPTY : local.general(), local != null && !evidence(local.id()).isEmpty(),
+                local != null && local.done(), local == null ? null : local.completedAt(), local != null && local.submitted(), zone, now);
+        var values = new ContentValues();
+        if (change.summaryChanged()) values.put("title", summary.title());
+        values.put("due", applied.due());
+        values.put("local_deadline", applied.correction() == null ? null : applied.correction().encode());
+        values.put("general_state", applied.general().encode());
+        values.put("done", applied.done() ? 1 : 0);
+        values.put("completed_at", applied.completedAt());
+        values.put("submitted", applied.submitted() ? 1 : 0);
+        if (change.reminderChanged()) values.put("reminder_override", remote.reminderMinutes());
+        if (change.summaryChanged() && (local == null || syncReference(database, local.id()) != null)) {
+            values.put("kind", summary.kind().name());
+            values.put("updated", summary.collectedAt());
+        }
+        if (local == null) {
+            values.put("item_key", "live:sync:" + portableId);
+            return insertEntry(database, values);
+        }
+        database.update("entries", values, "id = ?", new String[]{Long.toString(local.id())});
+        return local.id();
     }
 
     private static void createAgendaUpdates(SQLiteDatabase database) {
@@ -1404,8 +1534,10 @@ final class InboxStore extends SQLiteOpenHelper {
                     )
                 ))
                 """, new String[]{ref.evidenceKey(), id, id})) {
-            return row.moveToFirst() ? entry(row) : null;
+            if (row.moveToFirst()) return entry(row);
         }
+        String syncKey = syncReference(database, ref.id());
+        return syncKey != null && syncKey.equals(ref.evidenceKey()) ? find(database, "id", id) : null;
     }
 
     DeadlineEdit.Target deadlineTarget(long id) {
@@ -1414,10 +1546,20 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     AgendaSelection.Ref itemRef(long id) {
-        try (var evidence = getReadableDatabase().rawQuery(
+        var database = getReadableDatabase();
+        try (var evidence = database.rawQuery(
                 "SELECT fingerprint FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1",
                 new String[]{Long.toString(id)})) {
-            return evidence.moveToFirst() ? new AgendaSelection.Ref(id, evidence.getString(0)) : null;
+            if (evidence.moveToFirst()) return new AgendaSelection.Ref(id, evidence.getString(0));
+        }
+        String syncKey = syncReference(database, id);
+        return syncKey == null ? null : new AgendaSelection.Ref(id, syncKey);
+    }
+
+    private static String syncReference(SQLiteDatabase database, long id) {
+        try (var rows = database.rawQuery("SELECT item_key FROM entries WHERE id = ? AND item_key LIKE 'live:sync:%'",
+                new String[]{Long.toString(id)})) {
+            return rows.moveToFirst() ? digest(rows.getString(0)) : null;
         }
     }
 

@@ -2131,6 +2131,10 @@ public final class Workbench {
             var point = point(item);
             indexed.put(item.id(), point);
             if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), item.evidence().getFirst().key()));
+            else {
+                var ref = inbox.itemRef(item.id());
+                if (ref != null) refs.put(item.id(), ref);
+            }
             facts.add(agendaFact(item, point, roster, scoped, changes ? inbox.activity(item.id()) : List.of()));
         }
         var results = query.results(facts, now, zone);

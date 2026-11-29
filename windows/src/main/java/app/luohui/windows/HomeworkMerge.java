@@ -25,7 +25,9 @@ final class HomeworkMerge {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         for (Item item : items) {
-            if (!item.sample() && item.kind() == Kind.HOMEWORK) (official(item) ? assignments : notices).add(describe(item, learned));
+            if (!item.sample() && item.kind() == Kind.HOMEWORK && !item.evidence().isEmpty()) {
+                (official(item) ? assignments : notices).add(describe(item, learned));
+            }
         }
         var redirects = new HashMap<Long, Long>();
         var updates = new LinkedHashMap<Long, Item>();

@@ -1,0 +1,77 @@
+package app.luohui.core;
+
+import java.time.Instant;
+import java.time.ZoneId;
+
+/** Converts the data owned by sync without using the source fields to reconstruct local evidence. */
+public final class SyncFields {
+    public record Applied(Long due, DeadlineEdit.Saved correction, GeneralItems.State general, boolean done,
+                          Long completedAt, boolean submitted) {}
+
+    private SyncFields() {}
+
+    public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
+                                                HomeworkDates.Date sourceDate, HomeworkDates.Date correction,
+                                                GeneralItems.State state, boolean done, Long completed, boolean submitted,
+                                                Integer reminder, String link) {
+        var date = correction == null ? sourceDate : correction;
+        var day = date == null ? state.allDay() : date.exactTime() == null && !date.approximate() ? date.day() : null;
+        Long time = date == null ? null : date.exactTime();
+        if (date != null && date.approximate()) {
+            time = date.time();
+            day = time == null ? date.day() : null;
+        }
+        var deadline = new SyncState.Deadline(time, day, time != null && date.approximate(), correction != null);
+        var status = switch (state.status()) {
+            case CANCELLED -> SyncState.Status.CANCELLED;
+            case SOURCE_MISSING -> SyncState.Status.SOURCE_MISSING;
+            default -> submitted ? SyncState.Status.SUBMITTED : done ? SyncState.Status.DONE : SyncState.Status.OPEN;
+        };
+        var titleForSync = title.isBlank() ? "未命名事项" : title.substring(0, Math.min(500, title.length()));
+        var value = new SyncState.Item(new SyncState.Summary(kind, titleForSync, Math.max(1, received)), deadline,
+                new SyncState.Completion(status, status == SyncState.Status.OPEN || completed == null || completed <= 0 ? null : completed),
+                reminder);
+        return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null);
+    }
+
+    public static Applied apply(LocalSync.Change change, Long due, DeadlineEdit.Saved correction, GeneralItems.State general,
+                                boolean hasEvidence, boolean done, Long completed, boolean submitted, ZoneId zone, long now) {
+        var day = general.deadlineDay();
+        var calendar = general.calendar();
+        var status = general.status();
+        var deadline = change.incoming().deadline();
+        if (change.deadlineChanged()) {
+            if (deadline.corrected()) {
+                var localDay = deadline.day() == null ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
+                correction = new DeadlineEdit.Saved(new DeadlineEdit(localDay, deadline.time()), now);
+            } else {
+                correction = null;
+            }
+        }
+        if (!hasEvidence && (change.deadlineChanged() || change.summaryChanged())) {
+            due = deadline.approximate() ? null : deadline.time();
+            day = deadline.corrected() ? null : deadline.approximate()
+                    ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
+            if (change.incoming().summary().kind() == Intake.Kind.SCHEDULE && day != null) {
+                calendar = new GeneralItems.CalendarSlot(day, 0);
+                day = null;
+            } else {
+                calendar = null;
+            }
+        }
+        if (change.completionChanged()) {
+            var completion = change.incoming().completion();
+            status = switch (completion.status()) {
+                case CANCELLED -> GeneralItems.Status.CANCELLED;
+                case SOURCE_MISSING -> GeneralItems.Status.SOURCE_MISSING;
+                default -> status.sourceClosed() ? GeneralItems.Status.OPEN : status;
+            };
+            done = completion.status() != SyncState.Status.OPEN;
+            completed = done ? completion.time() : null;
+            submitted = completion.status() == SyncState.Status.SUBMITTED && change.incoming().summary().kind() == Intake.Kind.HOMEWORK;
+        }
+        var next = new GeneralItems.State(general.reference(), general.publisher(), general.decidedAt(), status,
+                general.articleDecision(), calendar, day);
+        return new Applied(due, correction, next, done, completed, submitted);
+    }
+}

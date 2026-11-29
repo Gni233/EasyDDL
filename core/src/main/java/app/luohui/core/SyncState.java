@@ -25,9 +25,12 @@ public final class SyncState {
         }
     }
 
-    public record Deadline(Long time, LocalDate day, boolean approximate) {
+    public record Deadline(Long time, LocalDate day, boolean approximate, boolean corrected) {
+        public Deadline(Long time, LocalDate day, boolean approximate) { this(time, day, approximate, false); }
+
         public Deadline {
-            if (time != null && (time <= 0 || day != null) || approximate && time == null) {
+            if (time != null && (time <= 0 || day != null) || approximate && time == null
+                    || corrected && (approximate || time == null && day == null)) {
                 throw new IllegalArgumentException("Invalid deadline");
             }
         }
@@ -173,8 +176,7 @@ public final class SyncState {
                 var date = row.deadline.value;
                 var status = row.completion.value;
                 data.put("summary", encodeField(row.summary, new JSONArray().put(summary.kind.name()).put(summary.title).put(summary.collectedAt)));
-                data.put("deadline", encodeField(row.deadline, new JSONArray().put(nullable(date.time))
-                        .put(nullable(date.day == null ? null : date.day.toString())).put(date.approximate)));
+                data.put("deadline", encodeField(row.deadline, encodeDeadline(date)));
                 data.put("completion", encodeField(row.completion, new JSONArray().put(status.status.name()).put(nullable(status.time))));
                 data.put("reminder", encodeField(row.reminder, nullable(row.reminder.value)));
             }
@@ -202,8 +204,7 @@ public final class SyncState {
                         var fields = array.getJSONArray(2);
                         return new Summary(Intake.Kind.valueOf(fields.getString(0)), fields.getString(1), fields.getLong(2));
                     }), readField(row, "deadline", clock, array -> {
-                        var fields = array.getJSONArray(2);
-                        return new Deadline(longOrNull(fields, 0), fields.isNull(1) ? null : LocalDate.parse(fields.getString(1)), fields.getBoolean(2));
+                        return decodeDeadline(array.getJSONArray(2));
                     }), readField(row, "completion", clock, array -> {
                         var fields = array.getJSONArray(2);
                         return new Completion(Status.valueOf(fields.getString(0)), longOrNull(fields, 1));
@@ -242,6 +243,28 @@ public final class SyncState {
 
     private static JSONArray encodeField(Field<?> field, Object value) { return encodeStamp(field.revision).put(value); }
     private static Object nullable(Object value) { return value == null ? JSONObject.NULL : value; }
+
+    static JSONArray encodeDeadline(Deadline date) {
+        return new JSONArray().put(nullable(date.time)).put(nullable(date.day == null ? null : date.day.toString()))
+                .put(date.approximate).put(date.corrected);
+    }
+
+    static Deadline decodeDeadline(JSONArray fields) throws JSONException {
+        return new Deadline(longOrNull(fields, 0), fields.isNull(1) ? null : LocalDate.parse(fields.getString(1)),
+                fields.getBoolean(2), fields.optBoolean(3));
+    }
+
+    static JSONArray encodeItem(Item item) {
+        return new JSONArray().put(item.summary.kind.name()).put(item.summary.title).put(item.summary.collectedAt)
+                .put(encodeDeadline(item.deadline)).put(item.completion.status.name()).put(nullable(item.completion.time))
+                .put(nullable(item.reminderMinutes));
+    }
+
+    static Item decodeItem(JSONArray fields) throws JSONException {
+        return new Item(new Summary(Intake.Kind.valueOf(fields.getString(0)), fields.getString(1), fields.getLong(2)),
+                decodeDeadline(fields.getJSONArray(3)), new Completion(Status.valueOf(fields.getString(4)), longOrNull(fields, 5)),
+                fields.isNull(6) ? null : fields.getInt(6));
+    }
     private static Long longOrNull(JSONArray values, int index) throws JSONException {
         return values.isNull(index) ? null : values.getLong(index);
     }
