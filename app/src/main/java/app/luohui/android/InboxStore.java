@@ -398,7 +398,7 @@ final class InboxStore extends SQLiteOpenHelper {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
-                    sourceKey, conversationKey, afterCommit);
+                    sourceKey, conversationKey, imported != null, afterCommit);
         }
         Result result;
         boolean refreshedCountdown = false;
@@ -585,7 +585,8 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,
                                   String text, long timestamp, boolean demo, boolean web, String fingerprint, GeneralItems.Feed feed,
-                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey, List<Runnable> afterCommit) {
+                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey, boolean explicitImport,
+                                  List<Runnable> afterCommit) {
         Result result;
         boolean cancelled;
         boolean dismissOldDeadline = false;
@@ -670,7 +671,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             }
             String relatedTitle = previous == null ? "" : previous.title();
-            if (!continued && !demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, text, relatedTitle)) {
+            if (!explicitImport && !continued && !demo && (web || source != Intake.Source.IMPORT)
+                    && !rule.accepts(source, candidate.kind(), sender, text, relatedTitle)) {
                 return Result.IGNORED;
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));

@@ -1,0 +1,197 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+public final class GitHubSyncCases {
+    private static final String FILE = "qingsonghui.state";
+    private static final String TITLE = "合成数据中的事项";
+    private static final long FIRST = 1795000000000L;
+    private static final UUID A = UUID.fromString("563e195e-f26b-4364-83a4-3145e34882d1");
+    private static final UUID B = UUID.fromString("29913723-897b-4ca1-848b-344fbcf41250");
+    private static final UUID ITEM = UUID.fromString("8ce86d15-caf1-40ab-9db8-bc3e051593b0");
+    private static final String KEY = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+
+    public static void main(String[] args) throws Exception {
+        verify();
+        System.out.println("PASS private GitHub repository binding, encrypted transfer, and competing updates");
+    }
+
+    public static void verify() throws Exception {
+        var api = new FakeApi();
+        var github = new GitHubSync(api);
+        var binding = github.connect(null);
+        require(api.creates == 1 && api.privateRepo && api.ownerId == binding.accountId()
+                && api.id == binding.repositoryId(), "creation is private and belongs to the authorized user");
+        require(github.connect(null).equals(binding) && github.connect(binding).equals(binding) && api.creates == 1,
+                "first and resumed connection reuse the same repository");
+        var initial = SyncState.empty().edit(A, Map.of(ITEM, item(FIRST + 60000, false)), Set.of(), null);
+        var received = github.exchange(binding, KEY, initial);
+        require(received.sameRevision(initial) && api.writes == 1 && !new String(api.encrypted, StandardCharsets.UTF_8).contains(TITLE),
+                "first upload creates only the sealed sync file");
+        require(github.exchange(binding, KEY, SyncState.empty()).sameRevision(initial) && api.writes == 1,
+                "a new device can restore without rewriting the repository");
+
+        var earlier = received.edit(A, Map.of(ITEM, item(FIRST + 200000, false)), Set.of(), null);
+        api.competition = SyncEnvelope.seal(binding.workspace(), KEY, received.edit(B, Map.of(ITEM, item(FIRST + 60000, true)), Set.of(), null));
+        api.raw = true;
+        var unified = github.exchange(binding, KEY, earlier);
+        require(api.writes == 3 && api.blobReads > 0 && unified.items().get(ITEM).completion().status() == SyncState.Status.DONE
+                && unified.items().get(ITEM).deadline().time() == FIRST + 200000, "stale SHA forces a re-read and both edits survive");
+        int writes = api.writes;
+        int reads = api.metadataReads;
+        api.userId++;
+        reject(() -> github.exchange(binding, KEY, unified));
+        require(api.metadataReads == reads && api.writes == writes, "different account cannot access the binding");
+        api.userId = api.ownerId;
+        api.privateRepo = false;
+        reject(() -> github.exchange(binding, KEY, unified));
+        api.privateRepo = true;
+        api.id++;
+        reject(() -> github.exchange(binding, KEY, unified));
+        api.id--;
+        api.corruptBlob = true;
+        reject(() -> github.exchange(binding, KEY, unified));
+        api.corruptBlob = false;
+        reject(() -> github.exchange(binding, SyncEnvelope.newRecoveryKey(), unified));
+        require(api.writes == writes, "wrong destination, content, or key prevents any write");
+        api.rootDenied = true;
+        api.missingFile = true;
+        reject(() -> github.exchange(binding, KEY, unified));
+        api.rootDenied = false;
+        reject(() -> github.exchange(binding, KEY, unified));
+        require(api.writes == writes, "unreadable file is not assumed missing");
+        api.missingFile = false;
+        api.name = "study-sync-renamed";
+        require(github.connect(binding).repository().equals(api.name), "canonical rename preserves numeric binding");
+        require(github.exchange(binding, KEY, unified).sameRevision(unified) && api.writes == writes, "renamed bound repository is reused");
+
+        var rival = new FakeApi();
+        rival.claimOnCreate = true;
+        var afterRace = new GitHubSync(rival).connect(null);
+        require(afterRace.workspace().equals(rival.workspace) && rival.creates == 1, "concurrent create locates the winning workspace");
+        rival.description = "Another intentionally private project";
+        reject(() -> new GitHubSync(rival).connect(null));
+        require(rival.creates == 1 && rival.writes == 0, "unrelated same-name repository is left alone");
+    }
+
+    private static SyncState.Item item(long due, boolean done) {
+        return new SyncState.Item(new SyncState.Summary(Intake.Kind.HOMEWORK, TITLE, FIRST),
+                new SyncState.Deadline(due, null, false),
+                new SyncState.Completion(done ? SyncState.Status.DONE : SyncState.Status.OPEN, done ? FIRST + 5000 : null), null);
+    }
+
+    private static final class FakeApi implements GitHubSync.Transport {
+        final long ownerId = 23;
+        long userId = ownerId, id = 8271;
+        String name = "qingsonghui-sync", description = "";
+        UUID workspace;
+        int creates, writes, metadataReads, blobReads;
+        boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
+        byte[] encrypted, competition;
+
+        @Override public GitHubSync.Reply request(String method, String path, String accept, byte[] body, int limit) throws IOException {
+            try { return provide(method, path, accept, body); }
+            catch (Exception invalid) { throw new IOException("fixture request failed", invalid); }
+        }
+
+        private GitHubSync.Reply provide(String method, String path, String accept, byte[] body) throws Exception {
+            String base = "/repos/sample-owner/" + name;
+            if (path.equals("/user") && method.equals("GET")) {
+                return json(200, new JSONObject().put("id", userId).put("login", "sample-owner").put("type", "User"));
+            }
+            if (path.equals("/user/repos") && method.equals("POST")) {
+                creates++;
+                var fields = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                require(fields.getString("name").equals(name) && fields.getBoolean("private") && fields.getBoolean("auto_init"),
+                        "first request provisions a private initialized repository");
+                description = fields.getString("description");
+                workspace = UUID.fromString(description.substring(description.lastIndexOf(' ') + 1));
+                if (claimOnCreate) {
+                    workspace = UUID.fromString("8587990a-92aa-4729-b82d-7d7065905b77");
+                    description = "Qingsonghui encrypted sync v1 " + workspace;
+                }
+                exists = true;
+                privateRepo = true;
+                return claimOnCreate ? status(422) : json(201, repository());
+            }
+            if ((path.equals(base) || path.equals("/repos/sample-owner/qingsonghui-sync")) && method.equals("GET")) {
+                metadataReads++;
+                return exists ? json(200, repository()) : status(404);
+            }
+            if (path.equals(base + "/contents") && method.equals("GET")) {
+                if (rootDenied) return status(404);
+                var entries = new JSONArray().put(new JSONObject().put("name", "README.md"));
+                if (encrypted != null) entries.put(new JSONObject().put("name", FILE));
+                return json(200, new JSONObject().put("entries", entries));
+            }
+            if (path.equals(base + "/contents/" + FILE) && method.equals("GET")) {
+                if (encrypted == null || missingFile) return status(404);
+                return json(200, new JSONObject().put("path", FILE).put("type", "file").put("size", encrypted.length)
+                        .put("sha", hash(encrypted)).put("encoding", raw ? "none" : "base64")
+                        .put("content", raw ? "" : Base64.getMimeEncoder().encodeToString(encrypted)));
+            }
+            if (encrypted != null && path.equals(base + "/git/blobs/" + hash(encrypted)) && method.equals("GET")) {
+                blobReads++;
+                require(accept.equals("application/vnd.github.raw+json"), "large reads use the immutable raw blob");
+                byte[] payload = encrypted.clone();
+                if (corruptBlob) payload[payload.length - 1] ^= 1;
+                return new GitHubSync.Reply(200, payload);
+            }
+            if (path.equals(base + "/contents/" + FILE) && method.equals("PUT")) {
+                writes++;
+                var fields = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                if (competition != null) {
+                    encrypted = competition;
+                    competition = null;
+                    return status(422);
+                }
+                boolean creation = encrypted == null;
+                require(creation ? !fields.has("sha") : hash(encrypted).equals(fields.getString("sha")), "updates are conditional");
+                encrypted = Base64.getDecoder().decode(fields.getString("content"));
+                return json(creation ? 201 : 200, new JSONObject());
+            }
+            throw new AssertionError("Unexpected mock GitHub request: " + method + " " + path);
+        }
+
+        private JSONObject repository() throws Exception {
+            return new JSONObject().put("id", id).put("name", name).put("description", description)
+                    .put("private", privateRepo).put("visibility", privateRepo ? "private" : "public")
+                    .put("owner", new JSONObject().put("id", ownerId).put("login", "sample-owner"));
+        }
+    }
+
+    private static GitHubSync.Reply json(int code, JSONObject data) {
+        return new GitHubSync.Reply(code, data.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static GitHubSync.Reply status(int code) { return new GitHubSync.Reply(code, new byte[0]); }
+
+    private static String hash(byte[] value) throws Exception {
+        var md = MessageDigest.getInstance("SHA-1");
+        md.update(("blob " + value.length + "\0").getBytes(StandardCharsets.UTF_8));
+        var result = new StringBuilder(40);
+        for (byte part : md.digest(value)) result.append(String.format("%02x", part & 255));
+        return result.toString();
+    }
+
+    private interface Attempt { void run() throws Exception; }
+
+    private static void reject(Attempt attempt) throws Exception {
+        try { attempt.run(); }
+        catch (IOException expected) { return; }
+        throw new AssertionError("expected safe rejection");
+    }
+
+    private static void require(boolean valid, String reason) {
+        if (!valid) throw new AssertionError(reason);
+    }
+}

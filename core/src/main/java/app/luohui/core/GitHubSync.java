@@ -1,0 +1,301 @@
+package app.luohui.core;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.Objects;
+import java.util.UUID;
+import javax.net.ssl.HttpsURLConnection;
+
+/** GitHub transport for a dedicated private synchronization repository. */
+public final class GitHubSync {
+    private static final URI API = URI.create("https://api.github.com");
+    private static final String API_VERSION = "2026-03-10";
+    private static final String REPOSITORY = "qingsonghui-sync";
+    private static final String MARKER = "Qingsonghui encrypted sync v1 ";
+    private static final String FILE = "qingsonghui.state";
+    private static final String JSON = "application/vnd.github+json";
+    private static final String CONTENT = "application/vnd.github.object+json";
+    private static final String RAW = "application/vnd.github.raw+json";
+    private static final int MAX_METADATA = 96 * 1024;
+    private static final int MAX_CONTENT_JSON = SyncEnvelope.MAX_BYTES * 2;
+
+    public record Binding(long accountId, long repositoryId, String repository, UUID workspace) {
+        public Binding {
+            if (accountId <= 0 || repositoryId <= 0 || !validRepositoryName(repository)) {
+                throw new IllegalArgumentException("无效的同步仓库绑定。");
+            }
+            Objects.requireNonNull(workspace);
+        }
+    }
+
+    private record Account(long id, String login) {}
+    private record RepositoryData(Binding binding, String account) {
+        String path() { return "/repos/" + account + "/" + binding.repository; }
+    }
+
+    record Reply(int status, byte[] body) {
+        JSONObject json() throws IOException {
+            try { return new JSONObject(new String(body, StandardCharsets.UTF_8)); }
+            catch (JSONException invalid) { throw new IOException("GitHub 返回了无法读取的数据。", invalid); }
+        }
+    }
+
+    @FunctionalInterface
+    interface Transport {
+        Reply request(String verb, String path, String accept, byte[] body, int limit) throws IOException;
+    }
+
+    private final Transport transport;
+
+    public GitHubSync(String accessToken) {
+        if (accessToken == null || !accessToken.matches("ghu_[A-Za-z0-9_]{20,252}")) {
+            throw new IllegalArgumentException("GitHub 授权凭据无效。");
+        }
+        transport = (verb, path, accept, body, limit) -> request(accessToken, verb, path, accept, body, limit);
+    }
+
+    GitHubSync(Transport transport) { this.transport = Objects.requireNonNull(transport); }
+
+    /** Creates the private repository on first connection, or locates an existing binding. */
+    public Binding connect(Binding saved) throws IOException {
+        var account = account();
+        if (saved != null) return verify(account, saved).binding;
+        return locateOrCreate(account).binding;
+    }
+
+    public SyncState exchange(Binding binding, String recoveryKey, SyncState local) throws IOException {
+        Objects.requireNonNull(binding);
+        var account = account();
+        ensureAccount(account, binding);
+        return SyncExchange.exchange(binding.workspace, recoveryKey, local, new SyncExchange.Repository() {
+            @Override public SyncExchange.Head read() throws IOException {
+                return readHead(verify(account, binding));
+            }
+
+            @Override public boolean put(String expectedRevision, byte[] ciphertext) throws IOException {
+                var repository = verify(account, binding);
+                var body = object("message", "Update encrypted Qingsonghui state",
+                        "content", Base64.getEncoder().encodeToString(ciphertext));
+                if (expectedRevision != null) putJson(body, "sha", expectedRevision);
+                var result = send("PUT", contentPath(repository), JSON, body, MAX_CONTENT_JSON);
+                if (result.status == 200 || result.status == 201) return true;
+                if (result.status == 409) return false;
+                if (result.status == 422) {
+                    var current = readHead(verify(account, binding));
+                    if (!Objects.equals(current == null ? null : current.revision(), expectedRevision)) return false;
+                }
+                throw failure(result.status);
+            }
+        });
+    }
+
+    private RepositoryData locateOrCreate(Account account) throws IOException {
+        var path = "/repos/" + account.login + "/" + REPOSITORY;
+        var existing = send("GET", path, JSON, null, MAX_METADATA);
+        if (existing.status == 200) return repository(existing.json(), account, null);
+        if (existing.status != 404) throw failure(existing.status);
+        var draft = object("name", REPOSITORY, "description", MARKER + UUID.randomUUID(), "private", true,
+                "auto_init", true, "has_issues", false, "has_projects", false, "has_wiki", false);
+        var created = send("POST", "/user/repos", JSON, draft, MAX_METADATA);
+        if (created.status == 201) return repository(created.json(), account, null);
+        if (created.status == 422 || created.status == 409) {
+            var concurrent = send("GET", path, JSON, null, MAX_METADATA);
+            if (concurrent.status == 200) return repository(concurrent.json(), account, null);
+            if (concurrent.status == 404) throw new IOException("同步仓库名称已占用，或当前 GitHub 授权看不到该仓库。");
+            throw failure(concurrent.status);
+        }
+        throw failure(created.status);
+    }
+
+    private RepositoryData verify(Account account, Binding binding) throws IOException {
+        ensureAccount(account, binding);
+        var result = send("GET", "/repos/" + account.login + "/" + binding.repository, JSON, null, MAX_METADATA);
+        if (result.status != 200) throw failure(result.status);
+        return repository(result.json(), account, binding);
+    }
+
+    private static void ensureAccount(Account account, Binding binding) throws IOException {
+        if (binding.accountId != account.id) throw new IOException("请使用原来绑定的 GitHub 账号。");
+    }
+
+    private Account account() throws IOException {
+        var result = send("GET", "/user", JSON, null, MAX_METADATA);
+        if (result.status != 200) throw failure(result.status);
+        var data = result.json();
+        try {
+            long id = data.getLong("id");
+            String login = data.getString("login");
+            if (id <= 0 || !login.matches("[A-Za-z0-9-]{1,39}") || !"User".equals(data.getString("type"))) {
+                throw new IOException("请选择 GitHub 个人账号。");
+            }
+            return new Account(id, login);
+        } catch (JSONException invalid) {
+            throw new IOException("GitHub 账号信息不完整。", invalid);
+        }
+    }
+
+    private static RepositoryData repository(JSONObject data, Account account, Binding expected) throws IOException {
+        try {
+            var owner = data.getJSONObject("owner");
+            String name = data.getString("name");
+            String description = data.optString("description", "");
+            if (!data.getBoolean("private") || !"private".equals(data.getString("visibility"))
+                    || data.optBoolean("archived") || data.optBoolean("disabled") || data.optBoolean("fork")
+                    || owner.getLong("id") != account.id || !owner.getString("login").equalsIgnoreCase(account.login)
+                    || !description.startsWith(MARKER) || expected == null && !REPOSITORY.equalsIgnoreCase(name)) {
+                throw new IOException("当前仓库不符合轻松汇私有同步仓库的绑定条件。");
+            }
+            String marker = description.substring(MARKER.length());
+            UUID workspace = UUID.fromString(marker);
+            if (!marker.equals(workspace.toString())) throw new IOException("同步仓库的工作区标识无效。");
+            var binding = new Binding(account.id, data.getLong("id"), name, workspace);
+            if (expected != null && (binding.repositoryId != expected.repositoryId || !workspace.equals(expected.workspace))) {
+                throw new IOException("同步仓库已与原绑定不一致。");
+            }
+            return new RepositoryData(binding, account.login);
+        } catch (JSONException | IllegalArgumentException invalid) {
+            throw new IOException("同步仓库信息无效。", invalid);
+        }
+    }
+
+    private SyncExchange.Head readHead(RepositoryData repository) throws IOException {
+        var reply = send("GET", contentPath(repository), CONTENT, null, MAX_CONTENT_JSON);
+        if (reply.status == 404) {
+            var root = send("GET", repository.path() + "/contents", CONTENT, null, MAX_METADATA);
+            if (root.status != 200) throw failure(root.status);
+            try {
+                var entries = root.json().getJSONArray("entries");
+                for (int i = 0; i < entries.length(); i++) {
+                    if (FILE.equals(entries.getJSONObject(i).getString("name"))) {
+                        throw new IOException("同步文件存在但暂时无法读取。");
+                    }
+                }
+            } catch (JSONException invalid) { throw new IOException("无法核对同步仓库的文件列表。", invalid); }
+            return null;
+        }
+        if (reply.status != 200) throw failure(reply.status);
+        var data = reply.json();
+        try {
+            String sha = data.getString("sha");
+            int size = data.getInt("size");
+            if (!"file".equals(data.getString("type")) || !FILE.equals(data.getString("path"))
+                    || !sha.matches("[0-9a-f]{40}") || size <= 0 || size > SyncEnvelope.MAX_BYTES) {
+                throw new IOException("同步文件元数据无效。");
+            }
+            byte[] bytes;
+            switch (data.getString("encoding")) {
+                case "base64" -> bytes = Base64.getDecoder().decode(data.getString("content").replace("\r", "").replace("\n", ""));
+                case "none" -> {
+                    var blob = send("GET", repository.path() + "/git/blobs/" + sha, RAW, null, SyncEnvelope.MAX_BYTES);
+                    if (blob.status != 200) throw failure(blob.status);
+                    bytes = blob.body;
+                }
+                default -> throw new IOException("同步文件编码不受支持。");
+            }
+            if (bytes.length != size || !gitSha(bytes).equals(sha)) throw new IOException("同步文件与读取的仓库版本不一致。");
+            return new SyncExchange.Head(sha, bytes);
+        } catch (JSONException | IllegalArgumentException invalid) {
+            throw new IOException("无法读取 GitHub 同步文件。", invalid);
+        }
+    }
+
+    private static String gitSha(byte[] bytes) throws IOException {
+        try {
+            var sha = MessageDigest.getInstance("SHA-1");
+            sha.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.US_ASCII));
+            var hex = new StringBuilder(40);
+            for (byte value : sha.digest(bytes)) {
+                hex.append(Character.forDigit((value >>> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
+            }
+            return hex.toString();
+        } catch (GeneralSecurityException unavailable) {
+            throw new IOException("无法核对同步文件版本。", unavailable);
+        }
+    }
+
+    private static boolean validRepositoryName(String name) {
+        return name != null && name.matches("[A-Za-z0-9_.-]{1,100}") && !name.equals(".") && !name.equals("..");
+    }
+
+    private static String contentPath(RepositoryData repository) { return repository.path() + "/contents/" + FILE; }
+
+    private Reply send(String method, String path, String accept, JSONObject body, int limit) throws IOException {
+        return transport.request(method, path, accept, body == null ? null : body.toString().getBytes(StandardCharsets.UTF_8), limit);
+    }
+
+    private static JSONObject object(Object... fields) throws IOException {
+        var result = new JSONObject();
+        for (int index = 0; index < fields.length; index += 2) putJson(result, (String) fields[index], fields[index + 1]);
+        return result;
+    }
+
+    private static void putJson(JSONObject object, String field, Object value) throws IOException {
+        try { object.put(field, value); }
+        catch (JSONException invalid) { throw new IOException("无法生成 GitHub 请求。", invalid); }
+    }
+
+    private static IOException failure(int status) {
+        return new IOException(switch (status) {
+            case 401 -> "GitHub 授权已失效，请重新连接。";
+            case 403, 429 -> "GitHub 请求受限，请检查授权或稍后重试。";
+            case 404 -> "无法读取已绑定的 GitHub 仓库，请检查访问权限。";
+            default -> "GitHub 同步请求失败（" + status + "）。";
+        });
+    }
+
+    private static Reply request(String token, String verb, String path, String accept, byte[] body, int limit) throws IOException {
+        URI target = API.resolve(path);
+        for (int hop = 0; hop < 3; hop++) {
+            if (!"https".equals(target.getScheme()) || !API.getHost().equalsIgnoreCase(target.getHost())
+                    || target.getPort() != -1 && target.getPort() != 443 || target.getUserInfo() != null || target.getFragment() != null) {
+                throw new IOException("GitHub 请求目标无法验证。");
+            }
+            var connection = (HttpsURLConnection) target.toURL().openConnection();
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(8_000);
+                connection.setReadTimeout(12_000);
+                connection.setRequestMethod(verb);
+                connection.setRequestProperty("Accept", accept);
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+                connection.setRequestProperty("X-GitHub-Api-Version", API_VERSION);
+                connection.setRequestProperty("User-Agent", "Qingsonghui-Sync");
+                if (body != null) {
+                    connection.setDoOutput(true);
+                    connection.setFixedLengthStreamingMode(body.length);
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    try (var output = connection.getOutputStream()) { output.write(body); }
+                }
+                int status = connection.getResponseCode();
+                if (verb.equals("GET") && (status == 301 || status == 302 || status == 307 || status == 308)) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) throw failure(status);
+                    try { target = target.resolve(location); }
+                    catch (IllegalArgumentException invalid) { throw new IOException("GitHub 返回的跳转地址无效。", invalid); }
+                    continue;
+                }
+                if (status < 200 || status >= 300) return new Reply(status, new byte[0]);
+                if (connection.getContentLengthLong() > limit) throw new IOException("GitHub 同步响应超出大小限制。");
+                try (var input = connection.getInputStream(); var output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    for (int count; (count = input.read(buffer)) != -1; ) {
+                        if (output.size() + count > limit) throw new IOException("GitHub 同步响应超出大小限制。");
+                        output.write(buffer, 0, count);
+                    }
+                    return new Reply(status, output.toByteArray());
+                }
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IOException("GitHub 跳转次数超出限制。");
+    }
+}
