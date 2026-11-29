@@ -40,6 +40,7 @@ import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PastedMessages;
 
 import java.io.IOException;
 import java.net.URI;
@@ -89,10 +90,10 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule chatRoute) {
+                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule chatRoute, Intake.Candidate imported) {
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
               CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
-            this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, null);
+            this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, null, null);
         }
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key) {
             this(channel, origin, body, time, chosen, sample, key, null, null);
@@ -106,7 +107,12 @@ final class DesktopInbox {
         }
 
         Input withChatRoute(Rule route) {
-            return new Input(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, route);
+            return new Input(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, route, imported);
+        }
+
+        static Input pasted(Channel channel, PastedMessages.Prepared prepared, PastedMessages.Message message) {
+            return new Input(channel, prepared.origin(), message.body(), message.time(), prepared.chosen(), false,
+                    null, null, null, null, null, message.candidate());
         }
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
@@ -1030,6 +1036,7 @@ final class DesktopInbox {
     }
 
     private Intake.Candidate candidate(Input input, Source source, String origin, String body) {
+        if (input.imported != null) return input.imported;
         if (input.feed != null && input.feed.article() != null) return input.feed.article().candidate();
         if (input.courseWork == null) {
             var parsed = Intake.parse(source, origin, body, input.time, zone, input.chosen);

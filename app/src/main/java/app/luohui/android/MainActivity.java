@@ -33,6 +33,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
@@ -1174,7 +1175,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.5.1", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.5.2", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -2693,7 +2694,7 @@ public final class MainActivity extends Activity {
     private void importDialog(String shared, String subject) {
         if (isFinishing()) return;
         LinearLayout content = dialogContent();
-        EditText raw = field("粘贴消息、公告或 HTTPS 链接", shared.length() > 12_000 ? shared.substring(0, 12_000) : shared, 4);
+        EditText raw = field("粘贴消息、聊天记录或 HTTPS 链接", shared, 4);
         EditText origin = field("来源标题（选填）", subject == null ? "" : subject, 1);
         Spinner categoryPicker = new Spinner(this);
         String[] names = {"自动识别", "作业", "报名", "资料", "其他主题"};
@@ -2706,21 +2707,34 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导入信息").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("收录", null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String text = raw.getText().toString().trim();
-            if (text.isEmpty()) {
-                raw.setError("先填写一段文字或链接。");
-                return;
-            }
             int position = categoryPicker.getSelectedItemPosition();
             Intake.Kind chosen = position <= 0 ? null : KINDS[position - 1];
-            InboxStore.Result result = store.capture(Intake.Source.IMPORT, origin.getText().toString(), text,
-                    System.currentTimeMillis(), chosen, false);
-            if (result.id() >= 0) {
+            PastedMessages.Prepared prepared;
+            try {
+                prepared = PastedMessages.prepare(raw.getText().toString(), Intake.Source.IMPORT, origin.getText().toString(),
+                        chosen, System.currentTimeMillis(), ZoneId.systemDefault(), preferences.rule(), preferences.homeworkPatterns());
+            } catch (IllegalArgumentException invalid) {
+                raw.setError(invalid.getMessage());
+                return;
+            }
+            List<InboxStore.Result> results;
+            try {
+                results = store.captureImport(prepared);
+            } catch (android.database.sqlite.SQLiteException failure) {
+                raw.setError("保存本机数据失败，可以重试。");
+                return;
+            }
+            var items = results.stream().map(InboxStore.Result::id).filter(id -> id >= 0).distinct()
+                    .filter(id -> store.find(id) != null).collect(java.util.stream.Collectors.toList());
+            dialog.dismiss();
+            if (!items.isEmpty()) {
                 settingsOpen = false;
-                openedId = result.id();
-                dialog.dismiss();
+                openedId = items.size() == 1 ? items.get(0) : -1;
                 render(false);
             }
+            int captured = (int) results.stream().filter(InboxStore.Result::added).count();
+            int skipped = (int) results.stream().filter(result -> result.id() < 0).count();
+            if (prepared.dated() || items.isEmpty()) toast(prepared.receipt(captured, results.size() - captured - skipped, skipped));
         });
     }
 

@@ -7,6 +7,7 @@ import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.PastedMessages;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
@@ -253,6 +254,29 @@ final class InboxStore extends SQLiteOpenHelper {
         return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null, null);
     }
 
+    List<Result> captureImport(PastedMessages.Prepared prepared) {
+        if (!prepared.dated()) {
+            var message = prepared.messages().get(0);
+            return List.of(capture(prepared.source(), prepared.origin(), message.body(), message.time(), prepared.chosen(), false));
+        }
+        if (prepared.messages().isEmpty()) return List.of();
+        var database = getWritableDatabase();
+        var results = new ArrayList<Result>();
+        var afterCommit = new ArrayList<Runnable>();
+        database.beginTransaction();
+        try {
+            for (var message : prepared.messages()) {
+                results.add(capture(prepared.source(), prepared.origin(), message.body(), message.time(), prepared.chosen(),
+                        false, false, null, null, null, null, null, message.candidate(), afterCommit));
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        afterCommit.forEach(Runnable::run);
+        return results;
+    }
+
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp) {
         return captureNotification(source, origin, group, body, timestamp, null);
     }
@@ -310,12 +334,19 @@ final class InboxStore extends SQLiteOpenHelper {
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            QqCourseGroups.Observation conversation) {
+        return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
+                conversation, null, null);
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
+                           QqCourseGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
         ZoneId zone = ZoneId.systemDefault();
         boolean topicArticle = GeneralItems.topicArticle(feed);
-        Intake.Candidate candidate = feed != null && feed.article() != null ? feed.article().candidate()
+        Intake.Candidate candidate = imported != null ? imported : feed != null && feed.article() != null ? feed.article().candidate()
                 : Intake.parse(source, sender, text, timestamp, zone, chosen);
         if (platform && candidate != null) {
             candidate = new Intake.Candidate(candidate.kind(), candidate.title(), candidate.key(), candidate.link(),
@@ -326,7 +357,7 @@ final class InboxStore extends SQLiteOpenHelper {
         if (webAddress != null) rule = rule.forWeb(webAddress);
         var learned = preferences.homeworkPatterns();
         boolean learnedNotice = chosen == null && learned.recognizes(text) && !HomeworkPatterns.question(text);
-        if (!topicArticle && (candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
+        if (imported == null && !topicArticle && (candidate == null || candidate.kind() == Intake.Kind.OTHER) && learnedNotice) {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
         if (notificationGroup != null && ChatGroups.supports(source)) {
@@ -334,13 +365,14 @@ final class InboxStore extends SQLiteOpenHelper {
             if (selected == null) return Result.IGNORED;
             rule = selected.rule();
             candidate = selected.candidate();
-        } else if (!topicArticle && !GeneralItems.calendar(feed) && chosen == null && !platform && !demo
+        } else if (imported == null && !topicArticle && !GeneralItems.calendar(feed) && chosen == null && !platform && !demo
                 && (feedKey != null || source != Intake.Source.IMPORT)) {
             candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
         }
         boolean web = feedKey != null;
         String sourceKey = demo ? "" : web ? AgendaSource.websiteKey(webAddress) : AgendaSource.groupKey(source, notificationGroup);
-        if (candidate == null || !topicArticle && !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
+        if (candidate == null || imported == null && !topicArticle && !GeneralItems.supported(candidate.kind())
+                && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
@@ -365,7 +397,8 @@ final class InboxStore extends SQLiteOpenHelper {
         if (GeneralItems.supported(candidate.kind()) || topicArticle || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
-            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone, sourceKey, conversationKey);
+            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
+                    sourceKey, conversationKey, afterCommit);
         }
         Result result;
         boolean refreshedCountdown = false;
@@ -476,7 +509,8 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
-        afterCapture(result, demo, false);
+        Result saved = result;
+        dispatchCapture(() -> afterCapture(saved, demo, false), afterCommit);
         return result;
     }
 
@@ -551,7 +585,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,
                                   String text, long timestamp, boolean demo, boolean web, String fingerprint, GeneralItems.Feed feed,
-                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey) {
+                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey, List<Runnable> afterCommit) {
         Result result;
         boolean cancelled;
         boolean dismissOldDeadline = false;
@@ -757,10 +791,19 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally {
             database.endTransaction();
         }
-        if (!demo) for (long id : absorbed) Reminders.dismiss(context, id);
-        if (!demo && dismissOldDeadline) Reminders.dismiss(context, result.id());
-        afterCapture(result, demo, cancelled);
+        Result saved = result;
+        boolean clearReminder = dismissOldDeadline;
+        dispatchCapture(() -> {
+            if (!demo) for (long id : absorbed) Reminders.dismiss(context, id);
+            if (!demo && clearReminder) Reminders.dismiss(context, saved.id());
+            afterCapture(saved, demo, cancelled);
+        }, afterCommit);
         return result;
+    }
+
+    private static void dispatchCapture(Runnable action, List<Runnable> afterCommit) {
+        if (afterCommit == null) action.run();
+        else afterCommit.add(action);
     }
 
     private static void insertEvidence(SQLiteDatabase database, long id, Intake.Source source, String context, String body,

@@ -38,6 +38,7 @@ import app.luohui.core.AgendaStatus;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PastedMessages;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
@@ -1228,13 +1229,13 @@ public final class Workbench {
 
     private void importText() {
         String paste = clipboard();
-        JTextArea text = area(paste.length() > 12_000 ? paste.substring(0, 12_000) : paste, 9);
+        JTextArea text = area(paste, 9);
         JTextField origin = new JTextField(32);
         JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT, Channel.CHAOXING});
         if (channel == Channel.WECHAT || channel == Channel.QQ || channel == Channel.CHAOXING) sites.setSelectedItem(channel);
         JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "其他主题"});
         JPanel fields = column(PAPER);
-        add(fields, label("消息或 HTTPS 链接", 13, MAROON, true), 5);
+        add(fields, label("消息、聊天记录或 HTTPS 链接", 13, MAROON, true), 5);
         add(fields, scroll(text), 9);
         JPanel selections = row(PAPER, FlowLayout.LEFT);
         selections.add(label("来源", 12, MUTED, false));
@@ -1245,19 +1246,34 @@ public final class Workbench {
         add(fields, label("来源标题或群名（选填）", 12, MUTED, false), 3);
         add(fields, origin, 0);
         while (ask("导入信息", fields, "收录")) {
-            if (text.getText().isBlank()) {
-                error("先填写一段文字或链接。");
+            Channel source = (Channel) sites.getSelectedItem();
+            Kind chosen = categories.getSelectedIndex() == 0 ? null : Kind.values()[categories.getSelectedIndex() - 1];
+            PastedMessages.Prepared prepared;
+            try {
+                prepared = PastedMessages.prepare(text.getText(), source.source, origin.getText(), chosen,
+                        System.currentTimeMillis(), zone, inbox.rule(), inbox.homeworkPatterns());
+            } catch (IllegalArgumentException invalid) {
+                error(invalid.getMessage());
                 continue;
             }
-            Kind chosen = categories.getSelectedIndex() == 0 ? null : Kind.values()[categories.getSelectedIndex() - 1];
+            Channel imported = Channel.valueOf(prepared.source().name());
             apply(() -> {
-                var result = inbox.capture(new DesktopInbox.Input((Channel) sites.getSelectedItem(), origin.getText(),
-                        text.getText(), System.currentTimeMillis(), chosen, false, null));
-                channel = null;
-                render(result.id());
-                status.setText(result.changed() ? "截止时间已更新。" : result.added() ? "已收录这条来源。" : "这条来源已收录。");
-                if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
-                reminders();
+                var results = inbox.capture(prepared.messages().stream()
+                        .map(message -> DesktopInbox.Input.pasted(imported, prepared, message)).toList());
+                var items = results.stream().map(DesktopInbox.Result::id).filter(id -> id >= 0).distinct().toList();
+                if (!items.isEmpty()) {
+                    channel = null;
+                    render(items.size() == 1 ? items.getFirst() : -1);
+                    if (inbox.rule().notifyChanges()) {
+                        results.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct()
+                                .map(inbox::item).filter(java.util.Objects::nonNull)
+                                .forEach(item -> notice("截止时间已更新", item.title()));
+                    }
+                    reminders();
+                }
+                int captured = (int) results.stream().filter(result -> result.added() || result.evidenceChanged()).count();
+                int skipped = (int) results.stream().filter(result -> result.id() < 0).count();
+                status.setText(prepared.receipt(captured, results.size() - captured - skipped, skipped));
             });
             break;
         }
