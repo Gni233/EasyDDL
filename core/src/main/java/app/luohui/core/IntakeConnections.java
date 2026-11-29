@@ -77,9 +77,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
             var scopes = new LinkedHashMap<>(previous.webScopes());
             for (String address : addresses) {
                 var prior = scopes.get(address);
-                if (prior == null) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE), List.of()));
-                else if (!prior.kinds().equals(EnumSet.of(Kind.SCHEDULE))) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
-                        prior.keywords(), prior.excludedKeywords()));
+                if (prior == null || !prior.calendar()) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
+                        prior == null ? List.of() : prior.keywords(), prior == null ? List.of() : prior.excludedKeywords(), List.of(), true));
             }
             var rule = previous.withWebScopes(scopes);
             var feeds = FeedReader.addAddresses(existing, addresses);

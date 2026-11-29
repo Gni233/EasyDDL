@@ -26,7 +26,7 @@ public final class AnnouncementHistory {
     public enum Stop { MORE, END, AGE, LIMIT, UNVERIFIED }
 
     public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule,
-                        boolean calendarOnly, boolean references, Set<FollowedTopic> followedTopics) {
+                        boolean calendarOnly, boolean references, Set<FollowedTopic> followedTopics, boolean schedules) {
         public Scope { followedTopics = Set.copyOf(followedTopics); }
 
         public Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
@@ -37,23 +37,31 @@ public final class AnnouncementHistory {
         }
         public Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule,
                      boolean calendarOnly, boolean references) {
-            this(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, Set.of());
+            this(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, Set.of(), false);
         }
 
         public static Scope of(Intake.Rule rule) {
+            return of(rule, rule.forSource(Intake.Source.IMPORT).kinds().equals(java.util.EnumSet.of(Intake.Kind.SCHEDULE)));
+        }
+
+        public static Scope forFeed(Intake.Rule rule, String address) {
+            return of(rule.forWeb(address), rule.calendarFeed(address));
+        }
+
+        private static Scope of(Intake.Rule rule, boolean calendar) {
             var web = rule.forSource(Intake.Source.IMPORT);
             var kinds = web.kinds();
             String exclusions = web.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", web.excludedKeywords());
             String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
-            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics),
+            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics + (calendar ? "\n日历" : "")),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
                     kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT),
                     topics.isEmpty() || !kinds.contains(Intake.Kind.OTHER) ? null : web,
-                    kinds.size() == 1 && kinds.contains(Intake.Kind.SCHEDULE), kinds.contains(Intake.Kind.REFERENCE));
+                    calendar, kinds.contains(Intake.Kind.REFERENCE), Set.of(), !calendar && kinds.contains(Intake.Kind.SCHEDULE));
         }
 
         public Scope withFollowedTopics(Set<FollowedTopic> topics) {
-            return new Scope(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, topics);
+            return new Scope(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, topics, schedules);
         }
 
         boolean follows(FeedReader.Entry preview) {
@@ -110,7 +118,7 @@ public final class AnnouncementHistory {
 
     public static Map<String, Scope> webScopes(Intake.Rule rule, List<String> addresses) {
         var scopes = new LinkedHashMap<String, Scope>();
-        for (String address : addresses) scopes.put(address, Scope.of(rule.forWeb(address)));
+        for (String address : addresses) scopes.put(address, Scope.forFeed(rule, address));
         return scopes;
     }
 

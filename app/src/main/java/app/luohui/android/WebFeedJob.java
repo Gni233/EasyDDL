@@ -202,7 +202,7 @@ public final class WebFeedJob extends JobService {
                             System.currentTimeMillis(), websiteNames.get(source), verified.contains(source) ? publicConnections : connections);
                     synchronized (FEED_WRITES) {
                         var current = preferences.rule();
-                        if (!current.usesWeb(source) || !scope.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))
+                        if (!current.usesWeb(source) || !scope.equals(AnnouncementHistory.Scope.forFeed(current, source))
                                 || verified.contains(source) != current.verifiedWebsites().contains(source)
                                 || !java.util.Objects.equals(websiteNames.get(source), current.websiteNames().get(source))) continue;
                         if (!preferences.webFeeds().contains(source)) continue;

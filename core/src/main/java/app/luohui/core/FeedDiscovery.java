@@ -316,7 +316,8 @@ public final class FeedDiscovery {
             if (firstDetails == null) return loaded;
             var additional = enrich(source, loaded.entries(), scope, firstDetails.checks(), now, deadline, connections,
                     ARTICLES_PER_REFRESH - firstDetails.attempts());
-            var entries = loaded.entries().stream().filter(entry -> !scope.follows(entry))
+            var entries = loaded.entries().stream().filter(entry -> !scope.follows(entry)
+                            && !additional.checks().containsKey(replacedPreview(scope, entry)))
                     .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
             entries.addAll(firstDetails.entries());
             entries.addAll(additional.entries());
@@ -330,15 +331,18 @@ public final class FeedDiscovery {
 
     private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
                                       long now, long deadline, Connections connections) throws InterruptedException {
-        if (feed.calendar() != null || scope == null || !scope.homework() && !scope.events() && !scope.references() && scope.topicRule() == null
+        if (feed.calendar() != null || scope == null
+                || !scope.homework() && !scope.events() && !scope.references() && !scope.schedules() && scope.topicRule() == null
                 || checks == null) return feed;
-        var articleScope = new AnnouncementHistory.Scope(scope.key(), scope.homeworkOnly(), scope.homework(), scope.events(), scope.topicRule(), false,
-                scope.references(), scope.followedTopics());
-        var details = enrich(source, feed.entries(), articleScope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
-        var entries = feed.entries().stream().filter(entry -> !scope.follows(entry))
+        var details = enrich(source, feed.entries(), scope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
+        var entries = feed.entries().stream().filter(entry -> !scope.follows(entry) && !details.checks().containsKey(replacedPreview(scope, entry)))
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         entries.addAll(details.entries());
         return new Loaded(feed.address(), Collections.unmodifiableList(entries), false, null, details.checks());
+    }
+
+    private static String replacedPreview(AnnouncementHistory.Scope scope, FeedReader.Entry preview) {
+        return FeedChecks.key(scope.key() + "\nresolved-schedule-preview\n" + preview.key());
     }
 
     private static Details enrich(URI source, List<FeedReader.Entry> previews, AnnouncementHistory.Scope scope, Map<String, Long> oldChecks,
@@ -356,33 +360,37 @@ public final class FeedDiscovery {
             if (GeneralItems.calendar(preview.feed())) continue;
             var base = Intake.parse(Intake.Source.IMPORT, preview.origin(), preview.body(), preview.time(), zone, null);
             boolean followed = scope.follows(preview);
-            if (base == null || !followed && (!scope.checksDetails(base.kind()) && !scope.checksTopicDetails(base.kind())
+            boolean checkSchedule = preview.time() >= homeworkStart && (scope.schedules() || scope.events())
+                    && ScheduleMatch.requested(preview.body().split("\n", 2)[0]);
+            if (base == null || !followed && (!checkSchedule && !scope.checksDetails(base.kind()) && !scope.checksTopicDetails(base.kind())
                     || base.kind() == Intake.Kind.HOMEWORK && preview.time() < homeworkStart)) continue;
             URI address = sameSite(source, source, preview.articleAddress());
             if (address == null || address.getPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar)$")) continue;
             boolean event = base.kind() == Intake.Kind.EVENT && scope.events();
             boolean reference = base.kind() == Intake.Kind.REFERENCE && scope.references();
-            String suffix = followed ? "\nfollowed-topic-article\n" : event ? "\nevent-article\n" : reference ? "\nreference-article\n"
+            String suffix = followed ? "\nfollowed-topic-article\n" : checkSchedule ? "\nmeeting-article\n" : event ? "\nevent-article\n" : reference ? "\nreference-article\n"
                     : base.kind() == Intake.Kind.HOMEWORK ? "\nhomework-article\n" : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
             String key = FeedChecks.key(scope.key() + suffix + preview.key());
             if (checks.containsKey(key)) continue;
             attempts++;
-            FeedReader.Entry article = null;
+            var read = new AnnouncementDetails.Read(List.of(), false);
             try {
                 // The listing's own detail URL is the only request. Authenticated redirects and attachments stay user actions.
                 var page = new Page(address, FeedReader.download(connections.open(address), WEB_TYPES, deadline));
-                if (page.looksHtml()) article = AnnouncementDetails.read(page.document(), preview, base, zone, scope.topicRule(), followed, now);
+                if (page.looksHtml()) read = AnnouncementDetails.readAll(page.document(), preview, base, zone, scope, followed, checkSchedule, now);
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception unavailable) {
                 // Preserve the listing and retry this original after a short interval.
             }
-            boolean hasDeadline = article != null && (article.feed().article().candidate().due() != null
+            boolean hasDeadline = read.entries().stream().anyMatch(article -> article.feed().article().candidate().due() != null
                     || article.feed().article().deadlineDay() != null || article.feed().article().retainedClock() != null
                     || article.feed().article().noticeStatus().awaitingDeadline());
-            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : followed || event || hasDeadline ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
+            long retry = read.entries().isEmpty() ? TimeUnit.HOURS.toMillis(3)
+                    : followed || event || checkSchedule || hasDeadline ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
             checks.put(key, now + retry);
-            if (article != null && (scope.checksDetails(base.kind()) || GeneralItems.topicArticle(article.feed()))) entries.add(article);
+            if (read.replacesPreview()) checks.put(replacedPreview(scope, preview), now + retry);
+            entries.addAll(read.entries());
         }
         while (checks.size() > MAX_ARTICLE_CHECKS) checks.remove(checks.keySet().iterator().next());
         return new Details(entries, Collections.unmodifiableMap(checks), attempts);

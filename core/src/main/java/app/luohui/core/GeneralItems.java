@@ -131,6 +131,11 @@ public final class GeneralItems {
 
     public static boolean calendar(Feed feed) { return feed != null && feed.article != null && feed.article.calendar != null; }
 
+    public static boolean schedulePublication(Feed feed) {
+        return feed != null && feed.article != null && !calendar(feed) && feed.article.candidate.kind() == Kind.SCHEDULE
+                && feed.dated && !feed.reference.isEmpty() && !feed.publisher.isEmpty();
+    }
+
     public static boolean refreshCalendarEvidence(State state, Feed feed) {
         if (!calendar(feed) || state.calendar == null || !state.matches(feed) || !state.publisher.equals(feed.publisher)) return false;
         var slot = state.calendar;
@@ -232,6 +237,7 @@ public final class GeneralItems {
         if (notice.kind() == Kind.SCHEDULE) {
             if (calendar(feed)) return calendar(before, notice, feed, received, now);
             if (before.state.calendar != null) return new Outcome(before, false);
+            if (schedulePublication(feed)) return publishedSchedule(before, notice, feed, received, now);
             return result(before.due == null ? notice.due() : before.due, before.link == null ? notice.link() : before.link,
                     before.done, before.attention, before.completedAt, before.state, false);
         }
@@ -347,6 +353,26 @@ public final class GeneralItems {
         return result(due, link, done, attention, completed,
                 new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status,
                         revision || state.articleDecision, null, deadlineDay), alert);
+    }
+
+    private static Outcome publishedSchedule(Item before, Intake.Candidate notice, Feed feed, long received, long now) {
+        var prior = before.state;
+        if (!prior.reference.isEmpty() && (!prior.matches(feed) || !prior.publisher.equals(feed.publisher) || received <= prior.decidedAt)) {
+            return new Outcome(before, false);
+        }
+        boolean cancelled = feed.article.noticeStatus == Status.CANCELLED;
+        if (cancelled) {
+            Long completed = before.completedAt == null ? Math.min(now, received) : before.completedAt;
+            return result(before.due, before.link, true, false, completed,
+                    new State(feed.reference, feed.publisher, received, Status.CANCELLED, true), false);
+        }
+        if (notice.due() == null) return new Outcome(before, false);
+        boolean moved = before.due != null && !before.due.equals(notice.due());
+        boolean reopened = prior.status == Status.CANCELLED;
+        boolean alert = (moved || reopened) && notice.due() > now;
+        var status = reopened ? Status.REOPENED : moved ? Status.RESCHEDULED : prior.status;
+        return result(notice.due(), notice.link(), before.done && !alert, false, alert ? null : before.completedAt,
+                new State(feed.reference, feed.publisher, received, status, true), alert);
     }
 
     private static Outcome collection(Item before, Intake.Candidate notice, Feed feed, long received, long now) {

@@ -942,6 +942,7 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             boolean calendar = GeneralItems.calendar(feed);
+            boolean schedulePublication = GeneralItems.schedulePublication(feed);
             boolean schedule = candidate.kind() == Intake.Kind.SCHEDULE;
             String action = schedule ? null : GeneralItems.linkKey(candidate.link());
             boolean topicPreview = candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null
@@ -987,8 +988,12 @@ final class InboxStore extends SQLiteOpenHelper {
             String topicKey = webTopic && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action,
-                    webTopic || topicPreview || schedule && !calendar ? null : feed);
-            if (previous == null && schedule && !demo) previous = schedulePeer(database, candidate, calendar, zone);
+                    webTopic || topicPreview || schedule && !calendar && !schedulePublication ? null : feed);
+            if (previous == null && schedule && !demo) {
+                String publication = schedulePublication ? ScheduleMatch.publication(sender, text)
+                        : !calendar && web && feed != null ? ScheduleMatch.previewPublication(text, candidate.link()) : null;
+                previous = schedulePeer(database, candidate, calendar, schedulePublication, publication, timestamp, zone);
+            }
             if (previous == null && !demo && !candidate.isChange() && SyncFields.actionKind(candidate.kind())) {
                 var workspace = syncWorkspace(database);
                 if (workspace != null) {
@@ -1059,7 +1064,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 return new Result(previous.id(), false, false);
             }
             if (previous == null && !duplicates.isEmpty()) previous = duplicates.remove(0);
-            if (previous == null && calendar && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
+            if (previous == null && (calendar || schedulePublication) && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             for (var duplicate : duplicates) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             if (adoption != null) before = adoption.beforePublication(before);
@@ -1455,18 +1460,21 @@ final class InboxStore extends SQLiteOpenHelper {
         return uniqueAction(database, kind, sample, actionKey, -1);
     }
 
-    private Entry schedulePeer(SQLiteDatabase database, Intake.Candidate candidate, boolean calendar, ZoneId zone) {
+    private Entry schedulePeer(SQLiteDatabase database, Intake.Candidate candidate, boolean calendar, boolean confirmed,
+                               String publication, long observedAt, ZoneId zone) {
         var key = ScheduleMatch.key(candidate.title(), candidate.link(), candidate.due());
-        if (key == null) return null;
-        String since = Long.toString(Instant.ofEpochMilli(key.begins()).atZone(zone).minusDays(60).toInstant().toEpochMilli());
+        if (key == null && publication == null) return null;
+        long basis = key == null || publication != null ? observedAt : key.begins();
+        String since = Long.toString(Instant.ofEpochMilli(basis).atZone(zone).minusDays(60).toInstant().toEpochMilli());
         Entry match = null;
         try (var rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
                 + " FROM entries WHERE kind='SCHEDULE' AND demo=0 AND (due>=? OR updated>=?) ORDER BY id LIMIT 501", new String[]{since, since})) {
             if (rows.getCount() > 500) return null;
             while (rows.moveToNext()) {
                 var item = entry(rows);
-                if (!key.equals(ScheduleMatch.key(item.title(), item.link(), item.due())) && evidence(item.id()).stream()
-                        .noneMatch(source -> ScheduleMatch.original(key, source.body(), source.link(), source.timestamp(), zone))) continue;
+                if ((key == null || !key.equals(ScheduleMatch.key(item.title(), item.link(), item.due()))) && evidence(item.id()).stream()
+                        .noneMatch(source -> key != null && ScheduleMatch.original(key, source.body(), source.link(), source.timestamp(), zone)
+                                || source.web() && ScheduleMatch.samePublication(publication, confirmed, source.context(), source.body(), source.link()))) continue;
                 if (match != null || calendar && item.general().calendar() != null) return null;
                 match = item;
             }

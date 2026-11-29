@@ -784,6 +784,7 @@ final class DesktopInbox {
         var candidate = candidate(input, parsingSource, origin, body);
         boolean topicArticle = GeneralItems.topicArticle(input.feed);
         boolean calendar = GeneralItems.calendar(input.feed);
+        boolean schedulePublication = GeneralItems.schedulePublication(input.feed);
         if (automatic && !topicArticle && !calendar && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
             candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
         }
@@ -903,7 +904,7 @@ final class DesktopInbox {
             if (candidate.kind() != old.kind) continue;
             if (general) {
                 if (candidate.kind() == Kind.SCHEDULE) {
-                    if (calendar && old.general.calendar() != null && old.general.matches(input.feed)
+                    if ((schedulePublication || calendar && old.general.calendar() != null) && old.general.matches(input.feed)
                             && old.general.publisher().equals(input.feed.publisher())) linkedIndex = i;
                     continue;
                 }
@@ -945,7 +946,9 @@ final class DesktopInbox {
 
         if (general) {
             if (linkedIndex < 0 && !input.sample && candidate.kind() == Kind.SCHEDULE) {
-                linkedIndex = schedulePeer(working, candidate, calendar);
+                String publication = schedulePublication ? ScheduleMatch.publication(origin, body)
+                        : !calendar && input.channel == Channel.WEB && input.feed != null ? ScheduleMatch.previewPublication(body, candidate.link()) : null;
+                linkedIndex = schedulePeer(working, candidate, calendar, schedulePublication, publication);
             }
             GeneralItems.Outcome chatOutcome = null;
             if (linkedIndex >= 0 && !input.sample && (input.channel == Channel.QQ || input.channel == Channel.WECHAT)
@@ -1057,15 +1060,16 @@ final class DesktopInbox {
         return found;
     }
 
-    private int schedulePeer(List<Item> items, Intake.Candidate candidate, boolean calendar) {
+    private int schedulePeer(List<Item> items, Intake.Candidate candidate, boolean calendar, boolean confirmed, String publication) {
         var key = ScheduleMatch.key(candidate.title(), candidate.link(), candidate.due());
-        if (key == null) return -1;
+        if (key == null && publication == null) return -1;
         int match = -1;
         for (int index = 0; index < items.size(); index++) {
             var item = items.get(index);
             if (item.sample || item.kind != Kind.SCHEDULE) continue;
-            if (!key.equals(ScheduleMatch.key(item.title, item.link, item.due)) && item.evidence.stream()
-                    .noneMatch(source -> !source.approximate && ScheduleMatch.original(key, source.body, source.link, source.time, zone))) continue;
+            if ((key == null || !key.equals(ScheduleMatch.key(item.title, item.link, item.due))) && item.evidence.stream()
+                    .noneMatch(source -> !source.approximate && (key != null && ScheduleMatch.original(key, source.body, source.link, source.time, zone)
+                            || source.channel == Channel.WEB && ScheduleMatch.samePublication(publication, confirmed, source.origin, source.body, source.link)))) continue;
             if (match >= 0 || calendar && item.general.calendar() != null) return -1;
             match = index;
         }
@@ -1196,7 +1200,8 @@ final class DesktopInbox {
                                 Map<Long, List<AgendaActivity>> events, GeneralItems.Outcome chatOutcome, ChatSignupChange.Adoption adoption) {
         Item old = index < 0 ? null : working.get(index);
         boolean calendar = GeneralItems.calendar(input.feed);
-        if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
+        if (old == null && (calendar || GeneralItems.schedulePublication(input.feed))
+                && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
         for (var duplicate : duplicates) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
         if (adoption != null) previous = adoption.beforePublication(previous);

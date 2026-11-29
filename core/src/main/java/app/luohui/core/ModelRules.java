@@ -481,7 +481,7 @@ public final class ModelRules {
         if (rule.webScopes().isEmpty()) return "";
         var object = new JSONObject();
         try {
-            for (var entry : rule.webScopes().entrySet()) object.put(entry.getKey(), scopeObject(entry.getValue()));
+            for (var entry : rule.webScopes().entrySet()) object.put(entry.getKey(), scopeObject(entry.getValue()).put("calendar", entry.getValue().calendar()));
             return object.toString();
         } catch (Exception invalid) { throw new IllegalArgumentException("无法保存网页范围。", invalid); }
     }
@@ -493,7 +493,11 @@ public final class ModelRules {
             var scopes = new LinkedHashMap<String, Intake.Scope>();
             for (var keys = values.keys(); keys.hasNext(); ) {
                 String key = keys.next();
-                scopes.put(FeedReader.address(key).toString(), readScope(values.getJSONObject(key)));
+                var value = values.getJSONObject(key);
+                var scope = readScope(value);
+                boolean calendar = value.optBoolean("calendar", scope.kinds().equals(EnumSet.of(Intake.Kind.SCHEDULE)));
+                scopes.put(FeedReader.address(key).toString(), new Intake.Scope(scope.kinds(), scope.keywords(), scope.excludedKeywords(),
+                        scope.topicKeywords(), calendar));
             }
             return scopes;
         } catch (Exception invalid) { throw new IllegalArgumentException("无法读取网页范围。", invalid); }

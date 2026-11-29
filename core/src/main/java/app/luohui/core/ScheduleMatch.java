@@ -37,7 +37,7 @@ public final class ScheduleMatch {
         Long result = null;
         for (String line : Intake.normalize(FeedReader.withoutLinks(body)).split("[\\r\\n,，。；;]+")) {
             var field = ANNOUNCED_START.matcher(line.trim());
-            if (!field.matches() || OTHER_CLOCK.matcher(field.group(1)).find()) continue;
+            if (!field.matches() || OTHER_CLOCK.matcher(field.group(1)).find() || UNCONFIRMED.matcher(field.group(1)).find()) continue;
             String first = TIME_RANGE.split(field.group(1), 2)[0];
             Long time = Intake.deadline(first, observedAt, zone);
             if (time == null || result != null && !result.equals(time)) return null;
@@ -57,5 +57,25 @@ public final class ScheduleMatch {
 
     public static boolean original(Key key, String body, String link, long observedAt, ZoneId zone) {
         return key.equals(key(headline(body, Intake.itemTitle(body)), link, start(body, observedAt, zone)));
+    }
+
+    public static String publication(String origin, String body) {
+        if (!origin.endsWith(AnnouncementDetails.SCHEDULE_SUFFIX)) return null;
+        String[] lines = body.split("[\\r\\n]+", 3);
+        if (lines.length < 2) return null;
+        return publicationKey(lines[0], lines[1]);
+    }
+
+    public static String previewPublication(String body, String link) {
+        return publicationKey(body.split("[\\r\\n]+", 2)[0], link);
+    }
+
+    public static boolean samePublication(String proof, boolean confirmed, String origin, String body, String link) {
+        return proof != null && (proof.equals(publication(origin, body)) || confirmed && proof.equals(previewPublication(body, link)));
+    }
+
+    private static String publicationKey(String title, String address) {
+        String page = GeneralItems.linkKey(address);
+        return page == null ? null : page + '\n' + Intake.normalize(title);
     }
 }

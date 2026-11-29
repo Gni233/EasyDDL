@@ -258,7 +258,7 @@ final class Preferences {
     void withCurrentWebScope(String source, AnnouncementHistory.Scope expected, Runnable action) {
         synchronized (WEB_SETTINGS) {
             var current = rule();
-            if (current.usesWeb(source) && webFeeds().contains(source) && expected.equals(AnnouncementHistory.Scope.of(current.forWeb(source)))) {
+            if (current.usesWeb(source) && webFeeds().contains(source) && expected.equals(AnnouncementHistory.Scope.forFeed(current, source))) {
                 action.run();
             }
         }

@@ -58,13 +58,18 @@ public final class Intake {
         public boolean included() { return exclusion == null; }
     }
 
-    public record Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords, List<String> topicKeywords) {
+    public record Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords, List<String> topicKeywords, boolean calendar) {
         public Scope {
             kinds = kinds.clone();
             keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
             excludedKeywords = List.copyOf(excludedKeywords);
             topicKeywords = kinds.contains(Kind.OTHER) ? List.copyOf(topicKeywords) : List.of();
             if (kinds.isEmpty()) throw new IllegalArgumentException("来源至少需要一种事项类别。");
+            if (calendar && !kinds.equals(EnumSet.of(Kind.SCHEDULE))) throw new IllegalArgumentException("日历范围只能包含日程。");
+        }
+
+        public Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords, List<String> topicKeywords) {
+            this(kinds, keywords, excludedKeywords, topicKeywords, false);
         }
 
         public Scope(EnumSet<Kind> kinds, List<String> keywords, List<String> excludedKeywords) {
@@ -307,7 +312,7 @@ public final class Intake {
 
         public boolean calendarFeed(String address) {
             Scope scope = webScopes.get(address);
-            return scope != null && scope.kinds.equals(EnumSet.of(Kind.SCHEDULE));
+            return scope != null && scope.calendar;
         }
 
         public boolean usesWeb(String address) { return sources.contains(Source.IMPORT) || calendarFeed(address); }

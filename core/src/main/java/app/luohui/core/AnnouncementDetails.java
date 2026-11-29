@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 
 final class AnnouncementDetails {
     static final String ARTICLE_SUFFIX = " · 公告正文";
+    static final String SCHEDULE_SUFFIX = " · 日程正文";
     static final String FORM_LINE = "报名入口 ";
     private static final int MAX_TEXT = 8_500;
     private static final Pattern TITLE_PUNCTUATION = Pattern.compile("[^\\p{L}\\p{N}]+");
@@ -26,6 +27,10 @@ final class AnnouncementDetails {
     private static final Pattern YEAR = Pattern.compile("(?<!\\d)(\\d{2})年(?=\\s*\\d{1,2}月)");
     private static final Pattern EVENT_ACTION = Pattern.compile("报名|报名表|登记|注册|申报|申请");
     private static final Pattern HOMEWORK_ACTION = Pattern.compile("作业|提交|交(?:齐|上|至)?|上传");
+    private static final Pattern MEETING_ENTRY = Pattern.compile("(?:请\\s*)?(?:点击(?:此处|这里)?\\s*)?(?:加入会议|进入会议|前往参会|(?:会议|参会)(?:入口|链接|地址))");
+    private static final Pattern MEETING_CANCELLED = Pattern.compile("^(?:本次|本场|此次)(?:会议|活动|沟通会|例会|周会|组会|讲座|研讨会|答辩)(?:已|现已|将|决定)?取消(?:举办|召开|举行)?[。！.]?$");
+    private static final Pattern REGISTRATION = Pattern.compile("报名|登记|注册");
+    private static final Pattern REFERENCE_TOPIC = Pattern.compile("资料|文档|讲义|纪要|下载|附件|指南|手册");
     private static final Pattern EVENT_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:新(?:的)?|调整后的)?"
             + "(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期)?|截至|期限)");
     private static final String PREVIOUS = "^(?:原定的?|原来的?|原|旧的?|之前的?|此前的?)";
@@ -68,12 +73,50 @@ final class AnnouncementDetails {
 
     static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule,
                                  boolean followed, long now) {
+        var content = content(document, preview);
+        return content == null ? null : read(document, content, preview, base, zone, topicRule, followed, now);
+    }
+
+    record Read(List<FeedReader.Entry> entries, boolean replacesPreview) {}
+
+    static Read readAll(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone,
+                        AnnouncementHistory.Scope scope, boolean followed, boolean checkSchedule, long now) {
+        var content = content(document, preview);
+        if (content == null) return new Read(List.of(), false);
+        var results = new ArrayList<FeedReader.Entry>();
+        var schedule = checkSchedule && scope.schedules() ? schedule(document, content, preview, zone, now) : null;
+        if (schedule != null) results.add(schedule);
+        boolean replaces = schedule != null && (base.kind() == Kind.SCHEDULE
+                || base.kind() == Kind.REFERENCE && !REFERENCE_TOPIC.matcher(preview.body()).find());
+        if (checkSchedule && scope.events() && base.kind() != Kind.EVENT && REGISTRATION.matcher(content.original).find()) {
+            var signup = Intake.parse(Intake.Source.IMPORT, preview.origin(), content.headline + "\n" + content.original, preview.time(), zone, null);
+            if (signup != null && signup.kind() == Kind.EVENT) base = signup;
+        }
+        if (followed || (base.kind() != Kind.REFERENCE || !replaces)
+                && (scope.checksDetails(base.kind()) || scope.checksTopicDetails(base.kind()))) {
+            var ordinary = read(document, content, preview, base, zone, scope.topicRule(), followed, now);
+            if (ordinary != null && (scope.checksDetails(base.kind()) || GeneralItems.topicArticle(ordinary.feed()))) results.add(ordinary);
+        }
+        return new Read(List.copyOf(results), replaces);
+    }
+
+    private record Content(String headline, Element element, List<String> lines, String original) {}
+
+    private static Content content(Document document, FeedReader.Entry preview) {
         String headline = preview.body().split("\n", 2)[0];
         Element content = findContent(document, normalizedTitle(headline));
         if (content == null) return null;
         List<String> lines = paragraphs(content, headline);
         String original = String.join("\n", lines);
-        if (original.length() < 30) return null;
+        return original.length() < 30 ? null : new Content(headline, content, lines, original);
+    }
+
+    private static FeedReader.Entry read(Document document, Content parsed, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone,
+                                         Intake.Rule topicRule, boolean followed, long now) {
+        String headline = parsed.headline;
+        Element content = parsed.element;
+        List<String> lines = parsed.lines;
+        String original = parsed.original;
         String address = preview.articleAddress();
         String evidenceBody = headline + "\n" + address + "\n" + original;
         var classified = topicRule == null ? base : Intake.applyTopic(topicRule, Intake.Source.IMPORT,
@@ -128,6 +171,36 @@ final class AnnouncementDetails {
         return new FeedReader.Entry(preview.origin() + ARTICLE_SUFFIX, body, edition,
                 "article:" + preview.key() + "\n" + FeedChecks.key(editionText)
                         + (revised == 0 ? "" : "\nrevision:" + revised), evidence);
+    }
+
+    private static FeedReader.Entry schedule(Document document, Content content, FeedReader.Entry preview, ZoneId zone, long now) {
+        String page = preview.articleAddress();
+        String publisher = GeneralItems.origin(page);
+        boolean datedListing = preview.key().startsWith("announcement:");
+        boolean datedFeed = preview.feed().dated() && publisher.equals(preview.feed().publisher());
+        if (publisher.isEmpty() || (!datedListing && !datedFeed) || preview.feed().reference().isEmpty()) return null;
+        long revised = revisionTime(document, content.element, preview.time(), now);
+        long edition = revised == 0 ? preview.time() : revised;
+        boolean cancelled = content.lines.stream().anyMatch(line -> MEETING_CANCELLED.matcher(Intake.normalize(line)).matches());
+        Long due = ScheduleMatch.start(content.original, edition, zone);
+        if (due == null && !cancelled) return null;
+        var links = new LinkedHashMap<String, String>();
+        URI base = URI.create(page);
+        for (var anchor : content.element.select("a[href]:not([download])")) {
+            if (!MEETING_ENTRY.matcher(Intake.normalize(anchor.text())).matches()) continue;
+            try {
+                String address = base.resolve(anchor.attr("href").trim()).toString();
+                String key = GeneralItems.linkKey(address);
+                if (key != null) links.putIfAbsent(key, address);
+            } catch (IllegalArgumentException ignored) { }
+        }
+        String entry = links.size() == 1 ? links.values().iterator().next() : page;
+        var candidate = new Intake.Candidate(Kind.SCHEDULE, content.headline, null, entry, due, false);
+        var article = new GeneralItems.Article(candidate, content.headline, null, cancelled ? GeneralItems.Status.CANCELLED : GeneralItems.Status.OPEN);
+        String body = content.headline + '\n' + page + '\n' + (entry.equals(page) ? "" : "会议入口 " + entry + '\n') + content.original;
+        return new FeedReader.Entry(preview.origin() + SCHEDULE_SUFFIX, body, edition,
+                "schedule-article:" + preview.feed().reference() + '\n' + FeedChecks.key(body) + '\n' + edition,
+                new GeneralItems.Feed(preview.feed().reference(), publisher, true, article), page);
     }
 
     private static String assignment(Element content, String preview, String original, String address) {
