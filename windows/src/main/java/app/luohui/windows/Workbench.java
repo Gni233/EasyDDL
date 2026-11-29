@@ -634,7 +634,7 @@ public final class Workbench {
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
             boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, List.of()),
                     event, now, zone);
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized));
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : updateEntry(item)));
         }
         if (updates.isEmpty()) return;
         updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
@@ -650,6 +650,26 @@ public final class Workbench {
         var body = column(PAPER);
         if (focus != null) add(body, label(AgendaUpdate.focusLabel(focus), 13, MUTED, false), 8);
         add(body, pane, 0);
+        var entryActions = row(PAPER, FlowLayout.LEFT);
+        var entryButton = button("", false, event -> {
+            int index = list.getSelectedIndex();
+            if (index < 0) return;
+            var selected = updates.get(index);
+            if (selected.entry() == null) return;
+            var dialog = SwingUtilities.getWindowAncestor(body);
+            if (dialog != null) dialog.dispose();
+            openUpdateEntry(selected);
+        });
+        entryActions.add(entryButton);
+        Runnable syncEntry = () -> {
+            int index = list.getSelectedIndex();
+            var entry = index < 0 ? null : updates.get(index).entry();
+            if (entry != null) entryButton.setText(entry.label());
+            entryActions.setVisible(entry != null);
+        };
+        list.addListSelectionListener(event -> { if (!event.getValueIsAdjusting()) syncEntry.run(); });
+        syncEntry.run();
+        add(body, entryActions, 5);
         var choices = new ArrayList<>(List.of("查看详情", AgendaUpdate.REVIEWED, "关闭"));
         if (!memory.savedQueries().isEmpty()) choices.add(AgendaUpdate.FOCUS);
         int result = JOptionPane.showOptionDialog(frame, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
@@ -664,6 +684,25 @@ public final class Workbench {
                 renderUpdateCount();
             });
         } else if (result == 3) chooseUpdateFocus(memory);
+    }
+
+    private ItemActions.Entry updateEntry(Item item) {
+        if (item.kind() == Kind.HOMEWORK && !ChaoxingConnect.assignmentLink(item.link())) return null;
+        var originals = item.kind() == Kind.EVENT ? item.evidence().stream().filter(record -> !record.approximate())
+                .map(DesktopInbox.Evidence::body).toList() : List.<String>of();
+        return ItemActions.updateEntry(item.kind(), item.link(), item.submitted(), item.general().status(), originals);
+    }
+
+    private void openUpdateEntry(AgendaUpdate.Row row) {
+        var item = inbox.rememberedItem(row.ref());
+        if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
+        if (!row.entry().equals(updateEntry(item))) {
+            openAnswerDetails(row.ref(), null);
+            status.setText(AgendaUpdate.ENTRY_CHANGED);
+            return;
+        }
+        rememberOpened(item.id());
+        openItemLink(item);
     }
 
     private void chooseUpdateFocus(InstructionMemory memory) {
@@ -937,12 +976,12 @@ public final class Workbench {
             }
             if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
-            if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
-                add(pane, button("作业详情与提交", true, event -> openWork(item.id(), item.link())), 8);
+            if (!item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
+                add(pane, button("作业详情与提交", true, event -> openItemLink(item)), 8);
                 addWorkDetail(pane, item.workDetail());
             } else if (!item.general().status().sourceClosed() && item.link() != null) {
                 String action = ItemActions.label(item.kind(), item.link());
-                add(pane, button(action + "  ↗", true, event -> openLink(item.link())), 4);
+                add(pane, button(action + "  ↗", true, event -> openItemLink(item)), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
@@ -1056,6 +1095,11 @@ public final class Workbench {
         workSections.put(section, heading);
         add(pane, heading, 5);
         add(pane, wrapped(text, PAPER), 10);
+    }
+
+    private void openItemLink(Item item) {
+        if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) openWork(item.id(), item.link());
+        else openLink(item.link());
     }
 
     private void openWork(long id, String link) {

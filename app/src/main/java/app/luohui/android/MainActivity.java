@@ -66,6 +66,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -417,24 +418,82 @@ public final class MainActivity extends Activity {
             if (item == null) continue;
             var ref = store.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
-            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster,
-                    store.evidence(item.id()), scoped, List.of()), event, now, zone);
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized));
+            var originals = focus != null || item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
+            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, originals,
+                    scoped, List.of()), event, now, zone);
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : updateEntry(item, originals)));
         }
         if (updates.isEmpty()) return;
         updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
-        var labels = updates.stream().map(row -> row.title() + "\n" + row.caption(zone)).toArray(String[]::new);
         String heading = AgendaUpdate.HEADING + (focus == null ? "" : " · " + focus.name());
-        var builder = new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, position) -> {
-            var ref = updates.get(position).ref();
-            if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
-            else openAnswerDetails(ref, null);
-        }).setNegativeButton("关闭", null).setNeutralButton(AgendaUpdate.REVIEWED, (dialog, button) -> {
+        var builder = new AlertDialog.Builder(this).setTitle(heading).setNegativeButton("关闭", null)
+                .setNeutralButton(AgendaUpdate.REVIEWED, (dialog, button) -> {
             store.reviewUpdates(pending.get(0).sequence());
             renderUpdateCount();
         });
         if (!memory.savedQueries().isEmpty()) builder.setPositiveButton(AgendaUpdate.FOCUS, (dialog, button) -> chooseUpdateFocus(memory));
-        builder.show();
+        var dialog = builder.create();
+        var list = new android.widget.ListView(this);
+        list.setAdapter(new ArrayAdapter<AgendaUpdate.Row>(this, android.R.layout.simple_list_item_1, updates) {
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                var update = getItem(position);
+                LinearLayout row;
+                if (recycled == null) {
+                    row = ui.row();
+                    row.setPadding(ui.dp(20), ui.dp(7), ui.dp(20), ui.dp(7));
+                    row.setMinimumHeight(ui.dp(64));
+                    ui.weight(row, ui.text("", 15, Paper.INK, false));
+                    ui.marginButton(row, ui.button("", false, (View.OnClickListener) null));
+                } else row = (LinearLayout) recycled;
+                ((TextView) row.getChildAt(0)).setText(update.title() + "\n" + update.caption(zone));
+                row.setOnClickListener(view -> showUpdateDetails(dialog, update.ref()));
+                var open = (Button) row.getChildAt(1);
+                if (update.entry() == null) {
+                    open.setVisibility(View.GONE);
+                    open.setOnClickListener(null);
+                } else {
+                    open.setVisibility(View.VISIBLE);
+                    open.setText(update.entry().label());
+                    open.setContentDescription(update.entry().label() + " · " + update.title());
+                    open.setOnClickListener(view -> {
+                        dialog.dismiss();
+                        openUpdateEntry(update);
+                    });
+                }
+                return row;
+            }
+        });
+        list.setOnItemClickListener((parent, view, index, id) -> showUpdateDetails(dialog, updates.get(index).ref()));
+        var contents = ui.column();
+        int height = Math.max(140, Math.min(420, getResources().getConfiguration().screenHeightDp / 2));
+        contents.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(height, updates.size() * 80))));
+        dialog.setView(contents);
+        dialog.show();
+    }
+
+    private void showUpdateDetails(AlertDialog dialog, AgendaSelection.Ref ref) {
+        dialog.dismiss();
+        if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
+        else openAnswerDetails(ref, null);
+    }
+
+    private ItemActions.Entry updateEntry(InboxStore.Entry item, List<InboxStore.Evidence> originals) {
+        var bodies = item.kind() == Intake.Kind.EVENT ? originals.stream().map(InboxStore.Evidence::body)
+                .collect(java.util.stream.Collectors.toList()) : List.<String>of();
+        return ItemActions.updateEntry(item.kind(), item.link(), item.submitted(), item.general().status(), bodies);
+    }
+
+    private void openUpdateEntry(AgendaUpdate.Row row) {
+        var item = store.rememberedEntry(row.ref());
+        if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+        var originals = item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
+        if (!row.entry().equals(updateEntry(item, originals))) {
+            openAnswerDetails(row.ref(), null);
+            toast(AgendaUpdate.ENTRY_CHANGED);
+            return;
+        }
+        rememberOpened(item.id());
+        openLink(item.link());
     }
 
     private void chooseUpdateFocus(InstructionMemory memory) {
@@ -1028,7 +1087,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.82", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.83", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {

@@ -6,6 +6,7 @@ import java.util.regex.Pattern;
 public record AgendaUpdate(long sequence, long itemId, AgendaActivity.Key change) {
     public static final String HEADING = "事项更新";
     public static final String REVIEWED = "标为已读";
+    public static final String ENTRY_CHANGED = "处理入口有变化，请在事项详情中核对。";
     public static final String FOCUS = "关注清单";
     public static final String BY_TIME = "按更新时间";
     private static final String POLITE = "^(?:请(?:帮我)?|帮我|我想)?\\s*";
@@ -36,7 +37,7 @@ public record AgendaUpdate(long sequence, long itemId, AgendaActivity.Key change
         return new Focus(query);
     }
 
-    public record Row(AgendaUpdate mark, AgendaSelection.Ref ref, String title, AgendaActivity event, boolean focused) {
+    public record Row(AgendaUpdate mark, AgendaSelection.Ref ref, String title, AgendaActivity event, boolean focused, ItemActions.Entry entry) {
         public String caption(ZoneId zone) {
             String detail = event == null ? "" : event.change(zone);
             return (focused ? "关注 · " : "") + mark.label() + (detail.isEmpty() ? "" : " · " + detail);

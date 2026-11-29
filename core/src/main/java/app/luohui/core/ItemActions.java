@@ -15,6 +15,25 @@ public final class ItemActions {
         return "打开作业原链接";
     }
 
+    public record Entry(String label, String address) {}
+
+    public static Entry updateEntry(Intake.Kind kind, String link, boolean submitted, GeneralItems.Status status, Iterable<String> originals) {
+        if (status.sourceClosed() || GeneralItems.linkKey(link) == null) return null;
+        if (kind == Intake.Kind.HOMEWORK) {
+            if (submitted || CourseLinks.assignmentKey(link) == null) return null;
+            return new Entry(label(kind, link), link);
+        }
+        if (kind == Intake.Kind.EVENT) {
+            String form = GeneralItems.signupKey(link);
+            if (form != null) for (String original : originals) {
+                var links = Intake.signupLinks(original);
+                if (links.size() == 1 && form.equals(GeneralItems.signupKey(links.get(0)))) return new Entry(kind.action, link);
+            }
+            return new Entry("查看报名原文", link);
+        }
+        return new Entry(kind.action, link);
+    }
+
     public static String state(boolean done, boolean submitted) {
         return submitted ? "已提交" : done ? "已处理" : "";
     }
