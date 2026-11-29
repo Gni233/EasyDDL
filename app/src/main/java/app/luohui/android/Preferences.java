@@ -151,6 +151,17 @@ final class Preferences {
         }
     }
 
+    void rememberAgendaDeparture(AgendaSelection.Ref ref, long now) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var selection = agendaSelection();
+            if (selection == null || recentAgenda() == null) return;
+            var next = selection.departing(ref, now);
+            if (next != selection && !store.edit().putString("agendaSelection", next.encoded()).commit()) {
+                throw new IllegalStateException("无法保存查询位置。");
+            }
+        }
+    }
+
     void dismissAgendaDefault(AgendaHabits.Candidate habit, LocalDate today) throws Exception {
         synchronized (WEB_SETTINGS) {
             var memory = instructionMemory();

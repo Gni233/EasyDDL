@@ -126,6 +126,7 @@ public final class MainActivity extends Activity {
     private CourseRoster itemRoster;
     private Button allDates;
     private Button updatesButton;
+    private Button queryReturnButton;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
     private Intake.Source source;
@@ -280,6 +281,7 @@ public final class MainActivity extends Activity {
         int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         root.removeAllViews();
         updatesButton = null;
+        queryReturnButton = null;
         timeline = null;
         dateScroll = null;
         dateTail = null;
@@ -293,7 +295,10 @@ public final class MainActivity extends Activity {
         TextView brand = ui.text("轻松汇", 20, Paper.INK, true);
         brand.setPadding(ui.dp(9), 0, 0, 0);
         ui.weight(masthead, brand);
-        if (openedId >= 0) ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
+        if (openedId >= 0) {
+            addQueryReturn(masthead);
+            ui.marginButton(masthead, ui.button("返回", false, this::onBackPressed));
+        }
         else if (!settingsOpen) {
             ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
             ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
@@ -370,6 +375,7 @@ public final class MainActivity extends Activity {
         ui.weight(searchRow, search);
         updatesButton = ui.button("", false, this::showUpdates);
         ui.marginButton(searchRow, updatesButton);
+        addQueryReturn(searchRow);
         ui.add(body, searchRow, 0);
         LinearLayout axis = ui.row();
         axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
@@ -398,6 +404,18 @@ public final class MainActivity extends Activity {
         int count = store.updateCount();
         updatesButton.setText(AgendaUpdate.countLabel(count));
         updatesButton.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void addQueryReturn(LinearLayout row) {
+        queryReturnButton = ui.button(AgendaSelection.RETURN, false, this::returnToAgenda);
+        ui.marginButton(row, queryReturnButton);
+        renderQueryReturn();
+    }
+
+    private void renderQueryReturn() {
+        if (queryReturnButton == null) return;
+        var previous = preferences.agendaSelection();
+        queryReturnButton.setVisibility(previous != null && previous.canReturn(System.currentTimeMillis()) ? View.VISIBLE : View.GONE);
     }
 
     private void showUpdates() {
@@ -436,7 +454,7 @@ public final class MainActivity extends Activity {
         var dialog = builder.create();
         var rows = new ArrayList<ItemEntryRow>();
         for (var update : updates) rows.add(new ItemEntryRow(update.title(), update.caption(zone), update.ref(), update.entry()));
-        var list = itemEntryList(rows, dialog);
+        var list = itemEntryList(rows, dialog, false);
         var contents = ui.column();
         int height = Math.max(140, Math.min(420, getResources().getConfiguration().screenHeightDp / 2));
         contents.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(height, updates.size() * 80))));
@@ -446,7 +464,7 @@ public final class MainActivity extends Activity {
 
     private record ItemEntryRow(String title, String caption, AgendaSelection.Ref ref, ItemActions.Entry entry) {}
 
-    private android.widget.ListView itemEntryList(List<ItemEntryRow> rows, AlertDialog dialog) {
+    private android.widget.ListView itemEntryList(List<ItemEntryRow> rows, AlertDialog dialog, boolean fromQuery) {
         var list = new android.widget.ListView(this);
         list.setAdapter(new ArrayAdapter<ItemEntryRow>(this, android.R.layout.simple_list_item_1, rows) {
             @Override public View getView(int position, View recycled, ViewGroup parent) {
@@ -460,7 +478,7 @@ public final class MainActivity extends Activity {
                     ui.marginButton(row, ui.button("", false, (View.OnClickListener) null));
                 } else row = (LinearLayout) recycled;
                 ((TextView) row.getChildAt(0)).setText(update.title() + (update.caption().isEmpty() ? "" : "\n" + update.caption()));
-                row.setOnClickListener(view -> openListedDetails(dialog, update.ref()));
+                row.setOnClickListener(view -> openListedDetails(dialog, update.ref(), fromQuery));
                 var open = (Button) row.getChildAt(1);
                 if (update.entry() == null) {
                     open.setVisibility(View.GONE);
@@ -471,20 +489,20 @@ public final class MainActivity extends Activity {
                     open.setContentDescription(update.entry().label() + " · " + update.title());
                     open.setOnClickListener(view -> {
                         dialog.dismiss();
-                        openItemEntry(update.ref(), update.entry());
+                        openItemEntry(update.ref(), update.entry(), fromQuery);
                     });
                 }
                 return row;
             }
         });
-        list.setOnItemClickListener((parent, view, index, id) -> openListedDetails(dialog, rows.get(index).ref()));
+        list.setOnItemClickListener((parent, view, index, id) -> openListedDetails(dialog, rows.get(index).ref(), fromQuery));
         return list;
     }
 
-    private void openListedDetails(AlertDialog dialog, AgendaSelection.Ref ref) {
+    private void openListedDetails(AlertDialog dialog, AgendaSelection.Ref ref, boolean fromQuery) {
         dialog.dismiss();
         if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
-        else openAnswerDetails(ref, null);
+        else openAnswerDetails(ref, null, fromQuery);
     }
 
     private ItemActions.Entry itemEntry(InboxStore.Entry item, List<InboxStore.Evidence> originals) {
@@ -497,7 +515,14 @@ public final class MainActivity extends Activity {
         return item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.of();
     }
 
-    private void openItemEntry(AgendaSelection.Ref ref, ItemActions.Entry entry) {
+    private void leaveAgenda(AgendaSelection.Ref ref) {
+        try { preferences.rememberAgendaDeparture(ref, System.currentTimeMillis()); }
+        catch (Exception unavailable) { toast("无法保存查询位置。"); }
+        renderQueryReturn();
+    }
+
+    private void openItemEntry(AgendaSelection.Ref ref, ItemActions.Entry entry, boolean fromQuery) {
+        if (fromQuery) leaveAgenda(ref);
         var item = store.rememberedEntry(ref);
         if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         if (!entry.equals(itemEntry(item, entryEvidence(item)))) {
@@ -1103,7 +1128,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.93", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.94", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1434,6 +1459,7 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
+        if (target == null && AgendaSelection.returnRequest(text)) return () -> this::returnToAgenda;
         if (target == null && scope == null) {
             String savedName = SavedAgendaQuery.saveName(text);
             if (savedName != null) {
@@ -1741,9 +1767,10 @@ public final class MainActivity extends Activity {
         catch (Exception unavailable) { toast("暂无法保存这次问答的事项。"); }
         var content = dialogContent();
         ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+        boolean fromQuery = question.reference() != null && question.reference().query();
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
                 .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, facts.ref()))
-                .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null)).create();
+                .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null, fromQuery)).create();
         var item = question.asks(AgendaItemQuery.Field.ENTRY) ? store.rememberedEntry(facts.ref()) : null;
         var entry = item == null ? null : itemEntry(item, entryEvidence(item));
         for (var answer : question.answer(facts, ZoneId.systemDefault(), entry)) {
@@ -1753,18 +1780,23 @@ public final class MainActivity extends Activity {
             if (answer.section() != null) {
                 ui.add(content, ui.button("查看" + answer.section().label, false, () -> {
                     dialog.dismiss();
-                    openAnswerDetails(facts.ref(), answer.section());
+                    openAnswerDetails(facts.ref(), answer.section(), fromQuery);
                 }), 4);
             }
         }
         if (entry != null) ui.add(content, ui.button(entry.label(), false, () -> {
             dialog.dismiss();
-            openItemEntry(facts.ref(), entry);
+            openItemEntry(facts.ref(), entry, fromQuery);
         }), 8);
         dialog.show();
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
+        openAnswerDetails(ref, section, false);
+    }
+
+    private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section, boolean fromQuery) {
+        if (fromQuery) leaveAgenda(ref);
         var item = store.rememberedEntry(ref);
         if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         dayFilter = null;
@@ -1890,8 +1922,17 @@ public final class MainActivity extends Activity {
         }), hide);
     }
 
-    private void showAgenda(InstructionPlan plan) {
-        var query = plan.query();
+    private void returnToAgenda() {
+        var query = preferences.recentAgenda();
+        var previous = preferences.agendaSelection();
+        if (query == null || previous == null) { toast(AgendaSelection.NO_RETURN); return; }
+        var template = previous.template() == null ? query : previous.template();
+        showAgenda(InstructionPlan.queryOnly(preferences.ruleSnapshot(), template, AgendaSelection.RETURN), query, previous);
+    }
+
+    private void showAgenda(InstructionPlan plan) { showAgenda(plan, plan.query(), null); }
+
+    private void showAgenda(InstructionPlan plan, AgendaQuery query, AgendaSelection prior) {
         dates.clear();
         displays.clear();
         long now = System.currentTimeMillis();
@@ -1917,18 +1958,21 @@ public final class MainActivity extends Activity {
         }
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
+        var template = plan.query();
         var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toList()), query);
-        var habit = results.isEmpty() ? null : AgendaHabits.candidate(plan);
+                .collect(java.util.stream.Collectors.toList()), template);
+        var habit = results.isEmpty() || prior != null ? null : AgendaHabits.candidate(plan);
         boolean suggest = false;
         try { suggest = preferences.rememberAgenda(query.anchor(today), selection, habit, today); }
         catch (Exception unavailable) { toast("无法保存最近查询。"); }
+        renderQueryReturn();
         var pane = dialogContent();
-        ui.add(pane, ui.text(query.summary() + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
+        String summary = (prior != null && template.anchor(today).equals(query) ? template : query).summary();
+        ui.add(pane, ui.text(summary + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
         var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
-        var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(query, ""));
+        var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(template, ""));
         if (results.isEmpty()) {
             ui.add(pane, ui.text(query.emptyText(facts), 14, Paper.INK, false), 9);
             ui.add(pane, save, 8);
@@ -1942,7 +1986,7 @@ public final class MainActivity extends Activity {
             rows.add(new ItemEntryRow(found.displayTitle(), details, refs.get(found.id()), entries.get(found.id())));
         }
         var dialog = builder.create();
-        var list = itemEntryList(rows, dialog);
+        var list = itemEntryList(rows, dialog, true);
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
         if (suggest) {
             var actions = ui.row();
@@ -1951,6 +1995,14 @@ public final class MainActivity extends Activity {
             ui.add(pane, actions, 8);
         } else ui.add(pane, save, 8);
         dialog.show();
+        if (prior != null) {
+            var ids = results.stream().map(match -> match.fact().id()).collect(java.util.stream.Collectors.toList());
+            int start = prior.returnIndex(ids, ref -> {
+                var item = store.rememberedEntry(ref);
+                return item == null ? -1 : item.id();
+            }, now);
+            list.setSelection(start);
+        }
     }
 
     private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,
@@ -2074,6 +2126,7 @@ public final class MainActivity extends Activity {
                         main.post(() -> {
                             if (isDestroyed()) return;
                             cleared.run();
+                            renderQueryReturn();
                             toast("记忆已清除。");
                         });
                     } catch (IllegalStateException unavailable) {

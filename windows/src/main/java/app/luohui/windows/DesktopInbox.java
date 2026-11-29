@@ -354,6 +354,12 @@ final class DesktopInbox {
         return habit != null && habit.suggestedBy(memory, today);
     }
 
+    void rememberAgendaDeparture(AgendaSelection.Ref ref, long now) throws IOException {
+        if (agendaSelection == null || recentAgenda == null) return;
+        var next = agendaSelection.departing(ref, now);
+        if (next != agendaSelection) rememberAgenda(recentAgenda, next);
+    }
+
     void dismissAgendaDefault(AgendaHabits.Candidate habit, LocalDate today) throws IOException {
         writeInstructionMemory(instructionMemory.dismissAgendaDefault(habit, today));
     }
