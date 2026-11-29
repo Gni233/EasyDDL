@@ -1184,6 +1184,7 @@ public final class Workbench {
     }
 
     private void openWork(long id, String link) {
+        var ref = inbox.itemRef(id);
         try {
             boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> SwingUtilities.invokeLater(() -> apply(() -> {
                 if (!frame.isDisplayable()) return;
@@ -1192,14 +1193,21 @@ public final class Workbench {
                 inbox.setWorkDetail(id, work);
                 render(selected);
                 reminders();
-            })), submitted -> SwingUtilities.invokeLater(() -> apply(() -> {
+            })), receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
                 if (!frame.isDisplayable()) return;
                 String key = CourseLinks.assignmentKey(link);
-                if (key != null && inbox.reconcileCourse(submitted ? Set.of(key) : Set.of(), submitted ? Set.of() : Set.of(key))) {
-                    render(selected);
-                    reminders();
-                    status.setText(submitted ? "课程平台已确认提交。" : "课程平台更新了该作业，可再次处理。");
-                }
+                var current = ref == null ? null : inbox.rememberedItem(ref);
+                var provider = Provider.forAssignment(link);
+                if (current == null || provider == null || !provider.core().accepts(current.link())) return;
+                String currentKey = CourseLinks.assignmentKey(current.link());
+                if (CourseLinks.assignmentMatch(key, currentKey) == 0 || !CourseChecks.recordReceipt(inbox.directory(),
+                        provider.core(), currentKey, receipt, System.currentTimeMillis(), zone)) return;
+                boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
+                if (inbox.reconcileCourse(submitted ? Set.of(currentKey) : Set.of(), receipt.reopens() ? Set.of(currentKey) : Set.of())) reminders();
+                render(selected);
+                updateCourseStatus();
+                status.setText(submitted ? "课程平台已确认提交。" : receipt.reopens()
+                        ? "课程平台更新了该作业，可再次处理。" : "已核对该作业的提交状态。");
             })), message -> SwingUtilities.invokeLater(() -> status.setText(message)));
             status.setText(opened ? "正在打开作业详情…" : "该作业的作答窗口已打开。");
         } catch (IOException unavailable) {

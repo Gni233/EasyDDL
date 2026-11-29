@@ -264,8 +264,17 @@ final class CourseSync {
         });
     }
 
-    static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
-        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), false, List.of(), done);
+    static void saveAssignmentReceipt(Context context, Provider provider, String key, CourseChecks.Receipt receipt, Consumer<Boolean> done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            boolean saved;
+            try (var inbox = new InboxStore(application)) {
+                saved = inbox.saveAssignmentReceipt(provider, key, receipt);
+            } catch (IOException | RuntimeException unavailable) { saved = false; }
+            boolean result = saved;
+            main.post(() -> done.accept(result));
+        });
     }
 
     static void reconcile(Context context, CourseSubmission completed, Set<String> reopened, Provider provider,
@@ -443,7 +452,7 @@ final class CourseSync {
                 else unresolved = true;
                 if (title.isEmpty()) { partial = true; continue; }
                 if (key != null) {
-                    if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
+                    if (status.equals("可补交") || status.equals("补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
                     if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) launch = null;
                     if (cacheTargets || backfill != null) targets.put(key, new CourseTargetStore.Target(launch, list));

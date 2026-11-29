@@ -2136,6 +2136,16 @@ final class InboxStore extends SQLiteOpenHelper {
         CourseChecks.record(context.getFilesDir().toPath(), provider, recentCourseTargets(provider, now, true), rows, now, ZoneId.systemDefault());
     }
 
+    boolean saveAssignmentReceipt(CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt) throws IOException {
+        long now = System.currentTimeMillis();
+        if (!CourseLinks.matchesAssignment(key, recentCourseTargets(provider, now, true))
+                || !CourseChecks.recordReceipt(context.getFilesDir().toPath(), provider, key, receipt, now, ZoneId.systemDefault())) return false;
+        boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
+        reconcileCourse(submitted ? Set.of(key) : Set.of(), receipt.reopens() ? Set.of(key) : Set.of());
+        changed();
+        return true;
+    }
+
     private Set<String> recentCourseTargets(CourseLinks.Provider provider, long now, boolean assignments) {
         long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
         var recent = Long.toString(cutoff);

@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import org.json.JSONObject;
 
 /** Keeps the last verified list result for each assignment collected on this device. */
 public final class CourseChecks {
@@ -29,7 +30,12 @@ public final class CourseChecks {
             if (!row.canBind()) return null;
             if (row.submitted()) return SUBMITTED;
             if (CourseBackfill.closedStatus(row.status())) return CLOSED;
-            return switch (row.status()) {
+            return open(row.status());
+        }
+
+        private static Status open(String status) {
+            if (!CourseBackfill.openStatus(status)) return null;
+            return switch (status) {
                 case "待重做" -> RETRY;
                 case "可补交", "补交" -> MAKEUP;
                 default -> PENDING;
@@ -38,7 +44,9 @@ public final class CourseChecks {
     }
 
     public enum Condition { WAITING, CONNECT, LOGIN, CHECKING, UNAVAILABLE, OUTSIDE, PAUSED }
-    public record Receipt(Status status, long checkedAt) {}
+    public record Receipt(Status status, long checkedAt) {
+        public boolean reopens() { return status == Status.MAKEUP || status == Status.RETRY; }
+    }
 
     public enum Action {
         REVIEW, CONNECT, SIGN_IN;
@@ -119,6 +127,47 @@ public final class CourseChecks {
         return new Detail(provider, exact, condition);
     }
 
+    public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
+                                          List<JSONObject> pages, long now) {
+        if (key == null || pages.isEmpty() || verified == CourseSubmission.Status.UNKNOWN) return null;
+        long checkedAt = pages.stream().mapToLong(page -> HomeworkDates.observedAt(page.optLong("capturedAt"), now)).max().orElse(now);
+        if (verified == CourseSubmission.Status.SUBMITTED) return new Receipt(Status.SUBMITTED, checkedAt);
+        Status status = null;
+        for (var page : pages) {
+            var rows = page.optJSONArray("rows");
+            if (rows == null) return null;
+            for (int i = 0; i < rows.length(); i++) {
+                var row = rows.optJSONObject(i);
+                if (row == null) continue;
+                var address = row.optString("url");
+                if (!provider.accepts(address) || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address)) == 0) continue;
+                var observed = Status.open(row.optString("status").strip());
+                if (observed == null || status != null && status != observed) return null;
+                status = observed;
+            }
+        }
+        if (status == null) return null;
+        var receipt = new Receipt(status, checkedAt);
+        return receipt.reopens() == (verified == CourseSubmission.Status.REOPENED) ? receipt : null;
+    }
+
+    public static synchronized boolean recordReceipt(Path directory, CourseLinks.Provider provider, String assignment,
+                                                     Receipt receipt, long now, ZoneId zone) throws IOException {
+        if (assignment == null || !recent(receipt, now, zone)) return false;
+        Path file = file(directory, provider);
+        var saved = read(file);
+        saved.entrySet().removeIf(entry -> !recent(entry.getValue(), now, zone));
+        for (var entry : saved.entrySet()) {
+            if (CourseLinks.assignmentMatch(assignment, entry.getKey()) == 0) continue;
+            var prior = entry.getValue();
+            if (prior.checkedAt > receipt.checkedAt || prior.checkedAt == receipt.checkedAt && prior.status != receipt.status) return false;
+        }
+        saved.replaceAll((key, prior) -> CourseLinks.assignmentMatch(assignment, key) == 0 ? prior : receipt);
+        saved.put(assignment, receipt);
+        write(file, saved);
+        return true;
+    }
+
     public static synchronized void record(Path directory, CourseLinks.Provider provider, Set<String> assignments,
                                            List<CourseBackfill.Work> rows, long now, ZoneId zone) throws IOException {
         if (assignments.isEmpty() || rows == null || rows.isEmpty()) return;
@@ -143,10 +192,13 @@ public final class CourseChecks {
             saved.put(assignment, proof);
             changed = true;
         }
-        if (!changed) return;
+        if (changed) write(file, saved);
+    }
+
+    private static void write(Path file, Map<String, Receipt> saved) throws IOException {
         var values = new Properties();
         saved.forEach((key, receipt) -> values.setProperty(key, receipt.status.name() + "\t" + receipt.checkedAt));
-        Path temporary = Files.createTempFile(directory, "course-checks-", ".tmp");
+        Path temporary = Files.createTempFile(file.getParent(), "course-checks-", ".tmp");
         try {
             try (var output = Files.newOutputStream(temporary)) { values.store(output, null); }
             try { Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }

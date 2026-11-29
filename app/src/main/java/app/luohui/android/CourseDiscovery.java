@@ -5,6 +5,7 @@ import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
@@ -67,6 +68,7 @@ final class CourseDiscovery {
     private final Set<String> supplementalCourses = new HashSet<>();
     private final HashSet<String> catalogPages = new HashSet<>();
     private final HashSet<String> assignmentPages = new HashSet<>();
+    private final List<JSONObject> receiptPages = new ArrayList<>();
     private final HashSet<String> alreadyChecked = new HashSet<>();
     private final HashSet<String> submitted = new HashSet<>();
     private final HashSet<String> explicitSubmitted = new HashSet<>();
@@ -396,6 +398,10 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
+        if (targeted && !CourseLinks.sameAssignmentList(view.getUrl(), data.optString("page"))) {
+            finish(State.UNAVAILABLE);
+            return;
+        }
         if (!targeted) {
             String list = data.optString("page");
             courseLists.add(list);
@@ -423,7 +429,8 @@ final class CourseDiscovery {
                 return;
             }
             added += imported.added();
-            if (!targeted) {
+            if (targeted) receiptPages.add(data);
+            else {
                 if (imported.backfill() == null || !courseRead && data.optBoolean("earlier")) {
                     courseBackfillIncomplete = true;
                     backfillIncomplete = true;
@@ -509,17 +516,15 @@ final class CourseDiscovery {
     private void finishReceipt() {
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, !coursePartial, !courseUnresolved);
         var status = confirmed.status(assignmentKey, submitted, pending, reopened, !coursePartial, !courseUnresolved);
-        switch (status) {
-            case SUBMITTED, REOPENED -> {
-                boolean submittedNow = status == CourseSubmission.Status.SUBMITTED;
-                CourseSync.reconcile(context, submittedNow ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
-                        submittedNow ? java.util.Set.of() : java.util.Set.of(assignmentKey), saved -> {
-                            if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
-                        });
-            }
-            case PENDING -> finish(State.READY);
-            case UNKNOWN -> finish(State.UNAVAILABLE);
+        if (status == CourseSubmission.Status.PENDING && coursePartial) status = CourseSubmission.Status.UNKNOWN;
+        var receipt = CourseChecks.targetedReceipt(provider, assignmentKey, status, receiptPages, System.currentTimeMillis());
+        if (receipt == null) {
+            finish(State.UNAVAILABLE);
+            return;
         }
+        CourseSync.saveAssignmentReceipt(context, provider, assignmentKey, receipt, saved -> {
+            if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
+        });
     }
 
     private void finishCourse(boolean complete, boolean covered) {

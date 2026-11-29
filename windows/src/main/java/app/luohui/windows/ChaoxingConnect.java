@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
@@ -120,27 +121,27 @@ final class ChaoxingConnect {
     }
 
     synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
-                                        Consumer<Boolean> submitted, Consumer<String> status) throws IOException {
+                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> status) throws IOException {
         Route route = route(link, true);
         if (route == null) throw new IOException("作业入口无法识别。");
         Process existing = workWindows.get(route.href);
         if (existing != null && existing.isAlive()) return false;
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href);
         workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, submitted, status));
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, receipt, status));
         return true;
     }
 
     private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details,
-                                Consumer<Boolean> submitted, Consumer<String> status) {
+                                Consumer<CourseChecks.Receipt> receipt, Consumer<String> status) {
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.equals("WORK_READY")) status.accept("已在轻松汇内打开作答窗口。");
                 else if (line.equals("WORK_STALE")) status.accept("作业入口需要更新。请同步课程作业后再打开。");
                 else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
                 else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
-                    Boolean result = assignmentStatus(link, new JSONObject(decode(line.substring(12))));
-                    if (result != null) submitted.accept(result);
+                    var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
+                    if (result != null) receipt.accept(result);
                 }
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
@@ -156,7 +157,7 @@ final class ChaoxingConnect {
         }
     }
 
-    static Boolean assignmentStatus(String link, JSONObject page) {
+    static CourseChecks.Receipt assignmentReceipt(String link, JSONObject page, long now) {
         String key = CourseLinks.assignmentKey(link);
         var provider = Provider.forAssignment(link);
         if (key == null || provider == null) return null;
@@ -176,21 +177,19 @@ final class ChaoxingConnect {
         String address = first.optString("page");
         if (first.optBoolean("earlier") || !provider.core().accepts(address) || pages.stream().anyMatch(
                 row -> !CourseLinks.sameAssignmentList(address, row.optString("page")))) return null;
-        var observed = scan(pages, false, false, System.currentTimeMillis());
+        var observed = scan(pages, false, false, now);
         var reopened = new LinkedHashSet<String>();
         for (var input : observed.inputs) {
             var work = input.courseWork();
-            if (work.status().equals("可补交") || work.status().equals("待重做")) {
+            if (work.status().equals("可补交") || work.status().equals("补交") || work.status().equals("待重做")) {
                 String reference = CourseLinks.assignmentKey(work.link());
                 if (reference != null) reopened.add(reference);
             }
         }
-        return switch (observed.completed.status(key, observed.reportedCompleted, observed.pending, reopened,
-                !observed.partial, observed.covered)) {
-            case SUBMITTED -> true;
-            case REOPENED -> false;
-            default -> null;
-        };
+        var status = observed.completed.status(key, observed.reportedCompleted, observed.pending, reopened,
+                !observed.partial, observed.covered);
+        if (status == CourseSubmission.Status.PENDING && observed.partial) return null;
+        return CourseChecks.targetedReceipt(provider.core(), key, status, pages, now);
     }
 
     private void read(Process current, Provider provider, Observer observer) {

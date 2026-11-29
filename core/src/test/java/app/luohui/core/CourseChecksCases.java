@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class CourseChecksCases {
     private static final CourseLinks.Provider PROVIDER = CourseLinks.Provider.UCAS;
@@ -55,7 +57,33 @@ public final class CourseChecksCases {
         var reading = new CourseChecks.Detail(PROVIDER, confirmed.receipt(), CourseChecks.Condition.CHECKING);
         require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
                 && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
+        targeted(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void targeted(java.nio.file.Path directory, long previous) throws Exception {
+        long now = previous + 60_000;
+        var variant = WORK.replace("clazzId", "classId");
+        var key = CourseLinks.assignmentKey(variant);
+        var retry = statusRow(WORK, "待重做");
+        var page = new JSONObject().put("capturedAt", now - 100).put("rows", new JSONArray()
+                .put(retry).put(statusRow(OTHER_CLASS, "待提交")));
+        var receipt = CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page), now);
+        require(receipt != null && receipt.reopens() && receipt.status() == CourseChecks.Status.RETRY && receipt.checkedAt() == now - 100,
+                "store the matching page status and check time");
+        require(CourseChecks.recordReceipt(directory, PROVIDER, key, receipt, now, ZONE)
+                && CourseChecks.detail(directory, PROVIDER, WORK, now, ZONE, CourseChecks.Condition.WAITING).receipt().equals(receipt),
+                "a newer receipt also updates a saved equivalent link");
+        require(!CourseChecks.recordReceipt(directory, PROVIDER, CourseLinks.assignmentKey(WORK),
+                new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, previous), now, ZONE),
+                "late receipt cannot change a newer rework status");
+        require(CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page,
+                new JSONObject().put("rows", new JSONArray().put(statusRow(WORK, "可补交")))), now) == null,
+                "conflicting rework statuses leave prior proof in place");
+    }
+
+    private static JSONObject statusRow(String address, String status) {
+        return new JSONObject().put("url", address).put("status", status);
     }
 
     private static CourseBackfill.Work row(String address, String status, long time) {
