@@ -71,7 +71,11 @@ public final class GitHubAuthorization {
     private final Pause pause;
 
     public GitHubAuthorization(App app) {
-        this(app, GitHubAuthorization::request, System::currentTimeMillis, Thread::sleep);
+        this(app, GitHubSync::openDefault);
+    }
+
+    public GitHubAuthorization(App app, GitHubSync.Connections connections) {
+        this(app, (path, form) -> request(connections, path, form), System::currentTimeMillis, Thread::sleep);
     }
 
     GitHubAuthorization(App app, Transport transport, LongSupplier now, Pause pause) {
@@ -154,8 +158,8 @@ public final class GitHubAuthorization {
         };
     }
 
-    private static JSONObject request(String path, Map<String, String> form) throws IOException {
-        var connection = (HttpsURLConnection) VERIFY.resolve(path).toURL().openConnection();
+    private static JSONObject request(GitHubSync.Connections connections, String path, Map<String, String> form) throws IOException {
+        var connection = connections.open(VERIFY.resolve(path));
         try {
             connection.setRequestMethod("POST");
             connection.setInstanceFollowRedirects(false);

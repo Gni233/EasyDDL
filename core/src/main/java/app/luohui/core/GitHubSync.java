@@ -53,18 +53,31 @@ public final class GitHubSync {
         Reply request(String verb, String path, String accept, byte[] body, int limit) throws IOException;
     }
 
+    @FunctionalInterface public interface Connections {
+        HttpsURLConnection open(URI address) throws IOException;
+    }
+
     private final Transport transport;
 
     public GitHubSync(String accessToken) {
+        this(accessToken, GitHubSync::openDefault);
+    }
+
+    public GitHubSync(String accessToken, Connections connections) {
         if (!validToken(accessToken)) {
             throw new IllegalArgumentException("GitHub 授权凭据无效。");
         }
-        transport = (verb, path, accept, body, limit) -> request(accessToken, verb, path, accept, body, limit);
+        Objects.requireNonNull(connections);
+        transport = (verb, path, accept, body, limit) -> request(connections, accessToken, verb, path, accept, body, limit);
     }
 
     GitHubSync(Transport transport) { this.transport = Objects.requireNonNull(transport); }
 
     static boolean validToken(String token) { return token != null && token.matches("ghu_[A-Za-z0-9_]{20,252}"); }
+
+    static HttpsURLConnection openDefault(URI address) throws IOException {
+        return (HttpsURLConnection) address.toURL().openConnection();
+    }
 
     public static final class SignInRequired extends IOException {
         public SignInRequired() { super("GitHub 授权已失效，请重新连接。"); }
@@ -272,14 +285,14 @@ public final class GitHubSync {
         });
     }
 
-    private static Reply request(String token, String verb, String path, String accept, byte[] body, int limit) throws IOException {
+    private static Reply request(Connections connections, String token, String verb, String path, String accept, byte[] body, int limit) throws IOException {
         URI target = API.resolve(path);
         for (int hop = 0; hop < 3; hop++) {
             if (!"https".equals(target.getScheme()) || !API.getHost().equalsIgnoreCase(target.getHost())
                     || target.getPort() != -1 && target.getPort() != 443 || target.getUserInfo() != null || target.getFragment() != null) {
                 throw new IOException("GitHub 请求目标无法验证。");
             }
-            var connection = (HttpsURLConnection) target.toURL().openConnection();
+            var connection = connections.open(target);
             try {
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(8_000);

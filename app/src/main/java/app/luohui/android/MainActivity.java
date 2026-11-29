@@ -106,6 +106,7 @@ public final class MainActivity extends Activity {
     private Preferences preferences;
     private InboxStore store;
     private ModelClient model;
+    private AndroidSync deviceSync;
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private Provider checkingCourse;
@@ -150,6 +151,9 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(refresh);
         main.post(refresh);
     };
+    private final Runnable syncChanges = () -> {
+        if (settingsOpen && !isDestroyed() && !isFinishing()) render(true);
+    };
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -157,6 +161,8 @@ public final class MainActivity extends Activity {
         preferences = new Preferences(this);
         store = new InboxStore(this);
         model = new ModelClient(this);
+        deviceSync = AndroidSync.get(this);
+        if (deviceSync != null) deviceSync.subscribe(syncChanges);
         courses = new CourseSync(this);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         root = ui.column();
@@ -210,6 +216,7 @@ public final class MainActivity extends Activity {
         learnHomework();
         if (returnedAssignment != null) checkReturnedAssignment();
         CourseSyncJob.schedule(this);
+        if (deviceSync != null) deviceSync.restore();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -231,6 +238,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         InboxStore.unsubscribe(changes);
+        if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
         main.removeCallbacks(refresh);
         executor.shutdown();
         store.close();
@@ -1156,6 +1164,8 @@ public final class MainActivity extends Activity {
             ui.add(itemSettings, ui.text(itemRules.summary(), 13, Paper.MUTED, false), 5);
             ui.add(body, itemSettings, 10);
         }
+
+        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync);
 
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();

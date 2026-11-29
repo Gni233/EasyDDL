@@ -36,6 +36,11 @@ public final class GitHubSyncSession {
         this(app, authorization, vault, GitHubSync::new, System::currentTimeMillis);
     }
 
+    public GitHubSyncSession(GitHubAuthorization.App app, GitHubAuthorization authorization, Vault vault,
+                             GitHubSync.Connections connections) {
+        this(app, authorization, vault, token -> new GitHubSync(token, connections), System::currentTimeMillis);
+    }
+
     GitHubSyncSession(GitHubAuthorization.App app, GitHubAuthorization authorization, Vault vault,
                       Function<String, GitHubSync> remote, LongSupplier now) {
         this.app = Objects.requireNonNull(app);
@@ -81,12 +86,14 @@ public final class GitHubSyncSession {
     }
 
     public synchronized Status sync(Inbox inbox) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var saved = current();
         if (saved.key == null || saved.binding == null) throw new IOException("请先完成跨设备同步设置。");
         var workspace = saved.binding.workspace();
         var local = inbox.prepare(workspace);
         try {
             var synced = remote.apply(saved.token.access()).exchange(saved.binding, saved.key, local);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             inbox.apply(workspace, synced);
             var checked = new Saved(saved.token, saved.binding, saved.key, now.getAsLong());
             write(checked);
