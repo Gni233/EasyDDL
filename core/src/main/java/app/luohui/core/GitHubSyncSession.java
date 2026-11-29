@@ -92,10 +92,10 @@ public final class GitHubSyncSession {
         var workspace = saved.binding.workspace();
         var local = inbox.prepare(workspace);
         try {
-            var synced = remote.apply(saved.token.access()).exchange(saved.binding, saved.key, local);
+            var synced = remote.apply(saved.token.access()).exchangeBound(saved.binding, saved.key, local);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            inbox.apply(workspace, synced);
-            var checked = new Saved(saved.token, saved.binding, saved.key, now.getAsLong());
+            inbox.apply(workspace, synced.state());
+            var checked = new Saved(saved.token, synced.binding(), saved.key, now.getAsLong());
             write(checked);
             return status(checked);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }

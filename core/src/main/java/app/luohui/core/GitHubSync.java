@@ -1,5 +1,6 @@
 package app.luohui.core;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.UUID;
 import javax.net.ssl.HttpsURLConnection;
@@ -25,6 +27,8 @@ public final class GitHubSync {
     private static final String CONTENT = "application/vnd.github.object+json";
     private static final String RAW = "application/vnd.github.raw+json";
     private static final int MAX_METADATA = 96 * 1024;
+    private static final int REPOS_PER_PAGE = 25;
+    private static final int MAX_REPO_PAGE = 512 * 1024;
     private static final int MAX_CONTENT_JSON = SyncEnvelope.MAX_BYTES * 2;
 
     public record Binding(long accountId, long repositoryId, String repository, UUID workspace) {
@@ -106,16 +110,30 @@ public final class GitHubSync {
     }
 
     public SyncState exchange(Binding binding, String recoveryKey, SyncState local) throws IOException {
+        return exchangeBound(binding, recoveryKey, local).state;
+    }
+
+    record BoundState(Binding binding, SyncState state) {}
+
+    BoundState exchangeBound(Binding binding, String recoveryKey, SyncState local) throws IOException {
         Objects.requireNonNull(binding);
         var account = account();
         ensureAccount(account, binding);
-        return SyncExchange.exchange(binding.workspace, recoveryKey, local, new SyncExchange.Repository() {
+        var target = new SyncExchange.Repository() {
+            private Binding current = binding;
+
+            private RepositoryData verified() throws IOException {
+                var destination = verify(account, current);
+                current = destination.binding;
+                return destination;
+            }
+
             @Override public SyncExchange.Head read() throws IOException {
-                return readHead(verify(account, binding));
+                return readHead(verified());
             }
 
             @Override public boolean put(String expectedRevision, byte[] ciphertext) throws IOException {
-                var repository = verify(account, binding);
+                var repository = verified();
                 var body = object("message", "Update encrypted Qingsonghui state",
                         "content", Base64.getEncoder().encodeToString(ciphertext));
                 if (expectedRevision != null) putJson(body, "sha", expectedRevision);
@@ -123,23 +141,34 @@ public final class GitHubSync {
                 if (result.status == 200 || result.status == 201) return true;
                 if (result.status == 409) return false;
                 if (result.status == 422) {
-                    var current = readHead(verify(account, binding));
-                    if (!Objects.equals(current == null ? null : current.revision(), expectedRevision)) return false;
+                    var head = readHead(verified());
+                    if (!Objects.equals(head == null ? null : head.revision(), expectedRevision)) return false;
                 }
                 throw failure(result.status);
             }
-        });
+        };
+        var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target);
+        return new BoundState(target.current, merged);
     }
 
     private RepositoryData locateOrCreate(Account account) throws IOException {
+        var known = discover(account, null);
+        if (known != null) return verifyListed(account, known);
         var path = "/repos/" + account.login + "/" + REPOSITORY;
         var existing = send("GET", path, JSON, null, MAX_METADATA);
         if (existing.status == 200) return repository(existing.json(), account, null);
         if (existing.status != 404) throw failure(existing.status);
-        var draft = object("name", REPOSITORY, "description", MARKER + UUID.randomUUID(), "private", true,
+        UUID workspace = UUID.randomUUID();
+        var draft = object("name", REPOSITORY, "description", MARKER + workspace, "private", true,
                 "auto_init", true, "has_issues", false, "has_projects", false, "has_wiki", false);
         var created = send("POST", "/user/repos", JSON, draft, MAX_METADATA);
-        if (created.status == 201) return repository(created.json(), account, null);
+        if (created.status == 201) {
+            var provisioned = repository(created.json(), account, null);
+            if (!workspace.equals(provisioned.binding.workspace) || !REPOSITORY.equalsIgnoreCase(provisioned.binding.repository)) {
+                throw new IOException("GitHub 返回的仓库与本次创建请求不一致。");
+            }
+            return provisioned;
+        }
         if (created.status == 422 || created.status == 409) {
             var concurrent = send("GET", path, JSON, null, MAX_METADATA);
             if (concurrent.status == 200) return repository(concurrent.json(), account, null);
@@ -152,8 +181,51 @@ public final class GitHubSync {
     private RepositoryData verify(Account account, Binding binding) throws IOException {
         ensureAccount(account, binding);
         var result = send("GET", "/repos/" + account.login + "/" + binding.repository, JSON, null, MAX_METADATA);
+        if (result.status == 200) {
+            var data = result.json();
+            if (data.optLong("id", -1) == binding.repositoryId) return repository(data, account, binding);
+        } else if (result.status != 404) {
+            throw failure(result.status);
+        }
+        var found = discover(account, binding);
+        if (found == null) throw new IOException("无法确认原同步仓库，请检查 GitHub 授权和仓库状态。");
+        return verifyListed(account, found);
+    }
+
+    private RepositoryData verifyListed(Account account, Binding binding) throws IOException {
+        var result = send("GET", "/repos/" + account.login + "/" + binding.repository, JSON, null, MAX_METADATA);
         if (result.status != 200) throw failure(result.status);
         return repository(result.json(), account, binding);
+    }
+
+    private Binding discover(Account account, Binding expected) throws IOException {
+        Binding selected = null;
+        var seen = new HashSet<Long>();
+        for (int page = 1; ; page++) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+            String path = "/user/repos?affiliation=owner&sort=full_name&direction=asc&per_page=" + REPOS_PER_PAGE + "&page=" + page;
+            var result = send("GET", path, JSON, null, MAX_REPO_PAGE);
+            if (result.status != 200) throw failure(result.status);
+            try {
+                var entries = new JSONArray(new String(result.body, StandardCharsets.UTF_8));
+                if (entries.length() > REPOS_PER_PAGE) throw new IOException("无法核对 GitHub 仓库列表的分页。");
+                for (int index = 0; index < entries.length(); index++) {
+                    var entry = entries.getJSONObject(index);
+                    long id = entry.getLong("id");
+                    if (id <= 0 || !seen.add(id)) throw new IOException("GitHub 仓库列表已变化，请重试连接。");
+                    if (expected != null) {
+                        if (id == expected.repositoryId) return repository(entry, account, expected).binding;
+                        continue;
+                    }
+                    if (!entry.optString("description", "").startsWith(MARKER)
+                            || entry.getJSONObject("owner").getLong("id") != account.id) continue;
+                    var binding = repository(entry, account, null).binding;
+                    if (selected != null) throw new IOException("发现多个轻松汇同步仓库，无法自动确定使用哪一个。");
+                    selected = binding;
+                }
+                if (entries.length() < REPOS_PER_PAGE) return selected;
+            } catch (JSONException invalid) { throw new IOException("GitHub 返回的仓库列表无法读取。", invalid); }
+        }
     }
 
     private static void ensureAccount(Account account, Binding binding) throws IOException {
@@ -184,7 +256,7 @@ public final class GitHubSync {
             if (!data.getBoolean("private") || !"private".equals(data.getString("visibility"))
                     || data.optBoolean("archived") || data.optBoolean("disabled") || data.optBoolean("fork")
                     || owner.getLong("id") != account.id || !owner.getString("login").equalsIgnoreCase(account.login)
-                    || !description.startsWith(MARKER) || expected == null && !REPOSITORY.equalsIgnoreCase(name)) {
+                    || !description.startsWith(MARKER)) {
                 throw new IOException("当前仓库不符合轻松汇私有同步仓库的绑定条件。");
             }
             String marker = description.substring(MARKER.length());

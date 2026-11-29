@@ -71,8 +71,17 @@ public final class GitHubSyncCases {
         require(api.writes == writes, "unreadable file is not assumed missing");
         api.missingFile = false;
         api.name = "study-sync-renamed";
+        api.replacedDefault = true;
         require(github.connect(binding).repository().equals(api.name), "canonical rename preserves numeric binding");
         require(github.exchange(binding, KEY, unified).sameRevision(unified) && api.writes == writes, "renamed bound repository is reused");
+        api.renameOnLaterPage = true;
+        var fresh = github.connect(null);
+        require(fresh.repositoryId() == binding.repositoryId() && fresh.workspace().equals(binding.workspace())
+                && api.creates == 1 && api.listLaterReads > 0, "a fresh device finds a renamed workspace on a later page even after name reuse");
+        api.extraMarked = true;
+        reject(() -> github.connect(null));
+        require(github.connect(binding).equals(fresh) && api.creates == 1 && api.writes == writes,
+                "new devices stop on ambiguous workspaces and an existing device keeps its verified ID");
 
         var rival = new FakeApi();
         rival.claimOnCreate = true;
@@ -81,6 +90,16 @@ public final class GitHubSyncCases {
         rival.description = "Another intentionally private project";
         reject(() -> new GitHubSync(rival).connect(null));
         require(rival.creates == 1 && rival.writes == 0, "unrelated same-name repository is left alone");
+
+        var incomplete = new FakeApi();
+        incomplete.renameOnLaterPage = true;
+        incomplete.listLaterDenied = true;
+        reject(() -> new GitHubSync(incomplete).connect(null));
+        require(incomplete.listLaterReads == 1 && incomplete.creates == 0, "an unreadable later page never starts provisioning");
+        incomplete.listLaterDenied = false;
+        incomplete.repeatPage = true;
+        reject(() -> new GitHubSync(incomplete).connect(null));
+        require(incomplete.creates == 0, "repeated metadata pages cannot drive indefinite requests or creation");
         verifySignInAndRecovery(initial);
     }
 
@@ -136,6 +155,8 @@ public final class GitHubSyncCases {
 
         var secondVault = new MemoryVault();
         var android = new GitHubSyncSession(app, credentials, secondVault, ignored -> repo, clock::get);
+        api.name = "restored-after-rename";
+        api.replacedDefault = true;
         android.authorize(token);
         require(android.finishSetup().phase() == GitHubSyncSession.Phase.RECOVERY_KEY && api.creates == 1,
                 "second device detects the existing encrypted state and defers synchronization");
@@ -173,6 +194,8 @@ public final class GitHubSyncCases {
         reopened.sync(first);
         require(rotations.get() == 1 && new JSONObject(primaryVault.value).getJSONObject("authorization").getString("refresh").equals(refreshFixture("b")),
                 "refresh rotation is saved durably before sync proceeds");
+        require(new JSONObject(primaryVault.value).getJSONObject("repository").getString("name").equals(api.name),
+                "successful sync saves the verified current repository name after rename");
         reopened.disconnect();
         reject(() -> reopened.sync(first));
         api.userId++;
@@ -212,8 +235,9 @@ public final class GitHubSyncCases {
         long userId = ownerId, id = 8271;
         String name = "qingsonghui-sync", description = "";
         UUID workspace;
-        int creates, writes, metadataReads, blobReads;
+        int creates, writes, metadataReads, blobReads, listLaterReads;
         boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
+        boolean replacedDefault, renameOnLaterPage, listLaterDenied, repeatPage, extraMarked;
         byte[] encrypted, competition;
 
         @Override public GitHubSync.Reply request(String method, String path, String accept, byte[] body, int limit) throws IOException {
@@ -225,6 +249,22 @@ public final class GitHubSyncCases {
             String base = "/repos/sample-owner/" + name;
             if (path.equals("/user") && method.equals("GET")) {
                 return json(200, new JSONObject().put("id", userId).put("login", "sample-owner").put("type", "User"));
+            }
+            if (path.startsWith("/user/repos?") && method.equals("GET")) {
+                require(path.contains("affiliation=owner") && path.contains("per_page=25"), "lookup scopes metadata to owned repositories");
+                boolean first = path.endsWith("&page=1");
+                if (!first) listLaterReads++;
+                if (!first && listLaterDenied) return status(403);
+                var entries = new JSONArray();
+                if (renameOnLaterPage && (first || repeatPage)) {
+                    for (int pageEntry = 0; pageEntry < 25; pageEntry++) {
+                        entries.put(new JSONObject().put("id", 101 + pageEntry).put("name", "other-sample-" + pageEntry));
+                    }
+                } else {
+                    if (exists) entries.put(repository());
+                    if (extraMarked) entries.put(repository().put("id", id + 2).put("name", "another-sync-copy"));
+                }
+                return new GitHubSync.Reply(200, entries.toString().getBytes(StandardCharsets.UTF_8));
             }
             if (path.equals("/user/repos") && method.equals("POST")) {
                 creates++;
@@ -243,6 +283,8 @@ public final class GitHubSyncCases {
             }
             if ((path.equals(base) || path.equals("/repos/sample-owner/qingsonghui-sync")) && method.equals("GET")) {
                 metadataReads++;
+                if (replacedDefault && !path.equals(base)) return json(200, repository().put("id", id + 17)
+                        .put("name", "qingsonghui-sync").put("description", "Another private project using the previous name"));
                 return exists ? json(200, repository()) : status(404);
             }
             if (path.equals(base + "/contents") && method.equals("GET")) {
