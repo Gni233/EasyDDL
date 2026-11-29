@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Collections;
 import java.util.function.Consumer;
 
@@ -48,6 +49,7 @@ final class CourseDiscovery {
     private final FrameLayout parent;
     private final WebView view;
     private final String catalogScript;
+    private final String allTermsScript;
     private final String workTabScript;
     private final String assignmentsScript;
     private final String previewScript;
@@ -56,8 +58,11 @@ final class CourseDiscovery {
     private final String scope;
     private final boolean resume;
     private final boolean rosterOnly;
-    private final java.util.Set<String> reviewedCourses;
+    private final Set<String> reviewedCourses;
+    private final Set<String> trackedCourses;
     private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
+    private final Set<String> missingCourses = new HashSet<>();
+    private final Set<String> supplementalCourses = new HashSet<>();
     private final HashSet<String> catalogPages = new HashSet<>();
     private final HashSet<String> assignmentPages = new HashSet<>();
     private final HashSet<String> alreadyChecked = new HashSet<>();
@@ -82,6 +87,7 @@ final class CourseDiscovery {
     private boolean loading;
     private boolean partial;
     private boolean currentTerm = true;
+    private boolean seekingTrackedCourses;
     private boolean closed;
     private boolean coursePartial;
     private boolean courseUnresolved;
@@ -106,10 +112,12 @@ final class CourseDiscovery {
         journal = sync.progress(provider);
         var rule = new Preferences(owner).rule();
         reviewedCourses = sync.reviewCourses(rule, provider);
+        trackedCourses = provider == Provider.UCAS && rule.courseHomework(provider) ? sync.trackedCourses(provider) : reviewedCourses;
         scope = CourseReview.scope(rule, provider, reviewedCourses);
         rosterOnly = reviewedCourses.isEmpty() && CourseSync.rosterOnly(rule, provider);
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
+        allTermsScript = frames(raw.replace("__LUOHUI_ACTION__", "review-all"), true);
         workTabScript = frames(raw.replace("__LUOHUI_ACTION__", "work"), false);
         assignmentsScript = frames(CourseSync.asset(owner, "chaoxing-assignments.js"), true);
         previewScript = CourseSync.asset(owner, "chaoxing-work-previews.js")
@@ -210,7 +218,7 @@ final class CourseDiscovery {
         int page = navigation;
         Step expected = step;
         String script = switch (step) {
-            case CATALOG -> catalogScript;
+            case CATALOG -> seekingTrackedCourses ? allTermsScript : catalogScript;
             case COURSE -> workTabScript;
             case ASSIGNMENTS -> assignmentsScript;
         };
@@ -247,9 +255,12 @@ final class CourseDiscovery {
         }
         var rows = data.optJSONArray("courses");
         if (!state.equals("list") || rows == null || rows.length() == 0 && !data.optBoolean("empty")) { again(550); return; }
+        if (seekingTrackedCourses && !data.optBoolean("allTerms")) { again(550); return; }
         partial |= data.optBoolean("partial");
-        if (term.isEmpty()) term = data.optString("term");
-        currentTerm &= data.optBoolean("currentTerm") && term.equals(data.optString("term"));
+        if (!seekingTrackedCourses) {
+            if (term.isEmpty()) term = data.optString("term");
+            currentTerm &= data.optBoolean("currentTerm") && term.equals(data.optString("term"));
+        }
         int i = 0;
         for (; i < rows.length() && found.size() < 120; i++) {
             var row = rows.optJSONObject(i);
@@ -258,7 +269,10 @@ final class CourseDiscovery {
             String key = row.optString("key");
             if (provider.accepts(url) && CourseLinks.studyPage(url) && !key.isEmpty() && key.length() <= 400) {
                 String id = CourseProgress.hash(key);
-                found.putIfAbsent(id, new Course(url, row.optString("title"), id, CourseLinks.catalogCourseId(key)));
+                String courseId = CourseLinks.catalogCourseId(key);
+                if (!seekingTrackedCourses || courseId != null && missingCourses.contains(courseId)) {
+                    found.putIfAbsent(id, new Course(url, row.optString("title"), id, courseId));
+                }
             }
             else partial = true;
         }
@@ -271,8 +285,15 @@ final class CourseDiscovery {
             }
             partial = true;
         }
-        courses = new ArrayList<>(found.values());
-        if (courses.isEmpty() && !data.optBoolean("empty")) { finish(State.UNAVAILABLE); return; }
+        if (seekingTrackedCourses) {
+            finishCatalog();
+            return;
+        }
+        finishPrimaryCatalog();
+    }
+
+    private void finishPrimaryCatalog() {
+        courses.addAll(found.values());
         sync.catalogReached(provider);
         boolean rosterVerified = saveRoster();
         if (rosterOnly) {
@@ -280,26 +301,41 @@ final class CourseDiscovery {
             finish(rosterVerified ? State.READY : State.PARTIAL);
             return;
         }
-        if (!reviewedCourses.isEmpty()) {
-            var matched = new HashSet<String>();
-            found.values().removeIf(course -> {
-                String id = course.courseId();
-                if (id == null || !reviewedCourses.contains(id)) return true;
-                matched.add(id);
-                return false;
-            });
-            courses = new ArrayList<>(found.values());
-            partial |= matched.size() != reviewedCourses.size();
+        if (!reviewedCourses.isEmpty()) courses.removeIf(course -> !tracked(course.courseId(), reviewedCourses));
+        missingCourses.addAll(trackedCourses);
+        for (var course : courses) missingCourses.remove(course.courseId());
+        if (provider == Provider.UCAS && !missingCourses.isEmpty() && courses.size() < 120) {
+            seekingTrackedCourses = true;
+            found.clear();
+            catalogPages.clear();
+            catalogPages.add(provider.catalog);
+            navigate(provider.catalog, Step.CATALOG);
+        } else {
+            finishCatalog();
         }
+    }
+
+    private static boolean tracked(String courseId, Set<String> candidates) { return courseId != null && candidates.contains(courseId); }
+
+    private void finishCatalog() {
+        if (seekingTrackedCourses) {
+            for (var course : found.values()) {
+                if (courses.size() >= 120) { partial = true; break; }
+                courses.add(course);
+                supplementalCourses.add(course.key());
+            }
+            for (var course : found.values()) if (supplementalCourses.contains(course.key())) missingCourses.remove(course.courseId());
+        }
+        partial |= !missingCourses.isEmpty();
         if (!partial && !courses.isEmpty()) {
-            var keys = new ArrayList<>(found.keySet());
+            var keys = courses.stream().map(Course::key).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
             Collections.sort(keys);
             catalogHash = CourseProgress.hash(provider.name() + '\n' + term + '\n' + String.join("\n", keys));
             if (resume) {
                 var saved = journal.read(scope, System.currentTimeMillis());
                 if (saved != null && saved.catalog().equals(catalogHash)) {
                     alreadyChecked.addAll(saved.checked());
-                    alreadyChecked.retainAll(found.keySet());
+                    alreadyChecked.retainAll(keys);
                     checked = alreadyChecked.size();
                 }
             } else clearJournal();
@@ -352,8 +388,9 @@ final class CourseDiscovery {
             assignmentPages.clear();
             assignmentPages.add(view.getUrl());
         }
+        boolean includeOpen = !targeted && !courseStatusOnly();
         CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
-                !targeted && reviewedCourses.isEmpty(), true, false, targeted ? null : scope, imported -> {
+                includeOpen, true, false, targeted ? null : scope, imported -> {
             if (closed) return;
             if (!targeted && !currentScope()) { finish(State.UNAVAILABLE); return; }
             if (imported == null) {
@@ -371,7 +408,7 @@ final class CourseDiscovery {
             reopened.addAll(imported.reopened());
             verifiedAssignments.putAll(imported.verified());
             String next = data.optString("next");
-            if (targeted || !reviewedCourses.isEmpty()) finishAssignmentPage(next);
+            if (!includeOpen) finishAssignmentPage(next);
             else collectPreviews(imported.previews(), () -> finishAssignmentPage(next));
         });
     }
@@ -458,10 +495,15 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         navigation++;
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
+        var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
         if (confirmed.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, reviewedCourses, saved -> {
+        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, limited, !reviewedCourses.isEmpty(), saved -> {
             if (!closed) settleCourse(complete && saved);
         });
+    }
+
+    private boolean courseStatusOnly() {
+        return !reviewedCourses.isEmpty() || supplementalCourses.contains(courses.get(courseIndex).key());
     }
 
     private void settleCourse(boolean complete) {
@@ -477,13 +519,13 @@ final class CourseDiscovery {
     private void failedPage() {
         if (closed) return;
         if (assignmentKey != null) { finish(State.UNAVAILABLE); return; }
-        if (step == Step.CATALOG && found.isEmpty()) { finish(State.UNAVAILABLE); return; }
+        if (step == Step.CATALOG && !seekingTrackedCourses && found.isEmpty()) { finish(State.UNAVAILABLE); return; }
         partial = true;
-        if (step == Step.CATALOG) courses = new ArrayList<>(found.values());
         int page = navigation;
         main.post(() -> {
             if (closed || page != navigation) return;
-            if (step == Step.CATALOG) advance();
+            if (step == Step.CATALOG && seekingTrackedCourses) finishCatalog();
+            else if (step == Step.CATALOG) finishPrimaryCatalog();
             else finishCourse(false, false);
         });
     }

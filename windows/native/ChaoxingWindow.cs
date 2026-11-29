@@ -32,7 +32,8 @@ internal sealed class ChaoxingWindow : Form
     private readonly ChaoxingWorkLinks workLinks;
     private readonly bool background;
     private readonly bool catalogOnly;
-    private readonly HashSet<string> reviewCourses;
+    private readonly bool reviewOnly;
+    private readonly HashSet<string> trackedCourses;
     private readonly bool campus;
     private readonly string resumeCatalog;
     private readonly HashSet<string> resumeCourses = new HashSet<string>(StringComparer.Ordinal);
@@ -52,20 +53,23 @@ internal sealed class ChaoxingWindow : Form
 
     protected override bool ShowWithoutActivation { get { return background; } }
 
-    internal static int Open(int parentId, string profile, string initial, bool background, string resume, bool catalogOnly, string[] reviewCourses)
+    internal static int Open(int parentId, string profile, string initial, bool background, string resume, bool catalogOnly,
+        bool reviewOnly, string[] trackedCourses)
     {
         Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume, catalogOnly, reviewCourses))
+        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume, catalogOnly, reviewOnly, trackedCourses))
             Application.Run(window);
         return 0;
     }
 
-    private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume, bool catalogOnly, string[] reviewCourses)
+    private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume, bool catalogOnly,
+        bool reviewOnly, string[] trackedCourses)
     {
         this.background = background;
         this.catalogOnly = catalogOnly;
-        this.reviewCourses = new HashSet<string>(reviewCourses, StringComparer.Ordinal);
+        this.reviewOnly = reviewOnly;
+        this.trackedCourses = new HashSet<string>(trackedCourses, StringComparer.Ordinal);
         campus = IsUcasHost(new Uri(initial).IdnHost);
         if (background && resume.Length > 0 && resume.Length <= 12000)
         {
@@ -100,9 +104,9 @@ internal sealed class ChaoxingWindow : Form
             lastUpgrade = null;
             if (browser.CoreWebView2 != null) browser.Reload();
         }));
-        if (!catalogOnly && this.reviewCourses.Count == 0) controls.Controls.Add(sync);
+        if (!catalogOnly && !reviewOnly) controls.Controls.Add(sync);
         if (catalogOnly) syncAll.Text = "检查课程目录";
-        if (this.reviewCourses.Count > 0) syncAll.Text = "核对提交状态";
+        if (reviewOnly) syncAll.Text = "核对提交状态";
         controls.Controls.Add(syncAll);
         controls.Controls.Add(remember);
         Controls.Add(browser);
@@ -215,7 +219,10 @@ internal sealed class ChaoxingWindow : Form
                 {
                     if (WasReplaced(args)) return;
                     if (args.IsSuccess) lastUpgrade = null;
-                    bool studyPage = args.IsSuccess && IsOfficial(view.Source, false);
+                    bool official = IsOfficial(view.Source, true);
+                    bool studyAddress = IsOfficial(view.Source, false);
+                    bool needsLogin = official && (!studyAddress || args.HttpStatusCode == 401);
+                    bool studyPage = args.IsSuccess && studyAddress && !needsLogin;
                     sync.Enabled = studyPage;
                     if (syncing && studyPage) return;
                     status.Text = studyPage ? syncAfterLogin ? "正在查找你的课程…" : "课程网页已打开。"
@@ -223,12 +230,12 @@ internal sealed class ChaoxingWindow : Form
                         : blockedHost != null ? "无法打开这个网页地址 · " + blockedHost
                         : "网页加载失败 · " + args.WebErrorStatus + "。可刷新重试。";
                     if (studyPage) pendingNavigation = 2;
-                    else if (!args.IsSuccess && !syncing) EndScan("CHAO_NAVIGATION_ERROR");
-                    else if (IsOfficial(view.Source, true))
+                    else if (needsLogin)
                     {
                         authenticatedSession = false;
                         EndScan("CHAO_LOGIN");
                     }
+                    else if (!args.IsSuccess && !syncing) EndScan("CHAO_NAVIGATION_ERROR");
                 };
                 view.FrameCreated += delegate(object sender, CoreWebView2FrameCreatedEventArgs args) { Track(args.Frame); };
                 view.Navigate(IsOfficial(initial, true) ? initial : Home);
@@ -344,44 +351,12 @@ internal sealed class ChaoxingWindow : Form
             }
             string provider = campus ? "UCAS" : "CHAOXING";
             if (!background) await RememberSession();
-            if (catalog.empty)
-            {
-                if (catalog.currentTerm && !catalog.partial) SendCatalog(provider, catalog.term, new string[0]);
-                status.Text = "当前课程平台显示暂无课程。";
-                SendReport(provider, catalog.term, 0, 0, catalog.partial || catalogOnly && !catalog.currentTerm, new List<string>());
-                return;
-            }
-
-            var available = new Dictionary<string, CourseLink>(StringComparer.Ordinal);
-            var seenPages = new HashSet<string>(StringComparer.Ordinal);
+            var primary = await ReadCatalog(catalog, "list", null);
+            if (ending || IsDisposed) return;
+            var available = primary.Courses;
             string term = catalog.term;
-            bool currentTerm = catalog.currentTerm;
-            bool partial = false;
-            for (int page = 0; page < 10 && catalog != null; page++)
-            {
-                partial |= catalog.partial;
-                foreach (CourseLink course in catalog.courses ?? new CourseLink[0])
-                {
-                    if (available.Count < 120 && IsOfficial(course.url, false) && !string.IsNullOrWhiteSpace(course.key) && course.key.Length <= 400)
-                        available[Hash(course.key)] = course;
-                    else partial = true;
-                }
-                if (string.IsNullOrWhiteSpace(catalog.next)) break;
-                if (page == 9 || available.Count >= 120 || !seenPages.Add(catalog.next) || !await Navigate(catalog.next))
-                {
-                    partial = true;
-                    break;
-                }
-                catalog = await WaitFor(async delegate
-                {
-                    CourseView next = await ReadCourseView("list");
-                    return next != null && next.state == "list" ? next : null;
-                });
-                if (catalog == null || catalog.state != "list") { partial = true; break; }
-                currentTerm &= catalog.currentTerm && term == catalog.term;
-            }
-
-            bool verifiedCatalog = currentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title));
+            bool partial = primary.Partial;
+            bool verifiedCatalog = primary.CurrentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title));
             if (verifiedCatalog)
                 SendCatalog(provider, term, available.Values.Select(course => course.title).ToArray());
             if (catalogOnly)
@@ -390,16 +365,41 @@ internal sealed class ChaoxingWindow : Form
                 SendReport(provider, term, verifiedCatalog ? available.Count : 0, available.Count, !verifiedCatalog, new List<string>());
                 return;
             }
-            if (reviewCourses.Count > 0)
+            if (reviewOnly)
             {
-                var matched = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var entry in available.ToArray())
+                    if (!trackedCourses.Contains(CourseIdentifier(entry.Value.key))) available.Remove(entry.Key);
+            }
+            var missing = new HashSet<string>(trackedCourses, StringComparer.Ordinal);
+            missing.ExceptWith(available.Values.Select(course => CourseIdentifier(course.key)));
+            var supplemental = new HashSet<string>(StringComparer.Ordinal);
+            if (campus && missing.Count > 0 && available.Count < 120)
+            {
+                status.Text = "正在查找已有作业所属课程…";
+                if (await Navigate(UcasCourses))
                 {
-                    string id = CourseIdentifier(entry.Value.key);
-                    if (id != null && reviewCourses.Contains(id)) matched.Add(id);
-                    else available.Remove(entry.Key);
+                    CourseView all = await WaitFor(() => ReadCatalogPage("review-all"));
+                    if (all != null)
+                    {
+                        var older = await ReadCatalog(all, "review-all", missing);
+                        partial |= older.Partial;
+                        foreach (var entry in older.Courses)
+                        {
+                            if (available.Count >= 120) { partial = true; break; }
+                            available[entry.Key] = entry.Value;
+                            supplemental.Add(entry.Key);
+                        }
+                        missing.ExceptWith(available.Values.Select(course => CourseIdentifier(course.key)));
+                    }
                 }
-                partial |= matched.Count != reviewCourses.Count;
+            }
+            if (ending || IsDisposed) return;
+            partial |= missing.Count > 0;
+            if (available.Count == 0)
+            {
+                status.Text = partial ? "已有课程暂未查到，稍后重试。" : "当前课程平台显示暂无课程。";
+                SendReport(provider, term, 0, 0, partial || !catalog.empty, new List<string>());
+                return;
             }
             string catalogKey = partial ? null : Hash(provider + "\n" + (term ?? "") + "\n" +
                 string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
@@ -430,12 +430,13 @@ internal sealed class ChaoxingWindow : Form
                     failedCourses.Add(course.title);
                     continue;
                 }
-                var pages = await ReadAssignmentSeries(course.title);
+                bool statusOnly = reviewOnly || supplemental.Contains(entry.Key);
+                var pages = await ReadAssignmentSeries(course.title, statusOnly);
                 if (ending || IsDisposed) return;
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
-                Emit(pages);
-                if (reviewCourses.Count == 0) await CollectPreviews(pages);
+                Emit(pages, statusOnly);
+                if (!statusOnly) await CollectPreviews(pages);
                 if (pages.Partial || frames.Count > 24) { partial = true; failedCourses.Add(course.title); }
                 else if (catalogKey != null) Console.WriteLine("CHAO_COURSE\t{0}\t{1}\t{2}", provider, catalogKey, entry.Key);
             }
@@ -461,6 +462,42 @@ internal sealed class ChaoxingWindow : Form
             syncing = false;
             if (!IsDisposed) syncAll.Enabled = true;
         }
+    }
+
+    private async Task<CatalogBatch> ReadCatalog(CourseView catalog, string action, ISet<string> only)
+    {
+        var result = new CatalogBatch { CurrentTerm = catalog.currentTerm };
+        var seenPages = new HashSet<string>(StringComparer.Ordinal) { browser.CoreWebView2.Source };
+        string term = catalog.term;
+        for (int page = 0; page < 10 && !ending && !IsDisposed; page++)
+        {
+            result.Partial |= catalog.partial;
+            result.CurrentTerm &= catalog.currentTerm && term == catalog.term;
+            foreach (CourseLink course in catalog.courses ?? new CourseLink[0])
+            {
+                if (!IsOfficial(course.url, false) || string.IsNullOrWhiteSpace(course.key) || course.key.Length > 400)
+                {
+                    result.Partial = true;
+                    continue;
+                }
+                if (only != null && !only.Contains(CourseIdentifier(course.key))) continue;
+                string key = Hash(course.key);
+                if (result.Courses.Count < 120 || result.Courses.ContainsKey(key)) result.Courses[key] = course;
+                else result.Partial = true;
+            }
+            if (string.IsNullOrWhiteSpace(catalog.next)) return result;
+            if (page == 9 || result.Courses.Count >= 120 || !seenPages.Add(catalog.next) || !await Navigate(catalog.next)) break;
+            catalog = await WaitFor(() => ReadCatalogPage(action));
+            if (catalog == null) break;
+        }
+        result.Partial = true;
+        return result;
+    }
+
+    private async Task<CourseView> ReadCatalogPage(string action)
+    {
+        CourseView result = await ReadCourseView(action);
+        return result != null && result.state == "list" && (action != "review-all" || result.allTerms) ? result : null;
     }
 
     private static string CourseIdentifier(string key)
@@ -566,13 +603,13 @@ internal sealed class ChaoxingWindow : Form
         return evaluated;
     }
 
-    private async Task<AssignmentBatch> ReadAssignmentSeries(string title)
+    private async Task<AssignmentBatch> ReadAssignmentSeries(string title, bool statusOnly)
     {
         var batch = new AssignmentBatch();
         var targets = new HashSet<string>(StringComparer.Ordinal);
         for (int pageIndex = 0; pageIndex < 10 && !ending && !IsDisposed; pageIndex++)
         {
-            var page = await WaitFor(() => ReadAssignments(title, true));
+            var page = await WaitFor(() => ReadAssignments(title, true, statusOnly));
             if (page == null || batch.Pages.Count + page.Pages.Count > 25)
             {
                 batch.Partial = batch.MissingPages = true;
@@ -592,7 +629,7 @@ internal sealed class ChaoxingWindow : Form
         return batch.Pages.Count == 0 ? null : batch;
     }
 
-    private async Task<AssignmentBatch> ReadAssignments(string course, bool waitUntilReady)
+    private async Task<AssignmentBatch> ReadAssignments(string course, bool waitUntilReady, bool statusOnly = false)
     {
         var batch = new AssignmentBatch();
         var nextPages = new HashSet<string>(StringComparer.Ordinal);
@@ -612,7 +649,7 @@ internal sealed class ChaoxingWindow : Form
             batch.Partial |= (bool)page["more"] || (int)page["skipped"] > 0;
             batch.MissingPages |= (bool)page["more"];
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
-            string list = reviewCourses.Count > 0 || (int)page["inspected"] == 0 ? null
+            string list = statusOnly || (int)page["inspected"] == 0 ? null
                 : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
             page.Remove("listUrl");
             foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
@@ -637,7 +674,7 @@ internal sealed class ChaoxingWindow : Form
         batch.Partial |= nextPages.Count > 1;
         batch.MissingPages |= nextPages.Count > 1;
         batch.Next = nextPages.Count == 1 ? nextPages.First() : null;
-        if (reviewCourses.Count == 0)
+        if (!statusOnly)
         {
             workLinks.Save(targets);
             workLinks.SaveLists(lists);
@@ -645,11 +682,12 @@ internal sealed class ChaoxingWindow : Form
         return batch.Pages.Count == 0 ? null : batch;
     }
 
-    private void Emit(AssignmentBatch results)
+    private void Emit(AssignmentBatch results, bool statusOnly = false)
     {
         foreach (string result in results.Pages) Console.WriteLine("CHAO_PAGE\t" + Encode(result));
         bool missing = results.MissingPages || frames.Count > 24;
-        Console.WriteLine("CHAO_DONE\t{0}\t{1}", results.Partial || missing ? "1" : "0", missing ? "1" : "0");
+        Console.WriteLine("CHAO_DONE\t{0}\t{1}\t{2}", results.Partial || missing ? "1" : "0", missing ? "1" : "0",
+            statusOnly ? "review" : "intake");
     }
 
     private async Task CollectPreviews(AssignmentBatch batch)
@@ -712,6 +750,14 @@ internal sealed class ChaoxingWindow : Form
         public string next { get; set; }
         public CourseLink[] courses { get; set; }
         public bool currentTerm { get; set; }
+        public bool allTerms { get; set; }
+    }
+
+    private sealed class CatalogBatch
+    {
+        internal readonly Dictionary<string, CourseLink> Courses = new Dictionary<string, CourseLink>(StringComparer.Ordinal);
+        internal bool CurrentTerm;
+        internal bool Partial;
     }
 
     private sealed class CourseLink

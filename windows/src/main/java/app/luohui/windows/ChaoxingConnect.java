@@ -67,7 +67,7 @@ final class ChaoxingConnect {
 
     enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
     record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial,
-                Set<String> reportedCompleted, Set<String> pending, boolean covered) {}
+                Set<String> reportedCompleted, Set<String> pending, boolean covered, boolean statusOnly) {}
 
     interface Observer {
         void scan(Scan scan);
@@ -86,14 +86,15 @@ final class ChaoxingConnect {
 
     synchronized boolean running() { return process != null; }
 
-    synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, Set<String> reviewedCourses, CourseProgress.Checkpoint checkpoint,
+    synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, boolean reviewOnly,
+                              Set<String> trackedCourses, CourseProgress.Checkpoint checkpoint,
                               Observer observer) throws IOException {
         if (running()) return false;
         String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
         var arguments = new ArrayList<>(List.of("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive",
-                resume, !reviewedCourses.isEmpty() ? "review" : catalogOnly ? "catalog" : "homework"));
-        if (!reviewedCourses.isEmpty()) arguments.add(String.join(",", reviewedCourses.stream().sorted().limit(120).toList()));
+                resume, reviewOnly ? "review" : catalogOnly ? "catalog" : "homework"));
+        if (!trackedCourses.isEmpty()) arguments.add(String.join(",", trackedCourses.stream().sorted().limit(120).toList()));
         Process current = WindowsBridge.start(arguments.toArray(String[]::new));
         process = current;
         this.background = background;
@@ -234,7 +235,7 @@ final class ChaoxingConnect {
                     String[] fields = line.split("\t");
                     boolean partial = unmatchedPage || fields.length < 2 || !"0".equals(fields[1]);
                     boolean pagesMissing = unmatchedPage || (fields.length < 3 ? partial : !"0".equals(fields[2]));
-                    observer.scan(scan(pages, partial, pagesMissing, System.currentTimeMillis()));
+                    observer.scan(scan(pages, partial, pagesMissing, fields.length > 3 && "review".equals(fields[3]), System.currentTimeMillis()));
                     pages.clear();
                     unmatchedPage = false;
                 } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
@@ -312,6 +313,10 @@ final class ChaoxingConnect {
     }
 
     static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, long now) {
+        return scan(pages, partial, pagesMissing, false, now);
+    }
+
+    private static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, boolean statusOnly, long now) {
         Map<String, Input> inputs = new LinkedHashMap<>();
         Set<String> completed = new LinkedHashSet<>();
         Set<String> explicit = new LinkedHashSet<>();
@@ -368,7 +373,7 @@ final class ChaoxingConnect {
         partial |= pagesMissing || skipped > 0;
         var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
         return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial,
-                Set.copyOf(completed), Set.copyOf(pending), !pagesMissing);
+                Set.copyOf(completed), Set.copyOf(pending), !pagesMissing, statusOnly);
     }
 
     private static boolean readAssignmentKeys(JSONObject page, String field, Set<String> target) {

@@ -67,8 +67,10 @@
 
     let term = '';
     let currentTerm = false;
+    let allTerms = false;
     if (campusCatalog) {
         const bodyText = clean(document.body.innerText);
+        allTerms = /当前展示的是\s*全部课程/.test(bodyText);
         term = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText)?.[1] || '';
         if (term) {
             const dropdown = document.querySelectorAll('#selectddxs .zse_ul a, select option');
@@ -76,7 +78,27 @@
             available.sort((left, right) => semesterOrder(right) - semesterOrder(left));
             currentTerm = available.length > 0 && semesterOrder(available[0]) === semesterOrder({textContent: term});
         }
-        if (!term && /当前展示的是\s*全部课程/.test(bodyText)) {
+        if (action === 'review-all' && !allTerms) {
+            const all = element => /^(全部|全部课程)$/.test(clean(element.textContent));
+            const menu = document.querySelector('#selectddxs');
+            const trigger = menu?.querySelector('.zse_p');
+            const allOption = [...(menu?.querySelectorAll('.zse_ul a') || [])].find(all);
+            if (trigger && allOption && visible(trigger)) {
+                if (visible(allOption)) allOption.click();
+                else if (!all(trigger)) trigger.click();
+                return {state: 'term-wait'};
+            }
+            const select = [...document.querySelectorAll('select')].find(element => visible(element) &&
+                [...element.options].some(option => semesterPattern.test(clean(option.textContent))));
+            const option = select && [...select.options].find(item => !item.disabled && all(item));
+            if (option && select.value !== option.value) {
+                select.value = option.value;
+                select.dispatchEvent(new Event('input', {bubbles: true}));
+                select.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+            return {state: 'term-wait'};
+        }
+        if (action !== 'review-all' && !term && allTerms) {
             const campusSelect = document.querySelector('#selectddxs');
             const campusTrigger = campusSelect?.querySelector('.zse_p');
             if (campusTrigger && visible(campusTrigger)) {
@@ -115,6 +137,7 @@
             return {state: 'term-wait'};
         }
     }
+    if (action === 'review-all' && !allTerms) return null;
 
     const courseLinks = new Map();
     const containers = roots.length ? roots : [document.body];
@@ -149,6 +172,6 @@
     const next = nextButton && urlOf(nextButton);
     const nextPage = next && next.hostname === here.hostname && next.pathname === here.pathname && next.href !== here.href
         ? next.href : '';
-    return {state: 'list', term, currentTerm, empty, courses: courses.slice(0, 100), next: nextPage,
+    return {state: 'list', term, currentTerm, allTerms, empty, courses: courses.slice(0, 100), next: nextPage,
         partial: courses.length > 100 || candidateCards > courses.length || more && !nextPage};
 })('__LUOHUI_ACTION__')

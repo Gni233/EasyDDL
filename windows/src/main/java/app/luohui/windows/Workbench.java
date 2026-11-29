@@ -3210,15 +3210,18 @@ public final class Workbench {
             return;
         }
         var reviewed = reviewCourses(provider);
-        var run = new CourseRun(provider, background, CourseReview.scope(inbox.rule(), provider.core(), reviewed), reviewed);
         boolean catalogOnly = !inbox.rule().courseHomework(provider.core()) && reviewed.isEmpty();
+        var tracked = provider == Provider.UCAS && !catalogOnly && reviewed.isEmpty()
+                ? inbox.reviewCourses(provider.core(), System.currentTimeMillis()) : reviewed;
+        var run = new CourseRun(provider, background, CourseReview.scope(inbox.rule(), provider.core(), reviewed), reviewed, tracked);
         try {
             var journal = courseSync.progress(provider);
             var checkpoint = background && !catalogOnly ? journal.read(run.scope, System.currentTimeMillis()) : null;
             if (!background) {
                 journal.clear();
             }
-            if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, reviewed, checkpoint, new ChaoxingConnect.Observer() {
+            if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, !reviewed.isEmpty(), tracked,
+                    checkpoint, new ChaoxingConnect.Observer() {
                 @Override public void catalog(String term, List<String> titles) {
                     onCourseEvent(run, () -> {
                         if (provider != Provider.UCAS) return;
@@ -3415,22 +3418,25 @@ public final class Workbench {
         final boolean background;
         final String scope;
         final Set<String> reviewedCourses;
+        final Set<String> trackedCourses;
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 
-        CourseRun(Provider provider, boolean background, String scope, Set<String> reviewedCourses) {
+        CourseRun(Provider provider, boolean background, String scope, Set<String> reviewedCourses, Set<String> trackedCourses) {
             this.provider = provider;
             this.background = background;
             this.scope = scope;
             this.reviewedCourses = reviewedCourses;
+            this.trackedCourses = trackedCourses;
         }
     }
 
     private Map<String, Long> receiveCourseScan(ChaoxingConnect.Scan scan, CourseRun run) throws IOException {
         if (!frame.isDisplayable()) return Map.of();
-        var results = run.reviewedCourses.isEmpty() ? inbox.capture(scan.inputs()) : List.<DesktopInbox.Result>of();
+        boolean statusOnly = scan.statusOnly() || !run.reviewedCourses.isEmpty();
+        var results = statusOnly ? List.<DesktopInbox.Result>of() : inbox.capture(scan.inputs());
         Item before = inbox.item(selected);
         var reopened = new java.util.HashSet<String>();
         for (var input : scan.inputs()) {
@@ -3439,8 +3445,8 @@ public final class Workbench {
             if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
         }
         var confirmed = scan.completed();
-        if (!run.reviewedCourses.isEmpty()) {
-            if (inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.reviewedCourses)) {
+        if (statusOnly) {
+            if (inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.trackedCourses)) {
                 Item after = inbox.item(selected);
                 boolean justCompleted = before != null && !before.done() && after != null && after.done();
                 if (justCompleted) dayFilter = null;

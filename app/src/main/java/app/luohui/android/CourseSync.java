@@ -135,7 +135,10 @@ final class CourseSync {
     }
 
     Set<String> reviewCourses(Intake.Rule rule, Provider provider) {
-        if (rule.courseHomework(provider)) return Set.of();
+        return rule.courseHomework(provider) ? Set.of() : trackedCourses(provider);
+    }
+
+    Set<String> trackedCourses(Provider provider) {
         try (var inbox = new InboxStore(context)) {
             return inbox.reviewCourses(provider, System.currentTimeMillis());
         }
@@ -214,11 +217,11 @@ final class CourseSync {
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
-        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), done);
+        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), false, done);
     }
 
     static void reconcile(Context context, CourseSubmission completed, Set<String> reopened, Provider provider,
-                          String scope, Set<String> reviewed, Consumer<Boolean> done) {
+                          String scope, Set<String> reviewed, boolean reviewOnly, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
@@ -229,8 +232,8 @@ final class CourseSync {
                     saved = true;
                 } else {
                     var preferences = new Preferences(application);
-                    if (reviewed.isEmpty()) saved = preferences.withCurrentCourseScope(provider, scope, () -> {
-                        inbox.reconcileCourse(completed, reopened, null, Set.of());
+                    if (!reviewOnly) saved = preferences.withCurrentCourseScope(provider, scope, () -> {
+                        inbox.reconcileCourse(completed, reopened, reviewed.isEmpty() ? null : provider, reviewed);
                         return true;
                     }, false);
                     else saved = preferences.withCurrentCourseReview(provider, scope, reviewed, () -> {
