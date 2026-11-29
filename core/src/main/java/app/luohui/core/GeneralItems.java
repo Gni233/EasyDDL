@@ -229,7 +229,12 @@ public final class GeneralItems {
 
     public static Outcome apply(Item previous, Intake.Candidate notice, String body, Feed feed, long received, long now) {
         Item before = previous == null ? new Item(null, null, false, false, null, State.EMPTY) : previous;
-        if (calendar(feed) && notice.kind() == Kind.SCHEDULE) return calendar(before, notice, feed, received, now);
+        if (notice.kind() == Kind.SCHEDULE) {
+            if (calendar(feed)) return calendar(before, notice, feed, received, now);
+            if (before.state.calendar != null) return new Outcome(before, false);
+            return result(before.due == null ? notice.due() : before.due, before.link == null ? notice.link() : before.link,
+                    before.done, before.attention, before.completedAt, before.state, false);
+        }
         if (notice.kind() == Kind.REFERENCE || notice.kind() == Kind.OTHER) return collection(before, notice, feed, received, now);
         State state = before.state;
         String reference = state.reference;

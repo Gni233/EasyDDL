@@ -18,6 +18,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.SignupMatch;
+import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkMatch;
@@ -941,7 +942,8 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             boolean calendar = GeneralItems.calendar(feed);
-            String action = calendar ? null : GeneralItems.linkKey(candidate.link());
+            boolean schedule = candidate.kind() == Intake.Kind.SCHEDULE;
+            String action = schedule ? null : GeneralItems.linkKey(candidate.link());
             boolean topicPreview = candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null
                     && action != null && !rule.forSource(Intake.Source.IMPORT).topicKeywords().isEmpty();
             if (candidate.kind() == Intake.Kind.REFERENCE && feed != null) {
@@ -984,7 +986,9 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             String topicKey = webTopic && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
-            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, webTopic || topicPreview ? null : feed);
+            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action,
+                    webTopic || topicPreview || schedule && !calendar ? null : feed);
+            if (previous == null && schedule && !demo) previous = schedulePeer(database, candidate, calendar, zone);
             if (previous == null && !demo && !candidate.isChange() && SyncFields.actionKind(candidate.kind())) {
                 var workspace = syncWorkspace(database);
                 if (workspace != null) {
@@ -1074,7 +1078,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var values = new ContentValues();
             values.put("due", item.due());
             values.put("link", item.link());
-            values.put("action_key", calendar ? null : GeneralItems.linkKey(item.link()));
+            values.put("action_key", schedule ? null : GeneralItems.linkKey(item.link()));
             values.put("done", item.done() ? 1 : 0);
             values.put("attention", item.attention() ? 1 : 0);
             values.put("completed_at", item.completedAt());
@@ -1449,6 +1453,25 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         if (actionKey == null) return null;
         return uniqueAction(database, kind, sample, actionKey, -1);
+    }
+
+    private Entry schedulePeer(SQLiteDatabase database, Intake.Candidate candidate, boolean calendar, ZoneId zone) {
+        var key = ScheduleMatch.key(candidate.title(), candidate.link(), candidate.due());
+        if (key == null) return null;
+        String since = Long.toString(Instant.ofEpochMilli(key.begins()).atZone(zone).minusDays(60).toInstant().toEpochMilli());
+        Entry match = null;
+        try (var rows = database.rawQuery("SELECT " + ENTRY_COLUMNS
+                + " FROM entries WHERE kind='SCHEDULE' AND demo=0 AND (due>=? OR updated>=?) ORDER BY id LIMIT 501", new String[]{since, since})) {
+            if (rows.getCount() > 500) return null;
+            while (rows.moveToNext()) {
+                var item = entry(rows);
+                if (!key.equals(ScheduleMatch.key(item.title(), item.link(), item.due())) && evidence(item.id()).stream()
+                        .noneMatch(source -> ScheduleMatch.original(key, source.body(), source.link(), source.timestamp(), zone))) continue;
+                if (match != null || calendar && item.general().calendar() != null) return null;
+                match = item;
+            }
+        }
+        return match;
     }
 
     private record SignupTarget(Entry entry, ChatSignupChange.Adoption adoption) {}

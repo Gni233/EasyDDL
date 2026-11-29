@@ -659,7 +659,7 @@ public final class Intake {
         if (HOMEWORK.matcher(phrase).find()) kinds.add(Kind.HOMEWORK);
         if (EVENT.matcher(phrase).find() || phrase.contains("活动")) kinds.add(Kind.EVENT);
         if (REFERENCE.matcher(phrase).find()) kinds.add(Kind.REFERENCE);
-        if (phrase.contains("日程")) kinds.add(Kind.SCHEDULE);
+        if (phrase.contains("日程") || ScheduleMatch.requested(phrase)) kinds.add(Kind.SCHEDULE);
         return kinds;
     }
 
@@ -707,10 +707,14 @@ public final class Intake {
     public static Candidate parse(Source source, String context, String body, long received, ZoneId zone, Kind chosen) {
         String link = extractLink(body);
         String text = Normalizer.normalize(URL.matcher(body).replaceAll(""), Normalizer.Form.NFKC).trim();
+        String subject = itemTitle(text);
+        String scheduleTitle = ScheduleMatch.headline(text, subject);
+        Long begins = ScheduleMatch.announcedStart(scheduleTitle, text, received, zone);
         Kind kind = chosen;
         if (kind == null) {
             if (GeneralItems.announceEvent(text, link) || source == Source.IMPORT && EVENT.matcher(text).find() && !GeneralItems.question(text)) kind = Kind.EVENT;
             else if (HOMEWORK.matcher(text).find()) kind = Kind.HOMEWORK;
+            else if (begins != null) kind = Kind.SCHEDULE;
             else if (REFERENCE.matcher(text).find() || link != null && source == Source.IMPORT) kind = Kind.REFERENCE;
             else if (source == Source.IMPORT) kind = Kind.OTHER;
             else return null;
@@ -740,14 +744,14 @@ public final class Intake {
             if (assignments.size() > 1) link = null;
             else if (!assignments.isEmpty()) link = assignments.get(0);
         }
-        String subject = itemTitle(text);
+        if (kind == Kind.SCHEDULE) return new Candidate(kind, scheduleTitle, null, link, begins, false);
         String key = identity(kind, text, subject, context, link);
         return new Candidate(kind, subject, key, link, due, changed);
     }
 
     public static Candidate applyTopic(Rule rule, Source source, String context, String body, long received, ZoneId zone, Candidate classified) {
         if (classified != null && (classified.kind == Kind.HOMEWORK
-                || classified.kind == Kind.EVENT && rule.accepts(source, Kind.EVENT, context, body))
+                || (classified.kind == Kind.EVENT || classified.kind == Kind.SCHEDULE) && rule.accepts(source, classified.kind, context, body))
                 || !rule.acceptsTopic(source, context, body)) return classified;
         String plain = normalize(URL.matcher(body).replaceAll(" "));
         String link = topicLink(body);

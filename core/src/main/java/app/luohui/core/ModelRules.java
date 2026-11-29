@@ -23,6 +23,7 @@ public final class ModelRules {
             sources is a nonempty subset of ["QQ","WECHAT","CHAOXING","IMPORT"]; IMPORT includes manually imported content and web feeds.
             kinds is a nonempty subset of ["HOMEWORK","EVENT","REFERENCE","OTHER","SCHEDULE"].
             网页、网站 and 网页源 refer to IMPORT. 公开资料、指南 and 文档 refer to REFERENCE.
+            Scheduled meetings, appointments, and talks with a start time use SCHEDULE. Registration and signup notices use EVENT.
             Explicit iCalendar feeds with a supplied URL use IMPORT with SCHEDULE (日程). A calendar is never a suggested public publisher.
             A request for general public announcements (通知公告) can include homework, signup notices and reference items. Apply any requested type restriction.
             Named public sources supplied below by the app use IMPORT when requested. A publisher or repository name identifies the source and is not a keyword.

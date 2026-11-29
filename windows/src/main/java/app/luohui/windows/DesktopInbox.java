@@ -32,6 +32,7 @@ import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SignupMatch;
+import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
@@ -901,6 +902,11 @@ final class DesktopInbox {
             }
             if (candidate.kind() != old.kind) continue;
             if (general) {
+                if (candidate.kind() == Kind.SCHEDULE) {
+                    if (calendar && old.general.calendar() != null && old.general.matches(input.feed)
+                            && old.general.publisher().equals(input.feed.publisher())) linkedIndex = i;
+                    continue;
+                }
                 boolean sameReference = webTopic || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())
                         : old.general.matches(input.feed);
                 boolean restored = restoredAction != null && restoredAction.equals(old.identity) && syncOnly(old);
@@ -938,6 +944,9 @@ final class DesktopInbox {
         }
 
         if (general) {
+            if (linkedIndex < 0 && !input.sample && candidate.kind() == Kind.SCHEDULE) {
+                linkedIndex = schedulePeer(working, candidate, calendar);
+            }
             GeneralItems.Outcome chatOutcome = null;
             if (linkedIndex >= 0 && !input.sample && (input.channel == Channel.QQ || input.channel == Channel.WECHAT)
                     && candidate.kind() == Kind.EVENT && input.feed == null) {
@@ -1046,6 +1055,21 @@ final class DesktopInbox {
             found = working.indexOf(item);
         }
         return found;
+    }
+
+    private int schedulePeer(List<Item> items, Intake.Candidate candidate, boolean calendar) {
+        var key = ScheduleMatch.key(candidate.title(), candidate.link(), candidate.due());
+        if (key == null) return -1;
+        int match = -1;
+        for (int index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            if (item.sample || item.kind != Kind.SCHEDULE) continue;
+            if (!key.equals(ScheduleMatch.key(item.title, item.link, item.due)) && item.evidence.stream()
+                    .noneMatch(source -> !source.approximate && ScheduleMatch.original(key, source.body, source.link, source.time, zone))) continue;
+            if (match >= 0 || calendar && item.general.calendar() != null) return -1;
+            match = index;
+        }
+        return match;
     }
 
     private List<Item> olderNoticeCopies(List<Item> working, Item anchor, Intake.Candidate candidate, NoticeCopies.Proof copy) {
