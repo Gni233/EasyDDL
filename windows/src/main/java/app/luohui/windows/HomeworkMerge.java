@@ -1,9 +1,11 @@
 package app.luohui.windows;
 
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.LocalSync;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Evidence;
 import app.luohui.windows.DesktopInbox.Item;
@@ -15,11 +17,43 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 final class HomeworkMerge {
     private HomeworkMerge() {}
 
-    static boolean official(Item item) { return item.identity() != null && item.identity().contains(":chaoxing:"); }
+    static boolean official(Item item) {
+        if (item.identity() == null) return false;
+        if (item.identity().contains(":chaoxing:")) return true;
+        if (!LocalSync.isRestoredIdentity(item.identity())) return false;
+        String assignment = CourseLinks.assignmentKey(item.link());
+        return assignment != null && item.evidence().stream().anyMatch(evidence -> evidence.channel() == Channel.CHAOXING
+                && !evidence.approximate() && CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(evidence.link())) > 0);
+    }
+
+    static Map<Long, Long> attachRestored(List<Item> items, UUID workspace) {
+        if (workspace == null) return Map.of();
+        var restored = new HashMap<String, Item>();
+        for (Item item : items) {
+            if (!item.sample() && item.kind() == Kind.HOMEWORK && LocalSync.isRestoredIdentity(item.identity())) {
+                restored.put(item.identity(), item);
+            }
+        }
+        if (restored.isEmpty()) return Map.of();
+        var redirects = new HashMap<Long, Long>();
+        var updates = new LinkedHashMap<Long, Item>();
+        for (Item item : items) {
+            if (item.sample() || item.kind() != Kind.HOMEWORK || LocalSync.isRestoredIdentity(item.identity())
+                    || item.evidence().stream().allMatch(Evidence::approximate)) continue;
+            var anchor = restored.get(LocalSync.restoredAssignment(workspace, CourseLinks.assignmentKey(item.link())));
+            if (anchor != null) combine(anchor, item, updates, redirects, true);
+        }
+        if (!redirects.isEmpty()) {
+            items.removeIf(item -> redirects.containsKey(item.id()));
+            items.replaceAll(item -> updates.getOrDefault(item.id(), item));
+        }
+        return redirects;
+    }
 
     static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers) {
         var assignments = new ArrayList<Work>();
@@ -35,7 +69,7 @@ final class HomeworkMerge {
         for (Work notice : notices) {
             Work anchor = uniqueMatch(notice, assignments);
             if (anchor != null) {
-                combine(anchor, notice, updates, redirects, true);
+                combine(anchor.item, notice.item, updates, redirects, true);
                 transfers.put(notice.item.id(), anchor.item.id());
             } else if (notice.proof.signatures().size() > 1) {
                 var targets = new LinkedHashSet<Work>();
@@ -45,7 +79,7 @@ final class HomeworkMerge {
                     if (target != null) targets.add(target);
                 }
                 if (targets.isEmpty()) pending.add(notice);
-                else for (Work target : targets) combine(target, notice, updates, redirects, false);
+                else for (Work target : targets) combine(target.item, notice.item, updates, redirects, false);
             } else pending.add(notice);
         }
         var standing = new ArrayList<Work>();
@@ -55,7 +89,7 @@ final class HomeworkMerge {
             Work anchor = uniqueMatch(notice, standing);
             if (anchor == null) standing.add(notice);
             else {
-                combine(anchor, notice, updates, redirects, true);
+                combine(anchor.item, notice.item, updates, redirects, true);
                 transfers.put(notice.item.id(), anchor.item.id());
             }
         }
@@ -77,9 +111,8 @@ final class HomeworkMerge {
         return best;
     }
 
-    private static void combine(Work target, Work source, Map<Long, Item> updates, Map<Long, Long> redirects, boolean singleAssignment) {
-        Item anchor = updates.getOrDefault(target.item.id(), target.item);
-        Item other = source.item;
+    private static void combine(Item target, Item other, Map<Long, Item> updates, Map<Long, Long> redirects, boolean singleAssignment) {
+        Item anchor = updates.getOrDefault(target.id(), target);
         var evidence = new LinkedHashMap<String, Evidence>();
         for (Evidence entry : anchor.evidence()) evidence.put(entry.key(), entry);
         for (Evidence entry : other.evidence()) evidence.putIfAbsent(entry.key(), entry);

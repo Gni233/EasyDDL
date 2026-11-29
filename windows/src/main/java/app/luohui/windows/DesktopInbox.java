@@ -167,6 +167,7 @@ final class DesktopInbox {
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
     private long nextId = 1;
     private String syncJournal = "";
+    private UUID syncWorkspace;
 
     DesktopInbox(Path path, ZoneId zone) throws IOException {
         this.path = path;
@@ -183,7 +184,7 @@ final class DesktopInbox {
             read();
             var working = new ArrayList<>(items);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
-            var transfers = new HashMap<Long, Long>();
+            var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace));
             HomeworkMerge.reconcile(working, homeworkPatterns, transfers);
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             if (!working.equals(items)) commitMerged(working, nextId, transfers);
@@ -241,13 +242,13 @@ final class DesktopInbox {
     }
 
     private static boolean syncOnly(Item item) {
-        return item.identity != null && item.identity.startsWith("live:sync:") && item.evidence.isEmpty();
+        return LocalSync.isRestoredIdentity(item.identity) && item.evidence.isEmpty();
     }
 
     SyncState prepareSync(UUID workspace) throws IOException {
         try {
             var local = observeSync(workspace);
-            saveSync(local, items, nextId, rule, itemRules);
+            saveSync(local, items, nextId, rule, itemRules, Map.of());
             return local.state();
         } catch (Exception failure) {
             throw new IOException("无法准备本机同步数据。", failure);
@@ -258,18 +259,27 @@ final class DesktopInbox {
         try {
             var local = observeSync(workspace);
             var merged = local.state().merge(incoming);
+            var active = merged.items();
             var locations = local.locations();
             var before = local.state().items();
             var working = new LinkedHashMap<Long, Item>();
             for (var item : items) working.put(item.id(), item);
             locations.entrySet().removeIf(link -> {
                 if (!merged.isDeleted(link.getKey())) return false;
-                working.remove(link.getValue());
+                Item item = working.get(link.getValue());
+                UUID canonical = item != null && item.kind == Kind.HOMEWORK
+                        ? LocalSync.assignmentId(workspace, CourseLinks.assignmentKey(item.link)) : null;
+                Long target = canonical == null ? null : locations.get(canonical);
+                var destination = canonical == null ? null : active.get(canonical);
+                boolean attach = destination != null && destination.summary().kind() == Kind.HOMEWORK && !canonical.equals(link.getKey())
+                        && !LocalSync.isRestoredIdentity(item.identity) && item.evidence.stream().anyMatch(source -> !source.approximate)
+                        && (target == null || LocalSync.isRestoredIdentity(working.get(target).identity));
+                if (!attach) working.remove(link.getValue());
                 return true;
             });
             long next = nextId;
             long now = System.currentTimeMillis();
-            for (var entry : merged.items().entrySet()) {
+            for (var entry : active.entrySet()) {
                 var previous = before.get(entry.getKey());
                 if (entry.getValue().equals(previous)) continue;
                 Long id = locations.get(entry.getKey());
@@ -283,11 +293,19 @@ final class DesktopInbox {
             var rules = merged.rules();
             var nextRule = rules == null ? rule : rules.restoreIntake(rule);
             var nextItems = rules == null ? itemRules : rules.items();
-            var updated = List.copyOf(working.values());
+            var updated = new ArrayList<>(working.values());
+            var synchronizedRules = new SyncRules(nextRule, nextItems);
             var journal = local.applied(merged, locations, syncProjection(updated, Set.copyOf(locations.values()), nextItems),
-                    new SyncRules(nextRule, nextItems));
-            saveSync(journal, updated, next, nextRule, nextItems);
-            return merged;
+                    synchronizedRules);
+            var transfers = HomeworkMerge.attachRestored(updated, workspace);
+            if (!transfers.isEmpty()) {
+                var targets = Set.copyOf(transfers.values());
+                updated.replaceAll(item -> targets.contains(item.id) ? withHomeworkRevision(item, homeworkRevision(item)) : item);
+                journal = journal.observe(syncProjection(updated, Set.copyOf(locations.values()), nextItems),
+                        id -> transferredId(id, transfers), synchronizedRules);
+            }
+            saveSync(journal, updated, next, nextRule, nextItems, transfers);
+            return journal.state();
         } catch (Exception failure) {
             throw new IOException("无法写入本机同步数据。", failure);
         }
@@ -318,7 +336,7 @@ final class DesktopInbox {
                 local == null ? GeneralItems.State.EMPTY : local.general, local != null && !local.evidence.isEmpty(),
                 local != null && local.done, local == null ? null : local.completedAt, local != null && local.submitted, zone, now);
         if (local == null) {
-            return new Item(id, summary.kind(), summary.title(), "live:sync:" + portableId, applied.due(), null, summary.collectedAt(),
+            return new Item(id, summary.kind(), summary.title(), LocalSync.restoredIdentity(portableId), applied.due(), null, summary.collectedAt(),
                     applied.done(), false, false, false, null, List.of(), null, applied.completedAt(), applied.submitted(),
                     applied.general(), remote.reminderMinutes(), applied.correction());
         }
@@ -330,14 +348,16 @@ final class DesktopInbox {
                 change.reminderChanged() ? remote.reminderMinutes() : local.reminderOverride, applied.correction());
     }
 
-    private void saveSync(LocalSync journal, List<Item> updated, long next, Rule newRule, ItemRules rules) throws Exception {
+    private void saveSync(LocalSync journal, List<Item> updated, long next, Rule newRule, ItemRules rules,
+                          Map<Long, Long> transfers) throws Exception {
         String encoded = journal.encode();
-        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(newRule) && itemRules.equals(rules)) return;
+        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(newRule) && itemRules.equals(rules) && transfers.isEmpty()) return;
         String previous = syncJournal;
         syncJournal = encoded;
         try {
             commit(updated, newRule, feeds, pendingWebsites, next, rules, instructionMemory, recentAgenda, agendaSelection,
-                    recentlyOpened, discussion);
+                    recentlyOpened, discussion, transfers, Map.of(), 0);
+            syncWorkspace = journal.workspace();
         } catch (Exception unavailable) {
             syncJournal = previous;
             throw unavailable;
@@ -644,6 +664,9 @@ final class DesktopInbox {
         }
         if (changed || !working.equals(items)) {
             var redirects = new HashMap<>(transfers);
+            var restored = HomeworkMerge.attachRestored(working, syncWorkspace);
+            redirects.putAll(restored);
+            transfers.putAll(restored);
             redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers));
             var before = new HashMap<Long, Item>();
             for (var item : items) before.put(item.id, item);
@@ -739,6 +762,8 @@ final class DesktopInbox {
         String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
+        String assignment = !input.sample && candidate.kind() == Kind.HOMEWORK ? CourseLinks.assignmentKey(candidate.link()) : null;
+        String restoredAssignment = LocalSync.restoredAssignment(syncWorkspace, assignment);
         boolean webTopic = candidate.kind() == Kind.OTHER && input.feed != null && candidate.key() != null;
         boolean general = GeneralItems.supported(candidate.kind()) || topicArticle || webTopic;
         String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
@@ -826,8 +851,8 @@ final class DesktopInbox {
                 else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
             } else if (!old.sample && old.kind == Kind.HOMEWORK) {
                 String known = CourseLinks.assignmentKey(old.link);
-                String incoming = CourseLinks.assignmentKey(candidate.link());
-                int strength = known != null && incoming != null ? CourseLinks.assignmentMatch(known, incoming)
+                int strength = restoredAssignment != null && restoredAssignment.equals(old.identity) ? 3
+                        : known != null && assignment != null ? CourseLinks.assignmentMatch(known, assignment)
                         : old.identity != null && old.identity.startsWith("live:chaoxing:")
                         && (old.identity.equals(identity) || old.identity.equals(noticeIdentity) || old.identity.equals(legacyIdentity)) ? 2 : 0;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
@@ -937,7 +962,8 @@ final class DesktopInbox {
         List<Evidence> sources = new ArrayList<>(old.evidence);
         if (reobservedCourse) sources.replaceAll(evidence -> key.equals(evidence.key) ? source : evidence);
         else if (sources.stream().noneMatch(evidence -> key.equals(evidence.key))) sources.add(source);
-        boolean upgradeIdentity = input.courseWork != null && (!HomeworkMerge.official(old) || candidate.link() != null);
+        boolean upgradeIdentity = input.courseWork != null && !LocalSync.isRestoredIdentity(old.identity)
+                && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
                 old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
@@ -1307,7 +1333,7 @@ final class DesktopInbox {
 
     Item rememberedItem(AgendaSelection.Ref ref) {
         var item = item(itemTransfers.getOrDefault(ref.id(), ref.id()));
-        return item != null && visible(item) && (syncOnly(item) && ref.evidenceKey().equals(digest(item.identity))
+        return item != null && visible(item) && (LocalSync.isRestoredIdentity(item.identity) && ref.evidenceKey().equals(digest(item.identity))
                 || item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key)))
                 ? item : null;
     }
@@ -1447,6 +1473,7 @@ final class DesktopInbox {
         try {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             syncJournal = values.getProperty("sync.journal", "");
+            syncWorkspace = LocalSync.savedWorkspace(syncJournal);
             if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
             instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
             recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));

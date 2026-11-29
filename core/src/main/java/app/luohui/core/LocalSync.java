@@ -14,6 +14,7 @@ import java.util.function.LongUnaryOperator;
 
 /** Persists the mapping and the local projection alongside the native inbox transaction. */
 public final class LocalSync {
+    private static final String RESTORED = "live:sync:";
     public record NativeItem(SyncState.Item item, String assignmentKey) {}
     private record Link(UUID id, SyncState.Item baseline) {}
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
@@ -70,6 +71,27 @@ public final class LocalSync {
     }
 
     public SyncState state() { return state; }
+    public UUID workspace() { return workspace; }
+
+    public static UUID savedWorkspace(String stored) {
+        if (stored == null || stored.isEmpty()) return null;
+        try { return UUID.fromString(new JSONObject(stored).getString("workspace")); }
+        catch (org.json.JSONException | IllegalArgumentException invalid) { return null; }
+    }
+
+    public static boolean isRestoredIdentity(String identity) { return identity != null && identity.startsWith(RESTORED); }
+
+    public static String restoredIdentity(UUID id) { return RESTORED + id; }
+
+    public static String restoredAssignment(UUID workspace, String assignmentKey) {
+        UUID id = assignmentId(workspace, assignmentKey);
+        return id == null ? null : restoredIdentity(id);
+    }
+
+    public static UUID assignmentId(UUID workspace, String assignmentKey) {
+        return workspace == null || assignmentKey == null ? null
+                : UUID.nameUUIDFromBytes((workspace + "\nassignment\n" + assignmentKey).getBytes(StandardCharsets.UTF_8));
+    }
 
     public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules) {
         var retained = new LinkedHashMap<Long, Link>();
@@ -94,8 +116,7 @@ public final class LocalSync {
             var actual = entry.getValue().item;
             if (old == null) {
                 String key = entry.getValue().assignmentKey;
-                UUID id = key == null ? UUID.randomUUID()
-                        : UUID.nameUUIDFromBytes((workspace + "\nassignment\n" + key).getBytes(StandardCharsets.UTF_8));
+                UUID id = key == null ? UUID.randomUUID() : assignmentId(workspace, key);
                 if (used.contains(id) || removed.contains(id) || state.isDeleted(id)) id = UUID.randomUUID();
                 used.add(id);
                 edited.put(id, actual);

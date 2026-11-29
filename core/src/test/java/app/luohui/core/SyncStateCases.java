@@ -122,6 +122,20 @@ public final class SyncStateCases {
                 false, false, null, false, java.time.ZoneOffset.UTC, CAPTURED);
         require(baseline.deadline().day().equals(calendar.general().allDay()) && calendar.due() == null,
                 "reclassifying a date-only restored item preserves its day without inventing a clock time");
+
+        String link = "https://mooc1.chaoxing.com/work/task?courseId=2001&clazzId=8&workId=31";
+        String assignment = CourseLinks.assignmentKey(link);
+        UUID canonical = LocalSync.assignmentId(WORKSPACE, assignment);
+        require(LocalSync.restoredAssignment(WORKSPACE, CourseLinks.assignmentKey(link + "&enc=device-only"))
+                        .equals(LocalSync.restoredIdentity(canonical))
+                && !canonical.equals(LocalSync.assignmentId(WORKSPACE, CourseLinks.assignmentKey(link.replace("2001", "2002")))),
+                "reattachment matches formal identifiers, ignoring transient session data and distinguishing another course");
+        var formal = new LocalSync.NativeItem(baseline, assignment);
+        var separate = reopened.observe(Map.of(17L, localItem, 23L, formal), id -> id, nativeRules);
+        require(LocalSync.savedWorkspace(separate.encode()).equals(WORKSPACE), "workspace remains available for ordinary local capture");
+        var joined = separate.observe(Map.of(23L, formal), id -> 23L, nativeRules);
+        require(joined.locations().equals(Map.of(canonical, 23L)) && joined.state().isDeleted(portableId),
+                "moving old evidence into the canonical row retires only the duplicate portable ID");
     }
 
     private static SyncState initial() throws Exception {

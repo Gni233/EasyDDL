@@ -93,7 +93,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Preferences preferences;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 13);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 14);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -130,7 +130,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 13) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 14) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -155,23 +155,35 @@ final class InboxStore extends SQLiteOpenHelper {
         if (oldVersion < 11) database.execSQL("ALTER TABLE evidence ADD COLUMN provenance TEXT");
         if (oldVersion < 12) createAgendaUpdates(database);
         if (oldVersion < 13) createSyncJournal(database);
+        else if (oldVersion < 14) {
+            database.execSQL("ALTER TABLE sync_journal ADD COLUMN workspace TEXT");
+            UUID workspace = LocalSync.savedWorkspace(readSyncField(database, "stored"));
+            if (workspace != null) database.execSQL("UPDATE sync_journal SET workspace = ? WHERE id = 1", new Object[]{workspace.toString()});
+        }
     }
 
     private static void createSyncJournal(SQLiteDatabase database) {
-        database.execSQL("CREATE TABLE sync_journal (id INTEGER PRIMARY KEY CHECK (id = 1), stored TEXT NOT NULL)");
+        database.execSQL("CREATE TABLE sync_journal (id INTEGER PRIMARY KEY CHECK (id = 1), stored TEXT NOT NULL, workspace TEXT)");
     }
 
     SyncState prepareSync(UUID workspace) throws Exception {
-        return preferences.withSyncSettings(() -> {
+        var dismissed = new ArrayList<Long>();
+        var result = preferences.withSyncSettings(() -> {
             var database = getWritableDatabase();
             database.beginTransaction();
             try {
-                var local = observeSync(database, workspace);
+                var local = observeSync(database, workspace, dismissed);
                 saveSync(database, local);
                 database.setTransactionSuccessful();
                 return local.state();
             } finally { database.endTransaction(); }
         });
+        if (!dismissed.isEmpty()) {
+            for (long id : dismissed) Reminders.dismiss(context, id);
+            changed();
+            Reminders.restore(context);
+        }
+        return result;
     }
 
     SyncState applySync(UUID workspace, SyncState incoming) throws Exception {
@@ -181,19 +193,30 @@ final class InboxStore extends SQLiteOpenHelper {
             SyncState merged;
             database.beginTransaction();
             try {
-                var local = observeSync(database, workspace);
-                merged = local.state().merge(incoming);
+                var local = observeSync(database, workspace, dismissed);
+                var exchanged = local.state().merge(incoming);
+                var active = exchanged.items();
                 var locations = local.locations();
                 locations.entrySet().removeIf(link -> {
-                    if (!merged.isDeleted(link.getKey())) return false;
-                    database.delete("entries", "id = ?", new String[]{Long.toString(link.getValue())});
-                    dismissed.add(link.getValue());
+                    if (!exchanged.isDeleted(link.getKey())) return false;
+                    var item = find(database, "id", Long.toString(link.getValue()));
+                    var canonical = item != null && item.kind() == Intake.Kind.HOMEWORK
+                            ? LocalSync.assignmentId(workspace, CourseLinks.assignmentKey(item.link())) : null;
+                    Long target = canonical == null ? null : locations.get(canonical);
+                    var destination = canonical == null ? null : active.get(canonical);
+                    boolean attach = destination != null && destination.summary().kind() == Intake.Kind.HOMEWORK && !canonical.equals(link.getKey())
+                            && syncReference(database, link.getValue()) == null && !evidence(link.getValue()).isEmpty()
+                            && (target == null || syncReference(database, target) != null);
+                    if (!attach) {
+                        database.delete("entries", "id = ?", new String[]{Long.toString(link.getValue())});
+                        dismissed.add(link.getValue());
+                    }
                     return true;
                 });
                 var before = local.state().items();
                 var zone = ZoneId.systemDefault();
                 long now = System.currentTimeMillis();
-                for (var entry : merged.items().entrySet()) {
+                for (var entry : active.entrySet()) {
                     var previous = before.get(entry.getKey());
                     if (entry.getValue().equals(previous)) continue;
                     Long id = locations.get(entry.getKey());
@@ -203,7 +226,12 @@ final class InboxStore extends SQLiteOpenHelper {
                     if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
                 }
                 var rules = new SyncRules(preferences.rule(), preferences.itemRules());
-                saveSync(database, local.applied(merged, locations, syncProjection(rules.items()), rules));
+                var journal = local.applied(exchanged, locations, syncProjection(rules.items()), rules);
+                if (attachRestored(database, workspace, dismissed)) {
+                    journal = journal.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules);
+                }
+                saveSync(database, journal);
+                merged = journal.state();
                 database.setTransactionSuccessful();
             } finally { database.endTransaction(); }
             preferences.applySyncRules(merged.rules());
@@ -215,12 +243,21 @@ final class InboxStore extends SQLiteOpenHelper {
         return result;
     }
 
-    private LocalSync observeSync(SQLiteDatabase database, UUID workspace) throws Exception {
-        String stored = "";
-        try (var rows = database.rawQuery("SELECT stored FROM sync_journal WHERE id = 1", null)) {
-            if (rows.moveToFirst()) stored = rows.getString(0);
+    private static String readSyncField(SQLiteDatabase database, String field) {
+        try (var rows = database.query("sync_journal", new String[]{field}, "id = 1", null, null, null, null)) {
+            return rows.moveToFirst() ? rows.getString(0) : null;
         }
-        var local = LocalSync.open(stored, workspace);
+    }
+
+    private static UUID syncWorkspace(SQLiteDatabase database) {
+        String workspace = readSyncField(database, "workspace");
+        try { return workspace == null ? null : UUID.fromString(workspace); }
+        catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    private LocalSync observeSync(SQLiteDatabase database, UUID workspace, List<Long> dismissed) throws Exception {
+        var local = LocalSync.open(readSyncField(database, "stored"), workspace);
+        attachRestored(database, workspace, dismissed);
         var rules = new SyncRules(preferences.rule(), preferences.itemRules());
         return local.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules);
     }
@@ -245,10 +282,43 @@ final class InboxStore extends SQLiteOpenHelper {
         }
     }
 
+    private boolean attachRestored(SQLiteDatabase database, UUID workspace, List<Long> dismissed) {
+        try (var restored = database.rawQuery("SELECT 1 FROM entries WHERE kind='HOMEWORK' AND item_key LIKE 'live:sync:%' LIMIT 1", null)) {
+            if (!restored.moveToFirst()) return false;
+        }
+        var candidates = new LinkedHashMap<Long, String>();
+        try (var rows = database.rawQuery("""
+                SELECT e.id, e.link FROM entries e WHERE e.kind='HOMEWORK' AND e.demo=0 AND e.link IS NOT NULL
+                    AND COALESCE(e.item_key, '') NOT LIKE 'live:sync:%' AND EXISTS (SELECT 1 FROM evidence v WHERE v.entry_id=e.id)
+                ORDER BY e.id
+                """, null)) {
+            while (rows.moveToNext()) candidates.put(rows.getLong(0), rows.getString(1));
+        }
+        var attached = new HashSet<Long>();
+        for (var candidate : candidates.entrySet()) {
+            String key = CourseLinks.assignmentKey(candidate.getValue());
+            if (key == null) continue;
+            var anchor = find(database, "item_key", LocalSync.restoredAssignment(workspace, key));
+            if (anchor == null || anchor.kind() != Intake.Kind.HOMEWORK) continue;
+            var source = find(database, "id", Long.toString(candidate.getKey()));
+            mergeHomework(database, anchor, source, key, true);
+            attached.add(anchor.id());
+            dismissed.add(source.id());
+        }
+        var zone = ZoneId.systemDefault();
+        for (long id : attached) {
+            var revised = HomeworkDates.revisionDecision(deadlineEvidence(evidence(id)), zone);
+            if (revised != null) applyHomeworkRevision(database, id, revised, false);
+            if (find(database, "id", Long.toString(id)).done()) dismissed.add(id);
+        }
+        return !attached.isEmpty();
+    }
+
     private static void saveSync(SQLiteDatabase database, LocalSync journal) throws Exception {
         var values = new ContentValues();
         values.put("id", 1);
         values.put("stored", journal.encode());
+        values.put("workspace", journal.workspace().toString());
         if (database.replaceOrThrow("sync_journal", null, values) < 0) throw new IllegalStateException("无法保存同步记录。");
     }
 
@@ -267,12 +337,12 @@ final class InboxStore extends SQLiteOpenHelper {
         values.put("completed_at", applied.completedAt());
         values.put("submitted", applied.submitted() ? 1 : 0);
         if (change.reminderChanged()) values.put("reminder_override", remote.reminderMinutes());
-        if (change.summaryChanged() && (local == null || syncReference(database, local.id()) != null)) {
+        if (change.summaryChanged() && (local == null || syncReference(database, local.id()) != null && evidence(local.id()).isEmpty())) {
             values.put("kind", summary.kind().name());
             values.put("updated", summary.collectedAt());
         }
         if (local == null) {
-            values.put("item_key", "live:sync:" + portableId);
+            values.put("item_key", LocalSync.restoredIdentity(portableId));
             return insertEntry(database, values);
         }
         database.update("entries", values, "id = ?", new String[]{Long.toString(local.id())});
@@ -531,6 +601,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     sourceKey, conversationKey, imported != null, afterCommit);
         }
         Result result;
+        Long absorbed = null;
         boolean refreshedCountdown = false;
         database.beginTransaction();
         try {
@@ -547,8 +618,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 return new Result(known, false, false);
             }
             Entry keyed = group == null ? null : find(database, "item_key", group);
+            String restoredKey = assignment == null ? null : LocalSync.restoredAssignment(syncWorkspace(database), assignment);
+            Entry restored = restoredKey == null ? null : find(database, "item_key", restoredKey);
             Entry previous = keyed;
             if (known != null) previous = find(database, "id", Long.toString(known));
+            else if (restored != null && restored.kind() == Intake.Kind.HOMEWORK) previous = restored;
             else if (liveHomework && (assignment == null || keyed == null
                     || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
                 previous = findHomework(database, sender, text, candidate, platform, learned, timestamp);
@@ -592,7 +666,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
                 values.put("updated", Math.max(timestamp, previous.updated()));
                 if (platform) values.put("title", candidate.title());
-                if (assignment != null && (keyed == null || keyed.id() == previous.id())) values.put("item_key", group);
+                if (assignment != null && (keyed == null || keyed.id() == previous.id()) && syncReference(database, previous.id()) == null) {
+                    values.put("item_key", group);
+                }
                 boolean newSubmission = assignment != null && CourseLinks.assignmentKey(previous.link()) == null;
                 if (candidate.link() != null && (previous.link() == null || platform || newSubmission
                         || canUpdateDue && CourseLinks.assignmentKey(previous.link()) == null)) values.put("link", candidate.link());
@@ -613,6 +689,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 clock.put("body", text);
                 clock.put("timestamp", timestamp);
                 database.update("evidence", clock, "fingerprint = ?", new String[]{fingerprint});
+            }
+            if (restored != null && result.id() == restored.id() && keyed != null && keyed.id() != restored.id()
+                    && assignment.equals(CourseLinks.assignmentKey(keyed.link()))) {
+                mergeHomework(database, find(database, "id", Long.toString(restored.id())), keyed, assignment, true);
+                absorbed = keyed.id();
             }
             if (liveHomework) {
                 var selected = HomeworkDates.revisionDecision(deadlineEvidence(evidence(result.id())), zone);
@@ -640,7 +721,11 @@ final class InboxStore extends SQLiteOpenHelper {
             database.endTransaction();
         }
         Result saved = result;
-        dispatchCapture(() -> afterCapture(saved, demo, false), afterCommit);
+        Long mergedId = absorbed;
+        dispatchCapture(() -> {
+            if (mergedId != null) Reminders.dismiss(context, mergedId);
+            afterCapture(saved, demo, false);
+        }, afterCommit);
         return result;
     }
 
@@ -1968,18 +2053,31 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static boolean mergeHomework(SQLiteDatabase database, Entry anchor, Entry notice, String key) {
+        return mergeHomework(database, anchor, notice, key, false);
+    }
+
+    private static boolean mergeHomework(SQLiteDatabase database, Entry anchor, Entry notice, String key, boolean restored) {
         String target = Long.toString(anchor.id());
         var local = DeadlineEdit.Saved.newer(anchor.localDeadline(), notice.localDeadline());
-        boolean manuallyHandled = notice.done() && !notice.submitted();
-        boolean done = anchor.done() || manuallyHandled;
+        boolean handled = notice.done() && (restored || !notice.submitted());
+        boolean done = anchor.done() || handled;
         Long completedAt = anchor.completedAt();
-        if (manuallyHandled && notice.completedAt() != null) {
+        if (handled && notice.completedAt() != null) {
             completedAt = completedAt == null ? notice.completedAt() : Math.min(completedAt, notice.completedAt());
         }
         var values = new ContentValues();
         values.put("done", done ? 1 : 0);
         values.put("completed_at", completedAt);
         values.put("updated", Math.max(anchor.updated(), notice.updated()));
+        if (restored) {
+            if (anchor.link() == null) values.put("link", notice.link());
+            Long deadline = notice.due() == null ? anchor.due() : notice.due();
+            values.put("due", deadline);
+            values.put("submitted", anchor.submitted() || notice.submitted() ? 1 : 0);
+            var correction = DeadlineEdit.corrected(local);
+            Long effective = correction == null ? deadline : correction.exactTime();
+            if (effective != null && effective.equals(notice.reminderSentFor())) values.put("remind_sent_due", effective);
+        }
         if (local != null) values.put("local_deadline", local.encode());
         if (anchor.reminderOverride() == null && notice.reminderOverride() != null) {
             values.put("reminder_override", notice.reminderOverride());
