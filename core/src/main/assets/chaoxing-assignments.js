@@ -51,6 +51,7 @@
             ? row.getAttribute('data') : '';
         const anchors = [row.closest('a[href]'), ...row.querySelectorAll('a[href]')].filter(link => link && visible(link));
         let primary;
+        const identities = new Set();
         const previews = new Map();
         for (const address of [declaredTarget, ...anchors.map(link => link.href)].filter(Boolean)) {
             let url;
@@ -59,6 +60,7 @@
             if (!isChaoxing(url) || !/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(url.pathname)) continue;
             const safe = route(url);
             if (!workIds.some(key => safe.searchParams.has(key))) continue;
+            identities.add(safe.origin + '|' + assignmentIdentity(safe.href));
             if (!primary) primary = {url: safe.href, launchUrl: url.href};
             if (address !== declaredTarget && url.origin === here.origin &&
                 /\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(url.pathname)) {
@@ -69,6 +71,7 @@
             }
         }
         if (!primary) return {url: ''};
+        if (identities.size === 1 && new URL(primary.url).origin === here.origin) primary.singleIdentity = true;
         const matching = previews.get(assignmentIdentity(primary.url));
         if (matching?.size === 1 && new URL(primary.url).origin === here.origin) primary.previewUrl = [...matching][0];
         return primary;
@@ -88,15 +91,19 @@
     };
     const rows = [];
     const completed = [];
+    const explicitCompleted = [];
+    const pendingConflicts = [];
     const seen = new Set();
     let skipped = 0;
     let inspected = 0;
+    let unresolvedPending = false;
     for (const node of leaves) {
         const status = clean(node.innerText);
         if (!isStatus(status)) continue;
         const parsed = rowOf(node);
         if (!parsed) {
             if (status !== '未完成' && status !== '已完成') skipped++;
+            if (openStatus.test(status) && status !== '未完成') unresolvedPending = true;
             continue;
         }
         if (seen.has(parsed.row)) continue;
@@ -106,9 +113,18 @@
         const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
         const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
         if (!openStatus.test(status) && !canMakeUp || !canSubmit) {
-            if (!lines.some(line => openStatus.test(line)) && lines.some(line => submittedStatus.test(line)) && completed.length < 300) {
-                const {url} = assignmentLink(parsed.row);
-                if (url) completed.push(url);
+            if (lines.some(line => openStatus.test(line))) {
+                const target = assignmentLink(parsed.row);
+                if (target.singleIdentity && pendingConflicts.length < 300) pendingConflicts.push(target.url);
+                else unresolvedPending = true;
+            } else if (lines.some(line => submittedStatus.test(line))) {
+                const target = assignmentLink(parsed.row);
+                if (target.url && completed.length < 300) {
+                    completed.push(target.url);
+                    if (target.singleIdentity && lines.some(line => line !== '已完成' && submittedStatus.test(line))) explicitCompleted.push(target.url);
+                } else if (target.url) {
+                    skipped++;
+                }
             }
             continue;
         }
@@ -116,8 +132,10 @@
         const timeText = [clean(time?.innerText), ...lines].find(value => /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(value))?.slice(0, 80) || '';
         const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
         const date = deadline.exec(timing)?.[1] || scheduled.exec(timing)?.[1] || '';
-        if (rows.length >= 300) { skipped++; continue; }
-        rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, timeText, ...assignmentLink(parsed.row)});
+        if (rows.length >= 300) { skipped++; unresolvedPending = true; continue; }
+        const {url, launchUrl, previewUrl, singleIdentity} = assignmentLink(parsed.row);
+        if (!url || !singleIdentity) unresolvedPending = true;
+        rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, timeText, url, launchUrl, previewUrl});
     }
     const empty = [...labels].some(value => emptyStatus.test(value));
     const canAdvance = element => visible(element) && !element.closest('[disabled], [aria-disabled="true"], .disabled');
@@ -135,5 +153,5 @@
         } catch (_) { /* Ignore navigation outside the assignment list. */ }
     }
     return {course, page: page.href, listUrl: here.href, capturedAt, inspected, skipped, empty, more: more || nextLinks.length > 0,
-        next: targets.size === 1 ? [...targets][0] : '', rows, completed};
+        next: targets.size === 1 ? [...targets][0] : '', rows, completed, explicitCompleted, pendingConflicts, unresolvedPending};
 })()

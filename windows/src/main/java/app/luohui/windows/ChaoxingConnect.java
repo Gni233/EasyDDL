@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CoursePreviews;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.WorkBrief;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake.Kind;
@@ -65,7 +66,7 @@ final class ChaoxingConnect {
     }
 
     enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
-    record Scan(List<Input> inputs, Set<String> completed, List<String> courses, int inspected, int skipped, boolean partial) {}
+    record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial) {}
 
     interface Observer {
         void scan(Scan scan);
@@ -207,12 +208,18 @@ final class ChaoxingConnect {
                         observer.report(new Report(provider, field(value, "term", 80), value.getInt("scanned"),
                                 value.getInt("total"), value.getBoolean("partial"), names));
                     } else observer.state(State.CATALOG_UNKNOWN);
-                } else if (line.startsWith("CHAO_PAGE\t") && pages.size() < 25 && line.length() < 1_000_000) {
-                    var page = new JSONObject(decode(line.substring(10)));
-                    if (provider.core().accepts(page.optString("page"))) pages.add(page);
-                    else unmatchedPage = true;
+                } else if (line.startsWith("CHAO_PAGE\t")) {
+                    if (pages.size() >= 25 || line.length() >= 1_000_000) unmatchedPage = true;
+                    else {
+                        var page = new JSONObject(decode(line.substring(10)));
+                        if (provider.core().accepts(page.optString("page"))) pages.add(page);
+                        else unmatchedPage = true;
+                    }
                 } else if (line.startsWith("CHAO_DONE\t")) {
-                    observer.scan(scan(pages, unmatchedPage || line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
+                    String[] fields = line.split("\t");
+                    boolean partial = unmatchedPage || fields.length < 2 || !"0".equals(fields[1]);
+                    boolean pagesMissing = unmatchedPage || (fields.length < 3 ? partial : !"0".equals(fields[2]));
+                    observer.scan(scan(pages, partial, pagesMissing, System.currentTimeMillis()));
                     pages.clear();
                     unmatchedPage = false;
                 } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
@@ -286,35 +293,45 @@ final class ChaoxingConnect {
     }
 
     static Scan scan(List<JSONObject> pages, boolean partial, long now) {
+        return scan(pages, partial, partial, now);
+    }
+
+    static Scan scan(List<JSONObject> pages, boolean partial, boolean pagesMissing, long now) {
         Map<String, Input> inputs = new LinkedHashMap<>();
         Set<String> completed = new LinkedHashSet<>();
+        Set<String> explicit = new LinkedHashSet<>();
+        Set<String> pending = new LinkedHashSet<>();
         List<String> courses = new ArrayList<>();
         int inspected = 0;
         int skipped = 0;
         for (JSONObject page : pages) {
             long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
             Route list = route(page.optString("page"), false);
-            if (list == null) { partial = true; continue; }
+            if (list == null) { partial = pagesMissing = true; continue; }
             String course = field(page, "course", 160);
             String scope = list.courseScope();
             if (course.isEmpty() && !scope.isEmpty()) course = "课程 " + scope.replace('/', '·');
             if (!course.isEmpty() && !courses.contains(course)) courses.add(course);
             inspected += Math.clamp(page.optInt("inspected"), 0, 2_000);
             skipped += Math.clamp(page.optInt("skipped"), 0, 2_000);
-            partial |= page.optBoolean("more") || page.optInt("inspected") == 0 && !page.optBoolean("empty");
-            var finished = page.optJSONArray("completed");
-            if (finished != null) for (int i = 0; i < Math.min(300, finished.length()); i++) {
-                String key = CourseLinks.assignmentKey(assignmentAddress(finished.optString(i)));
-                if (key != null) completed.add(key);
-            }
+            pagesMissing |= page.optBoolean("more") || page.optInt("inspected") == 0 && !page.optBoolean("empty")
+                    || page.optBoolean("unresolvedPending");
+            boolean intact = readAssignmentKeys(page, "completed", completed);
+            intact &= readAssignmentKeys(page, "explicitCompleted", explicit);
+            intact &= readAssignmentKeys(page, "pendingConflicts", pending);
+            pagesMissing |= !intact;
             var rows = page.optJSONArray("rows");
-            if (rows == null) { partial = true; continue; }
+            if (rows == null) { partial = pagesMissing = true; continue; }
+            pagesMissing |= rows.length() > 300;
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
                 JSONObject row = rows.optJSONObject(i);
-                if (row == null) { skipped++; continue; }
+                if (row == null) { skipped++; pagesMissing = true; continue; }
                 String title = field(row, "title", 160);
                 String state = field(row, "status", 20);
                 Route work = route(row.optString("url"), true);
+                String key = work == null ? null : CourseLinks.assignmentKey(work.href);
+                if (key == null || !OPEN_STATES.contains(state)) pagesMissing = true;
+                else pending.add(key);
                 if (title.isEmpty() || !OPEN_STATES.contains(state) || work == null && scope.isEmpty() && course.isEmpty()) {
                     skipped++;
                     continue;
@@ -333,9 +350,21 @@ final class ChaoxingConnect {
                         identity + '\n' + body + (countdown ? "\n倒计时" : ""), detail));
             }
         }
-        var pending = inputs.values().stream().map(input -> CourseLinks.assignmentKey(input.courseWork().link())).filter(java.util.Objects::nonNull).toList();
-        completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
-        return new Scan(List.copyOf(inputs.values()), Set.copyOf(completed), List.copyOf(courses), inspected, skipped, partial || skipped > 0);
+        partial |= pagesMissing || skipped > 0;
+        var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
+        return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial);
+    }
+
+    private static boolean readAssignmentKeys(JSONObject page, String field, Set<String> target) {
+        var list = page.optJSONArray(field);
+        if (list == null) return !page.has(field);
+        boolean intact = list.length() <= 300;
+        for (int i = 0; i < Math.min(300, list.length()); i++) {
+            String key = CourseLinks.assignmentKey(assignmentAddress(list.optString(i)));
+            if (key != null) target.add(key);
+            else intact = false;
+        }
+        return intact;
     }
 
     static boolean assignmentLink(String input) { return input != null && route(input, true) != null; }

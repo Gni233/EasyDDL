@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake;
@@ -190,7 +191,8 @@ final class CourseSync {
     }
 
     record Preview(long id, CoursePreviews.Candidate candidate) {}
-    record Imported(int added, boolean partial, Set<String> completed, Set<String> pending, Set<String> reopened,
+    record Imported(int added, boolean partial, boolean unresolved, Set<String> completed, Set<String> explicit,
+                    Set<String> pending, Set<String> reopened,
                     List<Preview> previews, Map<Long, String> verified) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
@@ -212,10 +214,10 @@ final class CourseSync {
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
-        reconcile(context, completed, reopened, null, null, Set.of(), done);
+        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), done);
     }
 
-    static void reconcile(Context context, Set<String> completed, Set<String> reopened, Provider provider,
+    static void reconcile(Context context, CourseSubmission completed, Set<String> reopened, Provider provider,
                           String scope, Set<String> reviewed, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
@@ -223,12 +225,12 @@ final class CourseSync {
             boolean saved;
             try (var inbox = new InboxStore(application)) {
                 if (scope == null) {
-                    inbox.reconcileCourse(completed, reopened);
+                    inbox.reconcileCourse(completed, reopened, null, Set.of());
                     saved = true;
                 } else {
                     var preferences = new Preferences(application);
                     if (reviewed.isEmpty()) saved = preferences.withCurrentCourseScope(provider, scope, () -> {
-                        inbox.reconcileCourse(completed, reopened);
+                        inbox.reconcileCourse(completed, reopened, null, Set.of());
                         return true;
                     }, false);
                     else saved = preferences.withCurrentCourseReview(provider, scope, reviewed, () -> {
@@ -308,7 +310,9 @@ final class CourseSync {
                 includeOpen || scope == null);
     }
 
-    private static Imported emptyImport() { return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of(), Map.of()); }
+    private static Imported emptyImport() {
+        return new Imported(0, true, true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), Map.of());
+    }
 
     private static Imported importAllowedAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                                      boolean includeOpen, boolean respectRule, boolean reconcile, boolean cacheTargets) {
@@ -318,45 +322,43 @@ final class CourseSync {
         String course = page.optString("course").trim();
         if (course.isEmpty()) course = courseName;
         final var completed = new HashSet<String>();
+        final var explicit = new HashSet<String>();
         final var pending = new HashSet<String>();
         final var reopened = new HashSet<String>();
         final var previews = new ArrayList<Preview>();
         final var verified = new LinkedHashMap<Long, String>();
-        var positives = page.optJSONArray("completed");
-        if (positives != null) for (int i = 0; i < Math.min(300, positives.length()); i++) {
-            String address = positives.optString(i);
-            String key = CourseLinks.assignmentKey(address);
-            if (key != null && provider.accepts(address)) completed.add(key);
-        }
+        boolean intact = readAssignmentKeys(page, provider, "completed", completed);
+        intact &= readAssignmentKeys(page, provider, "explicitCompleted", explicit);
+        intact &= readAssignmentKeys(page, provider, "pendingConflicts", pending);
         var rows = page.optJSONArray("rows");
         String list = page.optString("listUrl");
         if (!CourseLinks.sameAssignmentList(page.optString("page"), list)) list = null;
         long now = System.currentTimeMillis();
         long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
         int added = 0;
-        boolean partial = rows.length() > 300 || page.optInt("skipped") > 0 || page.optBoolean("more") && page.optString("next").isEmpty()
-                || positives != null && positives.length() > 300;
+        boolean unresolved = !intact || rows.length() > 300 || page.optBoolean("unresolvedPending")
+                || page.optBoolean("more") && page.optString("next").isEmpty();
+        boolean partial = page.optInt("skipped") > 0;
         var targets = new LinkedHashMap<String, CourseTargetStore.Target>();
         try (var inbox = new InboxStore(context)) {
             var rule = new Preferences(context).rule();
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
                 var row = rows.optJSONObject(i);
-                if (row == null) { partial = true; continue; }
+                if (row == null) { unresolved = true; continue; }
                 String title = row.optString("title").trim();
                 String status = row.optString("status").trim();
                 String address = row.optString("url");
                 String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
-                if (title.isEmpty() || !openStatus(status)) { partial = true; continue; }
+                if (!openStatus(status)) { unresolved = true; continue; }
+                if (key != null) pending.add(key);
+                else unresolved = true;
+                if (title.isEmpty()) { partial = true; continue; }
                 if (key != null) {
-                    pending.add(key);
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
                     if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) launch = null;
                     if (cacheTargets) targets.put(key, new CourseTargetStore.Target(launch, list));
-                } else {
-                    partial = true;
-                    if (course.isEmpty()) continue;
-                }
+                } else if (course.isEmpty()) continue;
                 if (!includeOpen) continue;
                 String deadline = row.optString("deadline").trim().replace('T', ' ').replace('：', ':');
                 String body = (course.isEmpty() ? "" : "【" + course + "】") + title + '\n' + status
@@ -376,9 +378,24 @@ final class CourseSync {
                 }
             }
             completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
-            if (reconcile) inbox.reconcileCourse(completed, reopened);
+            partial |= unresolved;
+            if (reconcile) inbox.reconcileCourse(CourseSubmission.from(completed, explicit, pending, !partial,
+                    !unresolved && !page.optBoolean("more")), reopened, null, Set.of());
         }
         CourseTargetStore.remember(context, provider, targets, now);
-        return new Imported(added, partial, completed, pending, reopened, List.copyOf(previews), Map.copyOf(verified));
+        return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified));
+    }
+
+    private static boolean readAssignmentKeys(JSONObject page, Provider provider, String field, Set<String> target) {
+        var rows = page.optJSONArray(field);
+        if (rows == null) return !page.has(field);
+        boolean intact = rows.length() <= 300;
+        for (int i = 0; i < Math.min(300, rows.length()); i++) {
+            String address = rows.optString(i);
+            String key = CourseLinks.assignmentKey(address);
+            if (key != null && provider.accepts(address)) target.add(key);
+            else intact = false;
+        }
+        return intact;
     }
 }

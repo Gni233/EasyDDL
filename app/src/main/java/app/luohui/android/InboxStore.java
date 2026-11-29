@@ -37,6 +37,7 @@ import app.luohui.core.AgendaStatus;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 
 import android.content.ContentValues;
@@ -2011,10 +2012,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void reconcileCourse(Set<String> completed, Set<String> reopened) {
-        reconcileCourse(completed, reopened, null, Set.of());
+        reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
 
-    void reconcileCourse(Set<String> completed, Set<String> reopened, CourseLinks.Provider provider, Set<String> reviewedCourses) {
+    void reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider, Set<String> reviewedCourses) {
         if (completed.isEmpty() && reopened.isEmpty()) return;
         long cutoff = CourseReview.cutoff(System.currentTimeMillis(), ZoneId.systemDefault());
         SQLiteDatabase database = getWritableDatabase();
@@ -2030,7 +2031,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (key == null) continue;
                 boolean reopen = CourseLinks.matchesAssignment(key, reopened);
-                boolean submitted = !reopen && CourseLinks.matchesAssignment(key, completed);
+                boolean submitted = !reopen && completed.matches(key);
                 if (!submitted && !(reopen && entry.submitted()) || submitted && entry.submitted()) continue;
                 var values = new ContentValues();
                 values.put("done", submitted ? 1 : 0);

@@ -138,6 +138,13 @@ public final class CourseLinks {
         return key != null && (references.contains(key) || references.stream().anyMatch(reference -> assignmentMatch(key, reference) > 0));
     }
 
+    static boolean fullAssignmentIdentity(String key) {
+        int separator = key == null ? -1 : key.indexOf('|');
+        if (separator < 1) return false;
+        var fields = assignmentFields(key.substring(separator + 1));
+        return fields.containsKey("courseid") && fields.containsKey("classid");
+    }
+
     static String assignmentCourse(String address) {
         return catalogCourseId(assignmentKey(address));
     }

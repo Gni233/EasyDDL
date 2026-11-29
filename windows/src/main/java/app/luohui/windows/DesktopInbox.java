@@ -34,6 +34,7 @@ import app.luohui.core.SignupMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
@@ -1253,10 +1254,10 @@ final class DesktopInbox {
     }
 
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
-        return reconcileCourse(completed, reopened, null, Set.of());
+        return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
 
-    boolean reconcileCourse(Set<String> completed, Set<String> reopened, CourseLinks.Provider provider,
+    boolean reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider,
                             Set<String> reviewedCourses) throws IOException {
         if (completed.isEmpty() && reopened.isEmpty()) return false;
         long now = System.currentTimeMillis();
@@ -1270,7 +1271,7 @@ final class DesktopInbox {
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) return item;
             if (CourseLinks.matchesAssignment(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;
-            return CourseLinks.matchesAssignment(key, completed) ? withDone(item, true, true, now) : item;
+            return completed.matches(key) ? withDone(item, true, true, now) : item;
         }).toList();
         if (updated.equals(items)) return false;
         commit(updated, rule, feeds, nextId);

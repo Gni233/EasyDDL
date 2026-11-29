@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
 import app.luohui.android.CourseSync.Report;
@@ -61,6 +62,7 @@ final class CourseDiscovery {
     private final HashSet<String> assignmentPages = new HashSet<>();
     private final HashSet<String> alreadyChecked = new HashSet<>();
     private final HashSet<String> submitted = new HashSet<>();
+    private final HashSet<String> explicitSubmitted = new HashSet<>();
     private final HashSet<String> pending = new HashSet<>();
     private final HashSet<String> reopened = new HashSet<>();
     private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
@@ -82,6 +84,7 @@ final class CourseDiscovery {
     private boolean currentTerm = true;
     private boolean closed;
     private boolean coursePartial;
+    private boolean courseUnresolved;
     private boolean courseRead;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
@@ -344,14 +347,16 @@ final class CourseDiscovery {
             if (!targeted && !currentScope()) { finish(State.UNAVAILABLE); return; }
             if (imported == null) {
                 if (targeted) finish(State.UNAVAILABLE);
-                else finishCourse(false);
+                else finishCourse(false, false);
                 return;
             }
             if (targeted && foundAssignment(imported)) return;
             added += imported.added();
             courseRead = true;
             coursePartial |= imported.partial();
+            courseUnresolved |= imported.unresolved();
             submitted.addAll(imported.completed());
+            explicitSubmitted.addAll(imported.explicit());
             pending.addAll(imported.pending());
             reopened.addAll(imported.reopened());
             verifiedAssignments.putAll(imported.verified());
@@ -369,9 +374,10 @@ final class CourseDiscovery {
                 return;
             }
             coursePartial = true;
+            courseUnresolved = true;
         }
         if (assignmentKey != null) finish(State.UNAVAILABLE);
-        else finishCourse(!coursePartial);
+        else finishCourse(!coursePartial, !courseUnresolved);
     }
 
     private void collectPreviews(List<CourseSync.Preview> candidates, Runnable next) {
@@ -424,13 +430,12 @@ final class CourseDiscovery {
         return true;
     }
 
-    private void finishCourse(boolean complete) {
+    private void finishCourse(boolean complete, boolean covered) {
         main.removeCallbacks(check);
         navigation++;
-        if (!complete) submitted.clear();
-        submitted.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
-        if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), provider, scope, reviewedCourses, saved -> {
+        var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
+        if (confirmed.isEmpty() && reopened.isEmpty()) settleCourse(complete);
+        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, reviewedCourses, saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -455,7 +460,7 @@ final class CourseDiscovery {
         main.post(() -> {
             if (closed || page != navigation) return;
             if (step == Step.CATALOG) advance();
-            else finishCourse(false);
+            else finishCourse(false, false);
         });
     }
 
@@ -465,9 +470,11 @@ final class CourseDiscovery {
         if (courseIndex >= courses.size()) { finish(partial ? State.PARTIAL : State.READY); return; }
         assignmentPages.clear();
         submitted.clear();
+        explicitSubmitted.clear();
         pending.clear();
         reopened.clear();
         coursePartial = false;
+        courseUnresolved = false;
         courseRead = false;
         navigate(courses.get(courseIndex).url(), Step.COURSE);
     }

@@ -434,7 +434,7 @@ internal sealed class ChaoxingWindow : Form
                 if (ending || IsDisposed) return;
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
-                Emit(pages.Pages, pages.Partial);
+                Emit(pages);
                 if (reviewCourses.Count == 0) await CollectPreviews(pages);
                 if (pages.Partial || frames.Count > 24) { partial = true; failedCourses.Add(course.title); }
                 else if (catalogKey != null) Console.WriteLine("CHAO_COURSE\t{0}\t{1}\t{2}", provider, catalogKey, entry.Key);
@@ -575,16 +575,17 @@ internal sealed class ChaoxingWindow : Form
             var page = await WaitFor(() => ReadAssignments(title, true));
             if (page == null || batch.Pages.Count + page.Pages.Count > 25)
             {
-                batch.Partial = true;
+                batch.Partial = batch.MissingPages = true;
                 break;
             }
             batch.Pages.AddRange(page.Pages);
             foreach (var pair in page.Previews) batch.Previews[pair.Key] = pair.Value;
             batch.Partial |= page.Partial;
+            batch.MissingPages |= page.MissingPages;
             if (string.IsNullOrWhiteSpace(page.Next)) return batch;
             if (pageIndex == 9 || !targets.Add(page.Next) || !await Navigate(page.Next))
             {
-                batch.Partial = true;
+                batch.Partial = batch.MissingPages = true;
                 break;
             }
         }
@@ -609,6 +610,7 @@ internal sealed class ChaoxingWindow : Form
             }
             page.Remove("next");
             batch.Partial |= (bool)page["more"] || (int)page["skipped"] > 0;
+            batch.MissingPages |= (bool)page["more"];
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
             string list = reviewCourses.Count > 0 || (int)page["inspected"] == 0 ? null
                 : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
@@ -633,6 +635,7 @@ internal sealed class ChaoxingWindow : Form
             batch.Pages.Add(json.Serialize(page));
         }
         batch.Partial |= nextPages.Count > 1;
+        batch.MissingPages |= nextPages.Count > 1;
         batch.Next = nextPages.Count == 1 ? nextPages.First() : null;
         if (reviewCourses.Count == 0)
         {
@@ -642,10 +645,11 @@ internal sealed class ChaoxingWindow : Form
         return batch.Pages.Count == 0 ? null : batch;
     }
 
-    private void Emit(List<string> results, bool partial)
+    private void Emit(AssignmentBatch results)
     {
-        foreach (string result in results) Console.WriteLine("CHAO_PAGE\t" + Encode(result));
-        Console.WriteLine("CHAO_DONE\t{0}", partial || frames.Count > 24 ? "1" : "0");
+        foreach (string result in results.Pages) Console.WriteLine("CHAO_PAGE\t" + Encode(result));
+        bool missing = results.MissingPages || frames.Count > 24;
+        Console.WriteLine("CHAO_DONE\t{0}\t{1}", results.Partial || missing ? "1" : "0", missing ? "1" : "0");
     }
 
     private async Task CollectPreviews(AssignmentBatch batch)
@@ -696,6 +700,7 @@ internal sealed class ChaoxingWindow : Form
         internal readonly Dictionary<string, string> Previews = new Dictionary<string, string>(StringComparer.Ordinal);
         internal string Next;
         internal bool Partial;
+        internal bool MissingPages;
     }
 
     private sealed class CourseView
@@ -732,7 +737,7 @@ internal sealed class ChaoxingWindow : Form
                 if (requested) status.Text = "未识别到作业列表。请打开一门课的「作业」页，加载完后再试。";
                 return;
             }
-            Emit(results.Pages, results.Partial);
+            Emit(results);
             if (requested)
             {
                 previewBudget = 3;

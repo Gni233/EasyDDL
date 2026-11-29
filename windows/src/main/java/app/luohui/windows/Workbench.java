@@ -3438,7 +3438,7 @@ public final class Workbench {
             String key = CourseLinks.assignmentKey(work.link());
             if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
         }
-        var confirmed = scan.partial() ? Set.<String>of() : scan.completed();
+        var confirmed = scan.completed();
         if (!run.reviewedCourses.isEmpty()) {
             if (inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.reviewedCourses)) {
                 Item after = inbox.item(selected);
@@ -3448,7 +3448,7 @@ public final class Workbench {
             }
             return Map.of();
         }
-        boolean completed = inbox.reconcileCourse(confirmed, reopened);
+        boolean completed = inbox.reconcileCourse(confirmed, reopened, null, Set.of());
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;
