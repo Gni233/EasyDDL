@@ -19,6 +19,7 @@ public final class SyncState {
     private static final int FORMAT = 1;
     private static final int FORMAT_WITH_DEFAULTS = 2;
     private static final int FORMAT_WITH_RECEIPTS = 3;
+    private static final int FORMAT_WITH_REDIRECTS = 4;
     private static final int MAX_ITEMS = 15_000;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
 
@@ -116,14 +117,20 @@ public final class SyncState {
 
         Item value() { return new Item(summary.value, deadline.value, completion.value, reminder.value, receipts); }
 
-        static Row edit(Row row, Item item, Stamp revision) {
+        static Row edit(Row row, Row effective, Item item, Stamp revision) {
             if (row == null) return new Row(new Field<>(revision, item.summary), new Field<>(revision, item.deadline),
                     new Field<>(item.completion.status == Status.OPEN ? INITIAL_OPEN : revision, item.completion),
                     new Field<>(revision, item.reminderMinutes), item.receipts, null);
             if (row.deleted != null) throw new IllegalArgumentException("已删除的事项需要新的标识才能重新加入。");
-            return new Row(Field.edit(row.summary, item.summary, revision), Field.edit(row.deadline, item.deadline, revision),
-                    Field.edit(row.completion, item.completion, revision), Field.edit(row.reminder, item.reminderMinutes, revision),
+            return new Row(editField(row.summary, effective.summary, item.summary, revision),
+                    editField(row.deadline, effective.deadline, item.deadline, revision),
+                    editField(row.completion, effective.completion, item.completion, revision),
+                    editField(row.reminder, effective.reminder, item.reminderMinutes, revision),
                     mergeReceipts(row.receipts, item.receipts), null);
+        }
+
+        private static <T> Field<T> editField(Field<T> own, Field<T> effective, T value, Stamp revision) {
+            return Objects.equals(effective.value, value) ? own : new Field<>(revision, value);
         }
 
         static Row merge(Row left, Row right) {
@@ -135,39 +142,100 @@ public final class SyncState {
                     Field.merge(left.completion, right.completion), Field.merge(left.reminder, right.reminder),
                     mergeReceipts(left.receipts, right.receipts), null);
         }
+
+        Row legacyAction() {
+            // Old clients gave a first observation's OPEN status the same stamp as every other field.
+            if (completion.value.status == Status.OPEN && completion.revision.equals(summary.revision)
+                    && completion.revision.equals(deadline.revision) && completion.revision.equals(reminder.revision)) {
+                return new Row(summary, deadline, new Field<>(INITIAL_OPEN, completion.value), reminder, receipts, null);
+            }
+            return this;
+        }
     }
 
     private final long clock;
     private final Map<UUID, Row> rows;
+    private final Map<UUID, Row> resolvedRows;
+    private final Map<UUID, UUID> redirects;
     private final Field<Intake.Rule> intake;
     private final Field<ItemRules> itemRules;
     private final Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults;
 
     private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules,
-                      Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults) {
+                      Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults, Map<UUID, UUID> redirects) {
         if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
         this.clock = clock;
-        this.rows = Map.copyOf(rows);
+        this.redirects = Map.copyOf(redirects);
+        this.resolvedRows = resolveRows(Map.copyOf(rows), this.redirects);
+        if (redirects.isEmpty()) {
+            this.rows = resolvedRows;
+        } else {
+            var retained = new LinkedHashMap<>(rows);
+            redirects.forEach((from, to) -> {
+                var target = rows.get(to);
+                if (target.deleted != null) retained.merge(from, Row.deleted(target.deleted), Row::merge);
+            });
+            this.rows = Map.copyOf(retained);
+        }
         this.intake = intake;
         this.itemRules = itemRules;
         this.agendaDefaults = Map.copyOf(agendaDefaults);
     }
 
-    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of()); }
+    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of()); }
+
+    private static boolean actionKind(Row row) { return row != null && (row.deleted != null || SyncFields.actionKind(row.summary.value.kind)); }
+
+    private static Map<UUID, Row> resolveRows(Map<UUID, Row> rows, Map<UUID, UUID> redirects) {
+        if (redirects.isEmpty()) return rows;
+        var resolved = new LinkedHashMap<>(rows);
+        redirects.forEach((from, to) -> {
+            var source = resolved.remove(from);
+            var target = resolved.get(to);
+            if (from.version() != 4 || to.version() != 3 || !actionKind(source) || !actionKind(target)
+                    || source.deleted == null && target.deleted == null && source.summary.value.kind != target.summary.value.kind) {
+                throw new IllegalArgumentException("事项归并指向了不匹配的记录。");
+            }
+            if (source.deleted == null && target.deleted == null) resolved.put(to, Row.merge(target, source.legacyAction()));
+        });
+        return Map.copyOf(resolved);
+    }
+
+    UUID resolvedId(UUID id) { return redirects.getOrDefault(id, id); }
+    Map<UUID, UUID> redirects() { return redirects; }
+
+    SyncState redirectActions(Map<UUID, UUID> requested) {
+        if (requested.isEmpty()) return this;
+        var next = new LinkedHashMap<>(rows);
+        var aliases = new LinkedHashMap<>(redirects);
+        requested.forEach((from, to) -> {
+            if (aliases.containsKey(from)) return;
+            var source = next.get(from);
+            var target = next.get(to);
+            if (from.version() != 4 || to.version() != 3 || !actionKind(source) || source.deleted != null
+                    || target != null && (target.deleted != null || target.summary.value.kind != source.summary.value.kind)) return;
+            if (target == null) {
+                if (next.size() >= MAX_ITEMS) return;
+                next.put(to, source.legacyAction());
+            }
+            aliases.put(from, to);
+        });
+        return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases);
+    }
 
     public Map<UUID, Item> items() {
         var result = new LinkedHashMap<UUID, Item>();
-        rows.forEach((id, row) -> { if (row.deleted == null) result.put(id, row.value()); });
+        resolvedRows.forEach((id, row) -> { if (row.deleted == null) result.put(id, row.value()); });
         return Map.copyOf(result);
     }
 
     public boolean isDeleted(UUID id) {
-        var row = rows.get(id);
+        var row = resolvedRows.get(id);
         return row != null && row.deleted != null;
     }
 
     Map<ItemRules.Source, Long> receipts(UUID id) {
-        var row = rows.get(id);
+        var row = resolvedRows.get(id);
         return row == null ? Map.of() : row.receipts;
     }
 
@@ -195,9 +263,14 @@ public final class SyncState {
         if (changes.keySet().stream().anyMatch(removals::contains)) throw new IllegalArgumentException("Conflicting item change");
         var revision = new Stamp(clock + 1, device);
         var next = new LinkedHashMap<>(rows);
-        changes.forEach((id, item) -> next.put(id, Row.edit(next.get(id), item, revision)));
+        changes.forEach((id, item) -> {
+            if (redirects.containsKey(id)) throw new IllegalArgumentException("请使用归并后的事项标识。");
+            var before = rows.get(id);
+            var after = Row.edit(before, resolvedRows.get(id), item, revision);
+            if (!after.equals(before)) next.put(id, after);
+        });
         for (var id : removals) {
-            var row = next.get(id);
+            var row = resolvedRows.get(id);
             if (row != null && row.deleted == null) next.put(id, Row.deleted(revision));
         }
         var collection = rules == null ? intake : Field.edit(intake, rules.intake(), revision);
@@ -211,7 +284,7 @@ public final class SyncState {
             defaults.put(kind, Field.edit(defaults.get(kind), query, revision));
         });
         if (next.equals(rows) && collection == intake && processing == itemRules && defaults.equals(agendaDefaults)) return this;
-        return new SyncState(revision.count, next, collection, processing, defaults);
+        return new SyncState(revision.count, next, collection, processing, defaults, redirects);
     }
 
     public SyncState merge(SyncState other) {
@@ -220,13 +293,18 @@ public final class SyncState {
         var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
         defaults.putAll(agendaDefaults);
         other.agendaDefaults.forEach((kind, field) -> defaults.merge(kind, field, Field::merge));
+        var aliases = new LinkedHashMap<>(redirects);
+        other.redirects.forEach((from, to) -> aliases.merge(from, to, (first, second) -> {
+            if (!first.equals(second)) throw new IllegalArgumentException("旧事项的归并证据不一致。");
+            return first;
+        }));
         return new SyncState(Math.max(clock, other.clock), combined,
-                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults);
+                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases);
     }
 
     boolean sameRevision(SyncState other) {
         return clock == other.clock && rows.equals(other.rows) && Objects.equals(intake, other.intake)
-                && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults);
+                && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults) && redirects.equals(other.redirects);
     }
 
     JSONObject encode() throws Exception {
@@ -253,7 +331,7 @@ public final class SyncState {
             }
             entries.put(data);
         }
-        int format = hasReceipts ? FORMAT_WITH_RECEIPTS : agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS;
+        int format = !redirects.isEmpty() ? FORMAT_WITH_REDIRECTS : hasReceipts ? FORMAT_WITH_RECEIPTS : agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -268,12 +346,18 @@ public final class SyncState {
             }
             data.put("agendaDefaults", defaults);
         }
+        if (!redirects.isEmpty()) {
+            var aliases = new JSONArray();
+            for (var entry : new TreeMap<>(redirects).entrySet()) aliases.put(new JSONArray()
+                    .put(entry.getKey().toString()).put(entry.getValue().toString()));
+            data.put("actionRedirects", aliases);
+        }
         return data;
     }
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_RECEIPTS) throw new NewerVersion();
+        if (format > FORMAT_WITH_REDIRECTS) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -302,7 +386,7 @@ public final class SyncState {
         }
         if (data.has("intake") != data.has("rules")) throw new IllegalArgumentException("Incomplete sync settings");
         var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
-        if (format == FORMAT_WITH_DEFAULTS || format == FORMAT_WITH_RECEIPTS && data.has("agendaDefaults")) {
+        if (format == FORMAT_WITH_DEFAULTS || format >= FORMAT_WITH_RECEIPTS && data.has("agendaDefaults")) {
             var encoded = data.getJSONObject("agendaDefaults");
             for (var keys = encoded.keys(); keys.hasNext(); ) {
                 String key = keys.next();
@@ -314,14 +398,25 @@ public final class SyncState {
         } else if (data.has("agendaDefaults")) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
+        var aliases = new LinkedHashMap<UUID, UUID>();
+        if (format == FORMAT_WITH_REDIRECTS) {
+            var encoded = data.getJSONArray("actionRedirects");
+            if (encoded.length() > MAX_ITEMS) throw new IllegalArgumentException("归并记录超出范围。");
+            for (int index = 0; index < encoded.length(); index++) {
+                var pair = encoded.getJSONArray(index);
+                if (pair.length() != 2 || aliases.putIfAbsent(UUID.fromString(pair.getString(0)), UUID.fromString(pair.getString(1))) != null) {
+                    throw new IllegalArgumentException("事项归并标识重复。");
+                }
+            }
+        } else if (data.has("actionRedirects")) throw new IllegalArgumentException("同步格式与数据不匹配。");
         return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,
                 array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null, data.has("rules") ? readField(data, "rules", clock,
-                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults);
+                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases);
     }
 
     private static Map<ItemRules.Source, Long> readReceipts(JSONObject row, int format) throws JSONException {
         if (!row.has("receipts")) return Map.of();
-        if (format != FORMAT_WITH_RECEIPTS) throw new IllegalArgumentException("同步格式与数据不匹配。");
+        if (format < FORMAT_WITH_RECEIPTS) throw new IllegalArgumentException("同步格式与数据不匹配。");
         var encoded = row.getJSONObject("receipts");
         var receipts = new EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
         for (var keys = encoded.keys(); keys.hasNext(); ) {

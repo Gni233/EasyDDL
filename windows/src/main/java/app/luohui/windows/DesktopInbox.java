@@ -170,6 +170,7 @@ final class DesktopInbox {
     private long nextId = 1;
     private String syncJournal = "";
     private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
+    private Map<Long, Set<String>> syncActionRefs = Map.of();
     private UUID syncWorkspace;
 
     DesktopInbox(Path path, ZoneId zone) throws IOException {
@@ -251,8 +252,8 @@ final class DesktopInbox {
     SyncState prepareSync(UUID workspace) throws IOException {
         try {
             var local = observeSync(workspace);
-            saveSync(local, items, nextId, rule, itemRules, instructionMemory, Map.of());
-            return local.state();
+            saveSync(local.journal(), items, nextId, rule, itemRules, instructionMemory, Map.of());
+            return local.outgoing();
         } catch (SyncState.NewerVersion update) {
             throw update;
         } catch (Exception failure) {
@@ -262,13 +263,16 @@ final class DesktopInbox {
 
     SyncState applySync(UUID workspace, SyncState incoming) throws IOException {
         try {
-            var local = observeSync(workspace);
-            var merged = local.state().merge(incoming);
+            var prepared = observeSync(workspace);
+            var local = prepared.journal();
+            var merged = prepared.outgoing().merge(incoming);
             var active = merged.items();
-            var locations = local.locations();
+            var actionLayout = local.actionLayout(merged);
+            var locations = actionLayout.locations();
             var before = local.state().items();
             var working = new LinkedHashMap<Long, Item>();
             for (var item : items) working.put(item.id(), item);
+            actionLayout.transfers().forEach((from, to) -> working.put(to, mergeSyncedAction(working.get(to), working.remove(from))));
             locations.entrySet().removeIf(link -> {
                 if (!merged.isDeleted(link.getKey())) return false;
                 Item item = working.get(link.getValue());
@@ -285,14 +289,15 @@ final class DesktopInbox {
             long next = nextId;
             long now = System.currentTimeMillis();
             for (var entry : active.entrySet()) {
-                var previous = before.get(entry.getKey());
+                boolean rebound = actionLayout.changed().contains(entry.getKey());
+                var previous = rebound ? null : before.get(entry.getKey());
                 if (entry.getValue().equals(previous)) continue;
                 Long id = locations.get(entry.getKey());
                 if (id == null) {
                     id = next++;
                     locations.put(entry.getKey(), id);
                 }
-                var replacement = restoreSync(id, entry.getKey(), working.get(id), new LocalSync.Change(previous, entry.getValue()), now);
+                var replacement = restoreSync(id, entry.getKey(), working.get(id), new LocalSync.Change(previous, entry.getValue()), now, rebound);
                 working.put(id, replacement);
             }
             var rules = merged.rules();
@@ -303,13 +308,15 @@ final class DesktopInbox {
             var synchronizedRules = new SyncRules(nextRule, nextItems);
             var journal = local.applied(merged, locations, syncProjection(updated, Set.copyOf(locations.values()), nextItems),
                     synchronizedRules, nextMemory);
-            var transfers = HomeworkMerge.attachRestored(updated, workspace);
-            if (!transfers.isEmpty()) {
-                var targets = Set.copyOf(transfers.values());
+            var homeworkTransfers = HomeworkMerge.attachRestored(updated, workspace);
+            if (!homeworkTransfers.isEmpty()) {
+                var targets = Set.copyOf(homeworkTransfers.values());
                 updated.replaceAll(item -> targets.contains(item.id) ? withHomeworkRevision(item, homeworkRevision(item)) : item);
                 journal = journal.observe(syncProjection(updated, Set.copyOf(locations.values()), nextItems),
-                        id -> transferredId(id, transfers), synchronizedRules, nextMemory);
+                        id -> transferredId(id, homeworkTransfers), synchronizedRules, nextMemory);
             }
+            var transfers = new HashMap<>(actionLayout.transfers());
+            transfers.putAll(homeworkTransfers);
             saveSync(journal, updated, next, nextRule, nextItems, nextMemory, transfers);
             return journal.state();
         } catch (SyncState.NewerVersion update) {
@@ -319,10 +326,23 @@ final class DesktopInbox {
         }
     }
 
-    private LocalSync observeSync(UUID workspace) throws Exception {
+    private LocalSync.Prepared observeSync(UUID workspace) throws Exception {
         var local = LocalSync.open(syncJournal, workspace);
-        return local.observe(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
+        return local.prepare(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
                 id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules), instructionMemory);
+    }
+
+    private static Item mergeSyncedAction(Item survivor, Item duplicate) {
+        var originals = new LinkedHashMap<String, Evidence>();
+        survivor.evidence.forEach(evidence -> originals.put(evidence.key, evidence));
+        duplicate.evidence.forEach(evidence -> originals.putIfAbsent(evidence.key, evidence));
+        var authority = duplicate.link != null && (survivor.link == null || duplicate.general.decidedAt() > survivor.general.decidedAt())
+                ? duplicate : survivor;
+        return new Item(survivor.id, survivor.kind, survivor.title, survivor.identity,
+                survivor.due == null ? duplicate.due : survivor.due, authority.link, survivor.updated, survivor.done,
+                survivor.attention || duplicate.attention, survivor.sample, survivor.amended, survivor.remindedFor,
+                List.copyOf(originals.values()), survivor.workDetail, survivor.completedAt, survivor.submitted, authority.general,
+                survivor.reminderOverride, survivor.localDeadline);
     }
 
     private Map<Long, LocalSync.NativeItem> syncProjection(List<Item> values, Set<Long> tracked, ItemRules rules) {
@@ -346,7 +366,7 @@ final class DesktopInbox {
         return result;
     }
 
-    private Item restoreSync(long id, UUID portableId, Item local, LocalSync.Change change, long now) {
+    private Item restoreSync(long id, UUID portableId, Item local, LocalSync.Change change, long now, boolean rebound) {
         var remote = change.incoming();
         var summary = remote.summary();
         var applied = SyncFields.apply(change, local == null ? null : local.due, local == null ? null : local.localDeadline,
@@ -358,8 +378,9 @@ final class DesktopInbox {
                     applied.general(), remote.reminderMinutes(), applied.correction());
         }
         boolean applySyncedSummary = change.summaryChanged() && syncOnly(local);
+        String identity = rebound && LocalSync.isRestoredIdentity(local.identity) ? LocalSync.restoredIdentity(portableId) : local.identity;
         return new Item(id, applySyncedSummary ? summary.kind() : local.kind, change.summaryChanged() ? summary.title() : local.title,
-                local.identity, applied.due(), local.link, applySyncedSummary ? summary.collectedAt() : local.updated, applied.done(),
+                identity, applied.due(), local.link, applySyncedSummary ? summary.collectedAt() : local.updated, applied.done(),
                 local.attention, local.sample, local.amended, local.remindedFor,
                 local.evidence, local.workDetail, applied.completedAt(), applied.submitted(), applied.general(),
                 change.reminderChanged() ? remote.reminderMinutes() : local.reminderOverride, applied.correction());
@@ -376,7 +397,7 @@ final class DesktopInbox {
             commit(updated, newRule, feeds, pendingWebsites, next, rules, memory, recentAgenda, agendaSelection,
                     recentlyOpened, discussion, transfers, Map.of(), 0);
             syncWorkspace = journal.workspace();
-            syncReceipts = journal.receiptIndex();
+            indexSyncReferences(journal);
         } catch (Exception unavailable) {
             syncJournal = previous;
             throw unavailable;
@@ -384,6 +405,14 @@ final class DesktopInbox {
     }
 
     Map<ItemRules.Source, Long> syncedReceipts(long id) { return syncReceipts.getOrDefault(id, Map.of()); }
+
+    private void indexSyncReferences(LocalSync journal) {
+        syncReceipts = journal.receiptIndex();
+        var refs = new HashMap<Long, Set<String>>();
+        journal.actionReferenceAliases().forEach((id, aliases) -> refs.put(id, aliases.stream()
+                .map(LocalSync::restoredIdentity).map(DesktopInbox::digest).collect(java.util.stream.Collectors.toUnmodifiableSet())));
+        syncActionRefs = Map.copyOf(refs);
+    }
 
     Item item(long id) {
         return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
@@ -1381,6 +1410,7 @@ final class DesktopInbox {
     Item rememberedItem(AgendaSelection.Ref ref) {
         var item = item(itemTransfers.getOrDefault(ref.id(), ref.id()));
         return item != null && visible(item) && (LocalSync.isRestoredIdentity(item.identity) && ref.evidenceKey().equals(digest(item.identity))
+                || syncActionRefs.getOrDefault(item.id, Set.of()).contains(ref.evidenceKey())
                 || item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key)))
                 ? item : null;
     }
@@ -1522,7 +1552,7 @@ final class DesktopInbox {
             syncJournal = values.getProperty("sync.journal", "");
             syncWorkspace = LocalSync.savedWorkspace(syncJournal);
             if (syncWorkspace != null) {
-                try { syncReceipts = LocalSync.open(syncJournal, syncWorkspace).receiptIndex(); }
+                try { indexSyncReferences(LocalSync.open(syncJournal, syncWorkspace)); }
                 catch (Exception invalid) { /* Keep the local inbox available when the optional sync journal cannot be read. */ }
             }
             if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));

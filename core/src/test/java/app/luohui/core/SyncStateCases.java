@@ -100,6 +100,7 @@ public final class SyncStateCases {
         verifySourceReceipts();
         verifyFutureVersion();
         verifyActionIdentity();
+        verifyLegacyActions();
     }
 
     private static void verifyActionIdentity() throws Exception {
@@ -150,6 +151,56 @@ public final class SyncStateCases {
         require(!combined.encode().toString().contains(form), "portable state does not contain action URLs");
     }
 
+    private static void verifyLegacyActions() throws Exception {
+        var rule = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var memory = InstructionMemory.empty();
+        var title = new SyncState.Summary(Intake.Kind.EVENT, "历史报名", CAPTURED);
+        var open = new SyncState.Completion(SyncState.Status.OPEN, null);
+        var done = new SyncState.Completion(SyncState.Status.DONE, CAPTURED + 500);
+        var due = new SyncState.Deadline(DUE, null, false);
+        var chat = new SyncState.Item(title, due, done, null, Map.of(ItemRules.Source.QQ, CAPTURED));
+        var web = new SyncState.Item(title, due, open, null, Map.of(ItemRules.Source.WEB, CAPTURED));
+        var old = LocalSync.open(null, WORKSPACE).observe(Map.of(1L, new LocalSync.NativeItem(chat, null),
+                2L, new LocalSync.NativeItem(web, null)), id -> id, rule, memory);
+        var first = old.locations().entrySet().stream().filter(entry -> entry.getValue() == 1L).findFirst().orElseThrow().getKey();
+        var second = old.locations().entrySet().stream().filter(entry -> entry.getValue() == 2L).findFirst().orElseThrow().getKey();
+        var key = "verified action key";
+        var alternate = "same form with a different explicit deadline";
+        var separate = new SyncState.Item(new SyncState.Summary(Intake.Kind.EVENT, "下周的报名", CAPTURED),
+                new SyncState.Deadline(DUE + 86_400_000L, null, false), open, null, web.receipts());
+        var nativeItems = Map.of(1L, new LocalSync.NativeItem(chat, null, key), 2L, new LocalSync.NativeItem(web, null, key),
+                3L, new LocalSync.NativeItem(separate, null, alternate));
+        var prepared = old.prepare(nativeItems, id -> id, rule, memory);
+        var canonical = UUID.fromString(LocalSync.restoredAction(WORKSPACE, key).substring("live:sync:".length()));
+        var migrated = prepared.outgoing();
+        require(old.state().encode().getInt("format") == 3 && migrated.encode().getInt("format") == 4
+                && prepared.journal().state().items().size() == 3, "preparing an alias does not change the local baseline before apply");
+        var layout = prepared.journal().actionLayout(migrated);
+        require(layout.locations().get(canonical) == 1L && layout.transfers().equals(Map.of(2L, 1L))
+                && migrated.items().size() == 2 && layout.changed().contains(canonical), "a stable local row keeps its ID while an unrelated action remains");
+        var changed = new SyncState.Item(title, new SyncState.Deadline(DUE + 60_000L, null, false), open, 30, web.receipts());
+        var offline = old.state().edit(ANDROID, Map.of(second, changed), Set.of(), null);
+        var combined = migrated.merge(offline);
+        var action = combined.items().get(canonical);
+        require(action.completion().equals(done) && action.deadline().equals(changed.deadline()) && action.reminderMinutes() == 30
+                && action.receipts().keySet().equals(Set.of(ItemRules.Source.QQ, ItemRules.Source.WEB)), "old offline edits and receipts reach the combined action");
+        require(combined.sameRevision(offline.merge(migrated))
+                && combined.sameRevision(SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, combined))),
+                "aliases converge and survive encryption");
+        var applied = prepared.journal().applied(combined, layout.locations(), nativeItems, rule, memory);
+        require(LocalSync.open(applied.encode(), WORKSPACE).actionReferenceAliases().equals(Map.of(1L, Set.of(first, second))),
+                "reopened journal retains references to both retired IDs");
+        var adjusted = combined.edit(WINDOWS, Map.of(canonical,
+                new SyncState.Item(title, action.deadline(), open, action.reminderMinutes())), Set.of(), null);
+        require(adjusted.merge(offline).items().get(canonical).completion().equals(open), "an explicit reopen wins after migration");
+        var deleted = combined.edit(WINDOWS, Map.of(), Set.of(canonical), null).merge(offline);
+        require(deleted.isDeleted(canonical) && deleted.items().size() == 1 && !deleted.items().containsKey(second)
+                && !deleted.encode().toString().contains(title.title()),
+                "an old offline edit cannot resurrect a deleted action or bring back its title");
+        var oldDelete = old.state().edit(ANDROID, Map.of(), Set.of(second), null);
+        require(migrated.merge(oldDelete).items().containsKey(canonical), "deleting the redundant old ID does not delete the active action");
+    }
+
     private static void verifyFutureVersion() throws Exception {
         byte[] header = ByteBuffer.allocate(20).put(new byte[]{'Q', 'H', 'S', 1})
                 .putLong(WORKSPACE.getMostSignificantBits()).putLong(WORKSPACE.getLeastSignificantBits()).array();
@@ -157,7 +208,7 @@ public final class SyncStateCases {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Base64.getUrlDecoder().decode(KEY), "AES"), new GCMParameterSpec(128, nonce));
         cipher.updateAAD(header);
-        byte[] encoded = cipher.doFinal("{\"format\":4,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = cipher.doFinal("{\"format\":5,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
         var repo = new MemoryRepository(null);
         repo.payload = ByteBuffer.allocate(header.length + nonce.length + encoded.length).put(header).put(nonce).put(encoded).array();
         try {

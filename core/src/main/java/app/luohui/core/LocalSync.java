@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.LongUnaryOperator;
 
@@ -21,6 +22,8 @@ public final class LocalSync {
     }
     private record Link(UUID id, SyncState.Item baseline) {}
     private record PendingDefaults(UUID receipt, Map<Intake.Kind, AgendaQuery> baseline) {}
+    public record Prepared(LocalSync journal, SyncState outgoing) {}
+    public record ActionLayout(Map<UUID, Long> locations, Map<Long, Long> transfers, Set<UUID> changed) {}
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
         public boolean summaryChanged() { return previous == null || !previous.summary().equals(incoming.summary()); }
         public boolean deadlineChanged() { return previous == null || !previous.deadline().equals(incoming.deadline()); }
@@ -160,6 +163,18 @@ public final class LocalSync {
                 : UUID.nameUUIDFromBytes((workspace + "\naction\n" + actionKey).getBytes(StandardCharsets.UTF_8));
     }
 
+    public Prepared prepare(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
+                            InstructionMemory memory) {
+        var journal = observe(current, redirects, rules, memory);
+        var aliases = new LinkedHashMap<UUID, UUID>();
+        current.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            var item = entry.getValue();
+            var destination = item.assignmentKey == null ? actionId(workspace, item.actionKey) : null;
+            if (destination != null) aliases.put(journal.links.get(entry.getKey()).id, destination);
+        });
+        return new Prepared(journal, journal.state.redirectActions(aliases));
+    }
+
     public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
                              InstructionMemory memory) {
         var retained = new LinkedHashMap<Long, Link>();
@@ -229,6 +244,33 @@ public final class LocalSync {
         var locations = new HashMap<UUID, Long>();
         links.forEach((local, link) -> locations.put(link.id, local));
         return locations;
+    }
+
+    public ActionLayout actionLayout(SyncState merged) {
+        var locations = locations();
+        var transfers = new LinkedHashMap<Long, Long>();
+        var changed = new HashSet<UUID>();
+        links.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            var original = entry.getValue().id;
+            var destination = merged.resolvedId(original);
+            if (original.equals(destination)) return;
+            long local = entry.getKey();
+            locations.remove(original);
+            Long survivor = locations.putIfAbsent(destination, local);
+            if (survivor != null) transfers.put(local, survivor);
+            changed.add(destination);
+        });
+        return new ActionLayout(locations, transfers, changed);
+    }
+
+    public Map<Long, Set<UUID>> actionReferenceAliases() {
+        var locations = locations();
+        var result = new HashMap<Long, Set<UUID>>();
+        state.redirects().forEach((from, to) -> {
+            Long local = locations.get(to);
+            if (local != null) result.computeIfAbsent(local, id -> new HashSet<>()).add(from);
+        });
+        return result;
     }
 
     public Map<Long, Map<ItemRules.Source, Long>> receiptIndex() {
