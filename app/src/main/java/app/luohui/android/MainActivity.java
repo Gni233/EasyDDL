@@ -9,6 +9,7 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaSource;
@@ -1087,7 +1088,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.83", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.84", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1458,6 +1459,14 @@ public final class MainActivity extends Activity {
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             var snapshot = preferences.ruleSnapshot();
+            var defaultEdit = AgendaDefaults.readEdit(text);
+            if (defaultEdit != null) return () -> {
+                var plan = AgendaDefaults.propose(defaultEdit, snapshot, query -> remote
+                        ? model.instructionPlan(query, snapshot, null) : InstructionPlan.local(query, snapshot));
+                return () -> presentPlan(plan);
+            };
+            var defaultQuery = AgendaDefaults.lookup(text, snapshot.memory());
+            if (defaultQuery != null) return () -> () -> showAgenda(InstructionPlan.queryOnly(snapshot, defaultQuery, text));
             var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
             if (focus != null) return () -> () -> followUpdates(focus.query(), false);
             var edit = SavedQueryEdit.read(text, snapshot.memory());

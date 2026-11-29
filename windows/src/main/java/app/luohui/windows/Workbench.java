@@ -21,6 +21,7 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
@@ -1315,6 +1316,19 @@ public final class Workbench {
                         return;
                     }
                     var snapshot = inbox.ruleSnapshot();
+                    var defaultEdit = AgendaDefaults.readEdit(text);
+                    if (defaultEdit != null) {
+                        if (remote) startModelDraft(() -> AgendaDefaults.propose(defaultEdit, snapshot,
+                                        query -> model.instructionPlan(config, query, snapshot, null)), this::presentPlan,
+                                () -> composeDraft(target, scope, text));
+                        else presentPlan(AgendaDefaults.propose(defaultEdit, snapshot, query -> InstructionPlan.local(query, snapshot)));
+                        return;
+                    }
+                    var defaultQuery = AgendaDefaults.lookup(text, snapshot.memory());
+                    if (defaultQuery != null) {
+                        showAgenda(InstructionPlan.queryOnly(snapshot, defaultQuery, text));
+                        return;
+                    }
                     var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
                     if (focus != null) {
                         followUpdates(focus.query(), false);

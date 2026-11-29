@@ -5,12 +5,15 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries,
-                                String updateFocus) {
-    public static final String CLEAR_PROMPT = "删除本机的长期记忆、常用查询、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
+                                String updateFocus, Map<Intake.Kind, AgendaQuery> agendaDefaults) {
+    public static final String CLEAR_PROMPT = "删除本机的长期记忆、默认查询、常用查询、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
     public static final String NOTE_HINT = "例如：记住，程设是 QQ 群『C 语言程序设计』的简称。";
     public static final String PREVIEW = "预览记忆";
     public static final String CHANGED = "长期记忆已更新。";
@@ -47,6 +50,11 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         savedQueries = List.copyOf(savedQueries);
         String key = SavedAgendaQuery.key(updateFocus);
         updateFocus = savedQueries.stream().anyMatch(entry -> SavedAgendaQuery.key(entry.name()).equals(key)) ? key : "";
+        agendaDefaults = Collections.unmodifiableMap(copyDefaults(agendaDefaults));
+    }
+
+    public InstructionMemory(List<Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries, String updateFocus) {
+        this(turns, notes, savedQueries, updateFocus, Map.of());
     }
 
     public InstructionMemory(List<Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries) {
@@ -58,7 +66,21 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
     public InstructionMemory(List<Turn> turns) { this(turns, List.of()); }
 
     public static InstructionMemory empty() { return new InstructionMemory(List.of()); }
-    public boolean isEmpty() { return turns.isEmpty() && notes.isEmpty() && savedQueries.isEmpty(); }
+    public boolean isEmpty() { return turns.isEmpty() && notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty(); }
+
+    InstructionMemory withAgendaDefault(Intake.Kind kind, AgendaQuery query) {
+        if (Objects.equals(agendaDefaults.get(kind), query)) return this;
+        var next = copyDefaults(agendaDefaults);
+        if (query == null) next.remove(kind);
+        else next.put(kind, query);
+        return new InstructionMemory(turns, notes, savedQueries, updateFocus, next);
+    }
+
+    private static EnumMap<Intake.Kind, AgendaQuery> copyDefaults(Map<Intake.Kind, AgendaQuery> values) {
+        var copy = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        copy.putAll(values);
+        return copy;
+    }
 
     public SavedAgendaQuery savedQuery(String name) {
         var key = SavedAgendaQuery.key(name);
@@ -70,7 +92,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
     public InstructionMemory followUpdates(SavedAgendaQuery focus) {
         if (focus != null && !focus.equals(savedQuery(focus.name()))) throw new IllegalArgumentException(SavedAgendaQuery.STALE);
         String key = focus == null ? "" : SavedAgendaQuery.key(focus.name());
-        return key.equals(updateFocus) ? this : new InstructionMemory(turns, notes, savedQueries, key);
+        return key.equals(updateFocus) ? this : new InstructionMemory(turns, notes, savedQueries, key, agendaDefaults);
     }
 
     public InstructionMemory editSavedQuery(SavedAgendaQuery expected, SavedAgendaQuery updated) {
@@ -84,7 +106,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= SavedAgendaQuery.LIMIT) throw new IllegalArgumentException("最多保存 " + SavedAgendaQuery.LIMIT + " 条常用查询。");
             next.add(updated);
         }
-        return new InstructionMemory(turns, notes, next, updateFocus);
+        return new InstructionMemory(turns, notes, next, updateFocus, agendaDefaults);
     }
 
     public static boolean readsNotes(String instruction) { return READ.matcher(instruction.strip()).matches(); }
@@ -115,7 +137,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= NOTE_LIMIT) throw new IllegalArgumentException("最多可保存 " + NOTE_LIMIT + " 条长期记忆，请先忘记一条。");
             next.add(edit.note());
         }
-        return new InstructionMemory(turns, next, savedQueries, updateFocus);
+        return new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults);
     }
 
     Proposal propose(String model, String instruction, InstructionPlan.Complete complete) throws Exception {
@@ -170,7 +192,8 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         if (!original.equals(note) && notes.contains(note)) throw new IllegalArgumentException("已有相同的记忆，请核对后再试。");
         var next = new ArrayList<>(notes);
         next.set(index - 1, note);
-        return new Proposal("原记忆\n" + original + "\n\n更新为\n" + note, new InstructionMemory(turns, next, savedQueries, updateFocus));
+        return new Proposal("原记忆\n" + original + "\n\n更新为\n" + note,
+                new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults));
     }
 
     public InstructionMemory remember(String requirement, String applied) {
@@ -184,7 +207,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         var turn = new Turn(text, cleaned(applied, 650), identities(websiteIds), identities(chatIds));
         if (!next.isEmpty() && next.get(next.size() - 1).equals(turn)) return this;
         next.add(turn);
-        return new InstructionMemory(next, notes, savedQueries, updateFocus);
+        return new InstructionMemory(next, notes, savedQueries, updateFocus, agendaDefaults);
     }
 
     private static List<String> identities(List<String> values) {
@@ -194,7 +217,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
 
     public String encoded() throws Exception {
         var history = encode(true);
-        if (notes.isEmpty() && savedQueries.isEmpty()) return history.toString();
+        if (notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty()) return history.toString();
         var document = new JSONObject().put("turns", history).put("notes", new JSONArray(notes));
         if (!savedQueries.isEmpty()) {
             var queries = new JSONArray();
@@ -202,6 +225,11 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             document.put("savedQueries", queries);
         }
         if (!updateFocus.isEmpty()) document.put("updateFocus", updateFocus);
+        if (!agendaDefaults.isEmpty()) {
+            var defaults = new JSONObject();
+            for (var entry : agendaDefaults.entrySet()) defaults.put(entry.getKey().name(), entry.getValue().json());
+            document.put("agendaDefaults", defaults);
+        }
         return document.toString();
     }
 
@@ -249,8 +277,21 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
                 }
             }
             return new InstructionMemory(result.turns, notes, SavedAgendaQuery.stored(document == null ? null : document.optJSONArray("savedQueries")),
-                    document == null ? "" : document.optString("updateFocus", ""));
+                    document == null ? "" : document.optString("updateFocus", ""),
+                    document == null ? Map.of() : storedDefaults(document.optJSONObject("agendaDefaults")));
         } catch (Exception invalid) { return empty(); }
+    }
+
+    private static Map<Intake.Kind, AgendaQuery> storedDefaults(JSONObject content) {
+        var defaults = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        if (content == null) return defaults;
+        for (var kind : Intake.Kind.values()) {
+            var encoded = content.optJSONObject(kind.name());
+            if (encoded == null) continue;
+            var query = AgendaQuery.stored(encoded.toString());
+            if (query != null && AgendaDefaults.matchesKind(query, kind)) defaults.put(kind, query);
+        }
+        return defaults;
     }
 
     private static List<String> storedIds(JSONArray values) {
@@ -262,13 +303,19 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
     public String summary() {
         var lines = new ArrayList<String>();
         lines.add(notes.isEmpty() ? NOTE_HINT : "长期记忆\n· " + String.join("\n· ", notes));
-        if (turns.isEmpty()) return lines.get(0);
-        var confirmed = new ArrayList<String>();
-        for (int i = turns.size() - 1; i >= 0; i--) {
-            var turn = turns.get(i);
-            confirmed.add(turn.requirement() + "\n" + turn.applied());
+        if (!agendaDefaults.isEmpty()) {
+            var defaults = new ArrayList<String>();
+            for (var queryDefault : agendaDefaults.values()) defaults.add(queryDefault.summary());
+            lines.add("默认查询\n" + String.join("\n", defaults) + "\n可说「取消作业的默认查询」来清除。");
+        } else if (notes.isEmpty()) lines.add(AgendaDefaults.HINT);
+        if (!turns.isEmpty()) {
+            var confirmed = new ArrayList<String>();
+            for (int i = turns.size() - 1; i >= 0; i--) {
+                var turn = turns.get(i);
+                confirmed.add(turn.requirement() + "\n" + turn.applied());
+            }
+            lines.add("最近确认的要求\n" + String.join("\n\n", confirmed));
         }
-        lines.add("最近确认的要求\n" + String.join("\n\n", confirmed));
         return String.join("\n\n", lines);
     }
 
