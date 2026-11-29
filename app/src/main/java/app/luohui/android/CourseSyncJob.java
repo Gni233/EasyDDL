@@ -44,7 +44,7 @@ public final class CourseSyncJob extends JobService {
         }
         var current = active.selected;
         var rule = new Preferences(app).rule();
-        if (!CourseSync.needed(rule, current.provider()) || !current.scope().equals(CourseProgress.scope(rule))) active.finish();
+        if (!CourseSync.needed(rule, current.provider()) || !current.scope().equals(CourseProgress.scope(rule, current.provider()))) active.finish();
     }
 
     static void beginInteractive(Context context, Object owner, Provider provider) {
@@ -63,11 +63,11 @@ public final class CourseSyncJob extends JobService {
 
     private static Check next(Context context, long now) {
         var rule = new Preferences(context).rule();
-        var scope = CourseProgress.scope(rule);
         var sync = new CourseSync(context);
         Check next = null;
         for (var provider : Provider.values()) {
             if (!CourseSync.needed(rule, provider)) continue;
+            var scope = CourseProgress.scope(rule, provider);
             long earliest = sync.nextCheck(provider, now, scope);
             if (earliest < 0) continue;
             if (INTERACTIVE.containsValue(provider)) earliest = Math.max(earliest, now + INTERACTIVE_DELAY);

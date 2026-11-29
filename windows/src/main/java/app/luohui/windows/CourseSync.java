@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.EnumSet;
+import java.util.EnumMap;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
@@ -23,21 +25,27 @@ final class CourseSync {
                     String reportScope) {}
 
     private final Path directory;
-    private final Path file;
-    private Snapshot snapshot;
+    private final EnumMap<Provider, Snapshot> snapshots = new EnumMap<>(Provider.class);
 
     CourseSync(Path directory) {
         this.directory = directory;
-        file = directory.resolve("course-sync.properties");
-        snapshot = read();
+        var legacy = read(directory.resolve("course-sync.properties"));
+        if (legacy != null) snapshots.put(legacy.provider, legacy);
+        for (var provider : Provider.values()) {
+            var current = read(file(provider));
+            if (current != null && current.provider == provider) snapshots.put(provider, current);
+        }
     }
 
-    Snapshot snapshot() { return snapshot; }
+    Snapshot snapshot(Provider provider) { return snapshots.get(provider); }
     CourseProgress progress(Provider provider) { return new CourseProgress(directory, provider.name()); }
+
+    private Path file(Provider provider) { return directory.resolve("course-sync-" + provider.name().toLowerCase(Locale.ROOT) + ".properties"); }
 
     void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
         progress(provider).remember(scope, catalog, course, now);
-        if (snapshot == null || snapshot.provider != provider) {
+        var snapshot = snapshot(provider);
+        if (snapshot == null) {
             save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope), ""));
         } else if (snapshot.problem == State.LOGIN) {
             long checkedAt = snapshot.report == null ? now : snapshot.lastCheckedAt;
@@ -53,16 +61,19 @@ final class CourseSync {
     }
 
     boolean canResume(Provider provider) {
-        return snapshot != null && snapshot.provider == provider && snapshot.problem != State.LOGIN && rememberLogin();
+        var snapshot = snapshot(provider);
+        return snapshot != null && snapshot.problem != State.LOGIN && rememberLogin();
     }
 
-    boolean due(long now, String scope) {
-        return snapshot != null && canResume(snapshot.provider)
-                && (snapshot.nextAttemptAt <= now || !snapshot.scopeHash.equals(CourseProgress.hash(scope)));
+    long nextCheck(Provider provider, long now, String scope) {
+        var snapshot = snapshot(provider);
+        if (snapshot == null || !canResume(provider)) return Long.MAX_VALUE;
+        if (snapshot.scopeHash.equals(CourseProgress.hash(scope))) return snapshot.nextAttemptAt;
+        return snapshot.problem == null ? 0 : Math.max(now, snapshot.nextAttemptAt);
     }
 
     void restoreLegacy(Iterable<DesktopInbox.Item> items) throws IOException {
-        if (snapshot != null || !rememberLogin() || !Files.isRegularFile(directory.resolve("course-work-links.dpapi"))
+        if (!snapshots.isEmpty() || !rememberLogin() || !Files.isRegularFile(directory.resolve("course-work-links.dpapi"))
                 || !Files.isDirectory(directory.resolve("chaoxing-webview"))) return;
         var providers = EnumSet.noneOf(Provider.class);
         for (var item : items) {
@@ -74,7 +85,8 @@ final class CourseSync {
     }
 
     void record(Report report, String scope, long now) throws IOException {
-        long previousCheck = snapshot != null && snapshot.provider == report.provider() ? snapshot.lastCheckedAt : 0;
+        var snapshot = snapshot(report.provider());
+        long previousCheck = snapshot == null ? 0 : snapshot.lastCheckedAt;
         long checkedAt = report.confirmsCoverage() ? now : previousCheck;
         String hash = CourseProgress.hash(scope);
         save(new Snapshot(report.provider(), report, checkedAt, now + (report.partial() ? RETRY : INTERVAL), null, hash, hash));
@@ -83,15 +95,16 @@ final class CourseSync {
 
     void failed(Provider provider, State problem, String scope, long now) throws IOException {
         if (problem == State.LOGIN) progress(provider).clear();
+        var snapshot = snapshot(provider);
         if (snapshot == null && problem == State.LOGIN) {
             save(new Snapshot(provider, null, 0, now + RETRY, problem, CourseProgress.hash(scope), ""));
             return;
         }
-        if (problem == State.SCANNING || snapshot == null || snapshot.provider != provider) return;
+        if (problem == State.SCANNING || snapshot == null) return;
         save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope), snapshot.reportScope));
     }
 
-    private Snapshot read() {
+    private static Snapshot read(Path file) {
         var values = new Properties();
         try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             values.load(input);
@@ -110,6 +123,7 @@ final class CourseSync {
     }
 
     private void save(Snapshot next) throws IOException {
+        Path file = file(next.provider);
         var values = new Properties();
         values.setProperty("provider", next.provider.name());
         values.setProperty("lastCheckedAt", Long.toString(next.lastCheckedAt));
@@ -132,7 +146,7 @@ final class CourseSync {
             } catch (AtomicMoveNotSupportedException unsupported) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
-            snapshot = next;
+            snapshots.put(next.provider, next);
         } finally {
             Files.deleteIfExists(temporary);
         }

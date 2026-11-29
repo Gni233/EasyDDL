@@ -38,9 +38,10 @@ internal static class LuohuiBridge
                 return Snapshot(args[1]);
             if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
                 return ChatClientLaunch.Open(args[1]);
-            if ((args.Length == 5 || args.Length == 6) && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
+            if (args.Length >= 5 && args.Length <= 7 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
+                && (args.Length < 7 || args[6] == "catalog" || args[6] == "homework"))
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
-                    args.Length == 6 ? args[5] : "");
+                    args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog");
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
             bool qq = args.Length > 0 && args[0] == "qq-history";

@@ -83,7 +83,7 @@ final class CourseSync {
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {
         String key = provider.name();
-        String scope = CourseProgress.scope(rule);
+        String scope = CourseProgress.scope(rule, provider);
         String scopeHash = CourseProgress.hash(scope);
         long success = values.getLong(key + ".success", 0);
         String state = state(provider);
@@ -129,16 +129,12 @@ final class CourseSync {
         CourseSyncJob.schedule(context);
     }
 
-    static boolean enabled(Intake.Rule rule) {
-        return rule.forSource(Intake.Source.CHAOXING).kinds().contains(Intake.Kind.HOMEWORK);
-    }
-
     static boolean needed(Intake.Rule rule, Provider provider) {
-        return enabled(rule) || rosterOnly(rule, provider);
+        return rule.courseHomework(provider) || rosterOnly(rule, provider);
     }
 
     static boolean rosterOnly(Intake.Rule rule, Provider provider) {
-        return provider == Provider.UCAS && rule.currentQqCourses() && !enabled(rule);
+        return rule.courseCatalogOnly(provider);
     }
 
     static Provider provider(String address) {
@@ -180,11 +176,16 @@ final class CourseSync {
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
+        readAssignments(context, provider, page, courseName, includeOpen, respectRule, reconcile, null, done);
+    }
+
+    static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
+                                boolean includeOpen, boolean respectRule, boolean reconcile, String scope, Consumer<Imported> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             Imported imported;
-            try { imported = importAssignments(application, provider, page, courseName, includeOpen, respectRule, reconcile); }
+            try { imported = importAssignments(application, provider, page, courseName, includeOpen, respectRule, reconcile, scope); }
             catch (RuntimeException unavailable) { imported = null; }
             Imported result = imported;
             main.post(() -> done.accept(result));
@@ -192,23 +193,36 @@ final class CourseSync {
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
+        reconcile(context, completed, reopened, null, null, done);
+    }
+
+    static void reconcile(Context context, Set<String> completed, Set<String> reopened, Provider provider,
+                          String scope, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             boolean saved;
-            try (var inbox = new InboxStore(application)) { inbox.reconcileCourse(completed, reopened); saved = true; }
+            try (var inbox = new InboxStore(application)) {
+                if (scope == null) {
+                    inbox.reconcileCourse(completed, reopened);
+                    saved = true;
+                } else saved = new Preferences(application).withCurrentCourseScope(provider, scope, () -> {
+                    inbox.reconcileCourse(completed, reopened);
+                    return true;
+                }, false);
+            }
             catch (RuntimeException unavailable) { saved = false; }
             boolean result = saved;
             main.post(() -> done.accept(result));
         });
     }
 
-    static void reconcileHomework(Context context, Report report, String scope, Map<Long, String> verified) {
+    static void reconcileHomework(Context context, Provider provider, Report report, String scope, Map<Long, String> verified) {
         if (report.state() != State.READY || report.total() == 0 || report.checked() != report.total() || verified.isEmpty()) return;
         var application = context.getApplicationContext();
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
-                inbox.reconcileHomework(scope, verified, System.currentTimeMillis());
+                inbox.reconcileHomework(provider, scope, verified, System.currentTimeMillis());
             } catch (RuntimeException unavailable) {
                 System.err.println("Course merge unavailable: " + unavailable.getClass().getSimpleName());
             }
@@ -228,13 +242,13 @@ final class CourseSync {
         });
     }
 
-    static void savePreviews(Context context, String scope, List<Preview> approved, JSONObject result) {
+    static void savePreviews(Context context, Provider provider, String scope, List<Preview> approved, JSONObject result) {
         var responses = result.optJSONArray("results");
         if (responses == null || responses.length() > CoursePreviews.LIMIT) return;
         var application = context.getApplicationContext();
         WRITER.execute(() -> {
             var rule = new Preferences(application).rule();
-            if (!enabled(rule) || !scope.equals(CourseProgress.scope(rule))) return;
+            if (!rule.courseHomework(provider) || !scope.equals(CourseProgress.scope(rule, provider))) return;
             try (var inbox = new InboxStore(application)) {
                 for (int i = 0; i < responses.length(); i++) {
                     var row = responses.optJSONObject(i);
@@ -255,8 +269,24 @@ final class CourseSync {
 
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                       boolean includeOpen, boolean respectRule, boolean reconcile) {
+        return importAssignments(context, provider, page, courseName, includeOpen, respectRule, reconcile, null);
+    }
+
+    private static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,
+                                              boolean includeOpen, boolean respectRule, boolean reconcile, String scope) {
+        if (includeOpen && respectRule) {
+            return new Preferences(context).withCurrentCourseScope(provider, scope,
+                    () -> importAllowedAssignments(context, provider, page, courseName, true, true, reconcile), emptyImport());
+        }
+        return importAllowedAssignments(context, provider, page, courseName, includeOpen, respectRule, reconcile);
+    }
+
+    private static Imported emptyImport() { return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of(), Map.of()); }
+
+    private static Imported importAllowedAssignments(Context context, Provider provider, JSONObject page, String courseName,
+                                                     boolean includeOpen, boolean respectRule, boolean reconcile) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
-            return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of(), Map.of());
+            return emptyImport();
         }
         String course = page.optString("course").trim();
         if (course.isEmpty()) course = courseName;

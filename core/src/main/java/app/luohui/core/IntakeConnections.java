@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public record IntakeConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
@@ -17,6 +18,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
     public static final String ADD_COURSE = "纳入课程作业";
     private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:(?:也|再|同时)\\s*)?(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
             + "(学习通|超星|国科大在线|ucas|课程平台|课程)\\s*(?:的\\s*)?作业[。！!]?$");
+    private static final Pattern COURSE_SCOPE = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:并且?\\s*)?(?:(也|再|同时|只|仅)\\s*)?"
+            + "(?:汇入|收录|收集|接入|纳入|加上|加入|保留|收)\\s*(.+作业.*)$");
     public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
 
     public static Course courseAddition(String text) {
@@ -37,6 +40,18 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         };
     }
 
+    public static String encodeCourseProviders(Rule rule) {
+        return rule.courseProviders().stream().sorted().map(Enum::name).collect(java.util.stream.Collectors.joining(","));
+    }
+
+    public static Set<CourseLinks.Provider> decodeCourseProviders(String value) {
+        var providers = EnumSet.noneOf(CourseLinks.Provider.class);
+        for (var provider : CourseLinks.Provider.values()) {
+            if (List.of(value.split(",")).contains(provider.name())) providers.add(provider);
+        }
+        return providers;
+    }
+
     public static String courseAdditionPreview(Course course, Rule rule) {
         String platform = switch (course) {
             case UCAS -> CourseLinks.Provider.UCAS.label;
@@ -54,7 +69,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                                 String instruction) {
         Course addition = courseAddition(instruction);
         if (addition != Course.NONE) {
-            return new Setup(previous.withCourseHomework(), existing, pending,
+            return new Setup(courseScope(previous, previous.withCourseHomework(), instruction), existing, pending,
                     new IntakeConnections(false, addition, false, false, List.of(), ""));
         }
         if (CalendarFeed.requested(instruction)) {
@@ -86,6 +101,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
     public static Setup prepare(Rule previous, Rule draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction, List<PublicWebSuggestions.Candidate> suggestions) {
         draft = draft.withWebsiteVerification(previous.verifiedWebsites(), previous.websiteNames());
+        draft = courseScope(previous, draft, instruction);
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
             var defaults = previous.forSource(Source.IMPORT);
@@ -95,6 +111,23 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
         var waiting = PendingWebsites.approve(pending, suggestions, plan.feedAddresses(), feeds);
         return new Setup(plan.preserveOtherWebScopes(previous, draft, existing, !suggestions.isEmpty()), feeds, waiting, plan);
+    }
+
+    private static Rule courseScope(Rule previous, Rule draft, String instruction) {
+        var named = EnumSet.noneOf(CourseLinks.Provider.class);
+        boolean replaces = false;
+        if (draft.courseHomework()) for (String clause : PublicSources.clauses(Intake.normalize(FeedReader.withoutLinks(instruction)))) {
+            if (!PublicSources.requested(clause, previous.websiteNames()).isEmpty()) continue;
+            var match = COURSE_SCOPE.matcher(clause);
+            if (!match.matches()) continue;
+            String target = match.group(2);
+            if (target.contains("学习通") || target.contains("超星")) named.add(CourseLinks.Provider.CHAOXING);
+            if (target.contains("国科大在线") || target.contains("ucas")) named.add(CourseLinks.Provider.UCAS);
+            replaces |= "只".equals(match.group(1)) || "仅".equals(match.group(1));
+        }
+        if (named.isEmpty()) return draft.withCourseProviders(previous.courseProviders());
+        if (!replaces) named.addAll(previous.courseProviders());
+        return draft.withCourseProviders(named);
     }
 
     public static IntakeConnections afterConfirmation(Rule previous, Rule applied, String instruction) {
@@ -129,7 +162,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords())
                 || !newCourse.excludedKeywords().equals(oldCourse.excludedKeywords());
         if (!namedOnly && newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
-            if (campusNamed) course = Course.UCAS;
+            if (campusNamed && chaoxingNamed) course = Course.CHOOSE;
+            else if (campusNamed) course = Course.UCAS;
             else if (chaoxingNamed) course = Course.CHAOXING;
             else course = Course.CHOOSE;
         }

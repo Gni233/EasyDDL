@@ -45,7 +45,8 @@ final class Preferences {
                     new LinkedHashSet<>(FeedReader.addresses(store.getString("verifiedWebsites", ""))),
                     store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")),
                     Intake.keywords(store.getString("topicKeywords", "")), ModelRules.decodeChatAdditions(store.getString("chatAdditions", "")),
-                    ModelRules.decodeWebsiteNames(store.getString("websiteNames", "")));
+                    ModelRules.decodeWebsiteNames(store.getString("websiteNames", "")),
+                    IntakeConnections.decodeCourseProviders(store.getString("courseProviders", "")));
         }
     }
 
@@ -81,6 +82,7 @@ final class Preferences {
                 .putString("webScopes", ModelRules.encodeWebScopes(rule))
                 .putString("verifiedWebsites", String.join("\n", rule.verifiedWebsites()))
                 .putString("websiteNames", ModelRules.encodeWebsiteNames(rule))
+                .putString("courseProviders", IntakeConnections.encodeCourseProviders(rule))
                 .putString("webFeeds", String.join("\n", feeds))
                 .putString("pendingWebsites", PendingWebsites.encode(waiting));
         if (startCapture) edit.putBoolean("captureEnabled", true);
@@ -238,11 +240,13 @@ final class Preferences {
         }
     }
 
-    int withCurrentCourseScope(String expected, java.util.function.IntSupplier action) {
+    <T> T withCurrentCourseScope(app.luohui.core.CourseLinks.Provider provider, String expected,
+                                 java.util.function.Supplier<T> action, T unavailable) {
         synchronized (WEB_SETTINGS) {
             var current = rule();
-            return CourseSync.enabled(current) && expected.equals(app.luohui.core.CourseProgress.scope(current))
-                    ? action.getAsInt() : 0;
+            return current.courseHomework(provider)
+                    && (expected == null || expected.equals(app.luohui.core.CourseProgress.scope(current, provider)))
+                    ? action.get() : unavailable;
         }
     }
 

@@ -98,6 +98,16 @@ public final class CourseProgress {
     }
 
     public static String scope(Intake.Rule rule) {
+        String providers = IntakeConnections.encodeCourseProviders(rule);
+        return sharedScope(rule) + (providers.isEmpty() ? "" : "\n课程平台\n" + providers);
+    }
+
+    public static String scope(Intake.Rule rule, CourseLinks.Provider provider) {
+        return sharedScope(rule) + (rule.courseProviders().isEmpty() ? "" :
+                rule.courseHomework(provider) ? "\n课程作业已纳入" : "\n课程作业未纳入");
+    }
+
+    private static String sharedScope(Intake.Rule rule) {
         var courses = rule.forSource(Intake.Source.CHAOXING);
         return courses.sources() + "\n" + courses.kinds() + "\n" + String.join("\n", courses.keywords())
                 + (courses.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", courses.excludedKeywords()))

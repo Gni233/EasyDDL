@@ -1569,19 +1569,13 @@ public final class Workbench {
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (!query.shows(target)) continue;
-            var saved = courseSync.snapshot();
-            var active = courseRun != null && !courseRun.cancelled ? courseRun.provider : saved == null ? null : saved.provider();
-            String description = provider == active ? courseStatus()
-                    : active == null ? "尚未连接" : "当前记录来自" + active.label + "，此平台尚无同步记录";
-            if (!courseHomeworkEnabled() && provider != active) {
-                description += "\n课程作业未纳入当前汇入规则";
-            }
-            var card = addCoverage(body, provider.label, description, courseHomeworkEnabled() ? "打开" + provider.label : IntakeConnections.ADD_COURSE,
+            boolean enabled = inbox.rule().courseHomework(provider.core());
+            var card = addCoverage(body, provider.label, courseStatus(provider), enabled ? "打开" + provider.label : IntakeConnections.ADD_COURSE,
                     () -> {
-                        if (courseHomeworkEnabled()) launchChaoxing(provider, false);
+                        if (inbox.rule().courseHomework(provider.core())) launchChaoxing(provider, false);
                         else addCourseHomework(provider == Provider.UCAS ? IntakeConnections.Course.UCAS : IntakeConnections.Course.CHAOXING);
                     });
-            if (!courseHomeworkEnabled() && inbox.rule().currentQqCourses() && provider == Provider.UCAS) {
+            if (inbox.rule().courseCatalogOnly(provider.core())) {
                 add(card, button("连接课程目录", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> launchChaoxing(provider, false));
@@ -2390,13 +2384,12 @@ public final class Workbench {
             if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
             else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
         }
-        var savedCourse = courseSync.snapshot();
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
                 && inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null;
         Provider course = switch (plan.course()) {
             case UCAS -> Provider.UCAS;
             case CHAOXING -> Provider.CHAOXING;
-            case CHOOSE -> savedCourse == null ? null : savedCourse.provider();
+            case CHOOSE -> readyCourseProviders().stream().filter(courseSync::canResume).findFirst().orElse(null);
             case NONE -> needsQqCatalog ? Provider.UCAS : null;
         };
         if ((plan.course() != IntakeConnections.Course.NONE || needsQqCatalog) && (courseRun == null || courseRun.background)
@@ -3103,23 +3096,30 @@ public final class Workbench {
 
     private void openChaoxing() {
         String prompt = courseHomeworkEnabled() ? "选择课程平台。登录后会自动收录可提交的作业。" : "选择要查看的课程平台。";
-        var provider = chooseCourse(prompt);
+        var available = readyCourseProviders();
+        var provider = available.isEmpty() ? chooseCourse(prompt) : chooseCourse(prompt, available);
         if (provider != null) launchChaoxing(provider, false);
     }
 
     private Provider chooseCourse(String prompt) {
-        var providers = Provider.values();
-        var platforms = new String[]{providers[0].label, providers[1].label, "取消"};
+        return chooseCourse(prompt, List.of(Provider.values()));
+    }
+
+    private Provider chooseCourse(String prompt, List<Provider> providers) {
+        var platforms = new ArrayList<String>();
+        for (var provider : providers) platforms.add(provider.label);
+        platforms.add("取消");
         int choice = JOptionPane.showOptionDialog(frame, prompt, "连接课程平台",
-                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
-        return choice < 0 || choice >= providers.length ? null : providers[choice];
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms.toArray(), platforms.getFirst());
+        return choice < 0 || choice >= providers.size() ? null : providers.get(choice);
     }
 
     private void openCourseWindow() {
-        CourseSync.Snapshot saved = courseSync.snapshot();
-        if (inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null) launchChaoxing(Provider.UCAS, false);
-        else if (saved == null) openChaoxing();
-        else launchChaoxing(saved.provider(), false);
+        var available = readyCourseProviders();
+        var known = available.stream().filter(provider -> courseSync.snapshot(provider) != null).toList();
+        if (available.size() == 1) launchChaoxing(available.getFirst(), false);
+        else if (known.size() == 1) launchChaoxing(known.getFirst(), false);
+        else openChaoxing();
     }
 
     private void addCourseHomework(IntakeConnections.Course course) {
@@ -3141,18 +3141,32 @@ public final class Workbench {
         }
     }
 
-    private boolean courseHomeworkEnabled() { return inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK); }
+    private boolean courseHomeworkEnabled() { return inbox.rule().courseHomework(); }
 
-    private boolean includesCourses() { return courseHomeworkEnabled() || inbox.rule().currentQqCourses(); }
+    private boolean needsCourse(Provider provider) {
+        var rule = inbox.rule();
+        return rule.courseHomework(provider.core()) || rule.courseCatalogOnly(provider.core());
+    }
+
+    private List<Provider> readyCourseProviders() { return Arrays.stream(Provider.values()).filter(this::needsCourse).toList(); }
+
+    private String courseScope(Provider provider) { return CourseProgress.scope(inbox.rule(), provider.core()); }
 
     private void refreshCourses(boolean requested) {
         if (requested && !courseHomeworkEnabled()) { addCourseHomework(IntakeConnections.Course.CHOOSE); return; }
-        CourseSync.Snapshot saved = courseSync.snapshot();
+        if (courseRun != null) return;
         long now = System.currentTimeMillis();
-        if (!includesCourses()) return;
-        if (requested && (saved == null || !courseSync.canResume(saved.provider()))) openCourseWindow();
-        else if (courseRun == null && (requested || now >= courseRetryAfter && courseSync.due(now, CourseProgress.scope(inbox.rule()))))
-            launchChaoxing(saved.provider(), true);
+        var available = readyCourseProviders();
+        if (requested) {
+            var homework = available.stream().filter(provider -> inbox.rule().courseHomework(provider.core())).toList();
+            var selected = homework.size() == 1 ? homework.getFirst() : chooseCourse("选择要同步作业的平台。", homework);
+            if (selected != null) launchChaoxing(selected, courseSync.canResume(selected));
+            return;
+        }
+        if (now < courseRetryAfter) return;
+        var next = available.stream().filter(provider -> courseSync.nextCheck(provider, now, courseScope(provider)) <= now)
+                .min(java.util.Comparator.comparingLong(provider -> courseSync.nextCheck(provider, now, courseScope(provider))));
+        next.ifPresent(provider -> launchChaoxing(provider, true));
     }
 
     private void launchChaoxing(Provider provider, boolean background) {
@@ -3170,17 +3184,18 @@ public final class Workbench {
             }
             return;
         }
-        var run = new CourseRun(provider, background, CourseProgress.scope(inbox.rule()));
+        var run = new CourseRun(provider, background, courseScope(provider));
+        boolean catalogOnly = !inbox.rule().courseHomework(provider.core());
         try {
             var journal = courseSync.progress(provider);
-            var checkpoint = background ? journal.read(run.scope, System.currentTimeMillis()) : null;
+            var checkpoint = background && !catalogOnly ? journal.read(run.scope, System.currentTimeMillis()) : null;
             if (!background) {
                 journal.clear();
-                run.freshJournals.add(provider);
             }
-            if (!chaoxing.open(inbox.directory(), provider, background, checkpoint, new ChaoxingConnect.Observer() {
+            if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, checkpoint, new ChaoxingConnect.Observer() {
                 @Override public void catalog(String term, List<String> titles) {
                     onCourseEvent(run, () -> {
+                        if (provider != Provider.UCAS) return;
                         var roster = CourseRoster.verified(term, titles, System.currentTimeMillis());
                         if (roster == null) return;
                         roster.save(inbox.directory());
@@ -3194,6 +3209,7 @@ public final class Workbench {
                         run.batchItems = Map.of();
                         run.approvedPreviews = Map.of();
                         run.partial |= scan.partial();
+                        if (catalogOnly) return;
                         run.batchItems = receiveCourseScan(scan, run.background);
                         run.lastBatchStored = !scan.partial();
                     });
@@ -3202,7 +3218,7 @@ public final class Workbench {
                 @Override public void preview(List<CoursePreviews.Candidate> candidates, java.util.function.Consumer<List<String>> reply) {
                     SwingUtilities.invokeLater(() -> {
                         if (courseRun != run || run.cancelled || !frame.isDisplayable()
-                                || !run.scope.equals(CourseProgress.scope(inbox.rule()))) { reply.accept(List.of()); return; }
+                                || catalogOnly || !run.scope.equals(courseScope(provider))) { reply.accept(List.of()); return; }
                         var approved = new LinkedHashMap<String, Long>();
                         long now = System.currentTimeMillis();
                         for (var candidate : candidates) {
@@ -3222,15 +3238,14 @@ public final class Workbench {
                 @Override public void previewResult(String reference, WorkBrief work) {
                     onCourseEvent(run, () -> {
                         Long id = run.approvedPreviews.get(reference);
-                        if (id != null && run.scope.equals(CourseProgress.scope(inbox.rule()))
+                        if (id != null && run.scope.equals(courseScope(provider))
                                 && inbox.saveWorkPreview(id, CourseLinks.assignmentKey(reference), work)) render(selected);
                     });
                 }
 
                 @Override public void checkpoint(Provider source, String catalog, String course) {
                     onCourseEvent(run, () -> {
-                        if (!run.lastBatchStored || !run.scope.equals(CourseProgress.scope(inbox.rule()))) return;
-                        if (!run.background && run.freshJournals.add(source)) courseSync.progress(source).clear();
+                        if (source != provider || !run.lastBatchStored) return;
                         courseSync.recordCheckpoint(source, run.scope, catalog, course, System.currentTimeMillis());
                         run.lastBatchStored = false;
                     });
@@ -3275,7 +3290,7 @@ public final class Workbench {
 
     private void onCourseEvent(CourseRun run, IoAction action) {
         SwingUtilities.invokeLater(() -> {
-            if (courseRun != run || !frame.isDisplayable() || run.cancelled) return;
+            if (courseRun != run || !frame.isDisplayable() || run.cancelled || !run.scope.equals(courseScope(run.provider))) return;
             try { action.run(); }
             catch (IOException unavailable) {
                 courseRetryAfter = System.currentTimeMillis() + 5 * 60_000;
@@ -3290,14 +3305,14 @@ public final class Workbench {
         if (courseRun != run) return;
         courseRun = null;
         if (!frame.isDisplayable()) return;
-        if (run.background && !run.cancelled && !run.finished) {
+        if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
         }
         Provider queued = queuedCourseWindow;
         queuedCourseWindow = null;
         if (queued != null) launchChaoxing(queued, false);
         else {
-            if (run.cancelled) refreshCourses(false);
+            if (run.background || run.cancelled) refreshCourses(false);
             updateCourseStatus();
         }
     }
@@ -3308,13 +3323,21 @@ public final class Workbench {
     }
 
     private String courseStatus() {
-        CourseSync.Snapshot saved = courseSync.snapshot();
-        String scope = CourseProgress.scope(inbox.rule());
+        var providers = readyCourseProviders();
+        if (providers.isEmpty()) return "课程作业未纳入当前汇入规则";
+        return providers.stream().map(provider -> provider.label + " · " + courseStatus(provider))
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+    }
+
+    private String courseStatus(Provider provider) {
+        CourseSync.Snapshot saved = courseSync.snapshot(provider);
+        String scope = courseScope(provider);
         String scopeHash = CourseProgress.hash(scope);
-        var run = courseRun != null && !courseRun.cancelled && (!courseRun.finished || !courseRun.message.isEmpty()) ? courseRun : null;
-        Provider platform = run != null ? run.provider : saved == null ? null : saved.provider();
+        var run = courseRun != null && courseRun.provider == provider && !courseRun.cancelled
+                && courseRun.scope.equals(scope) && (!courseRun.finished || !courseRun.message.isEmpty()) ? courseRun : null;
+        boolean enabled = needsCourse(provider);
         String activity;
-        if (!includesCourses()) activity = "课程作业未纳入当前汇入规则";
+        if (!enabled) activity = "课程作业未纳入当前汇入规则";
         else if (run != null && !run.message.isEmpty()) activity = run.message;
         else if (run != null) activity = run.background ? "正在后台检查课程" : "课程窗口已打开";
         else if (saved == null) activity = "课程平台尚未连接";
@@ -3323,11 +3346,11 @@ public final class Workbench {
         else if (!saved.scopeHash().isEmpty() && !saved.scopeHash().equals(scopeHash)) activity = "汇入范围已更新 · 等待核对";
         else if (saved.report() == null) activity = "等待首次完成课程核对";
         else activity = "自动检查已开启";
-        String text = (platform == null ? "" : platform.label + " · ") + activity;
-        if (saved != null && saved.provider() == platform && saved.lastCheckedAt() > 0) {
+        String text = activity;
+        if (saved != null && saved.lastCheckedAt() > 0) {
             text += (saved.report() == null ? "\n上次保存进度 · " : "\n上次成功检查 · ") + date(saved.lastCheckedAt());
         }
-        if (saved != null && saved.provider() == platform && saved.report() != null) {
+        if (saved != null && saved.report() != null) {
             var report = saved.report();
             text += "\n" + (report.term().isEmpty() ? "" : report.term() + " · ") + "已检查 " + report.scanned() + " / " + report.total()
                     + " 门" + (report.partial() ? " · 部分内容未覆盖" : "")
@@ -3337,10 +3360,10 @@ public final class Workbench {
                         + (report.unverified().size() > 3 ? " 等" : "");
             }
         }
-        if (!courseHomeworkEnabled() && includesCourses()) text += "\n课程作业未纳入当前汇入规则";
-        if (courseRun == null && saved != null && includesCourses() && courseSync.canResume(platform)) {
+        if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n仅用于匹配本学期 QQ 课程群";
+        if (run == null && saved != null && enabled && courseSync.canResume(provider)) {
             long now = System.currentTimeMillis();
-            long planned = courseSync.due(now, scope) ? 0 : saved.nextAttemptAt();
+            long planned = courseSync.nextCheck(provider, now, scope);
             long earliest = Math.max(planned, courseRetryAfter);
             text += earliest > now ? "\n最早 " + date(earliest) + " · 运行期间复查" : "\n等待下一次自动检查";
         }
@@ -3362,7 +3385,6 @@ public final class Workbench {
         final Provider provider;
         final boolean background;
         final String scope;
-        final EnumSet<Provider> freshJournals = EnumSet.noneOf(Provider.class);
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
@@ -3480,7 +3502,7 @@ public final class Workbench {
         render(selected);
         status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
         if (courseScopeChanged) courseRetryAfter = 0;
-        if (courseScopeChanged && courseRun != null && courseRun.background) {
+        if (courseScopeChanged && courseRun != null && courseRun.background && !courseRun.scope.equals(courseScope(courseRun.provider))) {
             courseRun.cancelled = true;
             chaoxing.interruptBackground();
         }

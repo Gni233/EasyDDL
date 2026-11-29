@@ -1102,12 +1102,12 @@ public final class MainActivity extends Activity {
 
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
-        boolean courseEnabled = CourseSync.enabled(rule);
         for (Provider provider : Provider.values()) {
             var platform = ui.column();
             var actions = ui.row();
             ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
-            var open = ui.button(courseEnabled ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE, false, () -> openCourseCoverage(provider));
+            var open = ui.button(rule.courseHomework(provider) ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
+                    false, () -> openCourseCoverage(provider));
             open.setContentDescription(open.getText() + " · " + provider.label);
             ui.marginButton(actions, open);
             ui.add(platform, actions, 0);
@@ -1175,7 +1175,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.5.3", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.5.4", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1258,7 +1258,7 @@ public final class MainActivity extends Activity {
                     courseDiscovery = null;
                     checkingCourse = null;
                     if (report.state() == CourseSync.State.LOGIN) {
-                        courses.record(provider, report, CourseProgress.scope(preferences.rule()));
+                        courses.record(provider, report, CourseProgress.scope(preferences.rule(), provider));
                         toast("请在轻松汇内完成课程平台登录");
                     } else if (!report.verified()) courses.checkSoon(provider);
                     CourseSyncJob.endInteractive(this, this);
@@ -1662,7 +1662,7 @@ public final class MainActivity extends Activity {
             if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
                 var card = addCoverage(content, dialog, provider.label,
                         courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
-                        CourseSync.enabled(rule) ? courses.openLabel(provider) + provider.label : IntakeConnections.ADD_COURSE,
+                        rule.courseHomework(provider) ? courses.openLabel(provider) + provider.label : IntakeConnections.ADD_COURSE,
                         () -> openCourseCoverage(provider));
                 if (CourseSync.rosterOnly(rule, provider)) {
                     ui.add(card, ui.button("连接课程目录", false, () -> {
@@ -2433,7 +2433,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openCourseCoverage(Provider provider) {
-        if (CourseSync.enabled(preferences.rule())) { LinkRouter.connect(this, provider); return; }
+        if (preferences.rule().courseHomework(provider)) { LinkRouter.connect(this, provider); return; }
         addCourseHomework(IntakeConnections.Course.valueOf(provider.name()));
     }
 

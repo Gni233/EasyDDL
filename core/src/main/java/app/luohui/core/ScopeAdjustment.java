@@ -195,7 +195,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
         scopes.put(target.source, after);
         return new Intake.Rule(sources, kinds, current.reminderHours(), current.notifyChanges(), current.keywords(),
                 scopes, current.chatGroups(), current.webScopes(), current.verifiedWebsites(), current.currentQqCourses(),
-                current.excludedKeywords(), current.topicKeywords(), current.chatAdditions(), current.websiteNames());
+                current.excludedKeywords(), current.topicKeywords(), current.chatAdditions(), current.websiteNames(), current.courseProviders());
     }
 
     List<String> websiteMemory() { return target.address.isEmpty() ? List.of() : List.of(RememberedWebsite.id(target.address)); }

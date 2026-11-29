@@ -31,6 +31,8 @@ internal sealed class ChaoxingWindow : Form
     private readonly string previewScript;
     private readonly ChaoxingWorkLinks workLinks;
     private readonly bool background;
+    private readonly bool catalogOnly;
+    private readonly bool campus;
     private readonly string resumeCatalog;
     private readonly HashSet<string> resumeCourses = new HashSet<string>(StringComparer.Ordinal);
     private readonly Stopwatch elapsed = new Stopwatch();
@@ -49,18 +51,20 @@ internal sealed class ChaoxingWindow : Form
 
     protected override bool ShowWithoutActivation { get { return background; } }
 
-    internal static int Open(int parentId, string profile, string initial, bool background, string resume)
+    internal static int Open(int parentId, string profile, string initial, bool background, string resume, bool catalogOnly)
     {
         Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume))
+        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume, catalogOnly))
             Application.Run(window);
         return 0;
     }
 
-    private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume)
+    private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume, bool catalogOnly)
     {
         this.background = background;
+        this.catalogOnly = catalogOnly;
+        campus = IsUcasHost(new Uri(initial).IdnHost);
         if (background && resume.Length > 0 && resume.Length <= 12000)
         {
             var fields = Encoding.UTF8.GetString(Convert.FromBase64String(resume)).Split('\n');
@@ -75,7 +79,7 @@ internal sealed class ChaoxingWindow : Form
         previewScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-previews.js"), Encoding.UTF8)
             .Replace("__LUOHUI_PREVIEW_DETAIL__", File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8));
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
-        Text = "轻松汇 · 学习通网页";
+        Text = campus ? "轻松汇 · 国科大在线" : "轻松汇 · 学习通";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 440);
         Size = new Size(1050, 750);
@@ -87,22 +91,22 @@ internal sealed class ChaoxingWindow : Form
         Font = new Font("Microsoft YaHei UI", 9);
         var controls = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
         controls.Controls.Add(Button("返回", delegate { if (browser.CanGoBack) browser.GoBack(); }));
-        controls.Controls.Add(Button("学习通", delegate { OpenCourseEntry(Home); }));
-        controls.Controls.Add(Button("国科大在线", delegate { OpenCourseEntry(UcasCourses); }));
-        controls.Controls.Add(Button("SEP 登录", delegate { OpenCourseEntry(UcasLogin); }));
+        controls.Controls.Add(Button(campus ? "国科大在线" : "学习通", delegate { OpenCourseEntry(campus ? UcasCourses : Home); }));
+        if (campus) controls.Controls.Add(Button("SEP 登录", delegate { OpenCourseEntry(UcasLogin); }));
         controls.Controls.Add(Button("刷新", delegate
         {
             lastUpgrade = null;
             if (browser.CoreWebView2 != null) browser.Reload();
         }));
-        controls.Controls.Add(sync);
+        if (!catalogOnly) controls.Controls.Add(sync);
+        if (catalogOnly) syncAll.Text = "检查课程目录";
         controls.Controls.Add(syncAll);
         controls.Controls.Add(remember);
         Controls.Add(browser);
         Controls.Add(status);
         Controls.Add(address);
         Controls.Add(controls);
-        status.Text = "正在打开学习通官方网页…";
+        status.Text = "正在打开课程平台…";
         string preference = Path.Combine(Path.GetDirectoryName(profile), "course-sign-in.txt");
         remember.Checked = !File.Exists(preference) || File.ReadAllText(preference).Trim() != "off";
         remember.CheckedChanged += async delegate
@@ -329,13 +333,19 @@ internal sealed class ChaoxingWindow : Form
             Console.WriteLine("CHAO_SCANNING");
             previewBudget = 3;
             authenticatedSession = true;
-            string provider = IsUcasHost(browser.Source.IdnHost) ? "UCAS" : "CHAOXING";
+            if (IsUcasHost(browser.Source.IdnHost) != campus)
+            {
+                status.Text = "当前页面与选定平台不一致。请从轻松汇重新打开课程平台。";
+                EndScan("CHAO_CATALOG_UNKNOWN");
+                return;
+            }
+            string provider = campus ? "UCAS" : "CHAOXING";
             if (!background) await RememberSession();
             if (catalog.empty)
             {
                 if (catalog.currentTerm && !catalog.partial) SendCatalog(provider, catalog.term, new string[0]);
                 status.Text = "当前课程平台显示暂无课程。";
-                SendReport(provider, catalog.term, 0, 0, catalog.partial, new List<string>());
+                SendReport(provider, catalog.term, 0, 0, catalog.partial || catalogOnly && !catalog.currentTerm, new List<string>());
                 return;
             }
 
@@ -368,8 +378,15 @@ internal sealed class ChaoxingWindow : Form
                 currentTerm &= catalog.currentTerm && term == catalog.term;
             }
 
-            if (currentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title)))
+            bool verifiedCatalog = currentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title));
+            if (verifiedCatalog)
                 SendCatalog(provider, term, available.Values.Select(course => course.title).ToArray());
+            if (catalogOnly)
+            {
+                status.Text = verifiedCatalog ? "已检查本学期课程目录。" : "本学期课程目录待核对。";
+                SendReport(provider, term, verifiedCatalog ? available.Count : 0, available.Count, !verifiedCatalog, new List<string>());
+                return;
+            }
             string catalogKey = partial ? null : Hash(provider + "\n" + (term ?? "") + "\n" +
                 string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
             int checkedCourses = 0;
@@ -674,10 +691,10 @@ internal sealed class ChaoxingWindow : Form
 
     private async Task Scan(bool requested)
     {
-        if (syncing || !sync.Enabled) return;
+        if (catalogOnly || syncing || !sync.Enabled) return;
         CoreWebView2 view = browser.CoreWebView2;
         string page = view.Source;
-        if (!IsOfficial(page, false)) return;
+        if (!IsOfficial(page, false) || IsUcasHost(new Uri(page).IdnHost) != campus) return;
         syncing = true;
         try
         {

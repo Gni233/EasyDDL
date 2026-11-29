@@ -1347,7 +1347,8 @@ final class DesktopInbox {
                     Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
                     Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
                     Intake.keywords(values.getProperty("rule.topicKeywords", "")), ModelRules.decodeChatAdditions(values.getProperty("rule.chatAdditions", "")),
-                    ModelRules.decodeWebsiteNames(values.getProperty("rule.websiteNames", "")));
+                    ModelRules.decodeWebsiteNames(values.getProperty("rule.websiteNames", "")),
+                    IntakeConnections.decodeCourseProviders(values.getProperty("rule.courseProviders", "")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -1527,6 +1528,7 @@ final class DesktopInbox {
         put(values, "rule.webScopes", ModelRules.encodeWebScopes(newRule));
         put(values, "rule.verifiedWebsites", String.join("\n", newRule.verifiedWebsites()));
         put(values, "rule.websiteNames", ModelRules.encodeWebsiteNames(newRule));
+        put(values, "rule.courseProviders", IntakeConnections.encodeCourseProviders(newRule));
         try {
             put(values, "rule.itemRules", processing.json().toString());
             if (!memory.isEmpty()) put(values, "rule.memory", memory.encoded());

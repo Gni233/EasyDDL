@@ -45,6 +45,8 @@ final class ChaoxingConnect {
 
         Provider(String label, String url) { this.label = label; this.url = url; }
 
+        CourseLinks.Provider core() { return CourseLinks.Provider.valueOf(name()); }
+
         static Provider forAssignment(String address) {
             Route route = address == null ? null : route(address, true);
             if (route == null) return null;
@@ -82,15 +84,16 @@ final class ChaoxingConnect {
 
     synchronized boolean running() { return process != null; }
 
-    synchronized boolean open(Path directory, Provider provider, boolean background, CourseProgress.Checkpoint checkpoint,
+    synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, CourseProgress.Checkpoint checkpoint,
                               Observer observer) throws IOException {
         if (running()) return false;
         String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
         Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
-                directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive", resume);
+                directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive",
+                resume, catalogOnly ? "catalog" : "homework");
         process = current;
         this.background = background;
-        Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, observer));
+        Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, provider, observer));
         return true;
     }
 
@@ -167,8 +170,9 @@ final class ChaoxingConnect {
         return null;
     }
 
-    private void read(Process current, Observer observer) {
+    private void read(Process current, Provider provider, Observer observer) {
         ArrayList<JSONObject> pages = new ArrayList<>();
+        boolean unmatchedPage = false;
         try (var reader = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 State state = switch (line) {
@@ -197,13 +201,18 @@ final class ChaoxingConnect {
                         String name = unverified.optString(i).replaceAll("\\s+", " ").strip();
                         if (!name.isEmpty() && name.length() <= 48) names.add(name);
                     }
-                    observer.report(new Report(Provider.valueOf(value.getString("provider")), field(value, "term", 80),
-                            value.getInt("scanned"), value.getInt("total"), value.getBoolean("partial"), names));
+                    if (provider.name().equals(value.getString("provider"))) {
+                        observer.report(new Report(provider, field(value, "term", 80), value.getInt("scanned"),
+                                value.getInt("total"), value.getBoolean("partial"), names));
+                    } else observer.state(State.CATALOG_UNKNOWN);
                 } else if (line.startsWith("CHAO_PAGE\t") && pages.size() < 25 && line.length() < 1_000_000) {
-                    pages.add(new JSONObject(decode(line.substring(10))));
+                    var page = new JSONObject(decode(line.substring(10)));
+                    if (provider.core().accepts(page.optString("page"))) pages.add(page);
+                    else unmatchedPage = true;
                 } else if (line.startsWith("CHAO_DONE\t")) {
-                    observer.scan(scan(pages, line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
+                    observer.scan(scan(pages, unmatchedPage || line.startsWith("CHAO_DONE\t1"), System.currentTimeMillis()));
                     pages.clear();
+                    unmatchedPage = false;
                 } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
                     try { previewOffer(current, observer, line); }
                     catch (IllegalArgumentException | org.json.JSONException ignored) { }

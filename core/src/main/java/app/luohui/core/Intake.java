@@ -87,7 +87,7 @@ public final class Intake {
                        List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
                        Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses,
                        List<String> excludedKeywords, List<String> topicKeywords, List<ChatGroups.Addition> chatAdditions,
-                       Map<String, PublicWebSuggestions.WebsiteName> websiteNames) {
+                       Map<String, PublicWebSuggestions.WebsiteName> websiteNames, Set<CourseLinks.Provider> courseProviders) {
         public Rule {
             sources = sources.clone();
             kinds = kinds.clone();
@@ -118,6 +118,7 @@ public final class Intake {
             var names = new LinkedHashMap<>(websiteNames);
             names.keySet().retainAll(verifiedWebsites);
             websiteNames = Collections.unmodifiableMap(names);
+            courseProviders = Set.copyOf(courseProviders);
             Scope qq = scopes.get(Source.QQ);
             currentQqCourses &= sources.contains(Source.QQ) && (qq == null ? kinds : qq.kinds).contains(Kind.HOMEWORK)
                     && !groups.containsKey(Source.QQ);
@@ -126,6 +127,15 @@ public final class Intake {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
                 }
             }
+        }
+
+        public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
+                    List<String> keywords, Map<Source, Scope> scopes, Map<Source, List<String>> chatGroups,
+                    Map<String, Scope> webScopes, Set<String> verifiedWebsites, boolean currentQqCourses,
+                    List<String> excludedKeywords, List<String> topicKeywords, List<ChatGroups.Addition> chatAdditions,
+                    Map<String, PublicWebSuggestions.WebsiteName> websiteNames) {
+            this(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, verifiedWebsites,
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames, Set.of());
         }
 
         public Rule(EnumSet<Source> sources, EnumSet<Kind> kinds, int reminderHours, boolean notifyChanges,
@@ -274,7 +284,7 @@ public final class Intake {
 
         public Rule withChatAdditions(List<ChatGroups.Addition> additions) {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups,
-                    webScopes, verifiedWebsites, currentQqCourses, excludedKeywords, topicKeywords, additions, websiteNames);
+                    webScopes, verifiedWebsites, currentQqCourses, excludedKeywords, topicKeywords, additions, websiteNames, courseProviders);
         }
 
         public Rule forSource(Source source) {
@@ -313,7 +323,7 @@ public final class Intake {
 
         Rule withWebScopes(Map<String, Scope> web) {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, web, verifiedWebsites,
-                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames);
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames, courseProviders);
         }
 
         Rule withVerifiedWebsites(Set<String> websites) {
@@ -322,12 +332,12 @@ public final class Intake {
 
         Rule withWebsiteVerification(Set<String> websites, Map<String, PublicWebSuggestions.WebsiteName> names) {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, websites,
-                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, names);
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, names, courseProviders);
         }
 
         Rule withFilterWords(List<String> excluded, List<String> topics) {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes,
-                    verifiedWebsites, currentQqCourses, excluded, topics, chatAdditions, websiteNames);
+                    verifiedWebsites, currentQqCourses, excluded, topics, chatAdditions, websiteNames, courseProviders);
         }
 
         public Rule keepWebScopes(List<String> addresses) {
@@ -359,7 +369,26 @@ public final class Intake {
             updated.put(Source.CHAOXING, new Scope(work, previous.keywords, existing == null ? List.of() : existing.excludedKeywords,
                     previous.topicKeywords));
             return new Rule(selected, types, reminderHours, notifyChanges, keywords, updated, chatGroups, webScopes, verifiedWebsites,
-                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames);
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames, courseProviders);
+        }
+
+        public boolean courseHomework() {
+            Scope course = scopes.get(Source.CHAOXING);
+            return sources.contains(Source.CHAOXING) && (course == null ? kinds : course.kinds).contains(Kind.HOMEWORK);
+        }
+
+        public boolean courseHomework(CourseLinks.Provider provider) {
+            return courseHomework() && (courseProviders.isEmpty() || courseProviders.contains(provider));
+        }
+
+        public boolean courseCatalogOnly(CourseLinks.Provider provider) {
+            return provider == CourseLinks.Provider.UCAS && currentQqCourses && !courseHomework(provider);
+        }
+
+        Rule withCourseProviders(Set<CourseLinks.Provider> providers) {
+            if (courseProviders.equals(providers)) return this;
+            return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups, webScopes, verifiedWebsites,
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames, providers);
         }
 
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
@@ -371,7 +400,8 @@ public final class Intake {
             var kept = sameScope ? scopes : retainFilters(Collections.emptyMap(), scopes, selected, types, words);
             return new Rule(selected, types, hours, changes, words, kept,
                     updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites, currentQqCourses, excluded, topicKeywords,
-                    chatAdditions.stream().filter(addition -> selected.contains(addition.source()) || !sources.contains(addition.source())).toList(), websiteNames);
+                    chatAdditions.stream().filter(addition -> selected.contains(addition.source()) || !sources.contains(addition.source())).toList(),
+                    websiteNames, courseProviders);
         }
 
         Rule withChatSelection(Rule previous, Map<Source, List<String>> changes, String instruction) {
@@ -380,7 +410,8 @@ public final class Intake {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes,
                     previous.updatedGroups(sources, changes), webScopes, verifiedWebsites,
                     automatic || previous.currentQqCourses && !changes.containsKey(Source.QQ), excludedKeywords, topicKeywords,
-                    previous.chatAdditions.stream().filter(addition -> !explicitlyReplaces(instruction, addition.source())).toList(), websiteNames);
+                    previous.chatAdditions.stream().filter(addition -> !explicitlyReplaces(instruction, addition.source())).toList(),
+                    websiteNames, previous.courseProviders);
         }
 
         Map<Source, List<String>> updatedGroups(EnumSet<Source> selected, Map<Source, List<String>> changes) {
@@ -396,6 +427,9 @@ public final class Intake {
             var lines = sources.stream().map(source -> {
                 Rule effective = forSource(source);
                 String name = source == Source.IMPORT ? (webScopes.isEmpty() ? "网页 / 导入" : "网页 / 导入默认范围") : source.label;
+                if (source == Source.CHAOXING && courseHomework() && !courseProviders.isEmpty()) {
+                    name = courseProviders.stream().sorted().map(provider -> provider.label).collect(Collectors.joining("、"));
+                }
                 return name + " · " + new Scope(effective.kinds, effective.keywords, effective.excludedKeywords, effective.topicKeywords).summary()
                         + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」")
                         + (effective.currentQqCourses ? " · 作业按本学期课程群自动匹配" : "");

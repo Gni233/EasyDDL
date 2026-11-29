@@ -97,7 +97,7 @@ final class CourseDiscovery {
         this.resume = resume;
         journal = new CourseSync(owner).progress(provider);
         var rule = new Preferences(owner).rule();
-        scope = CourseProgress.scope(rule);
+        scope = CourseProgress.scope(rule, provider);
         rosterOnly = CourseSync.rosterOnly(rule, provider);
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
@@ -189,6 +189,7 @@ final class CourseDiscovery {
 
     private void check() {
         if (closed) return;
+        if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
         long now = SystemClock.elapsedRealtime();
         if (now - started > (assignmentKey == null ? 240_000L : 20_000L)) {
             finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE);
@@ -206,6 +207,7 @@ final class CourseDiscovery {
         };
         view.evaluateJavascript(script, raw -> {
             if (closed || page != navigation || expected != step) return;
+            if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
             JSONObject data = object(raw);
             if (data == null) { again(550); return; }
             switch (step) {
@@ -215,6 +217,11 @@ final class CourseDiscovery {
             }
         });
         again(1_500);
+    }
+
+    private boolean currentScope() {
+        var rule = new Preferences(context).rule();
+        return CourseSync.needed(rule, provider) && scope.equals(CourseProgress.scope(rule, provider));
     }
 
     private void catalog(JSONObject data) {
@@ -314,8 +321,10 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
-        CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(), !targeted, true, false, imported -> {
+        CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
+                !targeted, true, false, targeted ? null : scope, imported -> {
             if (closed) return;
+            if (!targeted && !currentScope()) { finish(State.UNAVAILABLE); return; }
             if (imported == null) {
                 if (targeted) finish(State.UNAVAILABLE);
                 else finishCourse(false);
@@ -353,7 +362,7 @@ final class CourseDiscovery {
         var requests = new org.json.JSONArray();
         long now = System.currentTimeMillis();
         try {
-            if (scope.equals(CourseProgress.scope(new Preferences(context).rule()))) {
+            if (currentScope()) {
                 for (var preview : candidates) {
                     if (remainingPreviews == 0) break;
                     if (!CourseSync.PREVIEW_ATTEMPTS.reserve(preview.candidate(), now)) continue;
@@ -377,7 +386,7 @@ final class CourseDiscovery {
             if (closed || navigation != page) return;
             var result = object(raw);
             if (result != null && result.optJSONArray("results") != null) {
-                CourseSync.savePreviews(context, scope, approved, result);
+                CourseSync.savePreviews(context, provider, scope, approved, result);
                 next.run();
             } else if (result != null && result.optBoolean("pending")) {
                 main.postDelayed(() -> pollPreviews(script, approved, page, until, next), 350);
@@ -404,7 +413,7 @@ final class CourseDiscovery {
         if (!complete) submitted.clear();
         submitted.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
         if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), saved -> {
+        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), provider, scope, saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -412,8 +421,7 @@ final class CourseDiscovery {
     private void settleCourse(boolean complete) {
         if (courseRead) checked++;
         if (!complete) partial = true;
-        if (complete && courseRead && catalogHash != null
-                && scope.equals(CourseProgress.scope(new Preferences(context).rule()))) {
+        if (complete && courseRead && catalogHash != null && currentScope()) {
             try { journal.remember(scope, catalogHash, courses.get(courseIndex).key(), System.currentTimeMillis()); }
             catch (IOException unavailable) { partial = true; }
         }
@@ -455,10 +463,13 @@ final class CourseDiscovery {
             return;
         }
         var report = new Report(state, term, checked, courses.size(), added);
-        if ((!rosterOnly && state == State.READY) || state == State.LOGIN) clearJournal();
+        boolean current = currentScope();
+        if (current && ((!rosterOnly && state == State.READY) || state == State.LOGIN)) clearJournal();
         close();
-        new CourseSync(context).record(provider, report, scope);
-        if (!rosterOnly) CourseSync.reconcileHomework(context, report, scope, Map.copyOf(verifiedAssignments));
+        if (current) {
+            new CourseSync(context).record(provider, report, scope);
+            if (!rosterOnly) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
+        }
         result.accept(report);
     }
 

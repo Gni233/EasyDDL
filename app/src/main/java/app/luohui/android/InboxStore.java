@@ -1731,11 +1731,11 @@ final class InboxStore extends SQLiteOpenHelper {
         if (updated) { changed(); Reminders.schedule(context); }
     }
 
-    int reconcileHomework(String scope, Map<Long, String> verified, long now) {
+    int reconcileHomework(CourseLinks.Provider provider, String scope, Map<Long, String> verified, long now) {
         if (verified.isEmpty()) return 0;
         var preferences = new Preferences(context);
         var dismissed = new LinkedHashSet<Long>();
-        int merged = preferences.withCurrentCourseScope(scope, () -> mergeVerifiedHomework(preferences, verified, now, dismissed));
+        int merged = preferences.withCurrentCourseScope(provider, scope, () -> mergeVerifiedHomework(preferences, verified, now, dismissed), 0);
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (merged > 0) { changed(); Reminders.schedule(context); }
         return merged;
