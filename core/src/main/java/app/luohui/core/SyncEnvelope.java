@@ -82,6 +82,8 @@ public final class SyncEnvelope {
             return SyncState.decode(new JSONObject(json));
         } catch (AEADBadTagException invalid) {
             throw new KeyMismatch();
+        } catch (SyncState.NewerVersion update) {
+            throw update;
         } catch (Exception invalid) {
             throw new IOException("同步数据无法读取。", invalid);
         } finally {

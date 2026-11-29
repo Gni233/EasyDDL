@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -20,6 +21,10 @@ public final class SyncState {
     private static final int FORMAT_WITH_RECEIPTS = 3;
     private static final int MAX_ITEMS = 15_000;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
+
+    public static final class NewerVersion extends IOException {
+        private NewerVersion() { super("同步数据由新版轻松汇写入。请更新这台设备上的轻松汇。"); }
+    }
 
     public record Summary(Intake.Kind kind, String title, long collectedAt) {
         public Summary {
@@ -264,7 +269,8 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format < FORMAT || format > FORMAT_WITH_RECEIPTS) throw new IllegalArgumentException("同步格式版本不受支持。");
+        if (format > FORMAT_WITH_RECEIPTS) throw new NewerVersion();
+        if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
         var entries = data.getJSONArray("items");

@@ -1,6 +1,7 @@
 package app.luohui.core;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -10,6 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 public final class SyncStateCases {
     public static final UUID WORKSPACE = UUID.fromString("e821fae5-53cf-4b73-b5d6-a2b3f0ba76ac");
@@ -94,6 +98,31 @@ public final class SyncStateCases {
         verifyLocalJournal(baseline);
         verifyAgendaDefaults();
         verifySourceReceipts();
+        verifyFutureVersion();
+    }
+
+    private static void verifyFutureVersion() throws Exception {
+        byte[] header = ByteBuffer.allocate(20).put(new byte[]{'Q', 'H', 'S', 1})
+                .putLong(WORKSPACE.getMostSignificantBits()).putLong(WORKSPACE.getLeastSignificantBits()).array();
+        byte[] nonce = new byte[12];
+        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Base64.getUrlDecoder().decode(KEY), "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD(header);
+        byte[] encoded = cipher.doFinal("{\"format\":4,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
+        var repo = new MemoryRepository(null);
+        repo.payload = ByteBuffer.allocate(header.length + nonce.length + encoded.length).put(header).put(nonce).put(encoded).array();
+        try {
+            SyncExchange.exchange(WORKSPACE, KEY, initial(), repo);
+            throw new AssertionError("expected an update-required error for a newer authenticated file");
+        } catch (SyncState.NewerVersion update) {
+            require(update.getMessage().contains("更新") && repo.writes == 0, "prompt to update and preserve the remote file");
+        }
+        try {
+            SyncExchange.exchange(WORKSPACE, SyncEnvelope.newRecoveryKey(), initial(), repo);
+            throw new AssertionError("expected an authentication error when using the wrong recovery key");
+        } catch (SyncEnvelope.KeyMismatch expected) {
+            require(repo.writes == 0, "an unauthorized read reveals no format information and writes nothing");
+        }
     }
 
     private static void verifyLocalJournal(SyncState.Item baseline) throws Exception {

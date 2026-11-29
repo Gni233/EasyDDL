@@ -254,7 +254,7 @@ final class DesktopSync {
 
     private static String visibleFailure(Exception failure) {
         if (failure.getClass() == IOException.class || failure instanceof app.luohui.core.GitHubSync.SignInRequired
-                || failure instanceof SyncEnvelope.KeyMismatch) return failure.getMessage();
+                || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion) return failure.getMessage();
         return "暂时无法完成同步，请检查网络后重试。";
     }
 

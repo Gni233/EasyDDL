@@ -251,6 +251,8 @@ final class DesktopInbox {
             var local = observeSync(workspace);
             saveSync(local, items, nextId, rule, itemRules, instructionMemory, Map.of());
             return local.state();
+        } catch (SyncState.NewerVersion update) {
+            throw update;
         } catch (Exception failure) {
             throw new IOException("无法准备本机同步数据。", failure);
         }
@@ -308,6 +310,8 @@ final class DesktopInbox {
             }
             saveSync(journal, updated, next, nextRule, nextItems, nextMemory, transfers);
             return journal.state();
+        } catch (SyncState.NewerVersion update) {
+            throw update;
         } catch (Exception failure) {
             throw new IOException("无法写入本机同步数据。", failure);
         }
