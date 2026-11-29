@@ -1,0 +1,131 @@
+package app.luohui.core;
+
+import org.json.JSONObject;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Matches newly verified course rows against homework already collected from chat. */
+public final class CourseBackfill {
+    private static final Set<String> SUBMITTED = Set.of("已交", "已提交", "已批阅", "待批阅", "待互评");
+    private static final Set<String> CLOSED = Set.of("已截止", "已结束", "不可补交", "逾期未交");
+
+    public record Work(String course, String title, String address, String status, String deadline, long observedAt) {
+        public String key() { return CourseLinks.assignmentKey(address); }
+        public boolean submitted() { return SUBMITTED.contains(status); }
+        boolean closed() { return closedStatus(status); }
+        Work unconfirmed() { return new Work(course, title, address, "待核对", deadline, observedAt); }
+        public String body() {
+            return "【" + course + "】" + title + '\n' + status
+                    + (deadline.isEmpty() ? "" : "\n截止时间 " + deadline) + '\n' + address;
+        }
+        public Long due(ZoneId zone) { return HomeworkDates.listTime(body(), observedAt, zone); }
+        public String fingerprint() { return CourseProgress.hash("course-archive\n" + body()); }
+    }
+
+    public record Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats) {}
+
+    private record Candidate(Work work, HomeworkMatch.Proof proof, String scope, Long due) {}
+    private CourseBackfill() {}
+
+    public static boolean closedStatus(String status) { return SUBMITTED.contains(status) || CLOSED.contains(status); }
+
+    /** The established course label and the official identifiers both come from the inspected list. */
+    public static Work read(CourseLinks.Provider provider, JSONObject row, String course, long observedAt) {
+        if (provider == null || row == null || course.isBlank() || course.length() > 160 || observedAt <= 0) return null;
+        String address = row.optString("url");
+        if (!provider.accepts(address) || !CourseLinks.fullAssignmentIdentity(CourseLinks.assignmentKey(address))) return null;
+        String title = row.optString("title").strip();
+        String status = row.optString("status").strip();
+        String deadline = row.optString("deadline").strip();
+        if (title.isEmpty() || title.length() > 160 || status.isEmpty() || status.length() > 20 || deadline.length() > 65) return null;
+        return new Work(course, title, address, status, deadline, observedAt);
+    }
+
+    public static List<Work> page(CourseLinks.Provider provider, JSONObject page, String course, long observedAt) {
+        if (page.optBoolean("unresolvedClosed")) return null;
+        var all = new ArrayList<Work>();
+        for (String field : List.of("rows", "closedRows")) {
+            var rows = page.optJSONArray(field);
+            if (rows == null || rows.length() > 300) return null;
+            for (int i = 0; i < rows.length(); i++) {
+                var work = read(provider, rows.optJSONObject(i), course, observedAt);
+                if (work == null) return null;
+                all.add(work);
+            }
+        }
+        return all;
+    }
+
+    public static List<Work> confirmed(List<Work> rows, CourseSubmission completion, Set<String> pending) {
+        return rows.stream().map(work -> work.closed() && (CourseLinks.matchesAssignment(work.key(), pending)
+                || work.submitted() && !completion.matches(work.key())) ? work.unconfirmed() : work)
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now) {
+        var byChat = new HashMap<String, Map<String, Set<String>>>();
+        long cutoff = CourseReview.cutoff(now, zone);
+        for (var item : local) {
+            if (!item.proof.course() || item.proof.updated() < cutoff || item.chats.isEmpty()) continue;
+            String key = CourseLinks.assignmentKey(item.address);
+            if (!CourseLinks.fullAssignmentIdentity(key) || item.proof.links().size() != 1
+                    || !CourseLinks.matchesAssignment(key, item.proof.links())) continue;
+            String scope = CourseLinks.assignmentCourseTarget(item.address);
+            for (var chat : item.chats) {
+                var assignments = byChat.computeIfAbsent(chat, ignored -> new HashMap<>())
+                        .computeIfAbsent(scope, ignored -> new HashSet<>());
+                if (!CourseLinks.matchesAssignment(key, assignments)) assignments.add(key);
+            }
+        }
+        var candidates = new ArrayList<Candidate>();
+        for (var row : rows) {
+            Long due = row.due(zone);
+            if (due != null && due < cutoff) continue;
+            var proof = HomeworkMatch.describe(row.title, row.address, row.observedAt,
+                    List.of(new HomeworkMatch.Original(row.course, row.body(), row.address, true, false)), HomeworkPatterns.Rules.empty());
+            candidates.add(new Candidate(row, proof, CourseLinks.assignmentCourseTarget(row.address), due));
+        }
+        var result = new LinkedHashMap<Long, Work>();
+        for (var item : local) {
+            if (item.proof.course() || item.chats.isEmpty() || item.proof.updated() < cutoff || CourseLinks.assignmentKey(item.address) != null) continue;
+            var scopes = new HashSet<String>();
+            boolean ambiguousChat = false;
+            for (var chat : item.chats) {
+                var known = byChat.get(chat);
+                if (known == null) continue;
+                if (known.size() > 1) { ambiguousChat = true; break; }
+                known.forEach((scope, assignments) -> { if (assignments.size() >= 2) scopes.add(scope); });
+            }
+            if (ambiguousChat || scopes.size() > 1) continue;
+            String scope = scopes.isEmpty() ? null : scopes.iterator().next();
+            Work match = null;
+            for (var candidate : candidates) {
+                boolean sameDay = item.due != null && candidate.due != null
+                        && Instant.ofEpochMilli(item.due).atZone(zone).toLocalDate()
+                        .equals(Instant.ofEpochMilli(candidate.due).atZone(zone).toLocalDate());
+                boolean dateAgrees = item.due == null || candidate.due == null || sameDay;
+                boolean exactLink = item.proof.links().size() == 1 && CourseLinks.matchesAssignment(candidate.work.key(), item.proof.links());
+                boolean text = dateAgrees && item.proof.links().isEmpty() && (scope == null
+                        ? sameDay && HomeworkMatch.score(item.proof, candidate.proof) >= 45
+                        : scope.equals(candidate.scope) && HomeworkMatch.sameWork(item.proof, candidate.proof));
+                if (!(exactLink || text)) continue;
+                if (match != null && (!CourseLinks.matchesAssignment(candidate.work.key(), Set.of(match.key()))
+                        || match.closed() != candidate.work.closed() || match.submitted() != candidate.work.submitted())) {
+                    match = null;
+                    break;
+                }
+                match = candidate.work;
+            }
+            if (match != null && match.closed()) result.put(item.id, match);
+        }
+        return result;
+    }
+}

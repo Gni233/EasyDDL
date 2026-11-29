@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.CourseSubmission;
@@ -67,7 +68,8 @@ final class ChaoxingConnect {
 
     enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
     record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial,
-                Set<String> reportedCompleted, Set<String> pending, boolean covered, boolean statusOnly) {}
+                Set<String> reportedCompleted, Set<String> pending, boolean covered, boolean statusOnly,
+                List<CourseBackfill.Work> backfill) {}
 
     interface Observer {
         void scan(Scan scan);
@@ -325,6 +327,8 @@ final class ChaoxingConnect {
         Set<String> explicit = new LinkedHashSet<>();
         Set<String> pending = new LinkedHashSet<>();
         List<String> courses = new ArrayList<>();
+        var backfill = new ArrayList<CourseBackfill.Work>();
+        boolean backfillCovered = !pages.isEmpty() && !pages.getFirst().optBoolean("earlier");
         int inspected = 0;
         int skipped = 0;
         for (JSONObject page : pages) {
@@ -334,6 +338,10 @@ final class ChaoxingConnect {
             String course = field(page, "course", 160);
             String scope = list.courseScope();
             if (course.isEmpty() && !scope.isEmpty()) course = "课程 " + scope.replace('/', '·');
+            var provider = CourseLinks.Provider.UCAS.accepts(list.href) ? CourseLinks.Provider.UCAS : CourseLinks.Provider.CHAOXING;
+            var inspectedWork = CourseBackfill.page(provider, page, course, observed);
+            if (inspectedWork == null) backfillCovered = false;
+            else backfill.addAll(inspectedWork);
             if (!course.isEmpty() && !courses.contains(course)) courses.add(course);
             inspected += Math.clamp(page.optInt("inspected"), 0, 2_000);
             skipped += Math.clamp(page.optInt("skipped"), 0, 2_000);
@@ -376,7 +384,8 @@ final class ChaoxingConnect {
         partial |= pagesMissing || skipped > 0;
         var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
         return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial,
-                Set.copyOf(completed), Set.copyOf(pending), !pagesMissing, statusOnly);
+                Set.copyOf(completed), Set.copyOf(pending), !pagesMissing, statusOnly,
+                backfillCovered && !partial ? CourseBackfill.confirmed(backfill, submitted, pending) : null);
     }
 
     private static boolean readAssignmentKeys(JSONObject page, String field, Set<String> target) {

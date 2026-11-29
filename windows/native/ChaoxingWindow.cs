@@ -653,10 +653,12 @@ internal sealed class ChaoxingWindow : Form
                 if (waitUntilReady) page["more"] = false;
             }
             page.Remove("next");
+            page.Remove("previous");
             batch.Partial |= (bool)page["more"] || (int)page["skipped"] > 0;
             batch.MissingPages |= (bool)page["more"];
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
-            string list = statusOnly || (int)page["inspected"] == 0 ? null
+            var archived = (System.Collections.ArrayList)page["closedRows"];
+            string list = statusOnly && archived.Count == 0 || (int)page["inspected"] == 0 ? null
                 : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
             page.Remove("listUrl");
             foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
@@ -670,6 +672,15 @@ internal sealed class ChaoxingWindow : Form
                         ChaoxingWorkLinks.SameWork(reference, address, false)) batch.Previews[reference] = address;
                     row.Remove("previewUrl");
                 }
+                if (!statusOnly && list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
+                object full;
+                if (!row.TryGetValue("launchUrl", out full)) continue;
+                row.Remove("launchUrl");
+                if (!statusOnly && !string.IsNullOrWhiteSpace(reference) && full is string) targets[reference] = (string)full;
+            }
+            foreach (Dictionary<string, object> row in archived)
+            {
+                string reference = row["url"] as string;
                 if (list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
                 object full;
                 if (!row.TryGetValue("launchUrl", out full)) continue;
@@ -681,11 +692,8 @@ internal sealed class ChaoxingWindow : Form
         batch.Partial |= nextPages.Count > 1;
         batch.MissingPages |= nextPages.Count > 1;
         batch.Next = nextPages.Count == 1 ? nextPages.First() : null;
-        if (!statusOnly)
-        {
-            workLinks.Save(targets);
-            workLinks.SaveLists(lists);
-        }
+        workLinks.Save(targets);
+        workLinks.SaveLists(lists);
         return batch.Pages.Count == 0 ? null : batch;
     }
 

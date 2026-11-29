@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.AgendaSource;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
@@ -17,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.time.ZoneId;
 import java.util.UUID;
 
 final class HomeworkMerge {
@@ -147,6 +150,59 @@ final class HomeworkMerge {
                 .map(source -> new HomeworkMatch.Original(source.origin(), source.body(), source.link(),
                         platform && source.channel() == Channel.CHAOXING, source.approximate())).toList();
         return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
+    }
+
+    record ArchiveChange(boolean changed, Map<Long, Long> transfers) {}
+
+    static ArchiveChange attachArchive(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned, ZoneId zone, long now) {
+        var current = new LinkedHashMap<Long, Item>();
+        var candidates = new ArrayList<CourseBackfill.Local>();
+        for (var item : items) {
+            current.put(item.id(), item);
+            if (item.sample() || item.kind() != Kind.HOMEWORK) continue;
+            var chats = new LinkedHashSet<String>();
+            for (var original : item.evidence()) {
+                String group = original.approximate() ? "" : AgendaSource.groupKey(original.channel().source, original.origin());
+                if (!group.isEmpty()) chats.add(group);
+            }
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof, chats));
+        }
+        var transfers = new LinkedHashMap<Long, Long>();
+        boolean changed = false;
+        for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
+            var notice = current.get(binding.getKey());
+            if (notice == null) continue;
+            var work = binding.getValue();
+            var anchors = current.values().stream().filter(item -> item.id() != notice.id() && !item.sample() && item.kind() == Kind.HOMEWORK
+                    && CourseLinks.assignmentMatch(work.key(), CourseLinks.assignmentKey(item.link())) > 0).toList();
+            if (anchors.size() > 1) continue;
+            var anchor = notice;
+            if (!anchors.isEmpty()) {
+                var combined = new HashMap<Long, Item>();
+                combine(anchors.getFirst(), notice, combined, transfers, true);
+                anchor = combined.get(anchors.getFirst().id());
+                current.remove(notice.id());
+            }
+            var originals = new ArrayList<>(anchor.evidence());
+            if (originals.stream().noneMatch(original -> original.key().equals(work.fingerprint()))) {
+                originals.add(new Evidence(Channel.CHAOXING, work.course(), work.body(), work.observedAt(), work.address(), work.fingerprint(), false));
+            }
+            String identity = LocalSync.isRestoredIdentity(anchor.identity()) || official(anchor) ? anchor.identity() : "live:chaoxing:work:" + work.address();
+            String link = CourseLinks.assignmentKey(anchor.link()) == null ? work.address() : anchor.link();
+            boolean submitted = anchor.submitted() || work.submitted();
+            Long completed = anchor.completedAt();
+            if (submitted && completed == null) completed = work.observedAt();
+            current.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), identity,
+                    anchor.due() == null ? work.due(zone) : anchor.due(), link, anchor.updated(), anchor.done() || submitted,
+                    anchor.attention(), false, anchor.amended(), anchor.remindedFor(), List.copyOf(originals), anchor.workDetail(), completed,
+                    submitted, anchor.general(), anchor.reminderOverride(), anchor.localDeadline()));
+            changed = true;
+        }
+        if (changed) {
+            items.clear();
+            items.addAll(current.values());
+        }
+        return new ArchiveChange(changed, transfers);
     }
 
     private record Work(Item item, HomeworkMatch.Proof proof) {}

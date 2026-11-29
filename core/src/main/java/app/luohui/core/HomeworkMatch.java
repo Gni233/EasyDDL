@@ -84,8 +84,7 @@ public final class HomeworkMatch {
         if (Collections.disjoint(left.courses(), right.courses())) return 0;
         boolean sameNumber = !Collections.disjoint(left.signatures(), right.signatures());
         if (!sameNumber && !left.signatures().isEmpty() && !right.signatures().isEmpty()) return 0;
-        boolean exactTitle = left.title().length() >= 3 && left.title().equals(right.title())
-                && !GENERIC_TITLE.matcher(left.title()).matches();
+        boolean exactTitle = exactTitle(left, right);
         // Changes to a linkless course row may be identified by the unchanged formal title.
         if (left.course() && right.course()) {
             return left.links().isEmpty() && right.links().isEmpty() && exactTitle ? 60 : 0;
@@ -95,6 +94,16 @@ public final class HomeworkMatch {
         if ((left.signatures().isEmpty() || right.signatures().isEmpty())
                 && !Collections.disjoint(left.learned(), right.learned())) return 35;
         return 0;
+    }
+
+    static boolean sameWork(Proof left, Proof right) {
+        if (left.signatures().size() > 1 || right.signatures().size() > 1) return false;
+        if (!left.signatures().isEmpty() && !right.signatures().isEmpty()) return left.signatures().equals(right.signatures());
+        return exactTitle(left, right);
+    }
+
+    private static boolean exactTitle(Proof left, Proof right) {
+        return left.title().length() >= 3 && left.title().equals(right.title()) && !GENERIC_TITLE.matcher(left.title()).matches();
     }
 
     private static void addLink(Set<String> links, String address) {

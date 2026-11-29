@@ -80,6 +80,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected && !list.empty) return null;
             list.rows = list.rows.map(({url, status, title}) => ({url, status, title}));
+            delete list.closedRows;
             delete list.listUrl;
             return list;
         })()";

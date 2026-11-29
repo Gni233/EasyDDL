@@ -34,6 +34,7 @@ import app.luohui.core.SignupMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
@@ -1284,6 +1285,15 @@ final class DesktopInbox {
 
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
         return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
+    }
+
+    boolean bindCourseArchive(List<CourseBackfill.Work> rows) throws IOException {
+        var working = new ArrayList<>(items);
+        var result = HomeworkMerge.attachArchive(working, rows, homeworkPatterns, zone, System.currentTimeMillis());
+        if (!result.changed()) return false;
+        commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
+                agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);
+        return true;
     }
 
     boolean reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider,

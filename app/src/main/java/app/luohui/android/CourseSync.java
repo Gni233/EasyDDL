@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
@@ -196,7 +197,7 @@ final class CourseSync {
     record Preview(long id, CoursePreviews.Candidate candidate) {}
     record Imported(int added, boolean partial, boolean unresolved, Set<String> completed, Set<String> explicit,
                     Set<String> pending, Set<String> reopened,
-                    List<Preview> previews, Map<Long, String> verified) {}
+                    List<Preview> previews, Map<Long, String> verified, List<CourseBackfill.Work> backfill) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
@@ -260,6 +261,22 @@ final class CourseSync {
         });
     }
 
+    static void bindCourseArchive(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
+                                  Runnable done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            try (var inbox = new InboxStore(application)) {
+                var preferences = new Preferences(application);
+                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseArchive(rows);
+                if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
+                else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
+            } catch (RuntimeException unavailable) {
+                System.err.println("Course archive binding unavailable: " + unavailable.getClass().getSimpleName());
+            } finally { main.post(done); }
+        });
+    }
+
     static void saveWorkDetail(Context context, String key, String raw) {
         var detail = CourseDiscovery.object(raw);
         if (detail == null) return;
@@ -314,7 +331,7 @@ final class CourseSync {
     }
 
     private static Imported emptyImport() {
-        return new Imported(0, true, true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), Map.of());
+        return new Imported(0, true, true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), Map.of(), null);
     }
 
     private static Imported importAllowedAssignments(Context context, Provider provider, JSONObject page, String courseName,
@@ -338,11 +355,21 @@ final class CourseSync {
         if (!CourseLinks.sameAssignmentList(page.optString("page"), list)) list = null;
         long now = System.currentTimeMillis();
         long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
+        var backfill = CourseBackfill.page(provider, page, course, observed);
         int added = 0;
         boolean unresolved = !intact || rows.length() > 300 || page.optBoolean("unresolvedPending")
                 || page.optBoolean("more") && page.optString("next").isEmpty();
         boolean partial = page.optInt("skipped") > 0;
         var targets = new LinkedHashMap<String, CourseTargetStore.Target>();
+        var closedRows = page.optJSONArray("closedRows");
+        if (closedRows != null && closedRows.length() <= 300) {
+            for (int i = 0; i < closedRows.length(); i++) {
+                var row = closedRows.optJSONObject(i);
+                var work = CourseBackfill.read(provider, row, course, observed);
+                if (work == null || !CourseBackfill.closedStatus(work.status())) continue;
+                targets.put(work.key(), new CourseTargetStore.Target(row.optString("launchUrl"), list));
+            }
+        }
         try (var inbox = new InboxStore(context)) {
             var rule = new Preferences(context).rule();
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
@@ -385,7 +412,7 @@ final class CourseSync {
                     !unresolved && !page.optBoolean("more")), reopened, null, Set.of());
         }
         CourseTargetStore.remember(context, provider, targets, now);
-        return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified));
+        return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified), backfill);
     }
 
     private static boolean readAssignmentKeys(JSONObject page, Provider provider, String field, Set<String> target) {

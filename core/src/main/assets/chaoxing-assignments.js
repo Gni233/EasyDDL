@@ -90,6 +90,7 @@
         return null;
     };
     const rows = [];
+    const closedRows = [];
     const completed = [];
     const explicitCompleted = [];
     const pendingConflicts = [];
@@ -97,6 +98,7 @@
     let skipped = 0;
     let inspected = 0;
     let unresolvedPending = false;
+    let unresolvedClosed = false;
     for (const node of leaves) {
         const status = clean(node.innerText);
         if (!isStatus(status)) continue;
@@ -112,13 +114,21 @@
         const lines = parsed.row.innerText.split(/\n+/).map(clean).filter(Boolean);
         const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
         const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
+        const time = parsed.row.querySelector('.time, [data-countdown], .countdown');
+        const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
+        const date = deadline.exec(timing)?.[1] || scheduled.exec(timing)?.[1] || '';
         if (!openStatus.test(status) && !canMakeUp || !canSubmit) {
-            if (lines.some(line => openStatus.test(line))) {
-                const target = assignmentLink(parsed.row);
+            const target = assignmentLink(parsed.row);
+            const pendingHere = lines.some(line => openStatus.test(line));
+            const submittedHere = lines.find(line => line !== '已完成' && submittedStatus.test(line));
+            const archivedStatus = pendingHere ? '待核对' : submittedHere || lines.find(line => closedStatus.test(line));
+            if (archivedStatus && target.singleIdentity && closedRows.length < 300) {
+                closedRows.push({title: parsed.title, status: archivedStatus, deadline: date, url: target.url, launchUrl: target.launchUrl});
+            } else if (archivedStatus) unresolvedClosed = true;
+            if (pendingHere) {
                 if (target.singleIdentity && pendingConflicts.length < 300) pendingConflicts.push(target.url);
                 else unresolvedPending = true;
             } else if (lines.some(line => submittedStatus.test(line))) {
-                const target = assignmentLink(parsed.row);
                 if (target.url && completed.length < 300) {
                     completed.push(target.url);
                     if (target.singleIdentity && lines.some(line => line !== '已完成' && submittedStatus.test(line))) explicitCompleted.push(target.url);
@@ -128,10 +138,7 @@
             }
             continue;
         }
-        const time = parsed.row.querySelector('.time, [data-countdown], .countdown');
         const timeText = [clean(time?.innerText), ...lines].find(value => /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(value))?.slice(0, 80) || '';
-        const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
-        const date = deadline.exec(timing)?.[1] || scheduled.exec(timing)?.[1] || '';
         if (rows.length >= 300) { skipped++; unresolvedPending = true; continue; }
         const {url, launchUrl, previewUrl, singleIdentity} = assignmentLink(parsed.row);
         if (!url || !singleIdentity) unresolvedPending = true;
@@ -163,5 +170,5 @@
     };
     return {course, page: page.href, listUrl: here.href, capturedAt, inspected, skipped, empty, more: more || nextLinks.length > 0,
         next: pageTarget(nextLinks), earlier: earlier || previousLinks.length > 0, previous: pageTarget(previousLinks),
-        rows, completed, explicitCompleted, pendingConflicts, unresolvedPending};
+        rows, closedRows, completed, explicitCompleted, pendingConflicts, unresolvedPending, unresolvedClosed};
 })()

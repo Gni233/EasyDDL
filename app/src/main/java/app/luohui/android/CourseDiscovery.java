@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
@@ -70,6 +71,8 @@ final class CourseDiscovery {
     private final HashSet<String> explicitSubmitted = new HashSet<>();
     private final HashSet<String> pending = new HashSet<>();
     private final HashSet<String> reopened = new HashSet<>();
+    private final List<CourseBackfill.Work> courseRows = new ArrayList<>();
+    private final List<CourseBackfill.Work> backfill = new ArrayList<>();
     private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
@@ -93,6 +96,7 @@ final class CourseDiscovery {
     private boolean courseUnresolved;
     private boolean courseRead;
     private boolean receiptFromFirstPage;
+    private boolean backfillIncomplete;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
         this(owner, owner.findViewById(android.R.id.content), provider, false, result);
@@ -397,6 +401,10 @@ final class CourseDiscovery {
                 return;
             }
             added += imported.added();
+            if (!targeted) {
+                if (imported.backfill() == null || !courseRead && data.optBoolean("earlier")) backfillIncomplete = true;
+                else courseRows.addAll(imported.backfill());
+            }
             courseRead = true;
             coursePartial |= imported.partial();
             courseUnresolved |= imported.unresolved();
@@ -493,6 +501,7 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         navigation++;
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
+        if (complete && covered) backfill.addAll(CourseBackfill.confirmed(courseRows, confirmed, pending));
         var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
         if (confirmed.isEmpty() && reopened.isEmpty()) settleCourse(complete);
         else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, limited, !reviewedCourses.isEmpty(), saved -> {
@@ -537,6 +546,7 @@ final class CourseDiscovery {
         explicitSubmitted.clear();
         pending.clear();
         reopened.clear();
+        courseRows.clear();
         coursePartial = false;
         courseUnresolved = false;
         courseRead = false;
@@ -557,6 +567,11 @@ final class CourseDiscovery {
         if (current) {
             sync.record(provider, report, scope);
             if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
+            if (!rosterOnly && state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete
+                    && backfill.stream().anyMatch(work -> CourseBackfill.closedStatus(work.status()))) {
+                CourseSync.bindCourseArchive(context, provider, scope, reviewedCourses, List.copyOf(backfill), () -> result.accept(report));
+                return;
+            }
         }
         result.accept(report);
     }

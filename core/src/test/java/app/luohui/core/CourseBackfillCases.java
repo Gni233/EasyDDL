@@ -1,0 +1,78 @@
+package app.luohui.core;
+
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class CourseBackfillCases {
+    private static final long NOW = Instant.parse("2026-11-28T12:00:00Z").toEpochMilli();
+    private static final String COURSE = "程序设计基础与实验（C语言）";
+    private static final String GROUP = "26秋 C语言1班";
+    private static final String CHAT = AgendaSource.groupKey(Intake.Source.QQ, GROUP);
+
+    public static void main(String[] args) throws Exception {
+        var notice = local(3, "@全体成员作业 2 已发布", null, null, GROUP, CHAT);
+        var first = local(1, "期中作业", link(49, 31), null, GROUP, CHAT);
+        var second = local(2, "作业5", link(49, 35), null, GROUP, CHAT);
+        var submitted = work(49, 32, "第2次作业", "已提交");
+        var otherClass = work(50, 32, "第2次作业", "已提交");
+        var group = List.of(first, second, notice);
+        require(match(group, List.of(otherClass, submitted)).get(3L).equals(submitted),
+                "two formal items in the same chat identify the original class");
+        require(match(List.of(first, notice), List.of(submitted)).isEmpty(), "a single forwarded reference cannot bind ordinal-only notices");
+        var ambiguous = local(4, "课堂练习", link(50, 38), null, GROUP, CHAT);
+        require(match(List.of(first, second, notice, ambiguous), List.of(submitted)).isEmpty(), "cross-class chat evidence remains ambiguous");
+        require(match(group, List.of(submitted, work(49, 42, "作业2", "待提交"))).isEmpty(),
+                "a second open assignment with the same number prevents backfill");
+        require(match(group, CourseBackfill.confirmed(List.of(submitted), new CourseSubmission(Set.of()), Set.of(submitted.key()))).isEmpty(),
+                "a contradictory submission cannot be attached");
+        var closed = work(49, 32, "第2次作业", "已截止");
+        require(!match(group, List.of(closed)).get(3L).submitted(), "a deadline lapse is distinguishable from submitted");
+        var generic = local(5, "关于作业的提交再和同学们强调一下", null, null, GROUP, CHAT);
+        require(match(List.of(first, second, generic), List.of(submitted)).isEmpty(), "general instructions do not match a specific assignment");
+        var deadline = Instant.parse("2026-11-29T18:00:00Z").toEpochMilli();
+        var named = local(6, "双缝实验数据拟合", null, deadline, COURSE + "群", CHAT);
+        require(match(List.of(named), List.of(work(49, 39, "双缝实验数据拟合", "已提交"))).containsKey(6L),
+                "same precise date and distinct course and title can confirm a named notice");
+        var directProof = HomeworkMatch.describe("改期作业", null, NOW,
+                List.of(new HomeworkMatch.Original(GROUP, "请同学们核对作业入口\n" + submitted.address(), null, false, false)),
+                HomeworkPatterns.Rules.empty());
+        var direct = new CourseBackfill.Local(7, null, NOW, directProof, Set.of(CHAT));
+        require(match(List.of(direct), List.of(otherClass, submitted)).equals(java.util.Map.of(7L, submitted)),
+                "a unique official link in an original survives a mismatched local date");
+        var earlier = new CourseBackfill.Work(COURSE, submitted.title(), submitted.address(), submitted.status(), "2026-02-01 18:00", NOW);
+        require(match(group, List.of(earlier)).isEmpty(), "out-of-window archived deadlines do not bind recent notices");
+        var page = new JSONObject().put("closedRows", new JSONArray().put(new JSONObject().put("status", "已提交")
+                .put("title", "作业2").put("url", submitted.address()))).put("rows", new JSONArray());
+        require(CourseBackfill.page(CourseLinks.Provider.UCAS, page, COURSE, NOW).size() == 1
+                && CourseBackfill.page(CourseLinks.Provider.UCAS, page.put("unresolvedClosed", true), COURSE, NOW) == null,
+                "an ambiguous closed list cannot confirm a new attachment");
+        System.out.println("PASS closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
+    }
+
+    private static CourseBackfill.Local local(long id, String title, String address, Long due, String group, String chat) {
+        var originals = new java.util.ArrayList<HomeworkMatch.Original>();
+        originals.add(new HomeworkMatch.Original(group, title, null, false, false));
+        if (address != null) originals.add(new HomeworkMatch.Original(COURSE, title, address, true, false));
+        return new CourseBackfill.Local(id, address, due, HomeworkMatch.describe(title, address, NOW, originals, HomeworkPatterns.Rules.empty()), Set.of(chat));
+    }
+
+    private static CourseBackfill.Work work(int clazz, int id, String title, String status) {
+        return new CourseBackfill.Work(COURSE, title, link(clazz, id), status, "2026-11-29 18:00", NOW);
+    }
+
+    private static String link(int clazz, int id) {
+        return "https://mooc.mooc.ucas.edu.cn/work/task?courseId=882&clazzId=" + clazz + "&workId=" + id;
+    }
+
+    private static java.util.Map<Long, CourseBackfill.Work> match(List<CourseBackfill.Local> local, List<CourseBackfill.Work> rows) {
+        return CourseBackfill.match(local, rows, ZoneOffset.UTC, NOW);
+    }
+
+    private static void require(boolean ok, String detail) {
+        if (!ok) throw new AssertionError(detail);
+    }
+}

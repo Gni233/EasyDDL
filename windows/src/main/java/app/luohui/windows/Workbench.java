@@ -9,6 +9,7 @@ import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
@@ -3240,6 +3241,10 @@ public final class Workbench {
                         run.partial |= scan.partial();
                         if (catalogOnly) return;
                         run.batchItems = receiveCourseScan(scan, run);
+                        if (scan.backfill() != null) {
+                            run.backfillCourses++;
+                            run.backfill.addAll(scan.backfill());
+                        } else run.backfillIncomplete = true;
                         run.lastBatchStored = !scan.partial();
                     });
                 }
@@ -3284,6 +3289,13 @@ public final class Workbench {
                     onCourseEvent(run, () -> {
                         run.finished = true;
                         run.message = "";
+                        if (!run.storageFailed && !run.partial && !run.backfillIncomplete && !report.partial()
+                                && report.scanned() == report.total() && report.total() == run.backfillCourses
+                                && run.backfill.stream().anyMatch(work -> CourseBackfill.closedStatus(work.status()))
+                                && inbox.bindCourseArchive(run.backfill)) {
+                            render(selected);
+                            reminders();
+                        }
                         if (run.storageFailed) courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis());
                         else courseSync.record(new ChaoxingConnect.Report(report.provider(), report.term(), report.scanned(),
                                 report.total(), report.partial() || run.partial, report.unverified()), run.scope, System.currentTimeMillis());
@@ -3299,6 +3311,9 @@ public final class Workbench {
                         if (!run.finished) {
                             run.partial = false;
                             run.storageFailed = false;
+                            run.backfill.clear();
+                            run.backfillCourses = 0;
+                            run.backfillIncomplete = false;
                         } else if (run.background || state == ChaoxingConnect.State.LOGIN)
                             courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
                         updateCourseStatus();
@@ -3421,6 +3436,9 @@ public final class Workbench {
         final Set<String> trackedCourses;
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
+        final List<CourseBackfill.Work> backfill = new ArrayList<>();
+        int backfillCourses;
+        boolean backfillIncomplete;
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 

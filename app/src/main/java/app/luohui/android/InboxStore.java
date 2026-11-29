@@ -37,6 +37,7 @@ import app.luohui.core.AgendaStatus;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 
@@ -1295,7 +1296,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static boolean courseOriginal(String body) {
         var lines = body.split("\\r?\\n", 3);
-        return lines.length > 1 && CourseSync.openStatus(lines[1].strip());
+        return lines.length > 1 && (CourseSync.openStatus(lines[1].strip()) || CourseBackfill.closedStatus(lines[1].strip()));
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
@@ -2118,6 +2119,73 @@ final class InboxStore extends SQLiteOpenHelper {
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (merged > 0) { changed(); Reminders.schedule(context); }
         return merged;
+    }
+
+    int bindCourseArchive(List<CourseBackfill.Work> rows) {
+        var database = getWritableDatabase();
+        var candidates = new ArrayList<CourseBackfill.Local>();
+        var current = new LinkedHashMap<Long, Entry>();
+        var dismissed = new LinkedHashSet<Long>();
+        var zone = ZoneId.systemDefault();
+        long now = System.currentTimeMillis();
+        long cutoff = CourseReview.cutoff(now, zone);
+        var learned = preferences.homeworkPatterns();
+        int changes = 0;
+        database.beginTransaction();
+        try {
+            for (var item : query("kind = 'HOMEWORK' AND demo = 0", null, "id")) {
+                current.put(item.id(), item);
+                if (item.updated() < cutoff) continue;
+                var originals = new ArrayList<HomeworkMatch.Original>();
+                var chats = new LinkedHashSet<String>();
+                for (var original : evidence(item.id())) {
+                    boolean course = original.source() == Intake.Source.CHAOXING && courseOriginal(original.body());
+                    originals.add(new HomeworkMatch.Original(original.context(), original.body(), original.link(), course, false));
+                    String group = original.web() ? "" : AgendaSource.groupKey(original.source(), original.context());
+                    if (!group.isEmpty()) chats.add(group);
+                }
+                if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(),
+                        HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned), chats));
+            }
+            for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
+                var notice = current.get(binding.getKey());
+                if (notice == null) continue;
+                var work = binding.getValue();
+                var anchors = current.values().stream().filter(item -> item.id() != notice.id()
+                        && CourseLinks.assignmentMatch(work.key(), CourseLinks.assignmentKey(item.link())) > 0)
+                        .collect(java.util.stream.Collectors.toList());
+                if (anchors.size() > 1) continue;
+                var anchor = notice;
+                if (!anchors.isEmpty()) {
+                    var existing = anchors.get(0);
+                    mergeHomework(database, existing, notice, CourseLinks.assignmentKey(existing.link()));
+                    current.remove(notice.id());
+                    dismissed.add(notice.id());
+                    anchor = find(database, "id", Long.toString(existing.id()));
+                }
+                long id = anchor.id();
+                if (evidence(id).stream().noneMatch(evidence -> evidence.key().equals(work.fingerprint()))) {
+                    insertEvidence(database, id, Intake.Source.CHAOXING, work.course(), work.body(), work.observedAt(),
+                            work.address(), work.fingerprint(), false, null, "", "");
+                }
+                var values = new ContentValues();
+                if (CourseLinks.assignmentKey(anchor.link()) == null) values.put("link", work.address());
+                if (anchor.due() == null) values.put("due", work.due(zone));
+                if (work.submitted()) {
+                    values.put("done", 1);
+                    values.put("submitted", 1);
+                    values.put("completed_at", anchor.completedAt() == null ? work.observedAt() : anchor.completedAt());
+                    dismissed.add(id);
+                }
+                if (values.size() > 0) database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+                current.put(id, find(database, "id", Long.toString(id)));
+                changes++;
+            }
+            database.setTransactionSuccessful();
+        } finally { database.endTransaction(); }
+        for (long id : dismissed) Reminders.dismiss(context, id);
+        if (changes > 0) { changed(); Reminders.schedule(context); }
+        return changes;
     }
 
     private int mergeVerifiedHomework(Preferences preferences, Map<Long, String> verified, long now, Set<Long> dismissed) {
