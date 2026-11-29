@@ -67,6 +67,7 @@ public final class CourseBackfill {
             }
         }
 
+        public boolean complete(Target target) { return complete.containsKey(target); }
         public List<Work> rows() { return complete.values().stream().flatMap(List::stream).collect(java.util.stream.Collectors.toList()); }
         public void clear() { complete.clear(); incomplete.clear(); }
     }
@@ -113,7 +114,7 @@ public final class CourseBackfill {
 
     /** A partial provider run can only bind a class whose selected class and every list page agree. */
     public static ClassRead classRead(CourseLinks.Provider provider, String catalogClass, List<String> pages, List<Work> rows, boolean complete) {
-        if (catalogClass == null || !catalogClass.matches("[a-zA-Z0-9_-]{1,100}/[a-zA-Z0-9_-]{1,100}")) return null;
+        if (!CourseReview.exactClass(catalogClass)) return null;
         var selected = new Target(provider, catalogClass);
         boolean exactLists = !pages.isEmpty();
         for (String page : pages) {

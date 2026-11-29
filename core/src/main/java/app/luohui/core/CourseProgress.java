@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
 
 public final class CourseProgress {
     private static final long MAX_AGE = 2 * 60 * 60_000L;
@@ -52,8 +53,10 @@ public final class CourseProgress {
         }
     }
 
-    public Checkpoint remember(String scope, String catalog, String course, long now) throws IOException {
-        if (!validKey(catalog) || !validKey(course)) throw new IllegalArgumentException("Invalid course checkpoint");
+    public Checkpoint remember(String scope, String catalog, Set<String> courses, long now) throws IOException {
+        if (!validKey(catalog) || courses.stream().anyMatch(course -> !validKey(course))) {
+            throw new IllegalArgumentException("Invalid course checkpoint");
+        }
         var current = read(scope, now);
         long started = now;
         var checked = new LinkedHashSet<String>();
@@ -61,8 +64,13 @@ public final class CourseProgress {
             started = current.started();
             checked.addAll(current.checked());
         }
-        if (checked.size() >= MAX_COURSES || !checked.add(course)) return new Checkpoint(catalog, checked, started);
+        int before = checked.size();
+        for (String course : courses) {
+            if (checked.size() == MAX_COURSES) break;
+            checked.add(course);
+        }
         var next = new Checkpoint(catalog, checked, started);
+        if (checked.size() == before) return next;
         var values = new Properties();
         values.setProperty("scope", hash(scope));
         values.setProperty("catalog", catalog);
@@ -111,6 +119,12 @@ public final class CourseProgress {
         var courses = rule.forSource(Intake.Source.CHAOXING);
         return courses.sources() + "\n" + courses.kinds() + "\n" + String.join("\n", courses.keywords())
                 + (courses.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", courses.excludedKeywords()))
-                + (rule.currentQqCourses() ? "\n本学期QQ课程群" : "");
+                + (rule.currentQqCourses() ? "\n本学期QQ课程群" : "")
+                + groupScope(rule, Intake.Source.QQ) + groupScope(rule, Intake.Source.WECHAT);
+    }
+
+    private static String groupScope(Intake.Rule rule, Intake.Source source) {
+        var groups = rule.namedHomeworkGroups(source);
+        return groups.isEmpty() ? "" : "\n课程群 " + source.name() + '\n' + String.join("\n", new TreeSet<>(groups));
     }
 }

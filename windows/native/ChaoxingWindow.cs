@@ -406,8 +406,9 @@ internal sealed class ChaoxingWindow : Form
                 SendReport(provider, term, 0, 0, partial || !catalog.empty, new List<string>());
                 return;
             }
-            string catalogKey = partial ? null : Hash(provider + "\n" + (term ?? "") + "\n" +
-                string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
+            string catalogKey = reviewOnly && verifiedCatalog ? ReviewPlanKey(provider, term, trackedCourses) : null;
+            if (catalogKey == null && !partial)
+                catalogKey = Hash(provider + "\n" + (term ?? "") + "\n" + string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
             int checkedCourses = 0;
             var failedCourses = new List<string>();
             foreach (var entry in available)
@@ -521,6 +522,14 @@ internal sealed class ChaoxingWindow : Form
     }
 
     private static bool CurrentTarget(string target) { return target != null && target.StartsWith("@", StringComparison.Ordinal); }
+
+    private static string ReviewPlanKey(string provider, string term, IEnumerable<string> requested)
+    {
+        if (string.IsNullOrWhiteSpace(term)) return null;
+        var classes = new SortedSet<string>(requested.Select(target => CurrentTarget(target) ? target.Substring(1) : target), StringComparer.Ordinal);
+        if (classes.Count == 0 || classes.Any(target => !Regex.IsMatch(target, @"\A" + ScopePart + "/" + ScopePart + @"\z"))) return null;
+        return Hash("review-plan-v1\n" + provider + "\n" + term + "\n" + string.Join("\n", classes));
+    }
 
     private void SendReport(string provider, string term, int scanned, int total, bool partial, List<string> failures)
     {

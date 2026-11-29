@@ -310,26 +310,29 @@ final class CourseSync {
     }
 
     static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                   CourseRoster roster, boolean completeRun, Runnable done) {
+                                   CourseRoster roster, boolean completeRun, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
+            boolean saved = false;
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
-                java.util.function.Supplier<Integer> bind = () -> {
+                java.util.function.Supplier<Boolean> bind = () -> {
                     int changed = inbox.bindCourseBackfill(rows, provider == Provider.UCAS
                             ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of(), completeRun);
                     if (changed > 0) {
                         try { inbox.recordCourseChecks(provider, rows, System.currentTimeMillis()); }
-                        catch (IOException unavailable) { System.err.println("Course check history unavailable"); }
+                        catch (IOException unavailable) { return false; }
                     }
-                    return changed;
+                    return true;
                 };
-                if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
-                else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
+                saved = reviewed.isEmpty() ? preferences.withCurrentCourseScope(provider, scope, bind, false)
+                        : preferences.withCurrentCourseReview(provider, scope, reviewed, bind, false);
             } catch (RuntimeException unavailable) {
                 System.err.println("Course assignment binding unavailable: " + unavailable.getClass().getSimpleName());
-            } finally { main.post(done); }
+            }
+            boolean result = saved;
+            main.post(() -> done.accept(result));
         });
     }
 

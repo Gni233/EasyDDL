@@ -57,6 +57,7 @@ final class CourseDiscovery {
     private final CourseProgress journal;
     private final CourseSync sync;
     private final String scope;
+    private final String retryScope;
     private final boolean resume;
     private final boolean rosterOnly;
     private final Set<String> reviewedCourses;
@@ -75,6 +76,7 @@ final class CourseDiscovery {
     private final List<CourseBackfill.Work> backfill = new ArrayList<>();
     private final List<String> courseLists = new ArrayList<>();
     private final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
+    private final Map<String, CourseBackfill.Target> finishedClasses = new LinkedHashMap<>();
     private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
@@ -92,6 +94,7 @@ final class CourseDiscovery {
     private boolean loading;
     private boolean partial;
     private boolean currentTerm = true;
+    private boolean verifiedPrimary;
     private boolean seekingTrackedCourses;
     private boolean closed;
     private boolean coursePartial;
@@ -122,6 +125,7 @@ final class CourseDiscovery {
         reviewedCourses = sync.reviewCourses(rule, provider);
         trackedCourses = provider == Provider.UCAS && rule.courseHomework(provider) ? sync.trackedCourses(provider) : reviewedCourses;
         scope = CourseReview.scope(rule, provider, reviewedCourses);
+        retryScope = CourseReview.retryScope(rule, provider, reviewedCourses);
         rosterOnly = reviewedCourses.isEmpty() && CourseSync.rosterOnly(rule, provider);
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
@@ -303,7 +307,8 @@ final class CourseDiscovery {
     private void finishPrimaryCatalog() {
         courses.addAll(found.values());
         sync.catalogReached(provider);
-        if (provider == Provider.UCAS && !partial && currentTerm && courses.stream().noneMatch(course -> course.title().trim().isEmpty())) {
+        verifiedPrimary = !partial && currentTerm && courses.stream().noneMatch(course -> course.title().isBlank());
+        if (provider == Provider.UCAS && verifiedPrimary) {
             roster = CourseRoster.fromCatalog(term, courses.stream().map(course -> new CourseRoster.Card(course.title(), course.target()))
                     .collect(java.util.stream.Collectors.toList()), System.currentTimeMillis());
         }
@@ -339,18 +344,22 @@ final class CourseDiscovery {
             }
         }
         partial |= !missingCourses.isEmpty();
-        if (!partial && !courses.isEmpty()) {
+        if (!courses.isEmpty()) {
             var keys = courses.stream().map(Course::key).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
             Collections.sort(keys);
-            catalogHash = CourseProgress.hash(provider.name() + '\n' + term + '\n' + String.join("\n", keys));
-            if (resume) {
-                var saved = journal.read(scope, System.currentTimeMillis());
+            if (verifiedPrimary) catalogHash = CourseReview.retryCatalog(provider, term, reviewedCourses);
+            if (catalogHash == null && !partial) {
+                catalogHash = CourseProgress.hash(provider.name() + '\n' + term + '\n' + String.join("\n", keys));
+            }
+            if (!resume) clearJournal();
+            else if (catalogHash != null) {
+                var saved = journal.read(retryScope, System.currentTimeMillis());
                 if (saved != null && saved.catalog().equals(catalogHash)) {
                     alreadyChecked.addAll(saved.checked());
                     alreadyChecked.retainAll(keys);
                     checked = alreadyChecked.size();
                 }
-            } else clearJournal();
+            }
         }
         advance();
     }
@@ -524,16 +533,17 @@ final class CourseDiscovery {
         classCoverage.add(classRead);
         if (classRead != null && classRead.conflicting()) {
             backfillIncomplete = true;
-            settleCourse(false);
+            settleCourse(false, null);
             return;
         }
         backfill.addAll(verifiedRows);
         var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
         var canReopen = complete && covered ? reopened.stream().filter(key -> !CourseLinks.matchesAssignment(key, submitted))
                 .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
-        if (confirmed.isEmpty() && canReopen.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete);
+        var checkpoint = classRead != null && classRead.rows() != null ? classRead.target() : null;
+        if (confirmed.isEmpty() && canReopen.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete, checkpoint);
         else CourseSync.reconcile(context, confirmed, canReopen, provider, scope, limited, !reviewedCourses.isEmpty(), verifiedRows, saved -> {
-            if (!closed) settleCourse(complete && saved);
+            if (!closed) settleCourse(complete && saved, checkpoint);
         });
     }
 
@@ -541,12 +551,11 @@ final class CourseDiscovery {
         return !reviewedCourses.isEmpty() || supplementalCourses.contains(courses.get(courseIndex).key());
     }
 
-    private void settleCourse(boolean complete) {
+    private void settleCourse(boolean complete, CourseBackfill.Target checkpoint) {
         if (courseRead) checked++;
         if (!complete) partial = true;
-        if (complete && courseRead && catalogHash != null && currentScope()) {
-            try { journal.remember(scope, catalogHash, courses.get(courseIndex).key(), System.currentTimeMillis()); }
-            catch (IOException unavailable) { partial = true; }
+        if (complete && courseRead && catalogHash != null && checkpoint != null) {
+            finishedClasses.put(courses.get(courseIndex).key(), checkpoint);
         }
         advance();
     }
@@ -604,13 +613,28 @@ final class CourseDiscovery {
             boolean completeRun = state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete;
             var rows = completeRun ? List.copyOf(backfill) : classCoverage.rows();
             if (!rosterOnly && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
-                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun, () -> {
-                    saveRoster();
-                    result.accept(report);
-                });
+                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun,
+                        saved -> finishBackfill(report, saved));
                 return;
             }
-            if (!rosterOnly) saveRoster();
+            if (!rosterOnly) {
+                finishBackfill(report, true);
+                return;
+            }
+        }
+        result.accept(report);
+    }
+
+    private void finishBackfill(Report report, boolean saved) {
+        saveRoster();
+        if (saved && (report.state() == State.PARTIAL || report.state() == State.UNAVAILABLE) && !finishedClasses.isEmpty()) {
+            var rule = new Preferences(context).rule();
+            if (retryScope.equals(CourseReview.retryScope(rule, provider, sync.reviewCourses(rule, provider)))) {
+                var courses = new HashSet<String>();
+                finishedClasses.forEach((key, target) -> { if (classCoverage.complete(target)) courses.add(key); });
+                try { journal.remember(retryScope, catalogHash, courses, System.currentTimeMillis()); }
+                catch (IOException unavailable) { System.err.println("Course resume progress unavailable"); }
+            }
         }
         result.accept(report);
     }

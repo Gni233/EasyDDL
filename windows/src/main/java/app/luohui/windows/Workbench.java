@@ -3378,10 +3378,10 @@ public final class Workbench {
         boolean catalogOnly = !inbox.rule().courseHomework(provider.core()) && reviewed.isEmpty();
         var tracked = provider == Provider.UCAS && !catalogOnly && reviewed.isEmpty()
                 ? inbox.reviewCourses(provider.core(), System.currentTimeMillis()) : reviewed;
-        var run = new CourseRun(provider, background, CourseReview.scope(inbox.rule(), provider.core(), reviewed), reviewed, tracked);
+        var run = new CourseRun(provider, background, inbox.rule(), reviewed, tracked);
         try {
             var journal = courseSync.progress(provider);
-            var checkpoint = background && !catalogOnly ? journal.read(run.scope, System.currentTimeMillis()) : null;
+            var checkpoint = background && !catalogOnly ? journal.read(run.retryScope, System.currentTimeMillis()) : null;
             if (!background) {
                 journal.clear();
             }
@@ -3396,7 +3396,7 @@ public final class Workbench {
 
                 @Override public void scan(ChaoxingConnect.Scan scan) {
                     onCourseEvent(run, () -> {
-                        run.lastBatchStored = false;
+                        run.lastStoredClass = null;
                         run.batchItems = Map.of();
                         run.approvedPreviews = Map.of();
                         run.partial |= scan.partial();
@@ -3407,7 +3407,9 @@ public final class Workbench {
                             run.backfillCourses++;
                             run.backfill.addAll(scan.backfill());
                         } else run.backfillIncomplete = true;
-                        run.lastBatchStored = !scan.partial();
+                        if (!scan.partial() && scan.classRead() != null && scan.classRead().rows() != null) {
+                            run.lastStoredClass = scan.classRead().target();
+                        }
                     });
                 }
 
@@ -3441,9 +3443,11 @@ public final class Workbench {
 
                 @Override public void checkpoint(Provider source, String catalog, String course) {
                     onCourseEvent(run, () -> {
-                        if (source != provider || !run.lastBatchStored) return;
-                        courseSync.recordCheckpoint(source, run.scope, catalog, course, System.currentTimeMillis());
-                        run.lastBatchStored = false;
+                        var target = run.lastStoredClass;
+                        run.lastStoredClass = null;
+                        if (source != provider || target == null) return;
+                        if (run.retryCatalog == null) run.retryCatalog = catalog;
+                        if (run.retryCatalog.equals(catalog)) run.finishedClasses.put(course, target);
                     });
                 }
 
@@ -3451,11 +3455,12 @@ public final class Workbench {
                     onCourseEvent(run, () -> {
                         run.finished = true;
                         run.message = "";
-                        saveCourseBackfill(run, !run.partial && !run.backfillIncomplete && !report.partial()
-                                && report.scanned() == report.total() && report.total() == run.backfillCourses);
+                        boolean partial = report.partial() || run.partial;
+                        saveCourseBackfill(run, !partial && !run.backfillIncomplete
+                                && report.scanned() == report.total() && report.total() == run.backfillCourses, partial);
                         if (run.storageFailed) courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis());
                         else courseSync.record(new ChaoxingConnect.Report(report.provider(), report.term(), report.scanned(),
-                                report.total(), report.partial() || run.partial, report.unverified()), run.scope, System.currentTimeMillis());
+                                report.total(), partial, report.unverified()), run.scope, System.currentTimeMillis());
                         if (run.roster != null) {
                             run.roster.save(inbox.directory());
                             updateChatStatuses();
@@ -3477,8 +3482,13 @@ public final class Workbench {
                             run.backfillCourses = 0;
                             run.backfillIncomplete = false;
                             run.roster = null;
-                        } else if (run.background || state == ChaoxingConnect.State.LOGIN)
+                            run.retryCatalog = null;
+                            run.finishedClasses.clear();
+                            run.lastStoredClass = null;
+                        } else if (run.background || state == ChaoxingConnect.State.LOGIN) {
+                            if (state == ChaoxingConnect.State.LOGIN) run.finishedClasses.clear();
                             courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
+                        }
                         updateCourseStatus();
                     });
                 }
@@ -3512,7 +3522,7 @@ public final class Workbench {
         if (courseRun != run) return;
         courseRun = null;
         if (!frame.isDisplayable()) return;
-        if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveCourseBackfill(run, false));
+        if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveCourseBackfill(run, false, true));
         if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
         }
@@ -3525,16 +3535,24 @@ public final class Workbench {
         }
     }
 
-    private void saveCourseBackfill(CourseRun run, boolean completeRun) throws IOException {
+    private void saveCourseBackfill(CourseRun run, boolean completeRun, boolean saveProgress) throws IOException {
         var rows = completeRun ? List.copyOf(run.backfill) : run.classCoverage.rows();
         run.backfill.clear();
-        run.classCoverage.clear();
         if (!run.storageFailed && rows.stream().anyMatch(CourseBackfill.Work::canBind)
                 && inbox.bindCourseBackfill(rows, verifiedCourseGroups(run.roster), completeRun)) {
             inbox.recordCourseChecks(run.provider.core(), rows, System.currentTimeMillis());
             render(selected);
             reminders();
         }
+        if (!run.storageFailed && saveProgress && !run.finishedClasses.isEmpty()
+                && run.retryScope.equals(CourseReview.retryScope(inbox.rule(), run.provider.core(), reviewCourses(run.provider)))) {
+            var courses = new java.util.HashSet<String>();
+            run.finishedClasses.forEach((key, target) -> { if (run.classCoverage.complete(target)) courses.add(key); });
+            if (!courses.isEmpty()) courseSync.recordCheckpoints(run.provider, run.scope, run.retryScope,
+                    run.retryCatalog, courses, System.currentTimeMillis());
+        }
+        run.finishedClasses.clear();
+        run.classCoverage.clear();
     }
 
     private void updateCourseStatus() {
@@ -3609,22 +3627,27 @@ public final class Workbench {
         final Provider provider;
         final boolean background;
         final String scope;
+        final String retryScope;
         final Set<String> reviewedCourses;
         final Set<String> trackedCourses;
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         final List<CourseBackfill.Work> backfill = new ArrayList<>();
         final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
+        final Map<String, CourseBackfill.Target> finishedClasses = new LinkedHashMap<>();
         int backfillCourses;
         boolean backfillIncomplete;
         CourseRoster roster;
-        boolean cancelled, finished, partial, storageFailed, lastBatchStored;
+        boolean cancelled, finished, partial, storageFailed;
+        CourseBackfill.Target lastStoredClass;
+        String retryCatalog;
         String message = "";
 
-        CourseRun(Provider provider, boolean background, String scope, Set<String> reviewedCourses, Set<String> trackedCourses) {
+        CourseRun(Provider provider, boolean background, Intake.Rule rule, Set<String> reviewedCourses, Set<String> trackedCourses) {
             this.provider = provider;
             this.background = background;
-            this.scope = scope;
+            scope = CourseReview.scope(rule, provider.core(), reviewedCourses);
+            retryScope = CourseReview.retryScope(rule, provider.core(), reviewedCourses);
             this.reviewedCourses = reviewedCourses;
             this.trackedCourses = trackedCourses;
         }

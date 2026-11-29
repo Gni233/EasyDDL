@@ -15,6 +15,7 @@ import java.util.EnumSet;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 final class CourseSync {
@@ -42,8 +43,8 @@ final class CourseSync {
 
     private Path file(Provider provider) { return directory.resolve("course-sync-" + provider.name().toLowerCase(Locale.ROOT) + ".properties"); }
 
-    void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
-        progress(provider).remember(scope, catalog, course, now);
+    void recordCheckpoints(Provider provider, String scope, String retryScope, String catalog, Set<String> courses, long now) throws IOException {
+        progress(provider).remember(retryScope, catalog, courses, now);
         var snapshot = snapshot(provider);
         if (snapshot == null) {
             save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope), ""));
