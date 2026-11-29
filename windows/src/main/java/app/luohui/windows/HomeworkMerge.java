@@ -150,7 +150,7 @@ final class HomeworkMerge {
         boolean platform = official(item);
         var originals = item.evidence().stream()
                 .map(source -> new HomeworkMatch.Original(source.origin(), source.body(), source.link(),
-                        platform && source.channel() == Channel.CHAOXING, source.approximate())).toList();
+                        platform && source.channel() == Channel.CHAOXING, source.approximate(), source.channel() == Channel.WEB)).toList();
         return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
     }
 

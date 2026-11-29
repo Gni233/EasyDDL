@@ -24,6 +24,7 @@ import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
@@ -828,7 +829,10 @@ final class DesktopInbox {
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
         String sourceKey = input.sample ? "" : input.channel == Channel.WEB ? AgendaSource.websiteKey(input.webAddress)
                 : rawKey.startsWith("qq-history:") || rawKey.startsWith("wechat-copy:") ? AgendaSource.groupKey(input.channel.source, origin) : "";
-        Evidence source = new Evidence(input.channel, origin, body, input.time, candidate.link(), key, false).withSource(sourceKey, input.time);
+        String article = input.channel == Channel.WEB && assignment != null && input.feed != null && input.feed.article() != null
+                ? HomeworkMatch.articleAddress(body) : null;
+        Evidence source = new Evidence(input.channel, origin, body, input.time, article == null ? candidate.link() : article,
+                key, false).withSource(sourceKey, input.time);
         var copy = input.sample ? null : NoticeCopies.incoming(candidate, ItemRules.Source.valueOf(input.channel.name()), body, input.time, input.feed);
         var published = !input.sample && input.channel == Channel.WEB ? SignupMatch.incoming(input.feed, body, input.time, zone) : null;
         var forwarded = !input.sample && input.feed == null && candidate.kind() == Kind.EVENT && !candidate.isChange()

@@ -29,12 +29,16 @@ public final class HomeworkMatch {
 
     private HomeworkMatch() {}
 
-    public record Original(String context, String body, String link, boolean course, boolean approximate) {}
+    public record Original(String context, String body, String link, boolean course, boolean approximate, boolean web) {
+        public Original(String context, String body, String link, boolean course, boolean approximate) {
+            this(context, body, link, course, approximate, false);
+        }
+    }
 
     public record Proof(long updated, boolean course, String title, Set<String> courses, Set<String> sections,
-                        Set<String> signatures, Set<String> links, Set<String> learned) {
+                        Set<String> signatures, Set<String> links, Set<String> learned, Set<String> publications) {
         public Proof singleSignature(String signature) {
-            return new Proof(updated, course, "", courses, sections, Set.of(signature), links, Set.of());
+            return new Proof(updated, course, "", courses, sections, Set.of(signature), links, Set.of(), Set.of());
         }
     }
 
@@ -45,15 +49,22 @@ public final class HomeworkMatch {
         var links = new LinkedHashSet<String>();
         var learned = new LinkedHashSet<>(rules.keys(title));
         var assignments = new LinkedHashSet<String>();
+        var publications = new LinkedHashSet<String>();
         var titleSignatures = signatures(title);
         addLink(links, link);
         for (var source : originals) {
+            String[] lines = source.body().split("[\\r\\n]+", 3);
+            if (source.web() && !source.approximate() && lines.length >= 2) {
+                String address = SignupMatch.inspected(source.context()) ? lines[1] : source.link();
+                String page = CourseLinks.assignmentKey(address) == null ? GeneralItems.linkKey(address) : null;
+                String heading = compact(lines[0]);
+                if (page != null && heading.length() >= 3 && !GENERIC_TITLE.matcher(heading).matches()) publications.add(page + '\n' + heading);
+            }
             // A previously merged chat cannot become the course identity of a platform assignment.
             if (official && !source.course()) continue;
             addCourse(courses, source.context(), official);
             sections.addAll(HomeworkPatterns.sections(source.context()));
-            String heading = source.body().split("[\\r\\n]", 2)[0];
-            var tagged = COURSE_TAG.matcher(heading);
+            var tagged = COURSE_TAG.matcher(lines[0]);
             while (tagged.find()) {
                 String label = tagged.group(1) == null ? tagged.group(2) : tagged.group(1);
                 addCourse(courses, label, official);
@@ -67,7 +78,7 @@ public final class HomeworkMatch {
         if (!titleSignatures.isEmpty()) assignments.addAll(titleSignatures);
         String titleKey = compact(Intake.normalize(title).replaceAll("(?:已经|现已|已)?(?:发布|布置)$", ""));
         return new Proof(updated, official, titleKey, Set.copyOf(courses), Set.copyOf(sections), Set.copyOf(assignments),
-                Set.copyOf(links), Set.copyOf(learned));
+                Set.copyOf(links), Set.copyOf(learned), Set.copyOf(publications));
     }
 
     public static int score(Proof left, Proof right) {
@@ -76,8 +87,9 @@ public final class HomeworkMatch {
             int match = CourseLinks.assignmentMatch(left.links().iterator().next(), right.links().iterator().next());
             return match == 0 ? 0 : 100 + match;
         }
-        if (Math.abs(left.updated() - right.updated()) > TERM_WINDOW
-                || HomeworkPatterns.differentSections(left.sections(), right.sections())
+        if (Math.abs(left.updated() - right.updated()) > TERM_WINDOW) return 0;
+        if (samePublication(left, right)) return 85;
+        if (HomeworkPatterns.differentSections(left.sections(), right.sections())
                 || left.sections().isEmpty() != right.sections().isEmpty()
                 || left.signatures().size() > 1 || right.signatures().size() > 1) return 0;
 
@@ -100,6 +112,17 @@ public final class HomeworkMatch {
         if (left.signatures().size() > 1 || right.signatures().size() > 1) return false;
         if (!left.signatures().isEmpty() && !right.signatures().isEmpty()) return left.signatures().equals(right.signatures());
         return exactTitle(left, right);
+    }
+
+    public static boolean samePublication(Proof left, Proof right) {
+        return Math.abs(left.updated() - right.updated()) <= TERM_WINDOW
+                && !HomeworkPatterns.differentSections(left.sections(), right.sections())
+                && !Collections.disjoint(left.publications(), right.publications());
+    }
+
+    public static String articleAddress(String evidence) {
+        var lines = evidence.split("[\\r\\n]+", 3);
+        return lines.length >= 2 && GeneralItems.linkKey(lines[1]) != null ? lines[1] : null;
     }
 
     private static boolean exactTitle(Proof left, Proof right) {

@@ -330,8 +330,9 @@ public final class FeedDiscovery {
 
     private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
                                       long now, long deadline, Connections connections) throws InterruptedException {
-        if (feed.calendar() != null || scope == null || !scope.events() && !scope.references() && scope.topicRule() == null || checks == null) return feed;
-        var articleScope = new AnnouncementHistory.Scope(scope.key(), false, false, scope.events(), scope.topicRule(), false,
+        if (feed.calendar() != null || scope == null || !scope.homework() && !scope.events() && !scope.references() && scope.topicRule() == null
+                || checks == null) return feed;
+        var articleScope = new AnnouncementHistory.Scope(scope.key(), scope.homeworkOnly(), scope.homework(), scope.events(), scope.topicRule(), false,
                 scope.references(), scope.followedTopics());
         var details = enrich(source, feed.entries(), articleScope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
         var entries = feed.entries().stream().filter(entry -> !scope.follows(entry))
@@ -362,7 +363,7 @@ public final class FeedDiscovery {
             boolean event = base.kind() == Intake.Kind.EVENT && scope.events();
             boolean reference = base.kind() == Intake.Kind.REFERENCE && scope.references();
             String suffix = followed ? "\nfollowed-topic-article\n" : event ? "\nevent-article\n" : reference ? "\nreference-article\n"
-                    : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
+                    : base.kind() == Intake.Kind.HOMEWORK ? "\nhomework-article\n" : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
             String key = FeedChecks.key(scope.key() + suffix + preview.key());
             if (checks.containsKey(key)) continue;
             attempts++;

@@ -113,19 +113,36 @@ final class AnnouncementDetails {
         }
         if (continues && revised == 0) due = null;
         String signup = event ? signup(content, original, address) : null;
+        String assignment = !topic && classified.kind() == Kind.HOMEWORK ? assignment(content, preview.body(), original, address) : null;
         String addressKey = GeneralItems.linkKey(address);
         String key = topic ? (addressKey == null ? null : "OTHER:link:" + addressKey) : base.key();
-        var candidate = new Intake.Candidate(topic ? Kind.OTHER : classified.kind(), base.title(), key, address,
+        var candidate = new Intake.Candidate(topic ? Kind.OTHER : classified.kind(), base.title(), key, assignment == null ? address : assignment,
                 generic || revised != 0 || due != null || noticeStatus == null || noticeStatus == GeneralItems.Status.DEADLINE_PENDING
                         ? due : base.due(), !topic && base.isChange());
         var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus,
                 null, deadlineDay, revised == 0 || statedDate != null ? null : retainedClock);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
-                + (signup == null ? "" : FORM_LINE + signup + "\n") + original;
+                + (signup == null ? "" : FORM_LINE + signup + "\n") + (assignment == null ? "" : "作业入口 " + assignment + "\n") + original;
+        String editionText = original + (signup == null ? "" : "\n" + signup) + (assignment == null ? "" : "\n" + assignment);
         return new FeedReader.Entry(preview.origin() + ARTICLE_SUFFIX, body, edition,
-                "article:" + preview.key() + "\n" + FeedChecks.key(signup == null ? original : original + '\n' + signup)
+                "article:" + preview.key() + "\n" + FeedChecks.key(editionText)
                         + (revised == 0 ? "" : "\nrevision:" + revised), evidence);
+    }
+
+    private static String assignment(Element content, String preview, String original, String address) {
+        var base = URI.create(address);
+        var evidence = new StringBuilder(preview).append('\n').append(original);
+        for (Element anchor : content.select("a[href]:not([download])")) {
+            try {
+                String link = base.resolve(anchor.attr("href").trim()).toString();
+                if (CourseLinks.assignmentKey(link) != null) evidence.append('\n').append(link);
+            } catch (IllegalArgumentException invalid) {
+                // Ignore malformed anchors in the public article.
+            }
+        }
+        var links = Intake.assignmentLinks(evidence.toString());
+        return links.size() == 1 ? links.get(0) : null;
     }
 
     private static GeneralItems.Status eventStatus(List<String> lines) {
