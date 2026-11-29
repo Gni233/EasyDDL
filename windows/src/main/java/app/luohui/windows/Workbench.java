@@ -10,6 +10,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
@@ -1821,10 +1822,13 @@ public final class Workbench {
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
         try { inbox.rememberDiscussed(facts.ref(), now, question.fields()); }
         catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
-        var item = question.asks(AgendaItemQuery.Field.ENTRY) ? inbox.rememberedItem(facts.ref()) : null;
-        var entry = item == null ? null : itemEntry(item);
+        boolean asksEntry = question.asks(AgendaItemQuery.Field.ENTRY);
+        boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
+        var item = asksEntry || asksSubmission ? inbox.rememberedItem(facts.ref()) : null;
+        var entry = asksEntry && item != null ? itemEntry(item) : null;
+        var check = asksSubmission ? courseCheckDetail(item, now) : null;
         boolean fromQuery = question.reference() != null && question.reference().query();
-        var answers = question.answer(facts, zone, entry);
+        var answers = question.answer(facts, zone, entry, check);
         var message = agendaItemTitle(facts) + (answers.isEmpty() ? "" : "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
                 .collect(java.util.stream.Collectors.joining("\n\n")));
         var sections = answers.stream().map(AgendaItemQuery.Answer::section).filter(java.util.Objects::nonNull).distinct().toList();
@@ -1855,6 +1859,25 @@ public final class Workbench {
             if (fromQuery) leaveAgenda(facts.ref());
             openAnswerDetails(facts.ref(), selection == 1 ? null : sections.get(selection - 3));
         }
+    }
+
+    private CourseChecks.Detail courseCheckDetail(Item item, long now) {
+        if (item == null || item.sample() || item.kind() != Kind.HOMEWORK || CourseLinks.assignmentKey(item.link()) == null) return null;
+        var provider = Provider.forAssignment(item.link());
+        if (provider == null) return null;
+        var saved = courseSync.snapshot(provider);
+        CourseChecks.Condition condition;
+        if (!inbox.rule().courseHomework(provider.core())
+                && CourseReview.target(provider.core(), item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
+            condition = CourseChecks.Condition.OUTSIDE;
+        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished) {
+            condition = CourseChecks.Condition.CHECKING;
+        } else if (saved == null) condition = CourseChecks.Condition.CONNECT;
+        else if (saved.problem() == ChaoxingConnect.State.LOGIN) condition = CourseChecks.Condition.LOGIN;
+        else if (!courseSync.rememberLogin()) condition = CourseChecks.Condition.PAUSED;
+        else if (saved.problem() != null || saved.report() != null && saved.report().partial()) condition = CourseChecks.Condition.UNAVAILABLE;
+        else condition = CourseChecks.Condition.WAITING;
+        return CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, condition);
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
@@ -3313,6 +3336,7 @@ public final class Workbench {
                                 && report.scanned() == report.total() && report.total() == run.backfillCourses
                                 && run.backfill.stream().anyMatch(CourseBackfill.Work::canBind)
                                 && inbox.bindCourseBackfill(run.backfill, verifiedCourseGroups(run.roster))) {
+                            inbox.recordCourseChecks(run.provider.core(), run.backfill, System.currentTimeMillis());
                             render(selected);
                             reminders();
                         }
@@ -3490,7 +3514,9 @@ public final class Workbench {
         }
         var confirmed = scan.completed();
         if (statusOnly) {
-            if (inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.trackedCourses)) {
+            boolean changed = inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.trackedCourses);
+            if (!scan.partial()) inbox.recordCourseChecks(run.provider.core(), scan.backfill(), System.currentTimeMillis());
+            if (changed) {
                 Item after = inbox.item(selected);
                 boolean justCompleted = before != null && !before.done() && after != null && after.done();
                 if (justCompleted) dayFilter = null;
@@ -3499,6 +3525,7 @@ public final class Workbench {
             return Map.of();
         }
         boolean completed = inbox.reconcileCourse(confirmed, reopened, null, Set.of());
+        if (!scan.partial()) inbox.recordCourseChecks(run.provider.core(), scan.backfill(), System.currentTimeMillis());
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;

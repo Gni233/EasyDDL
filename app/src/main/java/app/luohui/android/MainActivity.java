@@ -1888,9 +1888,12 @@ public final class MainActivity extends Activity {
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
                 .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, facts.ref()))
                 .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null, fromQuery)).create();
-        var item = question.asks(AgendaItemQuery.Field.ENTRY) ? store.rememberedEntry(facts.ref()) : null;
-        var entry = item == null ? null : itemEntry(item, entryEvidence(item));
-        for (var answer : question.answer(facts, ZoneId.systemDefault(), entry)) {
+        boolean asksEntry = question.asks(AgendaItemQuery.Field.ENTRY);
+        boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
+        var item = asksEntry || asksSubmission ? store.rememberedEntry(facts.ref()) : null;
+        var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
+        var check = asksSubmission ? courses.checkDetail(item, preferences.rule(), checkingCourse, System.currentTimeMillis()) : null;
+        for (var answer : question.answer(facts, ZoneId.systemDefault(), entry, check)) {
             var line = ui.text(answer.text(), 14, Paper.INK, false);
             line.setTextIsSelectable(true);
             ui.add(content, line, 8);

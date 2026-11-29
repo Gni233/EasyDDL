@@ -51,6 +51,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         STATUS("(?:当前)?(?:处理)?状态(?:呢|是什么|怎么样)?|(?:现在)?(?:是待办吗|处理了吗|完成了吗|(?:已经|已)处理了吗|是否(?:已|已经)?处理|是否待办|取消了吗)"),
         SUBMISSION("(?:作业)?提交状态(?:呢|是什么|怎么样)?|(?:已经|已)?(?:提交|交)(?:了吗|过了吗|没有|了没|没)"
                 + "|是否(?:已经|已)?(?:提交|交了)"
+                + "|(?:提交状态|(?:已(?:经)?)?(?:提交|交)(?:了|后|完(?:了|后)?)?)(?:软件|应用|轻松汇)?(?:自动)?(?:更新|同步)(?:了)?(?:吗|没|没有)"
+                + "|(?:有)?核对到(?:已)?提交(?:吗|没有)|(?:最近|上次)?什么时候核对(?:的)?提交(?:状态)?"
                 + "|(?:有)?提交记录(?:吗|呢)?"),
         ENTRY("(?:作业|活动)?(?:提交|报名|作答)(?:入口|链接|处)(?:呢|在哪(?:儿|里)?|在哪里)?"
                 + "|(?:事项|资料|办理)?(?:入口|链接)(?:呢|在哪(?:儿|里)?|在哪里)?"
@@ -256,13 +258,17 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     }
 
     public List<Answer> answer(Facts facts, ZoneId zone, ItemActions.Entry action) {
+        return answer(facts, zone, action, null);
+    }
+
+    public List<Answer> answer(Facts facts, ZoneId zone, ItemActions.Entry action, CourseChecks.Detail check) {
         var answers = new LinkedHashSet<Answer>();
         for (var field : fields) {
             answers.addAll(switch (field) {
                 case TIME -> List.of(new Answer(time(facts, zone)));
                 case ORIGIN -> List.of(new Answer(origins(facts.origins)));
                 case STATUS -> List.of(new Answer("状态 · " + status(facts)));
-                case SUBMISSION -> List.of(new Answer(submission(facts)));
+                case SUBMISSION -> List.of(new Answer(submission(facts, check, zone)));
                 case ENTRY -> action == null ? List.of(new Answer(entry(facts))) : List.of();
                 case REQUIREMENTS -> work(facts, WorkBrief.Section.OVERVIEW, WorkBrief.Section.PROMPTS);
                 case PROMPTS -> work(facts, WorkBrief.Section.PROMPTS);
@@ -330,10 +336,12 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         return sourceState.isEmpty() || sourceState.equals(state) ? state : state + " · " + sourceState;
     }
 
-    private static String submission(Facts facts) {
+    private static String submission(Facts facts, CourseChecks.Detail check, ZoneId zone) {
         if (facts.kind != Intake.Kind.HOMEWORK) return "事项类型 · " + facts.kind.label;
+        if (check != null) return check.describe(facts.submitted, facts.done, zone);
         if (facts.submitted) return "提交状态 · 已由课程平台确认";
-        return "提交状态 · 暂未核对到已提交记录" + (facts.done ? " · 本机已处理" : "");
+        return "提交状态 · 暂未核对到已提交记录" + (facts.done ? " · 本机已处理" : "")
+                + (CourseLinks.assignmentKey(facts.link) == null ? "\n正式作业入口待关联。" : "");
     }
 
     private static String entry(Facts facts) {

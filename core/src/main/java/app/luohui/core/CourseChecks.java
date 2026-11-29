@@ -1,0 +1,147 @@
+package app.luohui.core;
+
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+
+/** Keeps the last verified list result for each assignment collected on this device. */
+public final class CourseChecks {
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
+
+    public enum Status {
+        SUBMITTED("已提交"), PENDING("待提交"), MAKEUP("可补交"), RETRY("待重做"), CLOSED("已截止");
+        final String label;
+        Status(String label) { this.label = label; }
+
+        static Status of(CourseBackfill.Work row) {
+            if (!row.canBind()) return null;
+            if (row.submitted()) return SUBMITTED;
+            if (CourseBackfill.closedStatus(row.status())) return CLOSED;
+            return switch (row.status()) {
+                case "待重做" -> RETRY;
+                case "可补交", "补交" -> MAKEUP;
+                default -> PENDING;
+            };
+        }
+    }
+
+    public enum Condition { WAITING, CONNECT, LOGIN, CHECKING, UNAVAILABLE, OUTSIDE, PAUSED }
+    public record Receipt(Status status, long checkedAt) {}
+
+    public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
+        public String describe(boolean submitted, boolean done, ZoneId zone) {
+            var lines = new ArrayList<String>();
+            boolean differs = submitted && receipt != null && receipt.status != Status.SUBMITTED;
+            if (differs) lines.add("提交状态 · 曾由课程平台确认已提交");
+            else if (submitted) lines.add("提交状态 · 已由课程平台确认");
+            else if (receipt != null && receipt.status == Status.SUBMITTED) lines.add("提交状态 · 平台曾显示已提交，事项待写回");
+            else if (receipt != null) lines.add("提交状态 · 上次核对时平台显示" + receipt.status.label);
+            else lines.add("提交状态 · 暂未核对到已提交记录");
+            if (done && !submitted) lines.set(0, lines.get(0) + " · 本机已处理");
+            if (receipt != null) {
+                String label = differs ? "上次显示" + receipt.status.label : "核对";
+                lines.add(provider.label + label + " · " + TIME.format(Instant.ofEpochMilli(receipt.checkedAt).atZone(zone)));
+            }
+            if (!submitted || differs) {
+                String note = condition == null ? "" : switch (condition) {
+                    case WAITING -> receipt == null ? "这份作业的状态仍待核对。" : "";
+                    case CONNECT -> "等待连接" + provider.label + "。";
+                    case LOGIN -> provider.label + "需要重新登录。";
+                    case CHECKING -> "正在核对" + provider.label + "。";
+                    case UNAVAILABLE -> "上次未能完整读取" + provider.label + "。";
+                    case OUTSIDE -> "这份作业当前不在自动核对范围。";
+                    case PAUSED -> "记住登录已关闭，自动核对已暂停。";
+                };
+                if (!note.isEmpty()) lines.add(note);
+            }
+            return String.join("\n", lines);
+        }
+    }
+
+    private CourseChecks() {}
+
+    public static Detail detail(Path directory, CourseLinks.Provider provider, String address, long now, ZoneId zone, Condition condition) {
+        String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
+        var saved = read(file(directory, provider));
+        var exact = saved.get(key);
+        if (exact != null && !recent(exact, now, zone)) exact = null;
+        if (exact == null && key != null) {
+            for (var record : saved.entrySet()) {
+                if (!recent(record.getValue(), now, zone) || CourseLinks.assignmentMatch(key, record.getKey()) == 0) continue;
+                if (exact != null && exact.status != record.getValue().status) return new Detail(provider, null, condition);
+                if (exact == null || exact.checkedAt < record.getValue().checkedAt) exact = record.getValue();
+            }
+        }
+        return new Detail(provider, exact, condition);
+    }
+
+    public static synchronized void record(Path directory, CourseLinks.Provider provider, Set<String> assignments,
+                                           List<CourseBackfill.Work> rows, long now, ZoneId zone) throws IOException {
+        if (assignments.isEmpty() || rows == null || rows.isEmpty()) return;
+        Path file = file(directory, provider);
+        var saved = read(file);
+        boolean changed = saved.entrySet().removeIf(entry -> !recent(entry.getValue(), now, zone));
+        for (String assignment : assignments) {
+            Status status = null;
+            long latest = 0;
+            boolean conflict = false;
+            for (var row : rows) {
+                if (!provider.accepts(row.address()) || CourseLinks.assignmentMatch(assignment, row.key()) == 0) continue;
+                Status observed = Status.of(row);
+                if (observed == null || status != null && observed != status) { conflict = true; break; }
+                status = observed;
+                latest = Math.max(latest, row.observedAt());
+            }
+            if (conflict || status == null) continue;
+            var proof = new Receipt(status, latest);
+            var prior = saved.get(assignment);
+            if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= latest) continue;
+            saved.put(assignment, proof);
+            changed = true;
+        }
+        if (!changed) return;
+        var values = new Properties();
+        saved.forEach((key, receipt) -> values.setProperty(key, receipt.status.name() + "\t" + receipt.checkedAt));
+        Path temporary = Files.createTempFile(directory, "course-checks-", ".tmp");
+        try {
+            try (var output = Files.newOutputStream(temporary)) { values.store(output, null); }
+            try { Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(temporary); }
+    }
+
+    private static boolean recent(Receipt receipt, long now, ZoneId zone) {
+        return receipt.checkedAt > 0 && receipt.checkedAt >= CourseReview.cutoff(now, zone) && receipt.checkedAt <= now;
+    }
+
+    private static Path file(Path directory, CourseLinks.Provider provider) {
+        return directory.resolve("course-checks-" + provider.name().toLowerCase(Locale.ROOT) + ".properties");
+    }
+
+    private static Map<String, Receipt> read(Path path) {
+        var results = new HashMap<String, Receipt>();
+        try (var input = Files.newInputStream(path)) {
+            var values = new Properties();
+            values.load(input);
+            for (String key : values.stringPropertyNames()) {
+                String[] fields = values.getProperty(key).split("\t", 2);
+                if (fields.length != 2 || !key.contains("|") || key.length() > 1024) continue;
+                try { results.put(key, new Receipt(Status.valueOf(fields[0]), Long.parseLong(fields[1]))); }
+                catch (IllegalArgumentException ignored) { }
+            }
+        } catch (IOException | IllegalArgumentException unavailable) { }
+        return results;
+    }
+}

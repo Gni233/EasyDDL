@@ -37,6 +37,7 @@ import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
@@ -1314,6 +1315,19 @@ final class DesktopInbox {
             if (course != null) courses.add(course);
         }
         return Set.copyOf(courses);
+    }
+
+    void recordCourseChecks(CourseLinks.Provider provider, List<CourseBackfill.Work> rows, long now) throws IOException {
+        if (rows == null || rows.isEmpty()) return;
+        long cutoff = CourseReview.cutoff(now, zone);
+        var assignments = new LinkedHashSet<String>();
+        for (var item : items) {
+            if (item.sample || item.kind != Kind.HOMEWORK
+                    || CourseReview.target(provider, item.link, item.updated, item.due, cutoff) == null) continue;
+            String key = CourseLinks.assignmentKey(item.link);
+            if (key != null) assignments.add(key);
+        }
+        CourseChecks.record(directory(), provider, assignments, rows, now, zone);
     }
 
     Set<String> reviewChatCourseNotices(Map<String, String> checkedGroups, long now) {

@@ -97,6 +97,7 @@ final class CourseDiscovery {
     private boolean courseRead;
     private boolean receiptFromFirstPage;
     private boolean backfillIncomplete;
+    private boolean courseBackfillIncomplete;
     private CourseRoster roster;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
@@ -406,7 +407,10 @@ final class CourseDiscovery {
             }
             added += imported.added();
             if (!targeted) {
-                if (imported.backfill() == null || !courseRead && data.optBoolean("earlier")) backfillIncomplete = true;
+                if (imported.backfill() == null || !courseRead && data.optBoolean("earlier")) {
+                    courseBackfillIncomplete = true;
+                    backfillIncomplete = true;
+                }
                 else courseRows.addAll(imported.backfill());
             }
             courseRead = true;
@@ -505,10 +509,12 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         navigation++;
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
-        if (complete && covered) backfill.addAll(CourseBackfill.confirmed(courseRows, confirmed, pending));
+        var verifiedRows = complete && covered && !courseBackfillIncomplete
+                ? CourseBackfill.confirmed(courseRows, confirmed, pending) : List.<CourseBackfill.Work>of();
+        backfill.addAll(verifiedRows);
         var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
-        if (confirmed.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, limited, !reviewedCourses.isEmpty(), saved -> {
+        if (confirmed.isEmpty() && reopened.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete);
+        else CourseSync.reconcile(context, confirmed, new HashSet<>(reopened), provider, scope, limited, !reviewedCourses.isEmpty(), verifiedRows, saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -551,6 +557,7 @@ final class CourseDiscovery {
         pending.clear();
         reopened.clear();
         courseRows.clear();
+        courseBackfillIncomplete = false;
         coursePartial = false;
         courseUnresolved = false;
         courseRead = false;

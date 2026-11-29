@@ -6,6 +6,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
@@ -79,6 +80,24 @@ final class CourseSync {
     String openLabel(Provider provider) {
         if (state(provider).equals(State.LOGIN.name())) return "重新登录";
         return hasSession(provider) ? "打开" : "连接";
+    }
+
+    CourseChecks.Detail checkDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {
+        if (item == null || item.demo() || item.kind() != Intake.Kind.HOMEWORK || CourseLinks.assignmentKey(item.link()) == null) return null;
+        var provider = provider(item.link());
+        if (provider == null) return null;
+        var zone = ZoneId.systemDefault();
+        String state = state(provider);
+        CourseChecks.Condition condition;
+        if (!rule.courseHomework(provider)
+                && CourseReview.target(provider, item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
+            condition = CourseChecks.Condition.OUTSIDE;
+        } else if (checking == provider || CourseSyncJob.checking(provider)) condition = CourseChecks.Condition.CHECKING;
+        else if (state.equals(State.LOGIN.name())) condition = CourseChecks.Condition.LOGIN;
+        else if (state.equals(State.UNAVAILABLE.name()) || state.equals(State.PARTIAL.name())) condition = CourseChecks.Condition.UNAVAILABLE;
+        else if (!hasSession(provider)) condition = CourseChecks.Condition.CONNECT;
+        else condition = CourseChecks.Condition.WAITING;
+        return CourseChecks.detail(context.getFilesDir().toPath(), provider, item.link(), now, zone, condition);
     }
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {
@@ -224,11 +243,11 @@ final class CourseSync {
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
-        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), false, done);
+        reconcile(context, new CourseSubmission(completed), reopened, null, null, Set.of(), false, List.of(), done);
     }
 
     static void reconcile(Context context, CourseSubmission completed, Set<String> reopened, Provider provider,
-                          String scope, Set<String> reviewed, boolean reviewOnly, Consumer<Boolean> done) {
+                          String scope, Set<String> reviewed, boolean reviewOnly, List<CourseBackfill.Work> rows, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
@@ -239,14 +258,15 @@ final class CourseSync {
                     saved = true;
                 } else {
                     var preferences = new Preferences(application);
-                    if (!reviewOnly) saved = preferences.withCurrentCourseScope(provider, scope, () -> {
-                        inbox.reconcileCourse(completed, reopened, reviewed.isEmpty() ? null : provider, reviewed);
-                        return true;
-                    }, false);
-                    else saved = preferences.withCurrentCourseReview(provider, scope, reviewed, () -> {
-                        inbox.reconcileCourse(completed, reopened, provider, reviewed);
-                        return true;
-                    }, false);
+                    java.util.function.Supplier<Boolean> write = () -> {
+                        inbox.reconcileCourse(completed, reopened, !reviewOnly && reviewed.isEmpty() ? null : provider, reviewed);
+                        try {
+                            inbox.recordCourseChecks(provider, rows, System.currentTimeMillis());
+                            return true;
+                        } catch (IOException unavailable) { return false; }
+                    };
+                    saved = reviewOnly ? preferences.withCurrentCourseReview(provider, scope, reviewed, write, false)
+                            : preferences.withCurrentCourseScope(provider, scope, write, false);
                 }
             }
             catch (RuntimeException unavailable) { saved = false; }
@@ -274,8 +294,15 @@ final class CourseSync {
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
-                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseBackfill(rows,
-                        provider == Provider.UCAS ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of());
+                java.util.function.Supplier<Integer> bind = () -> {
+                    int changed = inbox.bindCourseBackfill(rows, provider == Provider.UCAS
+                            ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of());
+                    if (changed > 0) {
+                        try { inbox.recordCourseChecks(provider, rows, System.currentTimeMillis()); }
+                        catch (IOException unavailable) { System.err.println("Course check history unavailable"); }
+                    }
+                    return changed;
+                };
                 if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
                 else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
             } catch (RuntimeException unavailable) {

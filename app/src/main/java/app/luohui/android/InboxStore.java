@@ -39,6 +39,7 @@ import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 
@@ -48,6 +49,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -2108,6 +2110,15 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Set<String> reviewCourses(CourseLinks.Provider provider, long now) {
+        return recentCourseTargets(provider, now, false);
+    }
+
+    void recordCourseChecks(CourseLinks.Provider provider, List<CourseBackfill.Work> rows, long now) throws IOException {
+        if (rows.isEmpty()) return;
+        CourseChecks.record(context.getFilesDir().toPath(), provider, recentCourseTargets(provider, now, true), rows, now, ZoneId.systemDefault());
+    }
+
+    private Set<String> recentCourseTargets(CourseLinks.Provider provider, long now, boolean assignments) {
         long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
         var recent = Long.toString(cutoff);
         var result = new HashSet<String>();
@@ -2116,7 +2127,9 @@ final class InboxStore extends SQLiteOpenHelper {
             while (rows.moveToNext()) {
                 String course = CourseReview.target(provider, rows.getString(0), rows.getLong(1),
                         rows.isNull(2) ? null : rows.getLong(2), cutoff);
-                if (course != null) result.add(course);
+                if (course == null) continue;
+                String target = assignments ? CourseLinks.assignmentKey(rows.getString(0)) : course;
+                if (target != null) result.add(target);
             }
         }
         return Set.copyOf(result);
