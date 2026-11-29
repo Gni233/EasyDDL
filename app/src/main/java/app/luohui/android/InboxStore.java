@@ -1,6 +1,8 @@
 package app.luohui.android;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.ChatSignupChange;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
@@ -329,7 +331,9 @@ final class InboxStore extends SQLiteOpenHelper {
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
         if (GeneralItems.supported(candidate.kind()) || topicArticle) {
-            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone, sourceKey);
+            String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
+                    && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
+            return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone, sourceKey, conversationKey);
         }
         Result result;
         boolean refreshedCountdown = false;
@@ -340,7 +344,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, timestamp);
+                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, "", timestamp);
                 }
             }
             if (known != null && !platform) {
@@ -408,7 +412,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.update("entries", values, "id = ?", new String[]{Long.toString(previous.id())});
                 result = new Result(previous.id(), known == null, canUpdateDue);
             }
-            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey);
+            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey, "");
             else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
                 clock.put("body", text);
@@ -515,7 +519,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,
                                   String text, long timestamp, boolean demo, boolean web, String fingerprint, GeneralItems.Feed feed,
-                                  Intake.Rule rule, ZoneId zone, String sourceKey) {
+                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey) {
         Result result;
         boolean cancelled;
         var absorbed = new ArrayList<Long>();
@@ -547,7 +551,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     previous = find(database, "id", Long.toString(id));
                     if (previous != null && previous.kind() == candidate.kind()
                             && rule.accepts(source, candidate.kind(), sender, text, previous.title())) {
-                        attachSource(database, fingerprint, existing.getString(1), existing.getLong(2), sourceKey, timestamp);
+                        attachSource(database, fingerprint, existing.getString(1), existing.getLong(2), sourceKey, conversationKey, timestamp);
                     }
                     if (feed == null || previous == null || previous.kind() != candidate.kind()) {
                         database.setTransactionSuccessful();
@@ -569,7 +573,19 @@ final class InboxStore extends SQLiteOpenHelper {
             String topicKey = topicArticle && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
-            if (previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
+            GeneralItems.Outcome chatOutcome = null;
+            if (previous != null && !demo && !web && feed == null && (source == Intake.Source.QQ || source == Intake.Source.WECHAT)
+                    && candidate.kind() == Intake.Kind.EVENT) {
+                var change = ChatSignupChange.read(candidate, text, timestamp, zone);
+                if (change != null) {
+                    var originals = evidence(previous.id()).stream().map(record -> new ChatSignupChange.Original(record.body(), record.timestamp(),
+                            !conversationKey.isEmpty() && record.source() == source && !record.web()
+                                    && AgendaSource.receipts(record.provenance(), record.timestamp()).containsKey(conversationKey)))
+                            .collect(java.util.stream.Collectors.toList());
+                    chatOutcome = change.resolve(generalItem(previous), originals, timestamp, System.currentTimeMillis(), zone);
+                }
+            }
+            if (chatOutcome == null && previous != null && candidate.kind() == Intake.Kind.EVENT && feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(previous), candidate.due())) previous = null;
             if (previous == null && copy != null) previous = findNoticeCopy(database, candidate, copy, zone);
             var peers = signupPeers(database, published == null ? forwarded : published.key());
@@ -579,7 +595,7 @@ final class InboxStore extends SQLiteOpenHelper {
                         + " AND timestamp = ? AND context = ? AND body = ? LIMIT 1",
                         new String[]{Long.toString(previous.id()), Long.toString(timestamp), sender, text})) {
                     knownFeed = original.moveToFirst();
-                    if (knownFeed) attachSource(database, original.getString(0), original.getString(1), timestamp, sourceKey, timestamp);
+                    if (knownFeed) attachSource(database, original.getString(0), original.getString(1), timestamp, sourceKey, "", timestamp);
                 }
             }
             String relatedTitle = previous == null ? "" : previous.title();
@@ -611,7 +627,7 @@ final class InboxStore extends SQLiteOpenHelper {
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             for (var duplicate : duplicates) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
             long now = System.currentTimeMillis();
-            var outcome = copyReplay ? new GeneralItems.Outcome(before, false)
+            var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(before, false)
                     : GeneralItems.apply(before, candidate, text, feed, timestamp, now);
             var item = outcome.item();
             var values = new ContentValues();
@@ -668,8 +684,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 preserveCopyReminder(database, id, duplicates);
             }
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
-                    GeneralItems.linkKey(candidate.link()), sourceKey);
+                    GeneralItems.linkKey(candidate.link()), sourceKey, conversationKey);
             if (!demo && feed != null) recordActivity(database, id, AgendaActivity.transition(before, item, now));
+            else if (chatOutcome != null) recordActivity(database, id, AgendaActivity.transition(before, item, timestamp,
+                    ItemRules.Source.valueOf(source.name())));
             cancelled = item.state().status() == GeneralItems.Status.CANCELLED
                     && (previous == null || previous.general().status() != GeneralItems.Status.CANCELLED);
             result = new Result(id, !knownFeed, outcome.alert());
@@ -683,7 +701,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static void insertEvidence(SQLiteDatabase database, long id, Intake.Source source, String context, String body,
-                                       long time, String link, String fingerprint, boolean web, String actionKey, String sourceKey) {
+                                       long time, String link, String fingerprint, boolean web, String actionKey, String sourceKey, String conversationKey) {
         var evidence = new ContentValues();
         evidence.put("entry_id", id);
         evidence.put("source", web ? "WEB" : source.name());
@@ -693,17 +711,23 @@ final class InboxStore extends SQLiteOpenHelper {
         evidence.put("link", link);
         evidence.put("fingerprint", fingerprint);
         evidence.put("action_key", actionKey);
-        if (!sourceKey.isEmpty()) evidence.put("provenance", AgendaSource.withReceipt("", time, sourceKey, time));
+        if (!sourceKey.isEmpty()) evidence.put("provenance", receipts("", time, sourceKey, conversationKey, time));
         database.insertOrThrow("evidence", null, evidence);
     }
 
-    private static void attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey, long observedAt) {
+    private static void attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey,
+                                     String conversationKey, long observedAt) {
         if (sourceKey.isEmpty()) return;
-        String updated = AgendaSource.withReceipt(known, originalTime, sourceKey, observedAt);
+        String updated = receipts(known, originalTime, sourceKey, conversationKey, observedAt);
         if (updated.equals(known)) return;
         var values = new ContentValues();
         values.put("provenance", updated);
         database.update("evidence", values, "fingerprint = ?", new String[]{fingerprint});
+    }
+
+    private static String receipts(String known, long originalTime, String sourceKey, String conversationKey, long observedAt) {
+        String named = AgendaSource.withReceipt(known, originalTime, sourceKey, observedAt);
+        return AgendaSource.withReceipt(named, originalTime, conversationKey, observedAt);
     }
 
     private static void absorbEvidence(SQLiteDatabase database, long from, long to) {

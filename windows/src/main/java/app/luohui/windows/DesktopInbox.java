@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.ChatSignupChange;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
@@ -690,7 +691,20 @@ final class DesktopInbox {
         }
 
         if (general) {
-            if (linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
+            GeneralItems.Outcome chatOutcome = null;
+            if (linkedIndex >= 0 && !input.sample && (input.channel == Channel.QQ || input.channel == Channel.WECHAT)
+                    && candidate.kind() == Kind.EVENT && input.feed == null) {
+                var prior = working.get(linkedIndex);
+                var change = ChatSignupChange.read(candidate, body, input.time, zone);
+                if (change != null) {
+                    var originals = prior.evidence.stream().filter(record -> !record.approximate)
+                            .map(record -> new ChatSignupChange.Original(record.body, record.time, !sourceKey.isEmpty()
+                                    && record.channel == input.channel && AgendaSource.receipts(record.provenance, record.time).containsKey(sourceKey)))
+                            .toList();
+                    chatOutcome = change.resolve(generalItem(prior), originals, input.time, System.currentTimeMillis(), zone);
+                }
+            }
+            if (chatOutcome == null && linkedIndex >= 0 && candidate.kind() == Kind.EVENT && input.feed == null
                     && GeneralItems.unconfirmedDeadlineConflict(generalItem(working.get(linkedIndex)), candidate.due())) linkedIndex = -1;
             var peers = signupPeers(working, published == null ? forwarded : published.key());
             if (linkedIndex < 0 && forwarded != null) {
@@ -714,7 +728,7 @@ final class DesktopInbox {
                 return new Result(working.get(linkedIndex).id, false, false, knownProvenanceChanged);
             }
             if (linkedIndex < 0 && !duplicates.isEmpty()) linkedIndex = working.indexOf(duplicates.removeFirst());
-            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, copyReplay, duplicates, events);
+            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, copyReplay, duplicates, events, chatOutcome);
             for (Item duplicate : duplicates) {
                 transfers.put(duplicate.id, result.id);
                 working.remove(duplicate);
@@ -881,18 +895,21 @@ final class DesktopInbox {
     }
 
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
-                                Evidence evidence, boolean knownFeed, boolean copyReplay, List<Item> duplicates, Map<Long, List<AgendaActivity>> events) {
+                                Evidence evidence, boolean knownFeed, boolean copyReplay, List<Item> duplicates,
+                                Map<Long, List<AgendaActivity>> events, GeneralItems.Outcome chatOutcome) {
         Item old = index < 0 ? null : working.get(index);
         boolean calendar = GeneralItems.calendar(input.feed);
         if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
         for (var duplicate : duplicates) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
         long now = System.currentTimeMillis();
-        var outcome = copyReplay ? new GeneralItems.Outcome(previous, false)
+        var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(previous, false)
                 : GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, now);
         var resolved = outcome.item();
         if (old != null && !old.sample && input.feed != null) {
             recordActivity(events, old.id, AgendaActivity.transition(previous, resolved, now));
+        } else if (chatOutcome != null) {
+            recordActivity(events, old.id, AgendaActivity.transition(previous, resolved, input.time, ItemRules.Source.valueOf(input.channel.name())));
         }
         if (old == null) {
             working.add(new Item(id, candidate.kind(), candidate.title(), identity, resolved.due(), resolved.link(), input.time,

@@ -99,8 +99,8 @@ public final class NotificationCapture extends NotificationListenerService {
         if (active != null) for (var posted : active) {
             var source = source(posted);
             if (source == null || !selected.containsKey(source)) continue;
-            var conversation = source == Intake.Source.QQ && rule.currentQqCourses() ? courseConversation(posted, ranking) : null;
-            if (conversation != null) qq.add(conversation);
+            var conversation = chatConversation(posted, ranking);
+            if (conversation != null && source == Intake.Source.QQ && rule.currentQqCourses()) qq.add(conversation);
             retained.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(payloads(posted, source, true, conversation));
         }
         if (!qq.isEmpty() && attached.getAsBoolean()) {
@@ -146,14 +146,18 @@ public final class NotificationCapture extends NotificationListenerService {
             StatusBarNotification[] active = getActiveNotifications();
             if (active == null) return;
             var conversations = new LinkedHashMap<String, QqCourseGroups.Observation>();
-            if (preferences.rule().currentQqCourses()) {
-                var ranking = getCurrentRanking();
-                for (var posted : active) {
-                    var group = courseConversation(posted, ranking);
-                    if (group != null) conversations.put(posted.getKey(), group);
-                }
-                QqCourseGroups.observe(this, new ArrayList<>(conversations.values()));
+            RankingMap ranking;
+            try { ranking = getCurrentRanking(); } catch (RuntimeException unavailable) { ranking = null; }
+            var qq = new ArrayList<QqCourseGroups.Observation>();
+            boolean courseGroups = preferences.rule().currentQqCourses();
+            for (var posted : active) {
+                var group = chatConversation(posted, ranking);
+                if (group == null) continue;
+                conversations.put(posted.getKey(), group);
+                if (courseGroups && source(posted) == Intake.Source.QQ) qq.add(group);
             }
+            if (!qq.isEmpty()) QqCourseGroups.observe(this, qq);
+            java.util.Arrays.sort(active, Comparator.comparingLong(StatusBarNotification::getPostTime));
             for (StatusBarNotification posted : active) capture(posted, true, conversations.get(posted.getKey()));
         } catch (RuntimeException unavailable) {
             Log.w("Luohui", "Active notifications unavailable: " + unavailable.getClass().getSimpleName());
@@ -164,8 +168,11 @@ public final class NotificationCapture extends NotificationListenerService {
         enqueue(() -> {
             if (connected != this) return;
             var preferences = new Preferences(this);
-            var conversation = preferences.capturing() && preferences.rule().currentQqCourses() ? courseConversation(posted, ranking) : null;
-            if (conversation != null) QqCourseGroups.observe(this, Collections.singletonList(conversation));
+            if (!preferences.capturing()) return;
+            var conversation = chatConversation(posted, ranking);
+            if (conversation != null && source(posted) == Intake.Source.QQ && preferences.rule().currentQqCourses()) {
+                QqCourseGroups.observe(this, Collections.singletonList(conversation));
+            }
             capture(posted, false, conversation);
         });
     }
@@ -217,9 +224,10 @@ public final class NotificationCapture extends NotificationListenerService {
         return body.isEmpty() ? List.of() : List.of(new Payload(source, origin, group, body, timestamp, courseConversation));
     }
 
-    private static QqCourseGroups.Observation courseConversation(StatusBarNotification posted, RankingMap ranking) {
+    private static QqCourseGroups.Observation chatConversation(StatusBarNotification posted, RankingMap ranking) {
         String app = posted.getPackageName();
-        if (!app.equals("com.tencent.mobileqq") && !app.equals("com.tencent.tim")) return null;
+        var source = source(posted);
+        if (source != Intake.Source.QQ && source != Intake.Source.WECHAT) return null;
         Notification notification = posted.getNotification();
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0 || notification.extras == null
                 || !notification.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) return null;

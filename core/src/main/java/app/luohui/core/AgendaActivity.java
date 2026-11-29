@@ -88,6 +88,10 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
     }
 
     public static AgendaActivity transition(GeneralItems.Item before, GeneralItems.Item after, long at) {
+        return transition(before, after, at, ItemRules.Source.WEB);
+    }
+
+    public static AgendaActivity transition(GeneralItems.Item before, GeneralItems.Item after, long at, ItemRules.Source source) {
         if (before == null || at <= 0) return null;
         var previous = before.state().status();
         var current = after.state().status();
@@ -102,8 +106,8 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
         };
         if (type == null) return null;
         return moved && (type == Type.RESCHEDULED || type == Type.REOPENED)
-                ? new AgendaActivity(type, ItemRules.Source.WEB, at, Moment.schedule(before), Moment.schedule(after))
-                : new AgendaActivity(type, ItemRules.Source.WEB, at);
+                ? new AgendaActivity(type, source, at, Moment.schedule(before), Moment.schedule(after))
+                : new AgendaActivity(type, source, at);
     }
 
     public static String encode(Collection<AgendaActivity> entries) {
