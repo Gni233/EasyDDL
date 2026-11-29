@@ -257,3 +257,9 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 ```
 
 输出位于 `app/build/outputs/apk/debug/app-debug.apk`。已启用 USB 调试的设备也可用 ADB 安装。
+
+## 跨设备同步
+
+在「设置 → 跨设备同步」连接 GitHub。第一次连接时，轻松汇会查找或创建专用私有仓库。第二台设备用同一账号登录，再输入第一台设备设置里显示的恢复密钥。两端交换加密的事项和规则，消息原文、课程登录和提交入口由各设备的来源连接提供。[Qingsonghui Sync](https://github.com/apps/qingsonghui-sync)
+
+Windows 和 Android 的默认构建共用同一份公开 GitHub App 配置。测试自建 App 时，可同时传入 `LUOHUI_GITHUB_APP_CLIENT_ID` 和 `LUOHUI_GITHUB_APP_SLUG` 覆盖默认值。

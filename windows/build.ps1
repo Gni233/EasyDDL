@@ -23,7 +23,16 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.4'
+$version = '0.5.6'
+if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
+    $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
+    $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
+    $GitHubAppClientId = $registration.client
+    $GitHubAppSlug = $registration.slug
+}
+if ($GitHubAppClientId -cnotmatch '^[A-Za-z0-9._-]{8,120}$' -or $GitHubAppSlug -cnotmatch '^[a-z0-9][a-z0-9-]{0,99}$') {
+    throw 'Provide both a valid GitHub App Client ID and the app slug.'
+}
 if (-not $WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
@@ -91,14 +100,9 @@ $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Rec
 if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
 $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
 Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
-if ($GitHubAppClientId -or $GitHubAppSlug) {
-    if ($GitHubAppClientId -cnotmatch '^[A-Za-z0-9._-]{8,120}$' -or $GitHubAppSlug -cnotmatch '^[a-z0-9][a-z0-9-]{0,99}$') {
-        throw 'Provide both a valid GitHub App Client ID and the app slug.'
-    }
-    Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/luohui/windows/github-sync.properties') -Value @(
-        "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
-    )
-}
+Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/luohui/windows/github-sync.properties') -Value @(
+    "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
+)
 
 $assembly = Join-Path $inputDir 'luohui.jar'
 $manifest = Join-Path $build 'JarManifest.mf'
