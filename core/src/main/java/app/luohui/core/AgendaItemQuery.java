@@ -13,7 +13,9 @@ import java.util.regex.Pattern;
 public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     private static final Pattern QUESTION = Pattern.compile("^(?:请\\s*)?(?:请问|问一下|我想知道|帮我(?:查|看)(?:一下)?|查一下|看一下|看看|查看|告诉我)?\\s*("
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
-    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|是否|处理|状态|附件|作业|题目|改了|变更))");
+    private static final Pattern OPEN_ENTRY = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:打开|进入|带我去)\\s*("
+            + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
+    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|入口|是否|处理|状态|附件|作业|题目|改了|变更))");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
             + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
     private static final Pattern PRIOR_QUESTION = Pattern.compile("^(?:(?:接着|继续)(?:刚才|上次)的?(?:问答|话题)"
@@ -50,7 +52,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         SUBMISSION("(?:作业)?提交状态(?:呢|是什么|怎么样)?|(?:已经|已)?(?:提交|交)(?:了吗|过了吗|没有|了没|没)"
                 + "|是否(?:已经|已)?(?:提交|交了)"
                 + "|(?:有)?提交记录(?:吗|呢)?"),
-        ENTRY("(?:作业|活动)?(?:提交|报名|作答)(?:入口|链接)(?:呢|在哪(?:儿|里)?|在哪里)?"
+        ENTRY("(?:作业|活动)?(?:提交|报名|作答)(?:入口|链接|处)(?:呢|在哪(?:儿|里)?|在哪里)?"
+                + "|(?:事项|资料|办理)?(?:入口|链接)(?:呢|在哪(?:儿|里)?|在哪里)?"
                 + "|(?:从哪(?:儿|里)?|在哪(?:儿|里)?|去哪(?:儿|里)?|怎么|如何)(?:提交|交作业|交|报名|作答)"
                 + "|(?:有|有没有)(?:提交|报名|作答)(?:链接|入口)(?:吗)?"),
         REQUIREMENTS("(?:(?:具体|作业|任务)?要求(?:呢|是什么|有哪些|是啥)?|(?:需要|要|得)做(?:些什么|什么|哪些|啥)"
@@ -137,10 +140,15 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public AgendaItemQuery { fields = List.copyOf(fields); }
 
     public static AgendaItemQuery read(String raw) {
-        var match = QUESTION.matcher(Intake.normalize(raw));
-        if (!match.matches()) return null;
-        var fields = readFields(match.group(2));
-        return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), fields);
+        String text = Intake.normalize(raw);
+        var match = QUESTION.matcher(text);
+        if (match.matches()) {
+            var fields = readFields(match.group(2));
+            return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), fields);
+        }
+        var open = OPEN_ENTRY.matcher(text);
+        return open.matches() && Field.ENTRY == field(open.group(2).replaceFirst("[。！？?!]$", "").strip())
+                ? new AgendaItemQuery(AgendaReference.from(open.group(1)), List.of(Field.ENTRY)) : null;
     }
 
     public static AgendaItemQuery followUp(String raw) {
@@ -244,6 +252,10 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     }
 
     public List<Answer> answer(Facts facts, ZoneId zone) {
+        return answer(facts, zone, null);
+    }
+
+    public List<Answer> answer(Facts facts, ZoneId zone, ItemActions.Entry action) {
         var answers = new LinkedHashSet<Answer>();
         for (var field : fields) {
             answers.addAll(switch (field) {
@@ -251,7 +263,7 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 case ORIGIN -> List.of(new Answer(origins(facts.origins)));
                 case STATUS -> List.of(new Answer("状态 · " + status(facts)));
                 case SUBMISSION -> List.of(new Answer(submission(facts)));
-                case ENTRY -> List.of(new Answer(entry(facts)));
+                case ENTRY -> action == null ? List.of(new Answer(entry(facts))) : List.of();
                 case REQUIREMENTS -> work(facts, WorkBrief.Section.OVERVIEW, WorkBrief.Section.PROMPTS);
                 case PROMPTS -> work(facts, WorkBrief.Section.PROMPTS);
                 case ATTACHMENTS -> work(facts, WorkBrief.Section.ATTACHMENTS);
@@ -326,6 +338,7 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     private static String entry(Facts facts) {
         if (facts.status.sourceClosed()) return "入口 · " + facts.status.label;
+        if (facts.kind == Intake.Kind.HOMEWORK && facts.submitted) return "入口 · 作业已提交，可在详情查看。";
         if (facts.link == null || facts.link.isBlank()) return "入口 · 暂无可用链接";
         if (facts.kind == Intake.Kind.HOMEWORK && CourseLinks.assignmentKey(facts.link) == null) {
             return "入口 · 可在详情打开作业相关链接，提交入口待核对";

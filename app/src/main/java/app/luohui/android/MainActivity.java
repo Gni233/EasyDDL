@@ -422,7 +422,7 @@ public final class MainActivity extends Activity {
             var originals = focus != null || item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
             boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, originals,
                     scoped, List.of()), event, now, zone);
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : updateEntry(item, originals)));
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item, originals)));
         }
         if (updates.isEmpty()) return;
         updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
@@ -434,8 +434,21 @@ public final class MainActivity extends Activity {
         });
         if (!memory.savedQueries().isEmpty()) builder.setPositiveButton(AgendaUpdate.FOCUS, (dialog, button) -> chooseUpdateFocus(memory));
         var dialog = builder.create();
+        var rows = new ArrayList<ItemEntryRow>();
+        for (var update : updates) rows.add(new ItemEntryRow(update.title(), update.caption(zone), update.ref(), update.entry()));
+        var list = itemEntryList(rows, dialog);
+        var contents = ui.column();
+        int height = Math.max(140, Math.min(420, getResources().getConfiguration().screenHeightDp / 2));
+        contents.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(height, updates.size() * 80))));
+        dialog.setView(contents);
+        dialog.show();
+    }
+
+    private record ItemEntryRow(String title, String caption, AgendaSelection.Ref ref, ItemActions.Entry entry) {}
+
+    private android.widget.ListView itemEntryList(List<ItemEntryRow> rows, AlertDialog dialog) {
         var list = new android.widget.ListView(this);
-        list.setAdapter(new ArrayAdapter<AgendaUpdate.Row>(this, android.R.layout.simple_list_item_1, updates) {
+        list.setAdapter(new ArrayAdapter<ItemEntryRow>(this, android.R.layout.simple_list_item_1, rows) {
             @Override public View getView(int position, View recycled, ViewGroup parent) {
                 var update = getItem(position);
                 LinearLayout row;
@@ -446,8 +459,8 @@ public final class MainActivity extends Activity {
                     ui.weight(row, ui.text("", 15, Paper.INK, false));
                     ui.marginButton(row, ui.button("", false, (View.OnClickListener) null));
                 } else row = (LinearLayout) recycled;
-                ((TextView) row.getChildAt(0)).setText(update.title() + "\n" + update.caption(zone));
-                row.setOnClickListener(view -> showUpdateDetails(dialog, update.ref()));
+                ((TextView) row.getChildAt(0)).setText(update.title() + (update.caption().isEmpty() ? "" : "\n" + update.caption()));
+                row.setOnClickListener(view -> openListedDetails(dialog, update.ref()));
                 var open = (Button) row.getChildAt(1);
                 if (update.entry() == null) {
                     open.setVisibility(View.GONE);
@@ -458,38 +471,37 @@ public final class MainActivity extends Activity {
                     open.setContentDescription(update.entry().label() + " · " + update.title());
                     open.setOnClickListener(view -> {
                         dialog.dismiss();
-                        openUpdateEntry(update);
+                        openItemEntry(update.ref(), update.entry());
                     });
                 }
                 return row;
             }
         });
-        list.setOnItemClickListener((parent, view, index, id) -> showUpdateDetails(dialog, updates.get(index).ref()));
-        var contents = ui.column();
-        int height = Math.max(140, Math.min(420, getResources().getConfiguration().screenHeightDp / 2));
-        contents.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(height, updates.size() * 80))));
-        dialog.setView(contents);
-        dialog.show();
+        list.setOnItemClickListener((parent, view, index, id) -> openListedDetails(dialog, rows.get(index).ref()));
+        return list;
     }
 
-    private void showUpdateDetails(AlertDialog dialog, AgendaSelection.Ref ref) {
+    private void openListedDetails(AlertDialog dialog, AgendaSelection.Ref ref) {
         dialog.dismiss();
         if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
         else openAnswerDetails(ref, null);
     }
 
-    private ItemActions.Entry updateEntry(InboxStore.Entry item, List<InboxStore.Evidence> originals) {
+    private ItemActions.Entry itemEntry(InboxStore.Entry item, List<InboxStore.Evidence> originals) {
         var bodies = item.kind() == Intake.Kind.EVENT ? originals.stream().map(InboxStore.Evidence::body)
                 .collect(java.util.stream.Collectors.toList()) : List.<String>of();
-        return ItemActions.updateEntry(item.kind(), item.link(), item.submitted(), item.general().status(), bodies);
+        return ItemActions.entry(item.kind(), item.link(), item.submitted(), item.general().status(), bodies);
     }
 
-    private void openUpdateEntry(AgendaUpdate.Row row) {
-        var item = store.rememberedEntry(row.ref());
+    private List<InboxStore.Evidence> entryEvidence(InboxStore.Entry item) {
+        return item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.of();
+    }
+
+    private void openItemEntry(AgendaSelection.Ref ref, ItemActions.Entry entry) {
+        var item = store.rememberedEntry(ref);
         if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-        var originals = item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
-        if (!row.entry().equals(updateEntry(item, originals))) {
-            openAnswerDetails(row.ref(), null);
+        if (!entry.equals(itemEntry(item, entryEvidence(item)))) {
+            openAnswerDetails(ref, null);
             toast(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
@@ -903,7 +915,8 @@ public final class MainActivity extends Activity {
         if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
-            String action = ItemActions.label(entry.kind(), entry.link());
+            var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
+            String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link()) : shortcut.label();
             ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
@@ -1090,7 +1103,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.92", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.93", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1731,7 +1744,9 @@ public final class MainActivity extends Activity {
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
                 .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, facts.ref()))
                 .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null)).create();
-        for (var answer : question.answer(facts, ZoneId.systemDefault())) {
+        var item = question.asks(AgendaItemQuery.Field.ENTRY) ? store.rememberedEntry(facts.ref()) : null;
+        var entry = item == null ? null : itemEntry(item, entryEvidence(item));
+        for (var answer : question.answer(facts, ZoneId.systemDefault(), entry)) {
             var line = ui.text(answer.text(), 14, Paper.INK, false);
             line.setTextIsSelectable(true);
             ui.add(content, line, 8);
@@ -1742,6 +1757,10 @@ public final class MainActivity extends Activity {
                 }), 4);
             }
         }
+        if (entry != null) ui.add(content, ui.button(entry.label(), false, () -> {
+            dialog.dismiss();
+            openItemEntry(facts.ref(), entry);
+        }), 8);
         dialog.show();
     }
 
@@ -1881,6 +1900,7 @@ public final class MainActivity extends Activity {
         var roster = QqCourseGroups.roster(this);
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
+        var entries = new LinkedHashMap<Long, ItemActions.Entry>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         var changes = query.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         boolean scoped = query.usesTargets();
@@ -1888,7 +1908,11 @@ public final class MainActivity extends Activity {
             var point = point(item);
             indexed.put(item.id(), point);
             var originals = store.evidence(item.id());
-            if (!originals.isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), originals.get(0).key()));
+            if (!originals.isEmpty()) {
+                refs.put(item.id(), new AgendaSelection.Ref(item.id(), originals.get(0).key()));
+                var entry = itemEntry(item, originals);
+                if (entry != null) entries.put(item.id(), entry);
+            }
             facts.add(agendaFact(item, point, roster, originals, scoped, changes.getOrDefault(item.id(), List.of())));
         }
         var results = query.results(facts, now, zone);
@@ -1911,14 +1935,14 @@ public final class MainActivity extends Activity {
             builder.show();
             return;
         }
-        var labels = new ArrayList<String>();
+        var rows = new ArrayList<ItemEntryRow>();
         for (var match : results) {
             var found = match.fact();
             String details = match.caption(indexed.get(found.id()), today, zone);
-            labels.add(found.displayTitle() + (details.isEmpty() ? "" : "\n" + details));
+            rows.add(new ItemEntryRow(found.displayTitle(), details, refs.get(found.id()), entries.get(found.id())));
         }
-        var list = new android.widget.ListView(this);
-        list.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
+        var dialog = builder.create();
+        var list = itemEntryList(rows, dialog);
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
         if (suggest) {
             var actions = ui.row();
@@ -1926,13 +1950,7 @@ public final class MainActivity extends Activity {
             ui.marginButton(actions, ui.button(AgendaHabits.SAVE, false, view -> suggestAgendaDefault(habit, view)));
             ui.add(pane, actions, 8);
         } else ui.add(pane, save, 8);
-        var dialog = builder.show();
-        list.setOnItemClickListener((parent, row, position, id) -> {
-            dialog.dismiss();
-            var ref = refs.get(results.get(position).fact().id());
-            if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
-            else openAnswerDetails(ref, null);
-        });
+        dialog.show();
     }
 
     private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,

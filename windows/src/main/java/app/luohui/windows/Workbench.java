@@ -636,7 +636,7 @@ public final class Workbench {
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
             boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, List.of()),
                     event, now, zone);
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : updateEntry(item)));
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item)));
         }
         if (updates.isEmpty()) return;
         updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
@@ -652,26 +652,7 @@ public final class Workbench {
         var body = column(PAPER);
         if (focus != null) add(body, label(AgendaUpdate.focusLabel(focus), 13, MUTED, false), 8);
         add(body, pane, 0);
-        var entryActions = row(PAPER, FlowLayout.LEFT);
-        var entryButton = button("", false, event -> {
-            int index = list.getSelectedIndex();
-            if (index < 0) return;
-            var selected = updates.get(index);
-            if (selected.entry() == null) return;
-            var dialog = SwingUtilities.getWindowAncestor(body);
-            if (dialog != null) dialog.dispose();
-            openUpdateEntry(selected);
-        });
-        entryActions.add(entryButton);
-        Runnable syncEntry = () -> {
-            int index = list.getSelectedIndex();
-            var entry = index < 0 ? null : updates.get(index).entry();
-            if (entry != null) entryButton.setText(entry.label());
-            entryActions.setVisible(entry != null);
-        };
-        list.addListSelectionListener(event -> { if (!event.getValueIsAdjusting()) syncEntry.run(); });
-        syncEntry.run();
-        add(body, entryActions, 5);
+        addListedEntry(body, list, index -> updates.get(index).ref(), index -> updates.get(index).entry());
         var choices = new ArrayList<>(List.of("查看详情", AgendaUpdate.REVIEWED, "关闭"));
         if (!memory.savedQueries().isEmpty()) choices.add(AgendaUpdate.FOCUS);
         int result = JOptionPane.showOptionDialog(frame, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
@@ -688,18 +669,41 @@ public final class Workbench {
         } else if (result == 3) chooseUpdateFocus(memory);
     }
 
-    private ItemActions.Entry updateEntry(Item item) {
+    private void addListedEntry(JPanel body, JList<?> list, java.util.function.IntFunction<AgendaSelection.Ref> refAt,
+                                java.util.function.IntFunction<ItemActions.Entry> entryAt) {
+        var actions = row(PAPER, FlowLayout.LEFT);
+        var open = button("", false, event -> {
+            int index = list.getSelectedIndex();
+            var entry = index < 0 ? null : entryAt.apply(index);
+            if (entry == null) return;
+            var window = SwingUtilities.getWindowAncestor(body);
+            if (window != null) window.dispose();
+            openItemEntry(refAt.apply(index), entry);
+        });
+        actions.add(open);
+        Runnable update = () -> {
+            int index = list.getSelectedIndex();
+            var entry = index < 0 ? null : entryAt.apply(index);
+            if (entry != null) open.setText(entry.label());
+            actions.setVisible(entry != null);
+        };
+        list.addListSelectionListener(event -> { if (!event.getValueIsAdjusting()) update.run(); });
+        update.run();
+        add(body, actions, 5);
+    }
+
+    private ItemActions.Entry itemEntry(Item item) {
         if (item.kind() == Kind.HOMEWORK && !ChaoxingConnect.assignmentLink(item.link())) return null;
         var originals = item.kind() == Kind.EVENT ? item.evidence().stream().filter(record -> !record.approximate())
                 .map(DesktopInbox.Evidence::body).toList() : List.<String>of();
-        return ItemActions.updateEntry(item.kind(), item.link(), item.submitted(), item.general().status(), originals);
+        return ItemActions.entry(item.kind(), item.link(), item.submitted(), item.general().status(), originals);
     }
 
-    private void openUpdateEntry(AgendaUpdate.Row row) {
-        var item = inbox.rememberedItem(row.ref());
+    private void openItemEntry(AgendaSelection.Ref ref, ItemActions.Entry entry) {
+        var item = inbox.rememberedItem(ref);
         if (item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-        if (!row.entry().equals(updateEntry(item))) {
-            openAnswerDetails(row.ref(), null);
+        if (!entry.equals(itemEntry(item))) {
+            openAnswerDetails(ref, null);
             status.setText(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
@@ -984,7 +988,8 @@ public final class Workbench {
                 add(pane, button("作业详情与提交", true, event -> openItemLink(item)), 8);
                 addWorkDetail(pane, item.workDetail());
             } else if (!item.general().status().sourceClosed() && item.link() != null) {
-                String action = ItemActions.label(item.kind(), item.link());
+                var entry = item.kind() == Kind.EVENT ? itemEntry(item) : null;
+                String action = entry == null ? ItemActions.label(item.kind(), item.link()) : entry.label();
                 add(pane, button(action + "  ↗", true, event -> openItemLink(item)), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
@@ -1655,18 +1660,30 @@ public final class Workbench {
         if (facts == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
         try { inbox.rememberDiscussed(facts.ref(), now, question.fields()); }
         catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
-        var answers = question.answer(facts, zone);
-        var message = agendaItemTitle(facts) + "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
-                .collect(java.util.stream.Collectors.joining("\n\n"));
+        var item = question.asks(AgendaItemQuery.Field.ENTRY) ? inbox.rememberedItem(facts.ref()) : null;
+        var entry = item == null ? null : itemEntry(item);
+        var answers = question.answer(facts, zone, entry);
+        var message = agendaItemTitle(facts) + (answers.isEmpty() ? "" : "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
+                .collect(java.util.stream.Collectors.joining("\n\n")));
         var sections = answers.stream().map(AgendaItemQuery.Answer::section).filter(java.util.Objects::nonNull).distinct().toList();
         var actions = new ArrayList<>(List.of("继续问", "查看详情", "关闭"));
         sections.forEach(section -> actions.add("查看" + section.label));
         var text = wrapped(message, PAPER);
-        Object content = text;
+        javax.swing.JComponent content = text;
         if (!sections.isEmpty()) {
             text.setColumns(42);
             text.setRows(Math.min(16, message.split("\\R").length + 2));
             content = scroll(text);
+        }
+        if (entry != null) {
+            var body = column(PAPER);
+            add(body, content, 0);
+            add(body, button(entry.label(), false, event -> {
+                var window = SwingUtilities.getWindowAncestor(body);
+                if (window != null) window.dispose();
+                openItemEntry(facts.ref(), entry);
+            }), 6);
+            content = body;
         }
         int selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
@@ -1986,7 +2003,19 @@ public final class Workbench {
         matches.setSelectedIndex(0);
         matches.setVisibleRowCount(Math.min(12, results.size()));
         if (results.isEmpty()) add(body, label(query.emptyText(facts), 13, MUTED, false), 0);
-        else add(body, scroll(matches), 0);
+        else {
+            add(body, scroll(matches), 0);
+            var entries = new LinkedHashMap<Long, ItemActions.Entry>();
+            for (var match : results) {
+                long id = match.fact().id();
+                var item = inbox.item(id);
+                if (item != null && refs.containsKey(id)) {
+                    var entry = itemEntry(item);
+                    if (entry != null) entries.put(id, entry);
+                }
+            }
+            addListedEntry(body, matches, index -> refs.get(results.get(index).fact().id()), index -> entries.get(results.get(index).fact().id()));
+        }
         var save = button(SavedAgendaQuery.SAVE, false, event ->
                 saveAgendaQuery(SwingUtilities.getWindowAncestor((java.awt.Component) event.getSource()), query, ""));
         if (suggest) {
