@@ -616,6 +616,7 @@ public final class MainActivity extends Activity {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
         var zone = ZoneId.systemDefault();
         var date = recoveredDate(item);
+        if (date == null && item.general().status().awaitingDeadline()) return Timeline.pendingDeadline(item.updated(), zone);
         return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
     }
 
@@ -858,7 +859,7 @@ public final class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
         String time = point.scanTime(item.kind(), today, dayFilter == null);
-        String caption = time + (status.isEmpty() ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
+        String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
         container.setFocusable(true);
@@ -895,9 +896,10 @@ public final class MainActivity extends Activity {
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
             if (found.exactTime() != null) addDetailReminder(body, entry);
-        } else if (!cancelled && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
+        } else if (!cancelled && !entry.general().status().awaitingDeadline() && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
+        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.text(entry.general().status().label, 13, Paper.MUTED, false), 6);
         if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
@@ -1088,7 +1090,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.88", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.89", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {

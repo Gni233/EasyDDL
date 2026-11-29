@@ -751,6 +751,7 @@ public final class Workbench {
     private Timeline.Point point(Item item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
         var date = recoveredDate(item);
+        if (date == null && item.general().status().awaitingDeadline()) return Timeline.pendingDeadline(item.updated(), zone);
         return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
     }
 
@@ -973,9 +974,10 @@ public final class Workbench {
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
                 add(pane, label(basis, 12, MUTED, false), 6);
                 if (found.exactTime() != null) addDetailReminder(pane, item);
-            } else if (!cancelled && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
+            } else if (!cancelled && !item.general().status().awaitingDeadline() && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
+            if (item.done() && item.general().status().awaitingDeadline()) add(pane, label(item.general().status().label, 13, MUTED, false), 7);
             if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
             if (!item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {

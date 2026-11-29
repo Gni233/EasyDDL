@@ -25,13 +25,15 @@ public final class GeneralItems {
     private static final Pattern SIGNUP_ANCHOR = Pattern.compile(SIGNUP_LABEL);
 
     public enum Status {
-        OPEN(""), RESCHEDULED("已改期"), REOPENED("已恢复报名"), CANCELLED("已取消"), SOURCE_MISSING("日历未显示");
+        OPEN(""), RESCHEDULED("已改期"), REOPENED("已恢复报名"), CANCELLED("已取消"), SOURCE_MISSING("日历未显示"),
+        DEADLINE_PENDING("新截止待公布");
         public final String label;
         Status(String label) { this.label = label; }
         public boolean sourceClosed() { return this == CANCELLED || this == SOURCE_MISSING; }
+        public boolean awaitingDeadline() { return this == DEADLINE_PENDING; }
     }
 
-    private enum Signal { NONE, CHANGED, CANCEL, REOPEN }
+    private enum Signal { NONE, CHANGED, CANCEL, REOPEN, WITHDRAW_DEADLINE }
 
     public record CalendarSlot(LocalDate day, int sequence, String sourceKey, String seriesKey, long missingSince) {
         public CalendarSlot(LocalDate day, int sequence) { this(day, sequence, "", "", 0); }
@@ -159,10 +161,10 @@ public final class GeneralItems {
 
     public static Item combineEvidence(Item published, Item forwarded) {
         if (published == null) return forwarded;
-        Long due = published.due == null ? forwarded.due : published.due;
+        Long due = published.state.status.awaitingDeadline() ? null : published.due == null ? forwarded.due : published.due;
         boolean done = published.done || forwarded.done;
         Long completed = published.completedAt == null ? forwarded.completedAt : published.completedAt;
-        boolean attention = published.attention || !done && published.due == null && forwarded.attention;
+        boolean attention = published.attention || !published.state.status.awaitingDeadline() && !done && published.due == null && forwarded.attention;
         return new Item(due, published.link, done, attention, completed, published.state);
     }
 
@@ -224,7 +226,11 @@ public final class GeneralItems {
 
         Signal signal = article != null && article.noticeStatus() == Status.CANCELLED ? Signal.CANCEL
                 : article != null && article.noticeStatus() == Status.REOPENED ? Signal.REOPEN
+                : revision && article.noticeStatus() == Status.DEADLINE_PENDING ? Signal.WITHDRAW_DEADLINE
                 : signal(notice, article == null ? body : article.headline());
+        // A feed preview can repeat a withdrawn date even with a newer feed timestamp.
+        if (state.status.awaitingDeadline() && signal != Signal.CANCEL
+                && (!revision || notice.due() == null && signal != Signal.WITHDRAW_DEADLINE)) return new Outcome(before, false);
         boolean sameReference = state.matches(feed);
         boolean ownFeed = sameReference && !state.publisher.isEmpty();
         boolean authoritative = feed != null && feed.dated && (direct || ownFeed)
@@ -274,6 +280,15 @@ public final class GeneralItems {
         } else if (status == Status.CANCELLED && signal != Signal.REOPEN) {
             // The publisher must explicitly reopen a cancelled event.
             link = before.link;
+        } else if (signal == Signal.WITHDRAW_DEADLINE) {
+            status = Status.DEADLINE_PENDING;
+            due = null;
+            attention = false;
+        } else if (status.awaitingDeadline() && notice.due() != null) {
+            status = Status.RESCHEDULED;
+            due = notice.due();
+            alert = !done && due > now;
+            attention = false;
         } else if (signal == Signal.REOPEN) {
             if (status == Status.CANCELLED || status != Status.REOPENED && before.done
                     || (status != Status.REOPENED || revision && notice.due() != null) && !Objects.equals(due, notice.due())) {

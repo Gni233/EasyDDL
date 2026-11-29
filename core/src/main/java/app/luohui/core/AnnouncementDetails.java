@@ -25,7 +25,11 @@ final class AnnouncementDetails {
     private static final Pattern YEAR = Pattern.compile("(?<!\\d)(\\d{2})年(?=\\s*\\d{1,2}月)");
     private static final Pattern EVENT_ACTION = Pattern.compile("报名|报名表|登记|注册|申报|申请");
     private static final Pattern HOMEWORK_ACTION = Pattern.compile("作业|提交|交(?:齐|上|至)?|上传");
-    private static final Pattern EVENT_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期)?|截至|期限)");
+    private static final Pattern EVENT_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:新(?:的)?|调整后的)?"
+            + "(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期)?|截至|期限)");
+    private static final Pattern PREVIOUS_EVENT_TIME = Pattern.compile("^(?:原定的?|原来的?|原|旧的?|之前的?|此前的?)"
+            + "(?:报名|登记|注册|申报|申请)(?:时间|截止|截至|期限)");
+    private static final Pattern DATE_EXPRESSION = Pattern.compile(HomeworkDates.DATE_EXPRESSION);
     private static final Pattern HOMEWORK_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:作业|提交|上传|交作业)(?:时间|截止(?:时间|日期)?|截至|期限)");
     private static final Pattern BOUND = Pattern.compile("截止(?:时间|日期)?(?!后|以后|之后)|截至|最晚|之前|以前|前(?!往|期)|之内");
     private static final Pattern UNCERTAIN = Pattern.compile("暂定|待定|预计|拟于|以.{0,10}(?:另行通知|为准)|示例");
@@ -35,6 +39,10 @@ final class AnnouncementDetails {
     private static final String STATEMENT_END = "(?=$|[，。；！,!;\\s])";
     private static final Pattern CANCELLED = Pattern.compile("^" + UPDATE + THIS_EVENT + "(?:已|已经|现已|将|决定)?取消(?:举办|举行)?" + STATEMENT_END);
     private static final Pattern REOPENED = Pattern.compile("^" + UPDATE + "(?:" + THIS_EVENT + "\\s*)?(?:恢复报名|重新开放报名|报名(?:已|现已)?(?:重新开放|恢复))" + STATEMENT_END);
+    private static final Pattern PENDING = Pattern.compile("^" + UPDATE + "(?:原(?:定)?(?:的)?)?(?:报名|登记)"
+            + "(?:(?:的)?截止(?:时间|日期|时刻)?)?(?:已|现已|因故)?(?:延期|推迟|延后|取消|作废|失效)"
+            + "\\s*[，,。；;\\n]+\\s*(?:(?:新的?|具体(?:的)?)(?:报名|登记)?(?:截止)?(?:时间|日期|时刻)?"
+            + "|(?:报名|登记)?截止(?:时间|日期|时刻)?|时间|日期)(?:将|会)?(?:另行(?:通知|公布)|待(?:公布|通知))[。！!]*$");
 
     private AnnouncementDetails() {}
 
@@ -59,13 +67,15 @@ final class AnnouncementDetails {
         long revised = event && noticeStatus != null && !preview.feed().reference().isEmpty()
                 ? revisionTime(document, content, preview.time(), now) : 0;
         long edition = revised == 0 ? preview.time() : revised;
-        Long due = topic ? classified.due() : cutoff(lines, base.kind(), edition, zone);
+        Long due = noticeStatus == null || noticeStatus == GeneralItems.Status.DEADLINE_PENDING ? null
+                : topic ? classified.due() : cutoff(lines, base.kind(), edition, zone);
         if (topic && due == null && base.kind() == Kind.EVENT) due = cutoff(lines, base.kind(), preview.time(), zone);
         String signup = event ? signup(content, original, address) : null;
         String addressKey = GeneralItems.linkKey(address);
         String key = topic ? (addressKey == null ? null : "OTHER:link:" + addressKey) : base.key();
         var candidate = new Intake.Candidate(classified.kind(), base.title(), key, address,
-                topic || revised != 0 || due != null ? due : base.due(), !topic && base.isChange());
+                topic || revised != 0 || due != null || noticeStatus == null || noticeStatus == GeneralItems.Status.DEADLINE_PENDING
+                        ? due : base.due(), !topic && base.isChange());
         var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
@@ -78,14 +88,34 @@ final class AnnouncementDetails {
     private static GeneralItems.Status eventStatus(List<String> lines) {
         boolean cancelled = false;
         boolean reopened = false;
-        for (String line : lines) {
-            String text = Intake.normalize(line);
+        boolean pending = false;
+        for (int index = 0; index < lines.size(); index++) {
+            String text = Intake.normalize(lines.get(index));
             if (UNCERTAIN.matcher(text).find() || GeneralItems.question(text) || text.indexOf('?') >= 0 || text.indexOf('？') >= 0) continue;
             cancelled |= CANCELLED.matcher(text).find();
             reopened |= REOPENED.matcher(text).find();
+            pending |= PENDING.matcher(text).matches() || index + 1 < lines.size()
+                    && PENDING.matcher(text + "\n" + Intake.normalize(lines.get(index + 1))).matches();
         }
-        if (cancelled && reopened) return null;
+        if (cancelled && reopened || pending && (cancelled || reopened || hasCurrentEventTime(lines))) return null;
+        if (pending) return GeneralItems.Status.DEADLINE_PENDING;
         return cancelled ? GeneralItems.Status.CANCELLED : reopened ? GeneralItems.Status.REOPENED : GeneralItems.Status.OPEN;
+    }
+
+    private static boolean hasCurrentEventTime(List<String> lines) {
+        boolean carriedLabel = false;
+        for (String line : lines) for (String part : Intake.normalize(line).split("[。；;，,]")) {
+            String clause = part.strip();
+            if (clause.isEmpty()) continue;
+            var label = EVENT_LABEL.matcher(clause);
+            boolean labelled = label.find();
+            boolean continuation = carriedLabel;
+            carriedLabel = labelled && LABEL_ONLY.matcher(clause.substring(label.end())).matches();
+            if (PREVIOUS_EVENT_TIME.matcher(clause).find() || UNCERTAIN.matcher(clause).find()) continue;
+            if ((labelled || continuation || (EVENT_ACTION.matcher(clause).find() && BOUND.matcher(clause).find()))
+                    && DATE_EXPRESSION.matcher(clause).find()) return true;
+        }
+        return false;
     }
 
     private static long revisionTime(Document document, Element content, long published, long now) {
@@ -193,6 +223,10 @@ final class AnnouncementDetails {
             String[] clauses = Intake.normalize(paragraph).split("[。；;，,]");
             for (String raw : clauses) {
                 String clause = raw.trim();
+                if (kind == Kind.EVENT && PREVIOUS_EVENT_TIME.matcher(clause).find()) {
+                    nextLineLabelled = false;
+                    continue;
+                }
                 Matcher marker = label.matcher(clause);
                 boolean labelled = marker.find();
                 String heading = labelled ? marker.group() : "";

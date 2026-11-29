@@ -40,18 +40,23 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
         }
 
         private static Moment schedule(GeneralItems.Item item) {
+            if (item.state().status().awaitingDeadline()) return new Moment(null, null, false);
             var day = item.state().allDay();
             return day == null ? known(item.due(), null) : new Moment(null, day, true);
         }
 
         public String display(ZoneId zone) {
+            if (pending()) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (time != null) return DeadlineEdit.display(HomeworkDates.fromTime(time, false, zone), zone);
             return day + (allDay ? " 全天" : "（时刻待确认）");
         }
 
-        public String encode() { return time != null ? "T" + time : (allDay ? "A" : "D") + day; }
+        private boolean pending() { return time == null && day == null; }
+
+        public String encode() { return pending() ? "P" : time != null ? "T" + time : (allDay ? "A" : "D") + day; }
 
         public static Moment stored(String value) {
+            if ("P".equals(value)) return new Moment(null, null, false);
             if (value == null || value.length() < 2) return null;
             String content = value.substring(1);
             try {
@@ -66,6 +71,11 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
 
     public Key key() { return new Key(type, source, at); }
 
+    public AgendaActivity withPreviousDate(HomeworkDates.Date date) {
+        var time = Moment.known(null, date);
+        return before != null || time == null ? this : new AgendaActivity(type, source, at, time, after);
+    }
+
     public static AgendaActivity answer(Key key, Collection<AgendaActivity> changes) {
         if (key == null) {
             AgendaActivity latest = null;
@@ -78,6 +88,7 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
 
     public String change(ZoneId zone) {
         if (before != null && after != null && !before.equals(after)) return before.display(zone) + " → " + after.display(zone);
+        if (after != null && after.pending()) return after.display(zone);
         return type == Type.RESCHEDULED && after != null ? "改至 " + after.display(zone) : "";
     }
 
@@ -102,10 +113,11 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
             case SOURCE_MISSING -> previous != current ? Type.SOURCE_MISSING : null;
             case REOPENED -> previous != current ? Type.REOPENED : moved ? Type.RESCHEDULED : null;
             case RESCHEDULED -> moved ? Type.RESCHEDULED : null;
+            case DEADLINE_PENDING -> previous != current ? Type.RESCHEDULED : null;
             default -> existingCalendar && moved ? Type.RESCHEDULED : null;
         };
         if (type == null) return null;
-        return moved && (type == Type.RESCHEDULED || type == Type.REOPENED)
+        return (moved || current.awaitingDeadline()) && (type == Type.RESCHEDULED || type == Type.REOPENED)
                 ? new AgendaActivity(type, source, at, Moment.schedule(before), Moment.schedule(after))
                 : new AgendaActivity(type, source, at);
     }

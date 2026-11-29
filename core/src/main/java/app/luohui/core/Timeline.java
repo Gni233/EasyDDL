@@ -16,8 +16,9 @@ public final class Timeline {
 
     private Timeline() {}
 
-    public record Point(LocalDate day, boolean deadline, String time, boolean approximate) {
+    public record Point(LocalDate day, boolean deadline, String time, boolean approximate, boolean pendingDeadline) {
         public Point(LocalDate day, boolean deadline, String time) { this(day, deadline, time, false); }
+        public Point(LocalDate day, boolean deadline, String time, boolean approximate) { this(day, deadline, time, approximate, false); }
 
         public String label(LocalDate today) { return Timeline.label(day, today); }
         public String basis() { return deadline ? "截止" : "收录"; }
@@ -25,12 +26,14 @@ public final class Timeline {
                 : deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
 
         public String axisTime(Intake.Kind kind) {
+            if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
             if (time.isEmpty()) return "截止时刻待确认";
             return (approximate ? "约 " : "") + time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
         }
 
         public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
+            if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return axisTime(kind);
             if (!deadline) return label(today) + "收录";
             return (showDay ? label(today) + " " : "") + axisTime(kind);
@@ -54,6 +57,11 @@ public final class Timeline {
     public static Point point(Long due, long received, ZoneId zone) {
         var local = Instant.ofEpochMilli(due == null ? received : due).atZone(zone);
         return new Point(local.toLocalDate(), due != null, CLOCK.format(local));
+    }
+
+    public static Point pendingDeadline(long changed, ZoneId zone) {
+        var day = Instant.ofEpochMilli(changed).atZone(zone).toLocalDate();
+        return new Point(day, false, "", false, true);
     }
 
     public static Point allDay(LocalDate day) { return new Point(day, true, "全天"); }

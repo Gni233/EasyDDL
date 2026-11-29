@@ -294,10 +294,12 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
             default -> "事项时间";
         };
         if (facts.status.sourceClosed()) return heading + " · " + facts.status.label;
+        if (facts.status.awaitingDeadline() && !facts.corrected) return heading + " · " + facts.status.label;
         if (facts.allDay != null) return heading + " · " + facts.allDay + " · 全天";
         if (facts.time == null) return heading + " · " + (facts.attention ? "来源待核对" : "暂无明确时间");
         var basis = facts.corrected ? "本机校正" : facts.attention ? "来源待核对"
                 : facts.time.approximate() ? "根据倒计时估算" : facts.recovered ? "根据已收录原文提取" : "";
+        if (facts.status.awaitingDeadline()) basis += " · " + facts.status.label;
         return heading + " · " + DeadlineEdit.display(facts.time, zone) + (basis.isEmpty() ? "" : " · " + basis);
     }
 
