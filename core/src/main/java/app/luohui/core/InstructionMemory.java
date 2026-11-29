@@ -3,6 +3,7 @@ package app.luohui.core;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -12,8 +13,9 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries,
-                                String updateFocus, Map<Intake.Kind, AgendaQuery> agendaDefaults) {
-    public static final String CLEAR_PROMPT = "删除本机的长期记忆、默认查询、常用查询、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
+                                String updateFocus, Map<Intake.Kind, AgendaQuery> agendaDefaults,
+                                List<AgendaHabits.Observation> agendaHabits) {
+    public static final String CLEAR_PROMPT = "删除本机的长期记忆、默认和常用查询、重复查询记录、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
     public static final String NOTE_HINT = "例如：记住，程设是 QQ 群『C 语言程序设计』的简称。";
     public static final String PREVIEW = "预览记忆";
     public static final String CHANGED = "长期记忆已更新。";
@@ -51,10 +53,11 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         String key = SavedAgendaQuery.key(updateFocus);
         updateFocus = savedQueries.stream().anyMatch(entry -> SavedAgendaQuery.key(entry.name()).equals(key)) ? key : "";
         agendaDefaults = Collections.unmodifiableMap(copyDefaults(agendaDefaults));
+        agendaHabits = List.copyOf(agendaHabits);
     }
 
     public InstructionMemory(List<Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries, String updateFocus) {
-        this(turns, notes, savedQueries, updateFocus, Map.of());
+        this(turns, notes, savedQueries, updateFocus, Map.of(), List.of());
     }
 
     public InstructionMemory(List<Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries) {
@@ -66,14 +69,45 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
     public InstructionMemory(List<Turn> turns) { this(turns, List.of()); }
 
     public static InstructionMemory empty() { return new InstructionMemory(List.of()); }
-    public boolean isEmpty() { return turns.isEmpty() && notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty(); }
+    public boolean isEmpty() {
+        return turns.isEmpty() && notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty() && agendaHabits.isEmpty();
+    }
+
+    public InstructionMemory confirmed() { return agendaHabits.isEmpty() ? this : withHabits(List.of()); }
+
+    /** Keeps newer local query observations when saving a confirmed plan. */
+    public InstructionMemory retainObservations(InstructionMemory current) {
+        var keep = current.agendaHabits.stream()
+                .filter(row -> Objects.equals(agendaDefaults.get(row.kind()), current.agendaDefaults.get(row.kind())))
+                .collect(java.util.stream.Collectors.toList());
+        return keep.equals(agendaHabits) ? this : withHabits(keep);
+    }
 
     InstructionMemory withAgendaDefault(Intake.Kind kind, AgendaQuery query) {
         if (Objects.equals(agendaDefaults.get(kind), query)) return this;
         var next = copyDefaults(agendaDefaults);
         if (query == null) next.remove(kind);
         else next.put(kind, query);
-        return new InstructionMemory(turns, notes, savedQueries, updateFocus, next);
+        var observations = agendaHabits.stream().filter(habit -> habit.kind() != kind).collect(java.util.stream.Collectors.toList());
+        return new InstructionMemory(turns, notes, savedQueries, updateFocus, next, observations);
+    }
+
+    public InstructionMemory observeAgenda(AgendaHabits.Candidate candidate, LocalDate today) {
+        if (candidate == null || agendaDefaults.containsKey(candidate.kind())) return this;
+        return withHabits(AgendaHabits.observe(agendaHabits, candidate, today));
+    }
+
+    boolean suggestsAgendaDefault(AgendaHabits.Candidate candidate, LocalDate today) {
+        return candidate != null && !agendaDefaults.containsKey(candidate.kind()) && AgendaHabits.suggests(agendaHabits, candidate, today);
+    }
+
+    public InstructionMemory dismissAgendaDefault(AgendaHabits.Candidate candidate, LocalDate today) {
+        if (!suggestsAgendaDefault(candidate, today)) return this;
+        return withHabits(AgendaHabits.dismiss(agendaHabits, candidate, today));
+    }
+
+    private InstructionMemory withHabits(List<AgendaHabits.Observation> observations) {
+        return observations == agendaHabits ? this : new InstructionMemory(turns, notes, savedQueries, updateFocus, agendaDefaults, observations);
     }
 
     private static EnumMap<Intake.Kind, AgendaQuery> copyDefaults(Map<Intake.Kind, AgendaQuery> values) {
@@ -92,7 +126,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
     public InstructionMemory followUpdates(SavedAgendaQuery focus) {
         if (focus != null && !focus.equals(savedQuery(focus.name()))) throw new IllegalArgumentException(SavedAgendaQuery.STALE);
         String key = focus == null ? "" : SavedAgendaQuery.key(focus.name());
-        return key.equals(updateFocus) ? this : new InstructionMemory(turns, notes, savedQueries, key, agendaDefaults);
+        return key.equals(updateFocus) ? this : new InstructionMemory(turns, notes, savedQueries, key, agendaDefaults, agendaHabits);
     }
 
     public InstructionMemory editSavedQuery(SavedAgendaQuery expected, SavedAgendaQuery updated) {
@@ -106,7 +140,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= SavedAgendaQuery.LIMIT) throw new IllegalArgumentException("最多保存 " + SavedAgendaQuery.LIMIT + " 条常用查询。");
             next.add(updated);
         }
-        return new InstructionMemory(turns, notes, next, updateFocus, agendaDefaults);
+        return new InstructionMemory(turns, notes, next, updateFocus, agendaDefaults, agendaHabits);
     }
 
     public static boolean readsNotes(String instruction) { return READ.matcher(instruction.strip()).matches(); }
@@ -137,7 +171,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= NOTE_LIMIT) throw new IllegalArgumentException("最多可保存 " + NOTE_LIMIT + " 条长期记忆，请先忘记一条。");
             next.add(edit.note());
         }
-        return new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults);
+        return new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults, agendaHabits);
     }
 
     Proposal propose(String model, String instruction, InstructionPlan.Complete complete) throws Exception {
@@ -193,7 +227,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         var next = new ArrayList<>(notes);
         next.set(index - 1, note);
         return new Proposal("原记忆\n" + original + "\n\n更新为\n" + note,
-                new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults));
+                new InstructionMemory(turns, next, savedQueries, updateFocus, agendaDefaults, agendaHabits));
     }
 
     public InstructionMemory remember(String requirement, String applied) {
@@ -207,7 +241,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         var turn = new Turn(text, cleaned(applied, 650), identities(websiteIds), identities(chatIds));
         if (!next.isEmpty() && next.get(next.size() - 1).equals(turn)) return this;
         next.add(turn);
-        return new InstructionMemory(next, notes, savedQueries, updateFocus, agendaDefaults);
+        return new InstructionMemory(next, notes, savedQueries, updateFocus, agendaDefaults, agendaHabits);
     }
 
     private static List<String> identities(List<String> values) {
@@ -217,7 +251,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
 
     public String encoded() throws Exception {
         var history = encode(true);
-        if (notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty()) return history.toString();
+        if (notes.isEmpty() && savedQueries.isEmpty() && agendaDefaults.isEmpty() && agendaHabits.isEmpty()) return history.toString();
         var document = new JSONObject().put("turns", history).put("notes", new JSONArray(notes));
         if (!savedQueries.isEmpty()) {
             var queries = new JSONArray();
@@ -230,6 +264,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             for (var entry : agendaDefaults.entrySet()) defaults.put(entry.getKey().name(), entry.getValue().json());
             document.put("agendaDefaults", defaults);
         }
+        if (!agendaHabits.isEmpty()) document.put("agendaHabits", AgendaHabits.encoded(agendaHabits));
         return document.toString();
     }
 
@@ -278,7 +313,8 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             }
             return new InstructionMemory(result.turns, notes, SavedAgendaQuery.stored(document == null ? null : document.optJSONArray("savedQueries")),
                     document == null ? "" : document.optString("updateFocus", ""),
-                    document == null ? Map.of() : storedDefaults(document.optJSONObject("agendaDefaults")));
+                    document == null ? Map.of() : storedDefaults(document.optJSONObject("agendaDefaults")),
+                    AgendaHabits.stored(document == null ? null : document.optJSONArray("agendaHabits")));
         } catch (Exception invalid) { return empty(); }
     }
 

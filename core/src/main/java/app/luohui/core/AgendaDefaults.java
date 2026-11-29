@@ -41,18 +41,19 @@ public final class AgendaDefaults {
 
     public static AgendaQuery lookup(String raw, InstructionMemory memory) {
         if (memory.agendaDefaults().isEmpty()) return null;
-        var text = raw.strip();
-        var match = QUESTION.matcher(text);
-        if (!match.matches() || (match.group(1) == null && match.group(3) == null)
-                || SavedAgendaQuery.requested(text, memory) != null) return null;
-        return memory.agendaDefaults().get(kind(match.group(2)));
+        var kind = bareKind(raw);
+        return kind == null || SavedAgendaQuery.requested(raw, memory) != null ? null : memory.agendaDefaults().get(kind);
+    }
+
+    static Intake.Kind bareKind(String raw) {
+        var match = QUESTION.matcher(raw.strip());
+        return match.matches() && (match.group(1) != null || match.group(3) != null) ? kind(match.group(2)) : null;
     }
 
     public static <E extends Exception> InstructionPlan propose(Edit edit, InstructionPlan.Snapshot snapshot,
                                                                 SavedQueryEdit.Compile<E> compiler) throws E {
         var memory = snapshot.memory();
         var current = memory.agendaDefaults().get(edit.kind());
-        String previous = current == null ? "" : "原范围\n" + current.summary() + "\n\n";
         AgendaQuery query = null;
         if (!edit.filters().isBlank()) {
             var plan = compiler.query("查看 " + edit.filters());
@@ -63,10 +64,17 @@ public final class AgendaDefaults {
         } else if (current == null) {
             throw new IllegalArgumentException("这类事项还没有默认查询。");
         }
-        String preview = edit.kind().label + "的默认查询\n\n" + previous
+        return preview(snapshot, edit.kind(), query);
+    }
+
+    static InstructionPlan preview(InstructionPlan.Snapshot snapshot, Intake.Kind kind, AgendaQuery query) {
+        var memory = snapshot.memory();
+        var current = memory.agendaDefaults().get(kind);
+        String previous = current == null ? "" : "原范围\n" + current.summary() + "\n\n";
+        String preview = kind.label + "的默认查询\n\n" + previous
                 + (query == null ? "清除这个默认范围" : (current == null ? "保存范围\n" : "改为\n") + query.summary());
         return new InstructionPlan(snapshot, null, "", null, "", null, null, null, null, null,
-                new InstructionMemory.Proposal(preview, memory.withAgendaDefault(edit.kind(), query)));
+                new InstructionMemory.Proposal(preview, memory.withAgendaDefault(kind, query)));
     }
 
     static boolean matchesKind(AgendaQuery query, Intake.Kind kind) {

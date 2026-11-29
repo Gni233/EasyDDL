@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AnnouncementHistory;
@@ -18,6 +19,7 @@ import app.luohui.core.SavedAgendaQuery;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -87,7 +89,7 @@ final class Preferences {
 
     InstructionPlan.Snapshot ruleSnapshot() {
         synchronized (WEB_SETTINGS) {
-            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory());
+            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed());
         }
     }
 
@@ -133,10 +135,32 @@ final class Preferences {
     }
 
     void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws Exception {
+        rememberAgenda(query, selection, null, null);
+    }
+
+    boolean rememberAgenda(AgendaQuery query, AgendaSelection selection, AgendaHabits.Candidate habit, LocalDate today) throws Exception {
         synchronized (WEB_SETTINGS) {
-            if (!query.equals(recentAgenda()) || !selection.equals(agendaSelection())) {
-                store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.encoded()).apply();
+            var current = instructionMemory();
+            var memory = current.observeAgenda(habit, today);
+            if (!query.equals(recentAgenda()) || !selection.equals(agendaSelection()) || memory != current) {
+                var editor = store.edit().putString("recentAgenda", query.json().toString()).putString("agendaSelection", selection.encoded());
+                if (memory != current) editor.putString("instructionMemory", memory.encoded());
+                editor.apply();
             }
+            return habit != null && habit.suggestedBy(memory, today);
+        }
+    }
+
+    void dismissAgendaDefault(AgendaHabits.Candidate habit, LocalDate today) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var memory = instructionMemory();
+            writeInstructionMemory(memory, memory.dismissAgendaDefault(habit, today));
+        }
+    }
+
+    InstructionPlan agendaDefaultPreview(AgendaHabits.Candidate habit, LocalDate today) {
+        synchronized (WEB_SETTINGS) {
+            return habit.preview(ruleSnapshot(), instructionMemory(), today);
         }
     }
 
@@ -184,8 +208,9 @@ final class Preferences {
             if (!ruleSnapshot().equals(plan.before())) return false;
             var editor = preview == null ? store.edit() : ruleEditor(preview.rule(), preview.connections().notifications(), preview.feeds(), preview.pending());
             if (plan.items() != null) editor.putString("itemRules", plan.items().json().toString());
-            var memory = plan.remember(preview);
-            if (!memory.equals(plan.before().memory())) editor.putString("instructionMemory", memory.encoded());
+            var current = instructionMemory();
+            var memory = plan.remember(preview).retainObservations(current);
+            if (!memory.equals(current)) editor.putString("instructionMemory", memory.encoded());
             if (!editor.commit()) throw new IllegalStateException("无法保存规则，请重试。");
             return true;
         }

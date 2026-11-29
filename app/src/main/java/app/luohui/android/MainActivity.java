@@ -10,6 +10,7 @@ import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaDefaults;
+import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaSource;
@@ -1088,7 +1089,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.84", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.85", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1853,6 +1854,10 @@ public final class MainActivity extends Activity {
     }
 
     private void presentMemory(InstructionPlan plan) {
+        presentMemory(plan, null, () -> {});
+    }
+
+    private void presentMemory(InstructionPlan plan, Runnable dismiss, Runnable saved) {
         var proposal = plan.memoryProposal();
         if (proposal.readsNotes()) {
             instructionMemory(() -> {});
@@ -1860,14 +1865,40 @@ public final class MainActivity extends Activity {
         }
         var content = dialogContent();
         ui.add(content, ui.text(proposal.preview(), 14, Paper.INK, false), 0);
-        new AlertDialog.Builder(this).setTitle(InstructionMemory.PREVIEW).setView(scrollDialog(content))
+        var builder = new AlertDialog.Builder(this).setTitle(InstructionMemory.PREVIEW).setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", (window, button) -> executor.execute(() -> {
                     String result;
-                    try { result = preferences.applyPlan(plan, null) ? InstructionMemory.CHANGED : InstructionMemory.STALE; }
+                    boolean applied = false;
+                    try {
+                        applied = preferences.applyPlan(plan, null);
+                        result = applied ? InstructionMemory.CHANGED : InstructionMemory.STALE;
+                    }
                     catch (Exception error) { result = instructionError(error); }
                     String message = result;
-                    main.post(() -> { if (!isDestroyed()) toast(message); });
-                })).show();
+                    boolean success = applied;
+                    main.post(() -> {
+                        if (isDestroyed()) return;
+                        if (success) saved.run();
+                        toast(message);
+                    });
+                }));
+        if (dismiss != null) builder.setNeutralButton(AgendaHabits.DISMISS, (window, button) -> dismiss.run());
+        builder.show();
+    }
+
+    private void suggestAgendaDefault(AgendaHabits.Candidate habit, View entry) {
+        var today = LocalDate.now();
+        var plan = preferences.agendaDefaultPreview(habit, today);
+        Runnable hide = () -> entry.setVisibility(View.GONE);
+        if (plan == null) { hide.run(); return; }
+        presentMemory(plan, () -> executor.execute(() -> {
+            try {
+                preferences.dismissAgendaDefault(habit, today);
+                main.post(hide);
+            } catch (Exception error) {
+                main.post(() -> { if (!isDestroyed()) toast(instructionError(error)); });
+            }
+        }), hide);
     }
 
     private void showAgenda(InstructionPlan plan) {
@@ -1894,7 +1925,9 @@ public final class MainActivity extends Activity {
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
         var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull)
                 .collect(java.util.stream.Collectors.toList()), query);
-        try { preferences.rememberAgenda(query.anchor(today), selection); }
+        var habit = results.isEmpty() ? null : AgendaHabits.candidate(plan);
+        boolean suggest = false;
+        try { suggest = preferences.rememberAgenda(query.anchor(today), selection, habit, today); }
         catch (Exception unavailable) { toast("无法保存最近查询。"); }
         var pane = dialogContent();
         ui.add(pane, ui.text(query.summary() + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
@@ -1917,7 +1950,12 @@ public final class MainActivity extends Activity {
         var list = new android.widget.ListView(this);
         list.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
-        ui.add(pane, save, 8);
+        if (suggest) {
+            var actions = ui.row();
+            actions.addView(save);
+            ui.marginButton(actions, ui.button(AgendaHabits.SAVE, false, view -> suggestAgendaDefault(habit, view)));
+            ui.add(pane, actions, 8);
+        } else ui.add(pane, save, 8);
         var dialog = builder.show();
         list.setOnItemClickListener((parent, row, position, id) -> {
             dialog.dismiss();

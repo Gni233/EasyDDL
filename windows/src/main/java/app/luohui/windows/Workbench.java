@@ -22,6 +22,7 @@ import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaDefaults;
+import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
@@ -1903,6 +1904,10 @@ public final class Workbench {
     }
 
     private void presentMemory(InstructionPlan plan) {
+        presentMemory(plan, null, () -> {});
+    }
+
+    private void presentMemory(InstructionPlan plan, Runnable dismiss, Runnable saved) {
         var proposal = plan.memoryProposal();
         if (proposal.readsNotes()) {
             instructionMemory(() -> {});
@@ -1910,10 +1915,28 @@ public final class Workbench {
         }
         var preview = wrapped(proposal.preview(), PAPER);
         preview.setColumns(38);
-        if (ask(InstructionMemory.PREVIEW, preview, "保存")) apply(() -> {
-            if (inbox.applyPlan(plan, null)) status.setText(InstructionMemory.CHANGED);
+        var options = dismiss == null ? new String[]{"保存", "取消"} : new String[]{"保存", AgendaHabits.DISMISS, "取消"};
+        int choice = JOptionPane.showOptionDialog(frame, preview, InstructionMemory.PREVIEW, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        if (dismiss != null && choice == 1) dismiss.run();
+        if (choice == 0) apply(() -> {
+            if (inbox.applyPlan(plan, null)) {
+                status.setText(InstructionMemory.CHANGED);
+                saved.run();
+            }
             else error(InstructionMemory.STALE);
         });
+    }
+
+    private void suggestAgendaDefault(AgendaHabits.Candidate habit, JButton entry) {
+        var today = LocalDate.now(zone);
+        var plan = inbox.agendaDefaultPreview(habit, today);
+        Runnable hide = () -> entry.setVisible(false);
+        if (plan == null) { hide.run(); return; }
+        presentMemory(plan, () -> apply(() -> {
+            inbox.dismissAgendaDefault(habit, today);
+            hide.run();
+        }), hide);
     }
 
     private void showAgenda(InstructionPlan plan) {
@@ -1937,7 +1960,9 @@ public final class Workbench {
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
         var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull).toList(), query);
-        try { inbox.rememberAgenda(query.anchor(today), selection); }
+        var habit = results.isEmpty() ? null : AgendaHabits.candidate(plan);
+        boolean suggest = false;
+        try { suggest = inbox.rememberAgenda(query.anchor(today), selection, habit, today); }
         catch (IOException unavailable) { status.setText("无法保存最近查询。"); }
         var body = column(PAPER);
         String summary = query.summary() + " · " + results.size() + " 项";
@@ -1962,7 +1987,12 @@ public final class Workbench {
         else add(body, scroll(matches), 0);
         var save = button(SavedAgendaQuery.SAVE, false, event ->
                 saveAgendaQuery(SwingUtilities.getWindowAncestor((java.awt.Component) event.getSource()), query, ""));
-        add(body, save, 8);
+        if (suggest) {
+            var actions = row(PAPER, FlowLayout.LEFT);
+            actions.add(save);
+            actions.add(button(AgendaHabits.SAVE, false, event -> suggestAgendaDefault(habit, (JButton) event.getSource())));
+            add(body, actions, 8);
+        } else add(body, save, 8);
         var buttons = new ArrayList<String>();
         if (!results.isEmpty()) buttons.add("查看详情");
         if (plan.hasRuleChanges()) buttons.add("预览规则");

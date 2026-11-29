@@ -8,6 +8,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
@@ -290,7 +291,7 @@ final class DesktopInbox {
     ItemRules itemRules() { return itemRules; }
 
     InstructionPlan.Snapshot ruleSnapshot() {
-        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory);
+        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed());
     }
 
     AgendaQuery recentAgenda() { return recentAgenda; }
@@ -317,9 +318,23 @@ final class DesktopInbox {
     }
 
     void rememberAgenda(AgendaQuery query, AgendaSelection selection) throws IOException {
-        if (!query.equals(recentAgenda) || !selection.equals(agendaSelection)) {
-            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, query, selection, recentlyOpened, discussion);
+        rememberAgenda(query, selection, null, null);
+    }
+
+    boolean rememberAgenda(AgendaQuery query, AgendaSelection selection, AgendaHabits.Candidate habit, LocalDate today) throws IOException {
+        var memory = instructionMemory.observeAgenda(habit, today);
+        if (!query.equals(recentAgenda) || !selection.equals(agendaSelection) || memory != instructionMemory) {
+            commit(items, rule, feeds, pendingWebsites, nextId, itemRules, memory, query, selection, recentlyOpened, discussion);
         }
+        return habit != null && habit.suggestedBy(memory, today);
+    }
+
+    void dismissAgendaDefault(AgendaHabits.Candidate habit, LocalDate today) throws IOException {
+        writeInstructionMemory(instructionMemory.dismissAgendaDefault(habit, today));
+    }
+
+    InstructionPlan agendaDefaultPreview(AgendaHabits.Candidate habit, LocalDate today) {
+        return habit.preview(ruleSnapshot(), instructionMemory, today);
     }
 
     void clearInstructionMemory() throws IOException {
@@ -351,7 +366,7 @@ final class DesktopInbox {
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws IOException {
         if (!ruleSnapshot().equals(plan.before())) return false;
         var processing = plan.items() == null ? itemRules : plan.items();
-        var memory = plan.remember(preview);
+        var memory = plan.remember(preview).retainObservations(instructionMemory);
         if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
         else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
         return true;
