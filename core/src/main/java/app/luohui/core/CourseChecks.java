@@ -175,24 +175,28 @@ public final class CourseChecks {
         var saved = read(file);
         boolean changed = saved.entrySet().removeIf(entry -> !recent(entry.getValue(), now, zone));
         for (String assignment : assignments) {
-            Status status = null;
-            long latest = 0;
-            boolean conflict = false;
-            for (var row : rows) {
-                if (!provider.accepts(row.address()) || CourseLinks.assignmentMatch(assignment, row.key()) == 0) continue;
-                Status observed = Status.of(row);
-                if (observed == null || status != null && observed != status) { conflict = true; break; }
-                status = observed;
-                latest = Math.max(latest, row.observedAt());
-            }
-            if (conflict || status == null) continue;
-            var proof = new Receipt(status, latest);
+            var proof = rowReceipt(provider, assignment, rows);
+            if (proof == null) continue;
             var prior = saved.get(assignment);
-            if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= latest) continue;
+            if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= proof.checkedAt) continue;
             saved.put(assignment, proof);
             changed = true;
         }
         if (changed) write(file, saved);
+    }
+
+    /** Reads an assignment from rows of a verified class. */
+    public static Receipt rowReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
+        Status status = null;
+        long latest = 0;
+        for (var row : rows) {
+            if (!provider.accepts(row.address()) || CourseLinks.assignmentMatch(assignment, row.key()) == 0) continue;
+            Status observed = Status.of(row);
+            if (observed == null || status != null && observed != status) return null;
+            status = observed;
+            latest = Math.max(latest, row.observedAt());
+        }
+        return status == null ? null : new Receipt(status, latest);
     }
 
     private static void write(Path file, Map<String, Receipt> saved) throws IOException {

@@ -88,6 +88,10 @@ final class ChaoxingConnect {
 
     synchronized boolean running() { return process != null; }
 
+    synchronized boolean assignmentOpen(Provider provider) {
+        return workWindows.keySet().stream().anyMatch(link -> Provider.forAssignment(link) == provider);
+    }
+
     synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, boolean reviewOnly,
                               Set<String> trackedCourses, CourseProgress.Checkpoint checkpoint,
                               Observer observer) throws IOException {
@@ -121,27 +125,35 @@ final class ChaoxingConnect {
     }
 
     synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
-                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> status) throws IOException {
+                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) throws IOException {
         Route route = route(link, true);
         if (route == null) throw new IOException("作业入口无法识别。");
         Process existing = workWindows.get(route.href);
         if (existing != null && existing.isAlive()) return false;
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href);
         workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, receipt, status));
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, receipt, status, pending));
         return true;
     }
 
     private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details,
-                                Consumer<CourseChecks.Receipt> receipt, Consumer<String> status) {
+                                Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) {
+        boolean needsReceipt = false;
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.equals("WORK_READY")) status.accept("已在轻松汇内打开作答窗口。");
-                else if (line.equals("WORK_STALE")) status.accept("作业入口需要更新。请同步课程作业后再打开。");
+                else if (line.equals("WORK_RETURN")) needsReceipt = true;
+                else if (line.equals("WORK_STALE")) {
+                    needsReceipt = true;
+                    status.accept("作业入口需要更新。");
+                }
                 else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
                 else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
                     var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
-                    if (result != null) receipt.accept(result);
+                    if (result != null) {
+                        needsReceipt = false;
+                        receipt.accept(result);
+                    }
                 }
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
@@ -153,7 +165,9 @@ final class ChaoxingConnect {
             status.accept("作业详情读取中断，可以重新打开。");
         } finally {
             closeInput(workWindow);
-            synchronized (this) { workWindows.remove(link, workWindow); }
+            boolean owned;
+            synchronized (this) { owned = workWindows.remove(link, workWindow); }
+            if (owned && needsReceipt) pending.run();
         }
     }
 

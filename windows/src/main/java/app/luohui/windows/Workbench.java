@@ -148,6 +148,7 @@ public final class Workbench {
     private final WindowsNotifications notifications = new WindowsNotifications();
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final CourseSync courseSync;
+    private final PendingCourseReceipts pendingCourseReceipts;
     private final DesktopSync deviceSync;
     private final FeedChecks feedChecks;
     private final ZoneId zone;
@@ -223,12 +224,14 @@ public final class Workbench {
     private CourseRun courseRun;
     private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
     private Provider queuedCourseWindow;
+    private ReturnReview returnReview;
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
         this.courseSync = new CourseSync(inbox.directory());
+        this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
         this.deviceSync = new DesktopSync(inbox, () -> {
             render(selected);
             updateCourseStatus();
@@ -1185,6 +1188,8 @@ public final class Workbench {
 
     private void openWork(long id, String link) {
         var ref = inbox.itemRef(id);
+        var provider = Provider.forAssignment(link);
+        String key = CourseLinks.assignmentKey(link);
         try {
             boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> SwingUtilities.invokeLater(() -> apply(() -> {
                 if (!frame.isDisplayable()) return;
@@ -1194,25 +1199,34 @@ public final class Workbench {
                 render(selected);
                 reminders();
             })), receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
-                if (!frame.isDisplayable()) return;
-                String key = CourseLinks.assignmentKey(link);
-                var current = ref == null ? null : inbox.rememberedItem(ref);
-                var provider = Provider.forAssignment(link);
-                if (current == null || provider == null || !provider.core().accepts(current.link())) return;
-                String currentKey = CourseLinks.assignmentKey(current.link());
-                if (CourseLinks.assignmentMatch(key, currentKey) == 0 || !CourseChecks.recordReceipt(inbox.directory(),
-                        provider.core(), currentKey, receipt, System.currentTimeMillis(), zone)) return;
-                boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
-                if (inbox.reconcileCourse(submitted ? Set.of(currentKey) : Set.of(), receipt.reopens() ? Set.of(currentKey) : Set.of())) reminders();
-                render(selected);
-                updateCourseStatus();
-                status.setText(submitted ? "课程平台已确认提交。" : receipt.reopens()
-                        ? "课程平台更新了该作业，可再次处理。" : "已核对该作业的提交状态。");
-            })), message -> SwingUtilities.invokeLater(() -> status.setText(message)));
+                saveWorkReceipt(ref, key, provider, receipt);
+            })), message -> SwingUtilities.invokeLater(() -> status.setText(message)),
+                    () -> SwingUtilities.invokeLater(() -> apply(() -> queueReturnReview(ref, key, provider))));
             status.setText(opened ? "正在打开作业详情…" : "该作业的作答窗口已打开。");
         } catch (IOException unavailable) {
             error(unavailable.getMessage());
         }
+    }
+
+    private Item returnedWork(AgendaSelection.Ref ref, String key, Provider provider) {
+        var item = ref == null ? null : inbox.rememberedItem(ref);
+        return item != null && !item.sample() && item.kind() == Kind.HOMEWORK && provider != null
+                && provider.core().accepts(item.link()) && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(item.link())) != 0 ? item : null;
+    }
+
+    private boolean saveWorkReceipt(AgendaSelection.Ref ref, String key, Provider provider, CourseChecks.Receipt receipt) throws IOException {
+        if (!frame.isDisplayable()) return false;
+        var item = returnedWork(ref, key, provider);
+        if (item == null) return false;
+        String currentKey = CourseLinks.assignmentKey(item.link());
+        if (!CourseChecks.recordReceipt(inbox.directory(), provider.core(), currentKey, receipt, System.currentTimeMillis(), zone)) return false;
+        boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
+        if (inbox.reconcileCourse(submitted ? Set.of(currentKey) : Set.of(), receipt.reopens() ? Set.of(currentKey) : Set.of())) reminders();
+        render(selected);
+        updateCourseStatus();
+        status.setText(submitted ? "课程平台已确认提交。" : receipt.reopens()
+                ? "课程平台更新了该作业，可再次处理。" : "已核对该作业的提交状态。");
+        return true;
     }
 
     private void sample() {
@@ -1995,7 +2009,9 @@ public final class Workbench {
         CourseChecks.Condition condition;
         if (!pendingLink && !inbox.rule().courseHomework(provider.core()) && !courseReviewable(item, provider.core(), now)) {
             condition = CourseChecks.Condition.OUTSIDE;
-        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled) {
+        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled
+                || returnReview != null && returnReview.provider == provider && !returnReview.cancelled
+                && CourseLinks.assignmentMatch(returnReview.request.key(), CourseLinks.assignmentKey(item.link())) != 0) {
             condition = CourseChecks.Condition.CHECKING;
         } else if (saved == null) condition = CourseChecks.Condition.CONNECT;
         else if (saved.problem() == ChaoxingConnect.State.LOGIN) condition = CourseChecks.Condition.LOGIN;
@@ -3437,8 +3453,104 @@ public final class Workbench {
 
     private String courseScope(Provider provider) { return CourseReview.scope(inbox.rule(), provider.core(), reviewCourses(provider)); }
 
+    private void queueReturnReview(AgendaSelection.Ref ref, String key, Provider provider) throws IOException {
+        if (!frame.isDisplayable()) return;
+        var item = returnedWork(ref, key, provider);
+        long now = System.currentTimeMillis();
+        if (item == null || returnReviewClass(item, provider, now) == null) return;
+        pendingCourseReceipts.add(ref, key, now);
+        refreshCourses(false);
+    }
+
+    private String returnReviewClass(Item item, Provider provider, long now) {
+        String course = CourseReview.target(provider.core(), item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone));
+        return course != null && course.contains("/") ? course : null;
+    }
+
+    private boolean startReturnReview(long now) throws IOException {
+        for (var request : pendingCourseReceipts.ordered()) {
+            if (request.earliest() > now) break;
+            var ref = request.work().ref();
+            var remembered = inbox.rememberedItem(ref);
+            var provider = remembered == null ? null : Provider.forAssignment(remembered.link());
+            var item = returnedWork(ref, request.key(), provider);
+            String course = item == null ? null : returnReviewClass(item, provider, now);
+            if (course == null) {
+                pendingCourseReceipts.finish(request, true, now);
+                continue;
+            }
+            var prior = CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, null).receipt();
+            if (prior != null && prior.checkedAt() >= request.work().at()
+                    && (prior.status() != CourseChecks.Status.SUBMITTED || item.submitted())
+                    && (!prior.reopens() || !item.submitted())) {
+                pendingCourseReceipts.finish(request, true, now);
+                continue;
+            }
+            if (!courseSync.canResume(provider) || chaoxing.assignmentOpen(provider)) continue;
+            var run = new ReturnReview(request, provider, course, CourseProgress.scope(inbox.rule(), provider.core()));
+            try {
+                if (!chaoxing.open(inbox.directory(), provider, true, false, true, Set.of(course), null,
+                        new ChaoxingConnect.Observer() {
+                    @Override public void scan(ChaoxingConnect.Scan scan) {
+                        SwingUtilities.invokeLater(() -> {
+                            if (!currentReturnReview(run) || !scan.statusOnly()) return;
+                            var checked = scan.classRead();
+                            if (checked != null && checked.target().course().equals(run.course)) run.coverage.add(checked);
+                        });
+                    }
+                    @Override public void report(ChaoxingConnect.Report report) {
+                        if (report.scanned() > 0) SwingUtilities.invokeLater(() -> apply(() -> saveReturnReview(run)));
+                    }
+                    @Override public void state(ChaoxingConnect.State state) {
+                        if (state == ChaoxingConnect.State.LOGIN) SwingUtilities.invokeLater(() -> apply(() -> {
+                            if (!currentReturnReview(run)) return;
+                            courseSync.failed(provider, state, courseScope(provider), System.currentTimeMillis());
+                            run.needsLogin = true;
+                        }));
+                    }
+                    @Override public void closed() { SwingUtilities.invokeLater(() -> returnReviewClosed(run)); }
+                })) return false;
+            } catch (IOException unavailable) {
+                pendingCourseReceipts.finish(request, false, now);
+                continue;
+            }
+            returnReview = run;
+            updateCourseStatus();
+            return true;
+        }
+        return false;
+    }
+
+    private boolean currentReturnReview(ReturnReview run) {
+        return returnReview == run && !run.cancelled && frame.isDisplayable() && courseSync.rememberLogin()
+                && run.scope.equals(CourseProgress.scope(inbox.rule(), run.provider.core()));
+    }
+
+    private void saveReturnReview(ReturnReview run) throws IOException {
+        if (!currentReturnReview(run) || run.received) return;
+        var proof = CourseChecks.rowReceipt(run.provider.core(), run.request.key(), run.coverage.rows());
+        if (proof == null || proof.checkedAt() < run.request.work().at()) return;
+        if (saveWorkReceipt(run.request.work().ref(), run.request.key(), run.provider, proof)) {
+            pendingCourseReceipts.finish(run.request, true, System.currentTimeMillis());
+            run.received = true;
+        }
+    }
+
+    private void returnReviewClosed(ReturnReview run) {
+        if (returnReview != run) return;
+        boolean current = currentReturnReview(run);
+        returnReview = null;
+        if (!frame.isDisplayable()) return;
+        if (current && !run.needsLogin && !run.received) apply(() -> pendingCourseReceipts.finish(run.request, false, System.currentTimeMillis()));
+        var queued = queuedCourseWindow;
+        queuedCourseWindow = null;
+        if (queued == null) refreshCourses(false);
+        else launchChaoxing(queued, false);
+        updateCourseStatus();
+    }
+
     private void refreshCourses(boolean requested) {
-        if (courseRun != null) return;
+        if (courseRun != null || returnReview != null) return;
         long now = System.currentTimeMillis();
         var available = readyCourseProviders();
         if (requested) {
@@ -3449,12 +3561,23 @@ public final class Workbench {
             return;
         }
         if (now < courseRetryAfter) return;
-        var next = available.stream().filter(provider -> courseSync.nextCheck(provider, now, courseScope(provider)) <= now)
+        try { if (startReturnReview(now)) return; }
+        catch (IOException unavailable) { status.setText("待核对作业暂时无法保存。"); }
+        var next = available.stream().filter(provider -> !chaoxing.assignmentOpen(provider)
+                        && courseSync.nextCheck(provider, now, courseScope(provider)) <= now)
                 .min(java.util.Comparator.comparingLong(provider -> courseSync.nextCheck(provider, now, courseScope(provider))));
         next.ifPresent(provider -> launchChaoxing(provider, true));
     }
 
     private void launchChaoxing(Provider provider, boolean background) {
+        if (returnReview != null) {
+            if (!background) {
+                queuedCourseWindow = provider;
+                returnReview.cancelled = true;
+                chaoxing.interruptBackground();
+            }
+            return;
+        }
         if (courseRun != null) {
             if (!background && courseRun.background) {
                 queuedCourseWindow = provider;
@@ -3626,6 +3749,7 @@ public final class Workbench {
         if (queued != null) launchChaoxing(queued, false);
         else {
             if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
+            else apply(() -> startReturnReview(System.currentTimeMillis()));
             updateCourseStatus();
         }
     }
@@ -3676,6 +3800,7 @@ public final class Workbench {
         if (!enabled) activity = "课程作业未纳入当前汇入规则";
         else if (run != null && !run.message.isEmpty()) activity = run.message;
         else if (run != null) activity = run.background ? "正在后台检查课程" : "课程窗口已打开";
+        else if (returnReview != null && returnReview.provider == provider) activity = "正在核对作答回执";
         else if (saved == null) activity = "课程平台尚未连接";
         else if (!courseSync.rememberLogin()) activity = "记住登录已关闭，自动同步暂停";
         else if (saved.problem() != null) activity = courseMessage(saved.problem());
@@ -3716,6 +3841,22 @@ public final class Workbench {
             case TIMEOUT -> "课程检查已超时，稍后重试。";
             case ERROR -> "课程同步中断，稍后重试。";
         };
+    }
+
+    private static final class ReturnReview {
+        final PendingCourseReceipts.Request request;
+        final Provider provider;
+        final String course;
+        final String scope;
+        final CourseBackfill.Coverage coverage = new CourseBackfill.Coverage();
+        boolean received, cancelled, needsLogin;
+
+        ReturnReview(PendingCourseReceipts.Request request, Provider provider, String course, String scope) {
+            this.request = request;
+            this.provider = provider;
+            this.course = course;
+            this.scope = scope;
+        }
     }
 
     private static final class CourseRun {

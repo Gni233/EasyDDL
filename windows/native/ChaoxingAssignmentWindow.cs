@@ -210,6 +210,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             args.Cancel = true;
             if (returning) return;
             returning = true;
+            Console.WriteLine("WORK_RETURN");
             Hide();
             await Task.Yield();
             try
