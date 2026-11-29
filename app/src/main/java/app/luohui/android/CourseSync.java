@@ -50,6 +50,14 @@ final class CourseSync {
         values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE);
     }
 
+    void observe(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        values.registerOnSharedPreferenceChangeListener(listener);
+    }
+
+    void unobserve(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        values.unregisterOnSharedPreferenceChangeListener(listener);
+    }
+
     long nextCheck(Provider provider, long now, String scope) {
         String key = provider.name();
         if (state(provider).equals(State.LOGIN.name()) || !hasSession(provider) && progress(provider).read(scope, now) == null) return -1;

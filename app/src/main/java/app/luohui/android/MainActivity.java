@@ -27,7 +27,9 @@ import app.luohui.core.ModelRules;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
@@ -142,10 +144,19 @@ public final class MainActivity extends Activity {
     private int itemLimit = 60;
     private int inboxScroll;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
+    private final Runnable courseAnswersChanged = () -> {
+        if (!isDestroyed() && !isFinishing()) for (var update : List.copyOf(courseAnswerUpdates)) update.run();
+    };
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener courseStateChanged = (values, key) -> {
+        main.removeCallbacks(courseAnswersChanged);
+        main.post(courseAnswersChanged);
+    };
     private final Runnable refresh = () -> {
         if (!isDestroyed() && !isFinishing()) {
             if (!settingsOpen && openedId < 0 && timeline != null) renderTimeline();
             else render(true);
+            courseAnswersChanged.run();
             learnHomework();
         }
     };
@@ -166,6 +177,7 @@ public final class MainActivity extends Activity {
         deviceSync = AndroidSync.get(this);
         if (deviceSync != null) deviceSync.subscribe(syncChanges);
         courses = new CourseSync(this);
+        courses.observe(courseStateChanged);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         root = ui.column();
         root.setBackgroundColor(Paper.BACKGROUND);
@@ -214,6 +226,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         render(true);
+        courseAnswersChanged.run();
         Reminders.restore(this);
         learnHomework();
         if (returnedAssignment != null) checkReturnedAssignment();
@@ -241,6 +254,9 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         InboxStore.unsubscribe(changes);
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
+        courses.unobserve(courseStateChanged);
+        main.removeCallbacks(courseAnswersChanged);
+        courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
         store.close();
@@ -1889,20 +1905,29 @@ public final class MainActivity extends Activity {
 
     private void showSubmissionAnswers(List<SubmissionQuestion.Match> matches) {
         var content = dialogContent();
+        var visibleAnswers = new LinkedHashMap<LinearLayout, AgendaSelection.Ref>();
         for (var match : matches) {
             var row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
             ui.add(content, row, 12);
-            if (match.options().size() == 1) showSubmissionAnswer(row, match.options().get(0).ref());
+            if (match.options().size() == 1) {
+                var ref = match.options().get(0).ref();
+                visibleAnswers.put(row, ref);
+                showSubmissionAnswer(row, ref);
+            }
             else {
                 ui.add(row, ui.text(match.term(), 16, Paper.INK, true), 0);
                 if (match.options().isEmpty()) ui.add(row, ui.text(SubmissionQuestion.MISSING, 14, Paper.MUTED, false), 4);
                 else ui.add(row, ui.button("选择作业", false, () -> chooseItem(match.choices(), "选择「" + match.term() + "」的作业",
                         item -> (item.course().isEmpty() ? "" : " · " + item.course()) + (item.due() == null ? "" : " · " + Reminders.date(item.due())),
-                        item -> showSubmissionAnswer(row, item.ref()))), 4);
+                        item -> {
+                            visibleAnswers.put(row, item.ref());
+                            showSubmissionAnswer(row, item.ref());
+                        })), 4);
             }
         }
-        new AlertDialog.Builder(this).setTitle(SubmissionQuestion.HEADING).setView(scrollDialog(content)).setPositiveButton("关闭", null).show();
+        var dialog = new AlertDialog.Builder(this).setTitle(SubmissionQuestion.HEADING).setView(scrollDialog(content)).setPositiveButton("关闭", null).create();
+        showCourseAnswerDialog(dialog, () -> visibleAnswers.forEach(this::showSubmissionAnswer));
     }
 
     private void showSubmissionAnswer(LinearLayout row, AgendaSelection.Ref ref) {
@@ -1916,6 +1941,7 @@ public final class MainActivity extends Activity {
         var line = ui.text(answer, 14, Paper.INK, false);
         line.setTextIsSelectable(true);
         ui.add(row, line, 4);
+        addCourseAnswerAction(row, facts.ref(), check, now);
     }
 
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
@@ -1924,7 +1950,8 @@ public final class MainActivity extends Activity {
         try { preferences.rememberDiscussed(facts.ref(), System.currentTimeMillis(), question.fields()); }
         catch (Exception unavailable) { toast("暂无法保存这次问答的事项。"); }
         var content = dialogContent();
-        ui.add(content, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+        var title = ui.text(agendaItemTitle(facts), 16, Paper.INK, true);
+        ui.add(content, title, 0);
         boolean fromQuery = question.reference() != null && question.reference().query();
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
                 .setNegativeButton("关闭", null).setNeutralButton("继续问", (window, button) -> composeInstruction(null, facts.ref()))
@@ -1933,23 +1960,87 @@ public final class MainActivity extends Activity {
         boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
         var item = asksEntry || asksSubmission ? store.rememberedEntry(facts.ref()) : null;
         var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
-        var check = asksSubmission ? courses.checkDetail(item, preferences.rule(), checkingCourse, System.currentTimeMillis()) : null;
-        for (var answer : question.answer(facts, ZoneId.systemDefault(), entry, check)) {
-            var line = ui.text(answer.text(), 14, Paper.INK, false);
-            line.setTextIsSelectable(true);
-            ui.add(content, line, 8);
-            if (answer.section() != null) {
-                ui.add(content, ui.button("查看" + answer.section().label, false, () -> {
-                    dialog.dismiss();
-                    openAnswerDetails(facts.ref(), answer.section(), fromQuery);
-                }), 4);
-            }
-        }
+        var fields = ui.column();
+        ui.add(content, fields, 0);
+        Runnable readAnswer = () -> {
+            long now = System.currentTimeMillis();
+            var current = asksSubmission ? store.answer(question, facts.ref(), preferences) : facts;
+            fields.removeAllViews();
+            if (current == null) { ui.add(fields, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 8); return; }
+            if (asksSubmission) title.setText(agendaItemTitle(current));
+            var check = asksSubmission ? courses.checkDetail(store.rememberedEntry(current.ref()), preferences.rule(), checkingCourse, now) : null;
+            addAnswerFields(fields, dialog, question.answer(current, ZoneId.systemDefault(), entry, check), current.ref(), fromQuery);
+            if (asksSubmission) addCourseAnswerAction(fields, current.ref(), check, now);
+        };
+        readAnswer.run();
         if (entry != null) ui.add(content, ui.button(entry.label(), false, () -> {
             dialog.dismiss();
             openItemEntry(facts.ref(), entry, fromQuery);
         }), 8);
+        if (asksSubmission) showCourseAnswerDialog(dialog, readAnswer);
+        else dialog.show();
+    }
+
+    private void addAnswerFields(LinearLayout panel, AlertDialog dialog, List<AgendaItemQuery.Answer> answers,
+                                 AgendaSelection.Ref ref, boolean fromQuery) {
+        for (var answer : answers) {
+            var line = ui.text(answer.text(), 14, Paper.INK, false);
+            line.setTextIsSelectable(true);
+            ui.add(panel, line, 8);
+            if (answer.section() != null) {
+                ui.add(panel, ui.button("查看" + answer.section().label, false, () -> {
+                    dialog.dismiss();
+                    openAnswerDetails(ref, answer.section(), fromQuery);
+                }), 4);
+            }
+        }
+    }
+
+    private void showCourseAnswerDialog(AlertDialog dialog, Runnable update) {
+        courseAnswerUpdates.add(update);
+        dialog.setOnDismissListener(window -> courseAnswerUpdates.remove(update));
         dialog.show();
+    }
+
+    private void addCourseAnswerAction(LinearLayout row, AgendaSelection.Ref ref, CourseChecks.Detail check, long now) {
+        if (check == null || check.action() == null || !courseReviewable(store.rememberedEntry(ref), check.provider(), now)) return;
+        ui.add(row, ui.button(check.action().label(check.provider()), false, () -> checkCourseAnswer(ref)), 4);
+    }
+
+    private boolean courseReviewable(InboxStore.Entry item, Provider provider, long now) {
+        return item != null && CourseReview.target(provider, item.link(), item.updated(), item.due(),
+                CourseReview.cutoff(now, ZoneId.systemDefault())) != null;
+    }
+
+    private void checkCourseAnswer(AgendaSelection.Ref ref) {
+        long now = System.currentTimeMillis();
+        var item = store.rememberedEntry(ref);
+        var rule = preferences.rule();
+        var check = courses.checkDetail(item, rule, checkingCourse, now);
+        if (check == null || check.action() == null || !courseReviewable(item, check.provider(), now)) return;
+        var provider = check.provider();
+        if (!courses.tracksAssignments(rule, provider)) return;
+        if (check.action() != CourseChecks.Action.REVIEW) { LinkRouter.connect(this, provider); return; }
+        if (courseDiscovery != null || resolvingReturned) { toast("正在核对课程，稍后可重试。"); return; }
+        CourseSyncJob.beginInteractive(this, this, provider);
+        try {
+            courseDiscovery = new CourseDiscovery(this, provider, report -> finishAnswerCheck());
+            checkingCourse = provider;
+            courseDiscovery.start();
+            courseAnswersChanged.run();
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            if (courseDiscovery != null) courseDiscovery.close();
+            finishAnswerCheck();
+            toast("课程网页暂不可用，可重试。");
+        }
+    }
+
+    private void finishAnswerCheck() {
+        courseDiscovery = null;
+        checkingCourse = null;
+        CourseSyncJob.endInteractive(this, this);
+        courseAnswersChanged.run();
+        if (returnedAssignment != null) checkReturnedAssignment();
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {

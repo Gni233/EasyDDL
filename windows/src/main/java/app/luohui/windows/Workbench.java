@@ -222,6 +222,7 @@ public final class Workbench {
     private CourseRun courseRun;
     private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
     private Provider queuedCourseWindow;
+    private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
@@ -1829,22 +1830,33 @@ public final class Workbench {
         if (question == null) { error(SubmissionQuestion.ASK_NAME); return; }
         var body = column(PAPER);
         var matches = inbox.submissionMatches(question, System.currentTimeMillis());
+        var visibleAnswers = new LinkedHashMap<JPanel, AgendaSelection.Ref>();
         for (var match : matches) {
             var row = column(PAPER);
             add(body, row, 10);
-            if (match.options().size() == 1) showSubmissionAnswer(row, match.options().getFirst().ref());
+            if (match.options().size() == 1) {
+                var ref = match.options().getFirst().ref();
+                visibleAnswers.put(row, ref);
+                showSubmissionAnswer(row, ref);
+            }
             else {
                 add(row, wrapped(match.term() + (match.options().isEmpty() ? "\n" + SubmissionQuestion.MISSING : ""), PAPER), 4);
                 if (!match.options().isEmpty()) {
                     add(row, button("选择作业", false, event -> chooseItem(match.choices(), "选择「" + match.term() + "」的作业",
                             item -> (item.course().isEmpty() ? "" : " · " + item.course()) + (item.due() == null ? "" : " · " + date(item.due())),
-                            item -> showSubmissionAnswer(row, item.ref()))), 0);
+                            item -> {
+                                visibleAnswers.put(row, item.ref());
+                                showSubmissionAnswer(row, item.ref());
+                            })), 0);
                 }
             }
         }
         var pane = scroll(body);
-        pane.setPreferredSize(new Dimension(475, Math.min(438, 116 * matches.size())));
-        JOptionPane.showMessageDialog(frame, pane, SubmissionQuestion.HEADING, JOptionPane.PLAIN_MESSAGE);
+        pane.setPreferredSize(new Dimension(475, Math.min(455, 142 * matches.size())));
+        Runnable refresh = () -> visibleAnswers.forEach(this::showSubmissionAnswer);
+        courseAnswerUpdates.add(refresh);
+        try { JOptionPane.showMessageDialog(frame, pane, SubmissionQuestion.HEADING, JOptionPane.PLAIN_MESSAGE); }
+        finally { courseAnswerUpdates.remove(refresh); }
     }
 
     private void showSubmissionAnswer(JPanel row, AgendaSelection.Ref ref) {
@@ -1856,6 +1868,8 @@ public final class Workbench {
             var check = courseCheckDetail(inbox.rememberedItem(facts.ref()), now);
             var answer = SubmissionQuestion.ITEM.answer(facts, zone, null, check).getFirst().text();
             add(row, wrapped(agendaItemTitle(facts) + "\n" + answer, PAPER), 0);
+            var action = courseAnswerAction(facts.ref(), check, now);
+            if (action != null) add(row, action, 5);
         }
         row.revalidate();
         row.repaint();
@@ -1874,8 +1888,7 @@ public final class Workbench {
         var check = asksSubmission ? courseCheckDetail(item, now) : null;
         boolean fromQuery = question.reference() != null && question.reference().query();
         var answers = question.answer(facts, zone, entry, check);
-        var message = agendaItemTitle(facts) + (answers.isEmpty() ? "" : "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
-                .collect(java.util.stream.Collectors.joining("\n\n")));
+        var message = itemAnswerText(facts, answers);
         var sections = answers.stream().map(AgendaItemQuery.Answer::section).filter(java.util.Objects::nonNull).distinct().toList();
         var actions = new ArrayList<>(List.of("继续问", "查看详情", "关闭"));
         sections.forEach(section -> actions.add("查看" + section.label));
@@ -1886,24 +1899,72 @@ public final class Workbench {
             text.setRows(Math.min(16, message.split("\\R").length + 2));
             content = scroll(text);
         }
-        if (entry != null) {
+        JPanel courseAction = asksSubmission ? column(PAPER) : null;
+        if (entry != null || courseAction != null) {
             var body = column(PAPER);
             add(body, content, 0);
-            add(body, button(entry.label(), false, event -> {
+            if (courseAction != null) {
+                add(body, courseAction, 3);
+                var action = courseAnswerAction(facts.ref(), check, now);
+                if (action != null) add(courseAction, action, 0);
+            }
+            if (entry != null) add(body, button(entry.label(), false, event -> {
                 var window = SwingUtilities.getWindowAncestor(body);
                 if (window != null) window.dispose();
                 openItemEntry(facts.ref(), entry, fromQuery);
             }), 6);
             content = body;
         }
-        int selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
-                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
+        Runnable refresh = () -> {
+            long currentTime = System.currentTimeMillis();
+            var current = inbox.answer(question, facts.ref(), currentTime);
+            courseAction.removeAll();
+            if (current == null) text.setText(AgendaItemQuery.UNAVAILABLE);
+            else {
+                var latest = courseCheckDetail(inbox.rememberedItem(current.ref()), currentTime);
+                text.setText(itemAnswerText(current, question.answer(current, zone, entry, latest)));
+                var action = courseAnswerAction(current.ref(), latest, currentTime);
+                if (action != null) add(courseAction, action, 0);
+            }
+            courseAction.revalidate();
+            courseAction.repaint();
+        };
+        if (courseAction != null) courseAnswerUpdates.add(refresh);
+        int selection;
+        try {
+            selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
+        } finally { courseAnswerUpdates.remove(refresh); }
         if (selection == 0) {
             SwingUtilities.invokeLater(() -> composeDraft(null, facts.ref(), ""));
         } else if (selection == 1 || selection >= 3) {
             if (fromQuery) leaveAgenda(facts.ref());
             openAnswerDetails(facts.ref(), selection == 1 ? null : sections.get(selection - 3));
         }
+    }
+
+    private String itemAnswerText(AgendaItemQuery.Facts facts, List<AgendaItemQuery.Answer> answers) {
+        return agendaItemTitle(facts) + (answers.isEmpty() ? "" : "\n\n" + answers.stream().map(AgendaItemQuery.Answer::text)
+                .collect(java.util.stream.Collectors.joining("\n\n")));
+    }
+
+    private JButton courseAnswerAction(AgendaSelection.Ref ref, CourseChecks.Detail check, long now) {
+        if (check == null || check.action() == null || !courseReviewable(inbox.rememberedItem(ref), check.provider(), now)) return null;
+        return button(check.action().label(check.provider()), false, event -> checkCourseAnswer(ref));
+    }
+
+    private boolean courseReviewable(Item item, CourseLinks.Provider provider, long now) {
+        return item != null && CourseReview.target(provider, item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) != null;
+    }
+
+    private void checkCourseAnswer(AgendaSelection.Ref ref) {
+        long now = System.currentTimeMillis();
+        var item = inbox.rememberedItem(ref);
+        var check = courseCheckDetail(item, now);
+        if (check == null || check.action() == null || !courseReviewable(item, check.provider(), now)) return;
+        var provider = Provider.valueOf(check.provider().name());
+        if (!tracksCourseAssignments(provider)) return;
+        launchChaoxing(provider, check.action() == CourseChecks.Action.REVIEW && courseRun == null);
     }
 
     private CourseChecks.Detail courseCheckDetail(Item item, long now) {
@@ -1915,7 +1976,7 @@ public final class Workbench {
         if (!inbox.rule().courseHomework(provider.core())
                 && CourseReview.target(provider.core(), item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
             condition = CourseChecks.Condition.OUTSIDE;
-        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished) {
+        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled) {
             condition = CourseChecks.Condition.CHECKING;
         } else if (saved == null) condition = CourseChecks.Condition.CONNECT;
         else if (saved.problem() == ChaoxingConnect.State.LOGIN) condition = CourseChecks.Condition.LOGIN;
@@ -3460,6 +3521,7 @@ public final class Workbench {
         courseSyncButton.setText(inbox.rule().courseHomework() ? "立即同步课程"
                 : readyCourseProviders().stream().anyMatch(provider -> !reviewCourses(provider).isEmpty())
                 ? "立即核对提交" : IntakeConnections.ADD_COURSE);
+        for (var refresh : List.copyOf(courseAnswerUpdates)) refresh.run();
     }
 
     private String courseStatus() {

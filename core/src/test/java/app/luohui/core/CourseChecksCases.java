@@ -49,6 +49,12 @@ public final class CourseChecksCases {
                 false, true, true, GeneralItems.Status.OPEN, WORK, List.of(), null);
         require(query.answer(facts, ZONE, null, confirmed).getFirst().text().contains("已由课程平台确认\n国科大在线核对 · 2026-11-29 09:05"),
                 "answer includes both persisted item status and the exact receipt time");
+        require(check.action() == CourseChecks.Action.REVIEW && confirmed.action().label(PROVIDER).equals("重新核对"), "known provider can be checked again");
+        require(new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.CONNECT).action().label(PROVIDER).equals("连接国科大在线")
+                && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.LOGIN).action().label(PROVIDER).equals("登录国科大在线"), "connection and sign-in use the answer's provider");
+        var reading = new CourseChecks.Detail(PROVIDER, confirmed.receipt(), CourseChecks.Condition.CHECKING);
+        require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
+                && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
     }
 

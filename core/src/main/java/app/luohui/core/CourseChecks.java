@@ -40,7 +40,29 @@ public final class CourseChecks {
     public enum Condition { WAITING, CONNECT, LOGIN, CHECKING, UNAVAILABLE, OUTSIDE, PAUSED }
     public record Receipt(Status status, long checkedAt) {}
 
+    public enum Action {
+        REVIEW, CONNECT, SIGN_IN;
+
+        public String label(CourseLinks.Provider provider) {
+            return switch (this) {
+                case REVIEW -> "重新核对";
+                case CONNECT -> "连接" + provider.label;
+                case SIGN_IN -> "登录" + provider.label;
+            };
+        }
+    }
+
     public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
+        public Action action() {
+            if (condition == null) return null;
+            return switch (condition) {
+                case WAITING, UNAVAILABLE -> Action.REVIEW;
+                case CONNECT -> Action.CONNECT;
+                case LOGIN, PAUSED -> Action.SIGN_IN;
+                case CHECKING, OUTSIDE -> null;
+            };
+        }
+
         public String describe(boolean submitted, boolean done, ZoneId zone) {
             var lines = new ArrayList<String>();
             boolean differs = submitted && receipt != null && receipt.status != Status.SUBMITTED;
@@ -54,7 +76,7 @@ public final class CourseChecks {
                 String label = differs ? "上次显示" + receipt.status.label : "核对";
                 lines.add(provider.label + label + " · " + TIME.format(Instant.ofEpochMilli(receipt.checkedAt).atZone(zone)));
             }
-            if (!submitted || differs) {
+            if (!submitted || differs || condition == Condition.CHECKING) {
                 String note = condition == null ? "" : switch (condition) {
                     case WAITING -> receipt == null ? "这份作业的状态仍待核对。" : "";
                     case CONNECT -> "等待连接" + provider.label + "。";
