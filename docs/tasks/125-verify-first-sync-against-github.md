@@ -13,5 +13,5 @@
 ## 验收进度
 
 - GitHub 的公开 API 确认注册归属为 `Gni233`，登记的权限为仓库创建、内容读写与元数据只读。
-- 已通过正式 GitHub App 申请设备验证码。测试在等待用户于 GitHub 完成设备授权。
+- 已通过正式 GitHub App 申请设备验证码。联调进程在收到设备授权前等到该验证码过期，因此尚未进入本轮建仓和写入验证。
 - 等待期间补齐了短暂断网的处理。Windows 和 Android 在授权请求遇到连接超时或临时网络中断后，会降低轮询频率并继续等待同一次授权。共享测试覆盖了断网恢复和 GitHub 的 `slow_down` 响应。 [OAuth 设备授权标准](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)
