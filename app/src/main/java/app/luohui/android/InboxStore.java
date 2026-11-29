@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeProbe;
@@ -82,7 +83,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Preferences preferences;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 11);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 12);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -114,10 +115,11 @@ final class InboxStore extends SQLiteOpenHelper {
         createWorkDetails(database);
         createEntryReferences(database);
         createActivityHistory(database);
+        createAgendaUpdates(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 11) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 12) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -140,6 +142,42 @@ final class InboxStore extends SQLiteOpenHelper {
             database.execSQL("ALTER TABLE agenda_activity ADD COLUMN after_time TEXT");
         }
         if (oldVersion < 11) database.execSQL("ALTER TABLE evidence ADD COLUMN provenance TEXT");
+        if (oldVersion < 12) createAgendaUpdates(database);
+    }
+
+    private static void createAgendaUpdates(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE agenda_updates (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_id INTEGER NOT NULL UNIQUE REFERENCES entries(id) ON DELETE CASCADE,
+                    change_key TEXT
+                )
+                """);
+        database.execSQL("""
+                CREATE TRIGGER clear_processed_receipt AFTER UPDATE OF done ON entries WHEN NEW.done <> 0
+                BEGIN
+                    DELETE FROM agenda_updates WHERE entry_id = NEW.id AND change_key IS NULL;
+                END
+                """);
+    }
+
+    int updateCount() {
+        try (var count = getReadableDatabase().compileStatement("SELECT COUNT(*) FROM agenda_updates")) {
+            return (int) count.simpleQueryForLong();
+        }
+    }
+
+    List<AgendaUpdate> updates() {
+        var result = new ArrayList<AgendaUpdate>();
+        try (var rows = getReadableDatabase().rawQuery("SELECT seq, entry_id, change_key FROM agenda_updates ORDER BY seq DESC", null)) {
+            while (rows.moveToNext()) result.add(new AgendaUpdate(rows.getLong(0), rows.getLong(1),
+                    rows.isNull(2) ? null : AgendaActivity.Key.stored(rows.getString(2))));
+        }
+        return result;
+    }
+
+    void reviewUpdates(long through) {
+        if (through > 0) getWritableDatabase().delete("agenda_updates", "seq <= ?", new String[]{Long.toString(through)});
     }
 
     private static void createActivityHistory(SQLiteDatabase database) {
@@ -180,7 +218,11 @@ final class InboxStore extends SQLiteOpenHelper {
             values.put("id", next.simpleQueryForLong());
         }
         database.execSQL("UPDATE entry_sequence SET next_id = next_id + 1 WHERE id = 1");
-        return database.insertOrThrow("entries", null, values);
+        long id = database.insertOrThrow("entries", null, values);
+        if (!Boolean.TRUE.equals(values.getAsBoolean("demo")) && !Boolean.TRUE.equals(values.getAsBoolean("done"))) {
+            database.execSQL("INSERT INTO agenda_updates (entry_id) VALUES (?)", new Object[]{id});
+        }
+        return id;
     }
 
     private static void createWorkDetails(SQLiteDatabase database) {
@@ -670,6 +712,17 @@ final class InboxStore extends SQLiteOpenHelper {
         String[] oldId = {Long.toString(from)};
         database.execSQL("INSERT INTO item_merges (old_id, fingerprint) SELECT entry_id, fingerprint FROM evidence WHERE entry_id = ?", oldId);
         database.execSQL("""
+                DELETE FROM agenda_updates WHERE entry_id = ? AND change_key IN (
+                    SELECT kind || ':' || source || ':' || occurred_at FROM agenda_activity WHERE entry_id = ?
+                )
+                """, new Object[]{from, to});
+        database.execSQL("""
+                DELETE FROM agenda_updates WHERE entry_id = ? AND seq < COALESCE((
+                    SELECT seq FROM agenda_updates WHERE entry_id = ? AND change_key IS NOT NULL
+                ), 0)
+                """, new Object[]{to, from});
+        database.execSQL("UPDATE OR IGNORE agenda_updates SET entry_id = ? WHERE entry_id = ? AND change_key IS NOT NULL", new Object[]{to, from});
+        database.execSQL("""
                 INSERT OR IGNORE INTO agenda_activity(entry_id, kind, source, occurred_at, before_time, after_time)
                 SELECT ?, kind, source, occurred_at, before_time, after_time FROM agenda_activity WHERE entry_id = ?
                 """, new Object[]{to, from});
@@ -679,9 +732,17 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static void recordActivity(SQLiteDatabase database, long id, AgendaActivity event) {
         if (event == null || event.at() <= 0) return;
-        database.execSQL("INSERT OR IGNORE INTO agenda_activity (entry_id, kind, source, occurred_at, before_time, after_time) VALUES (?, ?, ?, ?, ?, ?)",
-                new Object[]{id, event.type().name(), event.source().name(), event.at(),
-                        event.before() == null ? null : event.before().encode(), event.after() == null ? null : event.after().encode()});
+        var change = new ContentValues();
+        change.put("entry_id", id);
+        change.put("kind", event.type().name());
+        change.put("source", event.source().name());
+        change.put("occurred_at", event.at());
+        change.put("before_time", event.before() == null ? null : event.before().encode());
+        change.put("after_time", event.after() == null ? null : event.after().encode());
+        if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0) {
+            database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0",
+                    new Object[]{event.key().encode(), id});
+        }
     }
 
     Map<Long, List<AgendaActivity>> agendaActivity() { return readAgendaActivity(null); }

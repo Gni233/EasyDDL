@@ -9,6 +9,8 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaUpdate;
+import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
@@ -121,6 +123,7 @@ public final class MainActivity extends Activity {
     private ItemRules itemRules = ItemRules.empty();
     private CourseRoster itemRoster;
     private Button allDates;
+    private Button updatesButton;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
     private Intake.Source source;
@@ -274,6 +277,7 @@ public final class MainActivity extends Activity {
         boolean home = !settingsOpen && openedId < 0;
         int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         root.removeAllViews();
+        updatesButton = null;
         timeline = null;
         dateScroll = null;
         dateTail = null;
@@ -360,7 +364,11 @@ public final class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        ui.add(body, search, 0);
+        var searchRow = ui.row();
+        ui.weight(searchRow, search);
+        updatesButton = ui.button("", false, this::showUpdates);
+        ui.marginButton(searchRow, updatesButton);
+        ui.add(body, searchRow, 0);
         LinearLayout axis = ui.row();
         axis.setPadding(ui.dp(6), ui.dp(3), ui.dp(4), ui.dp(3));
         allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
@@ -383,6 +391,40 @@ public final class MainActivity extends Activity {
         renderTimeline();
     }
 
+    private void renderUpdateCount() {
+        if (updatesButton == null) return;
+        int count = store.updateCount();
+        updatesButton.setText(AgendaUpdate.countLabel(count));
+        updatesButton.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void showUpdates() {
+        var pending = store.updates();
+        if (pending.isEmpty()) {
+            renderUpdateCount();
+            return;
+        }
+        var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
+        var updates = new ArrayList<AgendaUpdate.Row>();
+        for (var mark : pending) {
+            var item = store.find(mark.itemId());
+            if (item == null) continue;
+            var ref = store.itemRef(item.id());
+            var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event));
+        }
+        if (updates.isEmpty()) return;
+        var labels = updates.stream().map(row -> row.title() + "\n" + row.caption(ZoneId.systemDefault())).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(AgendaUpdate.HEADING).setItems(labels, (dialog, position) -> {
+            var ref = updates.get(position).ref();
+            if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
+            else openAnswerDetails(ref, null);
+        }).setNegativeButton("关闭", null).setNeutralButton(AgendaUpdate.REVIEWED, (dialog, button) -> {
+            store.reviewUpdates(pending.get(0).sequence());
+            renderUpdateCount();
+        }).show();
+    }
+
     private void showSourceFilter() {
         Intake.Source[] sources = Intake.Source.values();
         String[] names = new String[sources.length + 1];
@@ -402,6 +444,7 @@ public final class MainActivity extends Activity {
 
     private void renderTimeline() {
         if (timeline == null) return;
+        renderUpdateCount();
         dates.clear();
         displays.clear();
         timeline.removeAllViews();
@@ -948,7 +991,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.80", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.81", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {

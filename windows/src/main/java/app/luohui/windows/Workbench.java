@@ -21,6 +21,8 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AgendaActivity;
+import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
@@ -157,6 +159,7 @@ public final class Workbench {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
     private final JTextField search = new SearchField();
+    private final JButton updatesButton = button("", false, event -> showUpdates());
     private final JButton moreActions = moreButton(event -> showActions());
     private final JPanel dateStrip = new JPanel(null) {
         @Override public boolean isOptimizedDrawingEnabled() { return false; }
@@ -464,6 +467,8 @@ public final class Workbench {
         top.add(brand, BorderLayout.WEST);
         JPanel actions = row(PAPER, FlowLayout.RIGHT);
         actions.add(search);
+        updatesButton.setVisible(false);
+        actions.add(updatesButton);
         actions.add(button("汇入", true, event -> draft()));
         actions.add(button("设置", false, event -> openSettings()));
         moreActions.setToolTipText("更多操作");
@@ -596,11 +601,55 @@ public final class Workbench {
             selected = visible.get(index).id();
         }
         rendering = false;
+        renderUpdateCount();
         selected(moreActions, channel != null);
         moreActions.getAccessibleContext().setAccessibleName(channel == null ? "更多操作" : "更多操作，已筛选来源");
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
+    }
+
+    private void renderUpdateCount() {
+        int count = inbox.updateCount();
+        updatesButton.setText(AgendaUpdate.countLabel(count));
+        updatesButton.setVisible(count > 0);
+    }
+
+    private void showUpdates() {
+        var pending = inbox.updates();
+        if (pending.isEmpty()) {
+            renderUpdateCount();
+            return;
+        }
+        var updates = new ArrayList<AgendaUpdate.Row>();
+        for (var mark : pending) {
+            var item = inbox.item(mark.itemId());
+            if (item == null) continue;
+            var ref = inbox.itemRef(item.id());
+            var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event));
+        }
+        if (updates.isEmpty()) return;
+        var list = new JList<>(updates.stream().map(row -> row.title() + "   ·   " + row.caption(zone)).toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        list.setCellRenderer(renderer);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setSelectedIndex(0);
+        list.setVisibleRowCount(Math.min(12, updates.size()));
+        var pane = scroll(list);
+        pane.setPreferredSize(new Dimension(540, Math.min(330, Math.max(80, updates.size() * 30))));
+        String[] choices = {"查看详情", AgendaUpdate.REVIEWED, "关闭"};
+        int result = JOptionPane.showOptionDialog(frame, pane, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
+        if (result == 0 && list.getSelectedIndex() >= 0) {
+            var ref = updates.get(list.getSelectedIndex()).ref();
+            if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
+            else openAnswerDetails(ref, null);
+        } else if (result == 1) apply(() -> {
+            inbox.reviewUpdates(pending.getFirst().sequence());
+            renderUpdateCount();
+        });
     }
 
     private HomeworkDates.Date recoveredDate(Item item) {

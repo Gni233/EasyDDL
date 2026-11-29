@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ChatGroups;
@@ -181,6 +182,20 @@ final class DesktopInbox {
     }
 
     List<AgendaActivity> activity(long id) { return activity.getOrDefault(id, List.of()); }
+
+    private Map<Long, AgendaUpdate> pendingUpdates = Map.of();
+    private long updateSequence;
+
+    int updateCount() { return pendingUpdates.size(); }
+    List<AgendaUpdate> updates() {
+        return pendingUpdates.values().stream().sorted(java.util.Comparator.comparingLong(AgendaUpdate::sequence).reversed()).toList();
+    }
+
+    void reviewUpdates(long through) throws IOException {
+        if (through <= 0 || pendingUpdates.values().stream().noneMatch(mark -> mark.sequence() <= through)) return;
+        commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
+                recentlyOpened, discussion, Map.of(), Map.of(), Math.min(through, updateSequence));
+    }
 
     private boolean visible(Item item) {
         return item.evidence.stream().anyMatch(source -> !source.approximate
@@ -1218,6 +1233,7 @@ final class DesktopInbox {
             pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
             ArrayList<Item> saved = new ArrayList<>();
             var savedActivity = new HashMap<Long, List<AgendaActivity>>();
+            var savedUpdates = new HashMap<Long, AgendaUpdate>();
             for (int i = 0; i < integer(values, "items"); i++) {
                 String p = "i." + i + ".";
                 ArrayList<Evidence> sources = new ArrayList<>();
@@ -1247,9 +1263,15 @@ final class DesktopInbox {
                         DeadlineEdit.Saved.decode(values.getProperty(p + "localDeadline"))));
                 var events = AgendaActivity.stored(values.getProperty(p + "activity", ""));
                 if (!events.isEmpty()) savedActivity.put(saved.getLast().id, events);
+                var item = saved.getLast();
+                var update = AgendaUpdate.stored(item.id, values.getProperty(p + "update", ""));
+                if (update != null && !item.sample && (update.change() != null || !item.done)) savedUpdates.put(item.id, update);
             }
             items = List.copyOf(saved);
             activity = Map.copyOf(savedActivity);
+            pendingUpdates = Map.copyOf(savedUpdates);
+            var sequence = nullable(values, "updates.sequence");
+            updateSequence = Math.max(sequence == null ? 0 : sequence, savedUpdates.values().stream().mapToLong(AgendaUpdate::sequence).max().orElse(0));
             nextId = number(values, "next");
             var transfers = new HashMap<Long, Long>();
             for (var property : values.stringPropertyNames()) {
@@ -1283,7 +1305,7 @@ final class DesktopInbox {
     private void commitMerged(List<Item> updated, long newNextId, Map<Long, Long> transfers,
                               Map<Long, List<AgendaActivity>> events) throws IOException {
         commit(updated, rule, feeds, pendingWebsites, newNextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
-                recentlyOpened, discussion, transfers, events);
+                recentlyOpened, discussion, transfers, events, 0);
     }
 
     private Map<Long, List<AgendaActivity>> mergedActivity(List<Item> updated, Map<Long, Long> transfers,
@@ -1320,22 +1342,53 @@ final class DesktopInbox {
         return Map.copyOf(kept);
     }
 
+    private record PendingChanges(Map<Long, AgendaUpdate> entries, long sequence) {}
+
+    private PendingChanges updateObservations(List<Item> updated, Map<Long, Long> transfers,
+                                              Map<Long, List<AgendaActivity>> history, boolean changed, long reviewedThrough) {
+        var marks = new HashMap<Long, AgendaUpdate>();
+        for (var mark : pendingUpdates.values()) {
+            if (mark.sequence() <= reviewedThrough) continue;
+            long target = transferredId(mark.itemId(), transfers);
+            if (target != mark.itemId() && (mark.change() == null || activity(target).stream().anyMatch(event -> event.key().equals(mark.change())))) continue;
+            marks.merge(target, mark.at(target), (first, next) -> first.sequence() > next.sequence() ? first : next);
+        }
+        var transferredHistory = changed ? mergedActivity(updated, transfers, Map.of()) : Map.<Long, List<AgendaActivity>>of();
+        var kept = new HashMap<Long, AgendaUpdate>();
+        long sequence = updateSequence;
+        for (var item : updated) {
+            if (item.sample) continue;
+            var mark = marks.get(item.id);
+            if (item.id >= nextId && !item.done) mark = new AgendaUpdate(++sequence, item.id, null);
+            if (changed) {
+                var existing = transferredHistory.getOrDefault(item.id, List.of());
+                for (var event : history.getOrDefault(item.id, List.of())) {
+                    if (existing.stream().noneMatch(old -> old.key().equals(event.key()))) mark = new AgendaUpdate(++sequence, item.id, event.key());
+                }
+            }
+            if (mark != null && (mark.change() != null || !item.done)) kept.put(item.id, mark);
+        }
+        return new PendingChanges(kept, sequence);
+    }
+
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed) throws IOException {
-        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed, Map.of(), Map.of());
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed, Map.of(), Map.of(), 0);
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
-                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events) throws IOException {
+                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
+        var observed = updateObservations(updated, transfers, updateHistory, !events.isEmpty(), reviewedThrough);
         Properties values = new Properties();
         values.setProperty("format", "1");
         put(values, "next", newNextId);
+        if (observed.sequence > 0) put(values, "updates.sequence", observed.sequence);
         updatedTransfers.forEach((from, to) -> put(values, "merged." + from, to));
         put(values, "rule.sources", String.join(",", newRule.sources().stream().map(Enum::name).toList()));
         put(values, "rule.kinds", String.join(",", newRule.kinds().stream().map(Enum::name).toList()));
@@ -1370,6 +1423,8 @@ final class DesktopInbox {
             writeItem(values, key, item);
             var changes = updateHistory.get(item.id);
             if (changes != null) put(values, key + "activity", AgendaActivity.encode(changes));
+            var mark = observed.entries.get(item.id);
+            if (mark != null) put(values, key + "update", mark.encoded());
         }
         Files.createDirectories(path.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "inbox-", ".tmp");
@@ -1397,6 +1452,8 @@ final class DesktopInbox {
         discussion = discussed;
         itemTransfers = updatedTransfers;
         activity = updateHistory;
+        pendingUpdates = Map.copyOf(observed.entries);
+        updateSequence = observed.sequence;
         nextId = newNextId;
     }
 
