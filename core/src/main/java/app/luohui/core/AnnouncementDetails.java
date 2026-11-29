@@ -8,6 +8,7 @@ import org.jsoup.nodes.TextNode;
 import java.net.URI;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -28,14 +29,17 @@ final class AnnouncementDetails {
     private static final Pattern EVENT_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:新(?:的)?|调整后的)?"
             + "(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期)?|截至|期限)");
     private static final String PREVIOUS = "^(?:原定的?|原来的?|原|旧的?|之前的?|此前的?)";
-    private static final Pattern PREVIOUS_EVENT_TIME = Pattern.compile(PREVIOUS + "(?:报名|登记|注册|申报|申请)(?:时间|截止|截至|期限)");
+    private static final String EVENT_DEADLINE = "报名|登记|注册|申报|申请";
+    private static final Pattern PREVIOUS_EVENT_TIME = Pattern.compile(PREVIOUS + "(?:" + EVENT_DEADLINE + ")(?:时间|截止|截至|期限)");
     private static final String COLLECTION = "(?:(?:资料|材料|文件|讲义|指南|手册|文档)(?:的)?)?(?:领取|下载|取件)"
             + "|(?:申请)?材料(?:的)?(?:提交|上传)|(?:业务)?办理|(?:意见)?反馈";
-    private static final String COLLECTION_BOUND = "截止(?:时间|日期|时刻)?|截至|期限";
-    private static final Pattern COLLECTION_CUTOFF = Pattern.compile("^(?:(?:新(?:的)?|调整后的)?(?:" + COLLECTION
-            + ")(?:的)?(?:" + COLLECTION_BOUND + ")|(?:新(?:的)?|调整后的)(?:" + COLLECTION_BOUND + "))");
+    private static final String DEADLINE_BOUND = "截止(?:时间|日期|时刻)?|截至|期限";
+    private static final Pattern EVENT_CUTOFF = deadlineField(EVENT_DEADLINE);
+    private static final Pattern COLLECTION_CUTOFF = deadlineField(COLLECTION);
     private static final Pattern PREVIOUS_COLLECTION = Pattern.compile(PREVIOUS + "(?:" + COLLECTION + ")");
     private static final Pattern DATE_EXPRESSION = Pattern.compile(HomeworkDates.DATE_EXPRESSION);
+    private static final Pattern DATE_NOTE = Pattern.compile("\\s*\\((?:(?:周|星期)[一二三四五六日天]"
+            + "|具体(?:的)?(?:时刻|时间)(?:将)?(?:另行(?:通知|公布)|待确认))\\)");
     private static final Pattern HOMEWORK_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:作业|提交|上传|交作业)(?:时间|截止(?:时间|日期)?|截至|期限)");
     private static final Pattern BOUND = Pattern.compile("截止(?:时间|日期)?(?!后|以后|之后)|截至|最晚|之前|以前|前(?!往|期)|之内");
     private static final Pattern UNCERTAIN = Pattern.compile("暂定|待定|预计|拟于|以.{0,10}(?:另行通知|为准)|示例");
@@ -47,6 +51,10 @@ final class AnnouncementDetails {
     private static final Pattern REOPENED = Pattern.compile("^" + UPDATE + "(?:" + THIS_EVENT + "\\s*)?(?:恢复报名|重新开放报名|报名(?:已|现已)?(?:重新开放|恢复))" + STATEMENT_END);
     private static final Pattern EVENT_PENDING = pendingPattern("报名|登记", true);
     private static final Pattern COLLECTION_PENDING = pendingPattern(COLLECTION, false);
+    private static final Pattern EVENT_SAME_DATE = unchangedDate(EVENT_DEADLINE);
+    private static final Pattern COLLECTION_SAME_DATE = unchangedDate(COLLECTION);
+    private static final Pattern EVENT_CLOCK = cutoffClock(EVENT_DEADLINE);
+    private static final Pattern COLLECTION_CLOCK = cutoffClock(COLLECTION);
 
     private AnnouncementDetails() {}
 
@@ -71,19 +79,30 @@ final class AnnouncementDetails {
         long revised = (event || generic) && !preview.feed().reference().isEmpty()
                 ? revisionTime(document, content, preview.time(), now) : 0;
         long edition = revised == 0 ? preview.time() : revised;
-        var collection = generic ? collectionTime(lines, edition, zone) : null;
-        var noticeStatus = event ? eventStatus(lines) : generic ? collectionStatus(lines, collection) : GeneralItems.Status.OPEN;
-        if (noticeStatus == null || generic && !noticeStatus.awaitingDeadline() && (collection == null || collection.date() == null
-                || collection.date().time() == null)) revised = 0;
+        var field = generic ? labelledDeadline(lines, edition, zone, COLLECTION_CUTOFF, PREVIOUS_COLLECTION)
+                : event ? labelledDeadline(lines, edition, zone, EVENT_CUTOFF, PREVIOUS_EVENT_TIME) : null;
+        var noticeStatus = event ? eventStatus(lines) : generic ? collectionStatus(lines, field) : GeneralItems.Status.OPEN;
+        if (field != null && field.date() == null && noticeStatus != GeneralItems.Status.CANCELLED) noticeStatus = null;
+        var statedDate = field == null ? null : field.date();
+        boolean dateWithoutTime = statedDate != null && statedDate.time() == null;
+        GeneralItems.RetainedDateClock retainedClock = null;
+        if ((event || generic) && (field == null || dateWithoutTime) && noticeStatus == GeneralItems.Status.OPEN) {
+            retainedClock = retainedClock(lines, event ? EVENT_SAME_DATE : COLLECTION_SAME_DATE,
+                    event ? EVENT_CLOCK : COLLECTION_CLOCK, dateWithoutTime, edition, zone);
+        }
+        if (noticeStatus == null || generic && !noticeStatus.awaitingDeadline() && statedDate == null && retainedClock == null) revised = 0;
+        LocalDate deadlineDay = null;
         Long due = null;
         if (noticeStatus != null && !noticeStatus.awaitingDeadline()) {
-            if (generic) {
-                if (collection != null && collection.date() != null) due = collection.date().time();
-                else if (topic && collection == null) {
+            if (statedDate != null) {
+                due = retainedClock == null ? statedDate.time() : retainedClock.resolve(statedDate.day());
+                if (revised != 0 && due == null && noticeStatus != GeneralItems.Status.CANCELLED) deadlineDay = statedDate.day();
+            } else if (generic) {
+                if (topic && retainedClock == null) {
                     due = classified.due();
                     if (due == null && base.kind() == Kind.EVENT) due = cutoff(lines, base.kind(), preview.time(), zone);
                 }
-            } else due = cutoff(lines, base.kind(), edition, zone);
+            } else if (retainedClock == null) due = cutoff(lines, base.kind(), edition, zone);
         }
         String signup = event ? signup(content, original, address) : null;
         String addressKey = GeneralItems.linkKey(address);
@@ -91,7 +110,8 @@ final class AnnouncementDetails {
         var candidate = new Intake.Candidate(classified.kind(), base.title(), key, address,
                 generic || revised != 0 || due != null || noticeStatus == null || noticeStatus == GeneralItems.Status.DEADLINE_PENDING
                         ? due : base.due(), !topic && base.isChange());
-        var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus);
+        var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus,
+                null, deadlineDay, revised == 0 || statedDate != null ? null : retainedClock);
         var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
                 + (signup == null ? "" : FORM_LINE + signup + "\n") + original;
@@ -129,7 +149,7 @@ final class AnnouncementDetails {
                 && pattern.matcher(text + "\n" + Intake.normalize(lines.get(index + 1))).find();
     }
 
-    private static GeneralItems.Status collectionStatus(List<String> lines, CollectionTime collection) {
+    private static GeneralItems.Status collectionStatus(List<String> lines, DeadlineField collection) {
         for (int index = 0; index < lines.size(); index++) {
             String line = Intake.normalize(lines.get(index));
             if (pendingAt(COLLECTION_PENDING, line, lines, index)) {
@@ -139,30 +159,67 @@ final class AnnouncementDetails {
         return GeneralItems.Status.OPEN;
     }
 
-    private record CollectionTime(HomeworkDates.Date date) {}
+    private static Pattern deadlineField(String action) {
+        return Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:(?:新(?:的)?|调整后的)?(?:" + action
+                + ")(?:的)?(?:" + DEADLINE_BOUND + ")|(?:新(?:的)?|调整后的)(?:" + DEADLINE_BOUND + "))");
+    }
 
-    private static CollectionTime collectionTime(List<String> lines, long published, ZoneId zone) {
+    private record DeadlineField(HomeworkDates.Date date) {}
+
+    private static DeadlineField labelledDeadline(List<String> lines, long published, ZoneId zone, Pattern marker, Pattern historical) {
         HomeworkDates.Date result = null;
         boolean labelledNextLine = false;
         for (String line : lines) for (String raw : Intake.normalize(line).split("[。；;，,]")) {
             String clause = raw.strip();
             if (clause.isEmpty()) continue;
-            var label = COLLECTION_CUTOFF.matcher(clause);
+            var label = marker.matcher(clause);
             boolean marked = label.find();
             boolean carried = labelledNextLine;
             String value = marked ? clause.substring(label.end()).strip() : clause;
             labelledNextLine = marked && LABEL_ONLY.matcher(value).matches();
-            if ((!marked && !carried) || PREVIOUS_COLLECTION.matcher(clause).find() || UNCERTAIN.matcher(clause).find()
+            if ((!marked && !carried) || historical.matcher(clause).find() || UNCERTAIN.matcher(clause).find()
                     || value.startsWith("后") || value.startsWith("之后") || value.startsWith("以后")
                     || value.indexOf('?') >= 0 || !DATE_EXPRESSION.matcher(value).find()) continue;
-            var time = value.replaceFirst("^[:=\\s]*(?:调整为|延期至|延后至|推迟至|改为|改至|为|是|至|到)?\\s*", "")
+            var time = value.replaceFirst("^[:=\\s]*(?:调整为|延期至|延后至|推迟至|改为|改至|不晚于|不迟于|为|是|至|到)?\\s*", "")
                     .replaceFirst("\\s*(?:为止|以前|之前|前|止)$", "");
-            var date = HomeworkDates.timingValue(time, published, zone);
+            String expanded = expandYear(DATE_NOTE.matcher(time).replaceAll(""), published, zone);
+            var date = HomeworkDates.timingValue(expanded, published, zone);
+            if (date == null && marker == EVENT_CUTOFF && !time.startsWith("原")) {
+                Long exact = Intake.deadline(expanded, published, zone);
+                if (exact != null) date = HomeworkDates.fromTime(exact, false, zone);
+            }
             if (date == null || result != null && (!result.day().equals(date.day())
-                    || result.time() != null && date.time() != null && !result.time().equals(date.time()))) return new CollectionTime(null);
+                    || result.time() != null && date.time() != null && !result.time().equals(date.time()))) return new DeadlineField(null);
             if (result == null || result.time() == null) result = date;
         }
-        return result == null ? null : new CollectionTime(result);
+        return result == null ? null : new DeadlineField(result);
+    }
+
+    private static Pattern unchangedDate(String action) {
+        return Pattern.compile("^(?:原定的?|此前公布的|已公布的)?(?:(?:" + action + ")(?:的)?)?截止日期(?:保持)?不变$");
+    }
+
+    private static Pattern cutoffClock(String action) {
+        return Pattern.compile("^(?:新(?:的)?|具体(?:的)?)?(?:(?:" + action + ")(?:的)?)?(?:截止(?:时刻|时间)|时刻)\\s*(?:[:=]|为|是)?\\s*(.+)$");
+    }
+
+    private static GeneralItems.RetainedDateClock retainedClock(List<String> lines, Pattern unchanged, Pattern clock, boolean statedDate,
+                                                                long edition, ZoneId zone) {
+        boolean keepsDate = statedDate;
+        Long observed = null;
+        String value = null;
+        for (String line : lines) for (String raw : Intake.normalize(line).split("[。；;，,]")) {
+            String clause = raw.strip();
+            keepsDate |= unchanged.matcher(clause).matches();
+            var match = clock.matcher(clause);
+            if (!match.matches() || DATE_EXPRESSION.matcher(match.group(1)).find()
+                    || !match.group(1).matches("^(?:[0-9]|[零〇一二两三四五六七八九十]|上午|中午|下午|晚上|凌晨|晚).*$")) continue;
+            var time = HomeworkDates.timingValue("2000-01-01 " + match.group(1), edition, zone);
+            if (time == null || time.time() == null || observed != null && !observed.equals(time.time())) return null;
+            value = match.group(1);
+            observed = time.time();
+        }
+        return keepsDate && value != null ? new GeneralItems.RetainedDateClock(value, zone) : null;
     }
 
     private static boolean hasCurrentEventTime(List<String> lines) {
@@ -170,8 +227,12 @@ final class AnnouncementDetails {
         for (String line : lines) for (String part : Intake.normalize(line).split("[。；;，,]")) {
             String clause = part.strip();
             if (clause.isEmpty()) continue;
-            var label = EVENT_LABEL.matcher(clause);
+            var label = EVENT_CUTOFF.matcher(clause);
             boolean labelled = label.find();
+            if (!labelled) {
+                label = EVENT_LABEL.matcher(clause);
+                labelled = label.find();
+            }
             boolean continuation = carriedLabel;
             carriedLabel = labelled && LABEL_ONLY.matcher(clause.substring(label.end())).matches();
             if (PREVIOUS_EVENT_TIME.matcher(clause).find() || UNCERTAIN.matcher(clause).find()) continue;
@@ -279,7 +340,6 @@ final class AnnouncementDetails {
     private static Long cutoff(List<String> paragraphs, Kind kind, long published, ZoneId zone, boolean exactCalendarDate) {
         Pattern label = kind == Kind.HOMEWORK ? HOMEWORK_LABEL : EVENT_LABEL;
         Pattern action = kind == Kind.HOMEWORK ? HOMEWORK_ACTION : EVENT_ACTION;
-        int century = Instant.ofEpochMilli(published).atZone(zone).getYear() / 100 * 100;
         Long result = null;
         boolean nextLineLabelled = false;
         for (String paragraph : paragraphs) {
@@ -305,10 +365,7 @@ final class AnnouncementDetails {
                     if (exactCalendarDate) return null;
                     continue;
                 }
-                var year = YEAR.matcher(clause);
-                var expanded = new StringBuffer();
-                while (year.find()) year.appendReplacement(expanded, (century + Integer.parseInt(year.group(1))) + "年");
-                String dateText = year.appendTail(expanded).toString();
+                String dateText = expandYear(clause, published, zone);
                 if (exactCalendarDate && !Intake.hasCalendarDate(dateText)) return null;
                 Long date = Intake.deadline(dateText, published, zone);
                 if (date == null) {
@@ -320,5 +377,14 @@ final class AnnouncementDetails {
             }
         }
         return result;
+    }
+
+    private static String expandYear(String text, long published, ZoneId zone) {
+        var year = YEAR.matcher(text);
+        if (!year.find()) return text;
+        int century = Instant.ofEpochMilli(published).atZone(zone).getYear() / 100 * 100;
+        var expanded = new StringBuffer();
+        do { year.appendReplacement(expanded, (century + Integer.parseInt(year.group(1))) + "年"); } while (year.find());
+        return year.appendTail(expanded).toString();
     }
 }

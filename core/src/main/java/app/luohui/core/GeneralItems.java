@@ -39,7 +39,19 @@ public final class GeneralItems {
         public CalendarSlot(LocalDate day, int sequence) { this(day, sequence, "", "", 0); }
     }
 
-    public record Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus, CalendarSlot calendar) {
+    public record RetainedDateClock(String clock, ZoneId zone) {
+        Long resolve(LocalDate day) {
+            if (day == null) return null;
+            long reference = day.atStartOfDay(zone).toInstant().toEpochMilli();
+            return Intake.deadline(day + " " + clock, reference, zone);
+        }
+    }
+
+    public record Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus, CalendarSlot calendar,
+                          LocalDate deadlineDay, RetainedDateClock retainedClock) {
+        public Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus, CalendarSlot calendar) {
+            this(candidate, headline, signup, noticeStatus, calendar, null, null);
+        }
         public Article(Intake.Candidate candidate, String headline, String signup, Status noticeStatus) {
             this(candidate, headline, signup, noticeStatus, null);
         }
@@ -51,17 +63,22 @@ public final class GeneralItems {
         public Feed(String reference, String publisher, boolean dated) { this(reference, publisher, dated, null); }
     }
 
-    public record State(String reference, String publisher, long decidedAt, Status status, boolean articleDecision, CalendarSlot calendar) {
+    public record State(String reference, String publisher, long decidedAt, Status status, boolean articleDecision, CalendarSlot calendar,
+                        LocalDate deadlineDay) {
         public static final State EMPTY = new State("", "", 0, Status.OPEN);
 
         public State(String reference, String publisher, long decidedAt, Status status) { this(reference, publisher, decidedAt, status, false); }
         public State(String reference, String publisher, long decidedAt, Status status, boolean articleDecision) {
             this(reference, publisher, decidedAt, status, articleDecision, null);
         }
+        public State(String reference, String publisher, long decidedAt, Status status, boolean articleDecision, CalendarSlot calendar) {
+            this(reference, publisher, decidedAt, status, articleDecision, calendar, null);
+        }
 
         public String encode() {
             if (equals(EMPTY)) return "";
             String detail = articleDecision ? "\tarticle" : "";
+            if (deadlineDay != null) detail = "\tarticle-day:" + deadlineDay;
             if (calendar != null) {
                 detail = "\tcalendar:" + calendar.sequence + ":" + (calendar.day == null ? "" : calendar.day);
                 if (!calendar.sourceKey.isEmpty()) detail += ":" + calendar.sourceKey + ":" + calendar.seriesKey + ":" + calendar.missingSince;
@@ -72,7 +89,8 @@ public final class GeneralItems {
         public static State decode(String encoded) {
             if (encoded == null || encoded.isEmpty()) return EMPTY;
             String[] fields = encoded.split("\t", -1);
-            boolean article = fields.length == 5 && fields[3].equals("article");
+            boolean dayOnly = fields.length == 5 && fields[3].startsWith("article-day:");
+            boolean article = dayOnly || fields.length == 5 && fields[3].equals("article");
             boolean schedule = fields.length == 5 && fields[3].startsWith("calendar:");
             if (fields.length != 4 && !article && !schedule) return EMPTY;
             try {
@@ -85,18 +103,26 @@ public final class GeneralItems {
                     calendar = parts.length == 3 ? new CalendarSlot(day, sequence)
                             : new CalendarSlot(day, sequence, parts[3], parts[4], Long.parseLong(parts[5]));
                 }
-                return new State(fields[0], fields[1], Long.parseLong(fields[2]), Status.valueOf(fields[fields.length - 1]), article, calendar);
+                LocalDate deadlineDay = dayOnly ? LocalDate.parse(fields[3].substring("article-day:".length())) : null;
+                return new State(fields[0], fields[1], Long.parseLong(fields[2]), Status.valueOf(fields[fields.length - 1]), article, calendar, deadlineDay);
             } catch (RuntimeException invalid) { return EMPTY; }
         }
 
         public LocalDate allDay() { return calendar == null ? null : calendar.day; }
+
+        public HomeworkDates.Date dateOnlyDeadline() { return deadlineDay == null ? null : new HomeworkDates.Date(deadlineDay, null, false); }
 
         public boolean matches(Feed feed) {
             return feed != null && !reference.isEmpty() && reference.equals(feed.reference);
         }
     }
 
-    public record Item(Long due, String link, boolean done, boolean attention, Long completedAt, State state) {}
+    public record Item(Long due, String link, boolean done, boolean attention, Long completedAt, State state) {
+        public boolean replacedClock(Item previous) {
+            return previous != null && due == null && (state.status.awaitingDeadline() && !previous.state.status.awaitingDeadline()
+                    || state.deadlineDay != null && !state.deadlineDay.equals(previous.state.deadlineDay));
+        }
+    }
     public record Outcome(Item item, boolean alert) {}
 
     private GeneralItems() {}
@@ -161,10 +187,11 @@ public final class GeneralItems {
 
     public static Item combineEvidence(Item published, Item forwarded) {
         if (published == null) return forwarded;
-        Long due = published.state.status.awaitingDeadline() ? null : published.due == null ? forwarded.due : published.due;
+        boolean publisherWithholdsClock = published.state.status.awaitingDeadline() || published.state.deadlineDay != null;
+        Long due = publisherWithholdsClock ? null : published.due == null ? forwarded.due : published.due;
         boolean done = published.done || forwarded.done;
         Long completed = published.completedAt == null ? forwarded.completedAt : published.completedAt;
-        boolean attention = published.attention || !published.state.status.awaitingDeadline() && !done && published.due == null && forwarded.attention;
+        boolean attention = published.attention || !publisherWithholdsClock && !done && published.due == null && forwarded.attention;
         return new Item(due, published.link, done, attention, completed, published.state);
     }
 
@@ -209,6 +236,12 @@ public final class GeneralItems {
         boolean direct = feed != null && feed.dated && !feed.publisher.isEmpty();
         Article article = feed == null ? null : feed.article();
         boolean revision = direct && article != null;
+        LocalDate announcedDay = revision ? article.deadlineDay : null;
+        Long announcedTime = notice.due();
+        if (revision && article.retainedClock != null) {
+            announcedTime = article.retainedClock.resolve(state.deadlineDay);
+            if (announcedTime == null) return new Outcome(before, false);
+        }
         if (reference.isEmpty() && feed != null || direct && !revision && state.publisher.isEmpty()) reference = feed.reference;
         String link = before.link == null ? notice.link() : before.link;
         String signup = articleSignup(feed);
@@ -216,9 +249,13 @@ public final class GeneralItems {
                 : article != null && article.noticeStatus() == Status.REOPENED ? Signal.REOPEN
                 : revision && article.noticeStatus() == Status.DEADLINE_PENDING ? Signal.WITHDRAW_DEADLINE
                 : signal(notice, article == null ? body : article.headline());
-        // A feed preview can repeat a withdrawn date even with a newer feed timestamp.
-        if (state.status.awaitingDeadline() && signal != Signal.CANCEL
-                && (!revision || notice.due() == null && signal != Signal.WITHDRAW_DEADLINE)) return new Outcome(before, false);
+        // A newer feed timestamp doesn't turn a repeated summary into a publisher's deadline revision.
+        if (state.articleDecision && !revision && signal != Signal.CANCEL && !(state.status == Status.CANCELLED && signal == Signal.REOPEN)) {
+            return new Outcome(before, false);
+        }
+        boolean incomplete = state.status.awaitingDeadline() || state.deadlineDay != null;
+        if (incomplete && signal != Signal.CANCEL && signal != Signal.REOPEN && signal != Signal.WITHDRAW_DEADLINE
+                && announcedTime == null && announcedDay == null) return new Outcome(before, false);
         boolean sameReference = state.matches(feed);
         boolean ownFeed = sameReference && !state.publisher.isEmpty();
         boolean authoritative = feed != null && feed.dated && (direct || ownFeed)
@@ -247,12 +284,13 @@ public final class GeneralItems {
                 }
             }
             return result(due, link, before.done, attention, before.completedAt,
-                    new State(reference, state.publisher, decidedAt, state.status, state.articleDecision), false);
+                    new State(reference, state.publisher, decidedAt, state.status, state.articleDecision, null, state.deadlineDay), false);
         }
 
         String publisher = direct ? feed.publisher : state.publisher;
         Status status = state.status;
         Long due = before.due;
+        LocalDate deadlineDay = state.deadlineDay;
         boolean done = before.done;
         Long completed = before.completedAt;
         boolean attention = before.attention;
@@ -271,24 +309,29 @@ public final class GeneralItems {
         } else if (signal == Signal.WITHDRAW_DEADLINE) {
             status = Status.DEADLINE_PENDING;
             due = null;
-            attention = false;
-        } else if (status.awaitingDeadline() && notice.due() != null) {
-            status = Status.RESCHEDULED;
-            due = notice.due();
-            alert = !done && due > now;
+            deadlineDay = null;
             attention = false;
         } else if (signal == Signal.REOPEN) {
             if (status == Status.CANCELLED || status != Status.REOPENED && before.done
-                    || (status != Status.REOPENED || revision && notice.due() != null) && !Objects.equals(due, notice.due())) {
+                    || announcedDay != null && !announcedDay.equals(deadlineDay)
+                    || (status != Status.REOPENED || revision && announcedTime != null) && !Objects.equals(due, announcedTime)) {
                 status = Status.REOPENED;
-                due = notice.due();
+                due = announcedTime;
+                deadlineDay = announcedDay;
                 alert = previous != null && (due == null || due > now);
                 if (alert) { done = false; completed = null; }
             }
             attention = false;
-        } else if (notice.due() != null) {
-            boolean changed = due != null && !due.equals(notice.due());
-            due = notice.due();
+        } else if (announcedDay != null || incomplete && announcedTime != null) {
+            boolean changed = status.awaitingDeadline() || !Objects.equals(deadlineDay, announcedDay) || !Objects.equals(due, announcedTime);
+            if (changed && (incomplete || due != null)) status = Status.RESCHEDULED;
+            due = announcedTime;
+            deadlineDay = announcedDay;
+            alert = changed && !done && due != null && due > now;
+            attention = false;
+        } else if (announcedTime != null) {
+            boolean changed = due != null && !due.equals(announcedTime);
+            due = announcedTime;
             attention = false;
             if (changed && (!firstPublisher || signal == Signal.CHANGED || revision && sameReference)) {
                 status = Status.RESCHEDULED;
@@ -297,7 +340,8 @@ public final class GeneralItems {
             }
         } else if (signal == Signal.CHANGED && !done) attention = true;
         return result(due, link, done, attention, completed,
-                new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status, revision), alert);
+                new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status,
+                        revision || state.articleDecision, null, deadlineDay), alert);
     }
 
     private static Outcome collection(Item before, Intake.Candidate notice, Feed feed, long received, long now) {
@@ -311,12 +355,15 @@ public final class GeneralItems {
         String reference = samePage ? feed.reference : prior.reference;
         if (official && feed.article != null && (!prior.articleDecision || received > prior.decidedAt)) {
             boolean withdrawn = feed.article.noticeStatus.awaitingDeadline();
-            Long due = notice.due();
-            if (withdrawn || due != null) {
-                boolean changed = !withdrawn && (prior.status.awaitingDeadline() || before.due != null && !before.due.equals(due));
+            LocalDate announcedDay = feed.article.deadlineDay;
+            Long due = feed.article.retainedClock == null ? notice.due() : feed.article.retainedClock.resolve(prior.deadlineDay);
+            if (withdrawn || due != null || announcedDay != null) {
+                boolean hadTime = before.due != null || prior.status.awaitingDeadline() || prior.deadlineDay != null;
+                boolean changed = !withdrawn && hadTime && (prior.status.awaitingDeadline()
+                        || !Objects.equals(before.due, due) || !Objects.equals(prior.deadlineDay, announcedDay));
                 Status status = withdrawn ? Status.DEADLINE_PENDING : changed ? Status.RESCHEDULED : prior.status;
                 return result(due, notice.link(), before.done, false, before.completedAt,
-                        new State(reference, feed.publisher, received, status, true), changed && !before.done && due > now);
+                        new State(reference, feed.publisher, received, status, true, null, announcedDay), changed && !before.done && due != null && due > now);
             }
         }
         if (prior.articleDecision) return new Outcome(before, false);

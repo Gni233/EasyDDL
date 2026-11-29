@@ -373,6 +373,7 @@ public final class FeedDiscovery {
                 // Preserve the listing and retry this original after a short interval.
             }
             boolean hasDeadline = article != null && (article.feed().article().candidate().due() != null
+                    || article.feed().article().deadlineDay() != null || article.feed().article().retainedClock() != null
                     || article.feed().article().noticeStatus().awaitingDeadline());
             long retry = article == null ? TimeUnit.HOURS.toMillis(3) : event || hasDeadline ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
             checks.put(key, now + retry);

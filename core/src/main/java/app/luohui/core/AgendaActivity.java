@@ -42,7 +42,7 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
         private static Moment schedule(GeneralItems.Item item) {
             if (item.state().status().awaitingDeadline()) return new Moment(null, null, false);
             var day = item.state().allDay();
-            return day == null ? known(item.due(), null) : new Moment(null, day, true);
+            return day == null ? known(item.due(), item.state().dateOnlyDeadline()) : new Moment(null, day, true);
         }
 
         public String display(ZoneId zone) {
@@ -107,7 +107,8 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
         var previous = before.state().status();
         var current = after.state().status();
         boolean existingCalendar = before.state().calendar() != null && after.state().calendar() != null;
-        boolean moved = !Objects.equals(before.due(), after.due()) || !Objects.equals(before.state().allDay(), after.state().allDay());
+        boolean moved = !Objects.equals(before.due(), after.due()) || !Objects.equals(before.state().allDay(), after.state().allDay())
+                || !Objects.equals(before.state().deadlineDay(), after.state().deadlineDay());
         Type type = switch (current) {
             case CANCELLED -> previous != current ? Type.CANCELLED : null;
             case SOURCE_MISSING -> previous != current ? Type.SOURCE_MISSING : null;

@@ -227,6 +227,7 @@ final class DesktopInbox {
 
     HomeworkDates.Date recoveredDeadline(Item item, ItemRules rules, CourseRoster roster) {
         if (item.due != null || item.sample || item.general.status().awaitingDeadline()) return null;
+        if (item.general.deadlineDay() != null && !item.general.status().sourceClosed()) return item.general.dateOnlyDeadline();
         if (item.kind != Kind.HOMEWORK && (!rules.hasDeadlineMarker(item.kind) || item.attention
                 || item.general.allDay() != null || item.general.status().sourceClosed())) return null;
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
@@ -932,12 +933,12 @@ final class DesktopInbox {
         var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(previous, false)
                 : GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, now);
         var resolved = outcome.item();
-        boolean withdrawn = old != null && resolved.state().status().awaitingDeadline() && !old.general.status().awaitingDeadline();
+        boolean replacedClock = resolved.replacedClock(previous);
         if (old != null && !old.sample && input.feed != null) {
-            boolean publisherTime = withdrawn || old.general.status().awaitingDeadline()
+            boolean publisherTime = replacedClock || old.general.status().awaitingDeadline() || old.general.deadlineDay() != null
                     || candidate.kind() != Kind.EVENT && resolved.state().articleDecision();
             var change = AgendaActivity.transition(previous, resolved, publisherTime ? input.time : now);
-            if (change != null && withdrawn && change.before() == null && itemRules.hasDeadlineMarker(old.kind)) {
+            if (change != null && replacedClock && change.before() == null && itemRules.hasDeadlineMarker(old.kind)) {
                 change = change.withPreviousDate(recoveredDeadline(old, itemRules, CourseRoster.read(directory(), now)));
             }
             recordActivity(events, old.id, change);
@@ -953,7 +954,7 @@ final class DesktopInbox {
         var sources = new ArrayList<>(old.evidence);
         for (var duplicate : duplicates) sources.addAll(duplicate.evidence);
         if (!knownFeed) sources.add(evidence);
-        long updated = outcome.alert() || withdrawn ? Math.max(old.updated, input.time) : old.updated;
+        long updated = outcome.alert() || replacedClock ? Math.max(old.updated, input.time) : old.updated;
         boolean titleFromArticle = GeneralItems.topicArticle(input.feed);
         boolean calendarUpdate = calendar && !resolved.equals(previous) && resolved.state().status() != GeneralItems.Status.CANCELLED;
         boolean firstPublisherTitle = old.general.publisher().isEmpty() && !resolved.state().publisher().isEmpty()
@@ -967,7 +968,7 @@ final class DesktopInbox {
         }
         var correction = DeadlineEdit.corrected(local);
         Long effective = correction == null ? resolved.due() : correction.exactTime();
-        Long reminded = (outcome.alert() || withdrawn) && correction == null ? null : old.remindedFor;
+        Long reminded = (outcome.alert() || replacedClock) && correction == null ? null : old.remindedFor;
         if (effective != null && duplicates.stream().anyMatch(duplicate -> effective.equals(duplicate.remindedFor))) reminded = effective;
         var combined = new Item(old.id, candidate.kind(), firstPublisherTitle || titleFromArticle || calendarUpdate ? candidate.title() : old.title,
                 titleFromArticle ? identity : old.identity, resolved.due(), resolved.link(), updated,

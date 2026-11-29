@@ -522,7 +522,7 @@ final class InboxStore extends SQLiteOpenHelper {
                                   Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey) {
         Result result;
         boolean cancelled;
-        boolean dismissWithdrawn = false;
+        boolean dismissOldDeadline = false;
         var absorbed = new ArrayList<Long>();
         boolean topicArticle = GeneralItems.topicArticle(feed);
         boolean webTopic = candidate.kind() == Intake.Kind.OTHER && feed != null;
@@ -642,9 +642,9 @@ final class InboxStore extends SQLiteOpenHelper {
             var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(before, false)
                     : GeneralItems.apply(before, candidate, text, feed, timestamp, now);
             var item = outcome.item();
-            boolean withdrawn = previous != null && item.state().status().awaitingDeadline() && !previous.general().status().awaitingDeadline();
+            boolean replacedClock = item.replacedClock(before);
             HomeworkDates.Date previousRuleDeadline = null;
-            if (withdrawn && before.due() == null) {
+            if (previous != null && replacedClock && before.due() == null && before.state().deadlineDay() == null) {
                 var itemRules = preferences.itemRules();
                 if (itemRules.hasDeadlineMarker(previous.kind())) {
                     previousRuleDeadline = recoveredDeadline(previous, itemRules, QqCourseGroups.roster(context));
@@ -685,11 +685,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 var correction = DeadlineEdit.corrected(local);
                 Long effective = correction == null ? item.due() : correction.exactTime();
                 if (previous.reminderOverride() == null && reminderOverride != null) values.put("reminder_override", reminderOverride);
-                if (outcome.alert() || withdrawn) {
+                if (outcome.alert() || replacedClock) {
                     values.put("updated", Math.max(timestamp, previous.updated()));
                     if (correction == null) values.putNull("remind_sent_due");
                 }
-                dismissWithdrawn = withdrawn && correction == null;
+                dismissOldDeadline = replacedClock && correction == null;
                 if (effective != null && duplicates.stream().anyMatch(duplicate -> effective.equals(duplicate.reminderSentFor()))) {
                     values.put("remind_sent_due", effective);
                 }
@@ -707,8 +707,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (!knownFeed) insertEvidence(database, id, source, sender, text, timestamp, candidate.link(), fingerprint, web,
                     GeneralItems.linkKey(candidate.link()), sourceKey, conversationKey);
             if (!demo && feed != null) {
-                boolean awaiting = before != null && before.state().status().awaitingDeadline();
-                boolean publisherTime = withdrawn || awaiting || candidate.kind() != Intake.Kind.EVENT && item.state().articleDecision();
+                boolean awaiting = before != null && (before.state().status().awaitingDeadline() || before.state().deadlineDay() != null);
+                boolean publisherTime = replacedClock || awaiting || candidate.kind() != Intake.Kind.EVENT && item.state().articleDecision();
                 var change = AgendaActivity.transition(before, item, publisherTime ? timestamp : now);
                 if (change != null && previousRuleDeadline != null) change = change.withPreviousDate(previousRuleDeadline);
                 recordActivity(database, id, change);
@@ -723,7 +723,7 @@ final class InboxStore extends SQLiteOpenHelper {
             database.endTransaction();
         }
         if (!demo) for (long id : absorbed) Reminders.dismiss(context, id);
-        if (!demo && dismissWithdrawn) Reminders.dismiss(context, result.id());
+        if (!demo && dismissOldDeadline) Reminders.dismiss(context, result.id());
         afterCapture(result, demo, cancelled);
         return result;
     }
@@ -1252,6 +1252,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     HomeworkDates.Date recoveredDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
         if (entry.due() != null || entry.demo() || entry.general().status().awaitingDeadline()) return null;
+        if (entry.general().deadlineDay() != null && !entry.general().status().sourceClosed()) return entry.general().dateOnlyDeadline();
         if (entry.kind() != Intake.Kind.HOMEWORK && (!rules.hasDeadlineMarker(entry.kind()) || entry.attention()
                 || entry.general().allDay() != null || entry.general().status().sourceClosed())) return null;
         var originals = evidence(entry.id());
