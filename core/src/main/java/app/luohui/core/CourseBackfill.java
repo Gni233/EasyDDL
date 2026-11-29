@@ -39,7 +39,11 @@ public final class CourseBackfill {
         public String fingerprint() { return CourseProgress.hash("course-archive\n" + body()); }
     }
 
-    public record Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats) {}
+    public record Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats, Set<String> verifiedClasses) {
+        public Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats) {
+            this(id, address, due, proof, chats, Set.of());
+        }
+    }
 
     private record Candidate(Work work, HomeworkMatch.Proof proof, String scope, Long due) {}
     private CourseBackfill() {}
@@ -106,13 +110,15 @@ public final class CourseBackfill {
         var result = new LinkedHashMap<Long, Work>();
         for (var item : local) {
             if (item.proof.course() || item.chats.isEmpty() || item.proof.updated() < cutoff || CourseLinks.assignmentKey(item.address) != null) continue;
-            var scopes = new HashSet<String>();
+            var scopes = new HashSet<>(item.verifiedClasses);
             boolean ambiguousChat = false;
             for (var chat : item.chats) {
                 var known = byChat.get(chat);
                 if (known == null) continue;
                 if (known.size() > 1) { ambiguousChat = true; break; }
-                known.forEach((scope, assignments) -> { if (assignments.size() >= 2) scopes.add(scope); });
+                known.forEach((scope, assignments) -> {
+                    if (assignments.size() >= 2 || !item.verifiedClasses.isEmpty()) scopes.add(scope);
+                });
             }
             if (ambiguousChat || scopes.size() > 1) continue;
             String scope = scopes.isEmpty() ? null : scopes.iterator().next();

@@ -17,6 +17,7 @@ internal sealed class ChaoxingWindow : Form
 {
     private const string ScopePart = @"[A-Za-z0-9_-]{1,100}";
     internal const string CourseScopePattern = ScopePart + @"(?:/" + ScopePart + ")?";
+    internal const string CourseReviewPattern = "(?:" + CourseScopePattern + "|@" + ScopePart + "/" + ScopePart + ")";
     private const string Home = "https://i.chaoxing.com/";
     private const string UcasLogin = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
     private const string UcasCourses = ChaoxingNavigation.UcasCourses;
@@ -360,7 +361,7 @@ internal sealed class ChaoxingWindow : Form
             bool partial = primary.Partial;
             bool verifiedCatalog = primary.CurrentTerm && !partial && available.Values.All(course => !string.IsNullOrWhiteSpace(course.title));
             if (verifiedCatalog)
-                SendCatalog(provider, term, available.Values.Select(course => course.title).ToArray());
+                SendCatalog(provider, term, available.Values.ToArray());
             if (catalogOnly)
             {
                 status.Text = verifiedCatalog ? "已检查本学期课程目录。" : "本学期课程目录待核对。";
@@ -370,10 +371,12 @@ internal sealed class ChaoxingWindow : Form
             if (reviewOnly)
             {
                 foreach (var entry in available.ToArray())
-                    if (!trackedCourses.Any(target => SameCourse(target, entry.Value.scope))) available.Remove(entry.Key);
+                    if (!trackedCourses.Any(target => (!CurrentTarget(target) || verifiedCatalog) && SameCourse(target, entry.Value.scope)))
+                        available.Remove(entry.Key);
             }
             var missing = new HashSet<string>(trackedCourses, StringComparer.Ordinal);
             RemoveLocated(missing, available.Values);
+            missing.RemoveWhere(CurrentTarget);
             var supplemental = new HashSet<string>(StringComparer.Ordinal);
             if (campus && missing.Count > 0 && available.Count < 120)
             {
@@ -511,10 +514,13 @@ internal sealed class ChaoxingWindow : Form
 
     private static bool SameCourse(string target, string observed)
     {
+        if (CurrentTarget(target)) return target.Substring(1) == observed;
         return !string.IsNullOrEmpty(target) && !string.IsNullOrEmpty(observed) && (target == observed ||
             target.IndexOf('/') < 0 && observed.StartsWith(target + "/", StringComparison.Ordinal) ||
             observed.IndexOf('/') < 0 && target.StartsWith(observed + "/", StringComparison.Ordinal));
     }
+
+    private static bool CurrentTarget(string target) { return target != null && target.StartsWith("@", StringComparison.Ordinal); }
 
     private void SendReport(string provider, string term, int scanned, int total, bool partial, List<string> failures)
     {
@@ -529,10 +535,11 @@ internal sealed class ChaoxingWindow : Form
         EndScan("CHAO_REPORT\t" + Encode(json.Serialize(result)));
     }
 
-    private void SendCatalog(string provider, string term, string[] titles)
+    private void SendCatalog(string provider, string term, CourseLink[] cards)
     {
         if (provider != "UCAS") return;
-        Console.WriteLine("CHAO_CATALOG\t" + Encode(json.Serialize(new { term = term, titles = titles })));
+        Console.WriteLine("CHAO_CATALOG\t" + Encode(json.Serialize(new { term = term,
+            titles = cards.Select(card => card.title).ToArray(), targets = cards.Select(card => card.scope).ToArray() })));
     }
 
     private async Task RememberSession()

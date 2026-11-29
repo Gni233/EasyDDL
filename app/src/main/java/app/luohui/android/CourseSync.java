@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseSubmission;
@@ -132,7 +133,16 @@ final class CourseSync {
     }
 
     Set<String> reviewCourses(Intake.Rule rule, Provider provider) {
-        return rule.courseHomework(provider) ? Set.of() : trackedCourses(provider);
+        if (rule.courseHomework(provider)) return Set.of();
+        long now = System.currentTimeMillis();
+        try (var inbox = new InboxStore(context)) {
+            var courses = new java.util.HashSet<>(inbox.reviewCourses(provider, now));
+            if (provider == Provider.UCAS && rule.currentQqCourses()) {
+                CourseReview.addCurrentTargets(courses,
+                        inbox.reviewQqCourseNotices(QqCourseGroups.verifiedTargets(context, QqCourseGroups.roster(context)), now));
+            }
+            return Set.copyOf(courses);
+        }
     }
 
     Set<String> trackedCourses(Provider provider) {
@@ -258,13 +268,15 @@ final class CourseSync {
     }
 
     static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                   Runnable done) {
+                                   CourseRoster roster, Runnable done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
-                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseBackfill(rows);
+                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseBackfill(rows,
+                        provider == Provider.UCAS && preferences.rule().currentQqCourses()
+                                ? QqCourseGroups.verifiedTargets(application, roster) : Map.of());
                 if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
                 else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
             } catch (RuntimeException unavailable) {

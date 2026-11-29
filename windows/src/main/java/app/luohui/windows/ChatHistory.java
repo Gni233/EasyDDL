@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ChatGroups;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkPatterns;
@@ -111,6 +112,19 @@ final class ChatHistory {
         Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, "", -1, false); }
         boolean needsClient() { return state.equals("NOT_OPEN") || state.equals("LOGIN_REQUIRED"); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
+
+        Map<String, String> verifiedCourseGroups(Rule route, CourseRoster roster) {
+            if (checkedAt <= 0 || !state.equals("DONE") || plan == null || !plan.matches(route, "", roster)) return Map.of();
+            var groups = new LinkedHashMap<String, String>();
+            bindings.forEach((name, exactTitle) -> {
+                if (ambiguous.contains(name) || missing.contains(name)) return;
+                String course = roster.courseForGroup(exactTitle);
+                if (course == null || !ChatGroups.key(course).equals(name)) return;
+                String target = roster.targets().get(course);
+                if (target != null) groups.put(AgendaSource.groupKey(Intake.Source.QQ, exactTitle), target);
+            });
+            return Map.copyOf(groups);
+        }
         boolean due(Rule rule, String course, long now) {
             return due(rule, course, null, now);
         }
@@ -422,12 +436,13 @@ final class ChatHistory {
                 } else if (fields[0].equals(protocol + "_GROUP") && fields.length == 3) {
                     String name = ChatGroups.key(text(fields[1]));
                     String title = text(fields[2]);
-                    String expected = ChatGroups.key(courseScoped ? name : existing.getOrDefault(name, name));
-                    boolean qualified = channel == Channel.QQ && !exactGroupNames && (courseScoped || !existing.containsKey(name));
+                    String expected = ChatGroups.key(existing.getOrDefault(name, name));
+                    boolean qualified = channel == Channel.QQ && !exactGroupNames && !existing.containsKey(name);
                     String submittedTitle = ChatGroups.key(title);
-                    if (names.containsKey(name) && validTitle(title)
-                            && (qualified ? submittedTitle.contains(expected) || courseScoped && expected.equals("c语言") && submittedTitle.contains("c程序设计")
-                            : submittedTitle.equals(expected))) {
+                    String matchedCourse = courseScoped && roster != null ? roster.courseForGroup(title) : null;
+                    boolean titleMatches = courseScoped ? matchedCourse != null && ChatGroups.key(matchedCourse).equals(name)
+                            : qualified ? submittedTitle.contains(expected) : submittedTitle.equals(expected);
+                    if (names.containsKey(name) && validTitle(title) && titleMatches) {
                         String previous = confirmed.putIfAbsent(name, title);
                         if (previous != null && !ChatGroups.key(previous).equals(ChatGroups.key(title))) ambiguous.add(name);
                     }

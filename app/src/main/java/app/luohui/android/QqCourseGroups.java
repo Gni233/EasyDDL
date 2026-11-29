@@ -37,6 +37,7 @@ final class QqCourseGroups {
         checked.forEach((course, identities) -> editor.putStringSet("course." + course, identities));
         editor.apply();
         InboxStore.changed();
+        CourseSyncJob.schedule(context);
     }
 
     static boolean verified(Context context, Observation group) {
@@ -62,6 +63,24 @@ final class QqCourseGroups {
 
     static CourseRoster roster(Context context) {
         return CourseRoster.read(context.getFilesDir().toPath(), System.currentTimeMillis());
+    }
+
+    static String conversationKey(String identity) {
+        return CourseProgress.hash("agenda-conversation\nQQ\n" + identity);
+    }
+
+    static Map<String, String> verifiedTargets(Context context, CourseRoster roster) {
+        if (roster == null || roster.targets().isEmpty()) return Map.of();
+        var checked = knownGroups(roster, preferences(context));
+        var targets = new LinkedHashMap<String, String>();
+        checked.forEach((course, ids) -> {
+            String target = roster.targets().get(course);
+            if (target != null && ids.size() == 1) {
+                String id = ids.iterator().next();
+                if (uniqueIdentity(checked, id)) targets.put(conversationKey(id), target);
+            }
+        });
+        return Map.copyOf(targets);
     }
 
     private static boolean uniqueIdentity(Map<String, Set<String>> checked, String identity) {

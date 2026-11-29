@@ -3163,7 +3163,28 @@ public final class Workbench {
     }
 
     private Set<String> reviewCourses(Provider provider) {
-        return inbox.rule().courseHomework(provider.core()) ? Set.of() : inbox.reviewCourses(provider.core(), System.currentTimeMillis());
+        var rule = inbox.rule();
+        if (rule.courseHomework(provider.core())) return Set.of();
+        long now = System.currentTimeMillis();
+        var targets = new java.util.HashSet<>(inbox.reviewCourses(provider.core(), now));
+        if (provider == Provider.UCAS && rule.currentQqCourses()) {
+            CourseReview.addCurrentTargets(targets, inbox.reviewQqCourseNotices(verifiedQqCourseGroups(currentCourseRoster(rule)), now));
+        }
+        return Set.copyOf(targets);
+    }
+
+    private Map<String, String> verifiedQqCourseGroups(CourseRoster roster) {
+        var rule = inbox.rule();
+        if (roster == null || roster.targets().isEmpty() || !rule.currentQqCourses()) return Map.of();
+        var base = rule.forSource(Source.QQ);
+        var groups = new java.util.HashMap<String, String>();
+        for (var route : rule.chatRoutes(Source.QQ)) {
+            if (route.currentQqCourses()) {
+                var saved = chatSettings.get(Channel.QQ).coverage(route, base);
+                groups.putAll(saved.verifiedCourseGroups(route, roster));
+            }
+        }
+        return groups;
     }
 
     private boolean needsCourse(Provider provider) {
@@ -3223,13 +3244,10 @@ public final class Workbench {
             }
             if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, !reviewed.isEmpty(), tracked,
                     checkpoint, new ChaoxingConnect.Observer() {
-                @Override public void catalog(String term, List<String> titles) {
+                @Override public void catalog(String term, List<CourseRoster.Card> cards) {
                     onCourseEvent(run, () -> {
                         if (provider != Provider.UCAS) return;
-                        var roster = CourseRoster.verified(term, titles, System.currentTimeMillis());
-                        if (roster == null) return;
-                        roster.save(inbox.directory());
-                        updateChatStatuses();
+                        run.roster = CourseRoster.fromCatalog(term, cards, System.currentTimeMillis());
                     });
                 }
 
@@ -3292,13 +3310,17 @@ public final class Workbench {
                         if (!run.storageFailed && !run.partial && !run.backfillIncomplete && !report.partial()
                                 && report.scanned() == report.total() && report.total() == run.backfillCourses
                                 && run.backfill.stream().anyMatch(CourseBackfill.Work::canBind)
-                                && inbox.bindCourseBackfill(run.backfill)) {
+                                && inbox.bindCourseBackfill(run.backfill, verifiedQqCourseGroups(run.roster))) {
                             render(selected);
                             reminders();
                         }
                         if (run.storageFailed) courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis());
                         else courseSync.record(new ChaoxingConnect.Report(report.provider(), report.term(), report.scanned(),
                                 report.total(), report.partial() || run.partial, report.unverified()), run.scope, System.currentTimeMillis());
+                        if (run.roster != null) {
+                            run.roster.save(inbox.directory());
+                            updateChatStatuses();
+                        }
                         run.partial = false;
                         updateCourseStatus();
                     });
@@ -3314,6 +3336,7 @@ public final class Workbench {
                             run.backfill.clear();
                             run.backfillCourses = 0;
                             run.backfillIncomplete = false;
+                            run.roster = null;
                         } else if (run.background || state == ChaoxingConnect.State.LOGIN)
                             courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
                         updateCourseStatus();
@@ -3356,7 +3379,7 @@ public final class Workbench {
         queuedCourseWindow = null;
         if (queued != null) launchChaoxing(queued, false);
         else {
-            if (run.background || run.cancelled) refreshCourses(false);
+            if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
             updateCourseStatus();
         }
     }
@@ -3439,6 +3462,7 @@ public final class Workbench {
         final List<CourseBackfill.Work> backfill = new ArrayList<>();
         int backfillCourses;
         boolean backfillIncomplete;
+        CourseRoster roster;
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 

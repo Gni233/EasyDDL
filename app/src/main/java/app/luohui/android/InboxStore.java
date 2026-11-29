@@ -594,6 +594,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, QqCourseGroups.Observation conversation) {
         Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation);
+        if (source == Intake.Source.QQ && conversation != null && result.id() > 0) CourseSyncJob.schedule(context);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -702,6 +703,8 @@ final class InboxStore extends SQLiteOpenHelper {
         String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
+        String qqConversation = liveHomework && !web && source == Intake.Source.QQ && !sourceKey.isEmpty() && conversation != null
+                && !conversation.identity().isEmpty() ? QqCourseGroups.conversationKey(conversation.identity()) : "";
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
@@ -721,7 +724,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, "", timestamp);
+                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, qqConversation, timestamp);
                 }
             }
             if (known != null && !platform) {
@@ -794,7 +797,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.update("entries", values, "id = ?", new String[]{Long.toString(previous.id())});
                 result = new Result(previous.id(), known == null, canUpdateDue);
             }
-            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey, "");
+            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey, qqConversation);
             else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
                 clock.put("body", text);
@@ -2068,6 +2071,29 @@ final class InboxStore extends SQLiteOpenHelper {
         return Set.copyOf(result);
     }
 
+    Set<String> reviewQqCourseNotices(Map<String, String> checkedGroups, long now) {
+        if (checkedGroups.isEmpty()) return Set.of();
+        var cutoff = Long.toString(CourseReview.cutoff(now, ZoneId.systemDefault()));
+        var courses = new HashSet<String>();
+        try (var rows = getReadableDatabase().rawQuery("SELECT e.link, v.provenance, v.timestamp FROM entries e"
+                + " JOIN evidence v ON v.entry_id=e.id WHERE e.kind='HOMEWORK' AND e.demo=0"
+                + " AND e.updated>=? AND v.source='QQ' AND v.timestamp>=? AND v.provenance<>''", new String[]{cutoff, cutoff})) {
+            while (rows.moveToNext()) {
+                if (CourseLinks.assignmentKey(rows.getString(0)) == null) {
+                    addVerifiedClasses(courses, checkedGroups, rows.getString(1), rows.getLong(2));
+                }
+            }
+        }
+        return Set.copyOf(courses);
+    }
+
+    private static void addVerifiedClasses(Set<String> classes, Map<String, String> checkedGroups, String provenance, long time) {
+        for (String key : AgendaSource.receipts(provenance, time).keySet()) {
+            String target = checkedGroups.get(key);
+            if (target != null) classes.add(target);
+        }
+    }
+
     void reconcileCourse(Set<String> completed, Set<String> reopened) {
         reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
@@ -2122,6 +2148,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     int bindCourseBackfill(List<CourseBackfill.Work> rows) {
+        return bindCourseBackfill(rows, Map.of());
+    }
+
+    int bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups) {
         var database = getWritableDatabase();
         var candidates = new ArrayList<CourseBackfill.Local>();
         var current = new LinkedHashMap<Long, Entry>();
@@ -2143,14 +2173,18 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (item.updated() < cutoff) continue;
                 var originals = new ArrayList<HomeworkMatch.Original>();
                 var chats = new LinkedHashSet<String>();
+                var classes = new LinkedHashSet<String>();
                 for (var original : evidence(item.id())) {
                     boolean course = original.source() == Intake.Source.CHAOXING && courseOriginal(original.body());
                     originals.add(new HomeworkMatch.Original(original.context(), original.body(), original.link(), course, false));
                     String group = original.web() ? "" : AgendaSource.groupKey(original.source(), original.context());
                     if (!group.isEmpty()) chats.add(group);
+                    if (!checkedGroups.isEmpty() && original.source() == Intake.Source.QQ && original.timestamp() >= cutoff) {
+                        addVerifiedClasses(classes, checkedGroups, original.provenance(), original.timestamp());
+                    }
                 }
                 if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(),
-                        HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned), chats));
+                        HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned), chats, classes));
             }
             for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
                 var notice = current.get(binding.getKey());

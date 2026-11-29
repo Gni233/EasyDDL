@@ -23,6 +23,11 @@ public final class CourseBackfillCases {
         require(match(group, List.of(otherClass, submitted)).get(3L).equals(submitted),
                 "two formal items in the same chat identify the original class");
         require(match(List.of(first, notice), List.of(submitted)).isEmpty(), "a single forwarded reference cannot bind ordinal-only notices");
+        var current = new CourseBackfill.Local(notice.id(), notice.address(), notice.due(), notice.proof(), notice.chats(), Set.of("882/49"));
+        require(match(List.of(current), List.of(otherClass, submitted)).equals(java.util.Map.of(3L, submitted)),
+                "a verified current class identifies the first notice without an existing platform item");
+        require(match(List.of(current, local(4, "课堂练习", link(50, 38), null, GROUP, CHAT)), List.of(submitted)).isEmpty(),
+                "a contrary official assignment outweighs a proposed group binding");
         var ambiguous = local(4, "课堂练习", link(50, 38), null, GROUP, CHAT);
         require(match(List.of(first, second, notice, ambiguous), List.of(submitted)).isEmpty(), "cross-class chat evidence remains ambiguous");
         require(match(group, List.of(submitted, work(49, 42, "作业2", "待提交"))).isEmpty(),
@@ -58,6 +63,31 @@ public final class CourseBackfillCases {
         require(CourseBackfill.page(CourseLinks.Provider.UCAS, page, COURSE, NOW).size() == 1
                 && CourseBackfill.page(CourseLinks.Provider.UCAS, page.put("unresolvedClosed", true), COURSE, NOW) == null,
                 "an ambiguous closed list cannot confirm a new attachment");
+        var term = "2026-2027 秋季学期";
+        var roster = CourseRoster.fromCatalog(term, List.of(new CourseRoster.Card(COURSE, "882/49")), NOW);
+        require("C语言".equals(roster.courseForGroup(GROUP)) && "882/49".equals(roster.targets().get("C语言"))
+                && roster.courseForGroup("25秋 C语言1班") == null && roster.courseForGroup("C语言1班") == null,
+                "only the verified term and unique catalog class can resolve the numbered course group");
+        var duplicate = CourseRoster.fromCatalog(term, List.of(new CourseRoster.Card(COURSE, "882/49"),
+                new CourseRoster.Card("C语言程序设计", "882/50")), NOW);
+        require(duplicate.targets().isEmpty() && duplicate.courseForGroup(GROUP) == null, "same subject in two classes is unresolved");
+        var location = java.nio.file.Files.createTempDirectory("course-roster-test");
+        try {
+            var legacy = CourseRoster.verified(term, List.of(COURSE), NOW);
+            legacy.save(location);
+            require(CourseRoster.read(location, NOW).equals(legacy), "name-only rosters still round trip");
+            roster.save(location);
+            require(CourseRoster.read(location, NOW).equals(roster) && legacy.scope().equals(roster.scope()),
+                    "formal class survives reopening without resetting group verification");
+        } finally {
+            java.nio.file.Files.deleteIfExists(location.resolve("current-course-roster.properties"));
+            java.nio.file.Files.delete(location);
+        }
+        var review = new java.util.HashSet<String>(Set.of("881/33"));
+        CourseReview.addCurrentTargets(review, Set.of("882/49"));
+        require(review.equals(Set.of("881/33", "@882/49")) && CourseReview.includes(review, "882/49")
+                && !CourseReview.includes(review, "882/50") && !CourseReview.includes(review, "882"),
+                "directory-only targets require an exact class in the current catalog");
         System.out.println("PASS open and closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
     }
 

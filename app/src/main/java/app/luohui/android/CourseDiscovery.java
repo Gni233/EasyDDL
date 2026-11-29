@@ -97,6 +97,7 @@ final class CourseDiscovery {
     private boolean courseRead;
     private boolean receiptFromFirstPage;
     private boolean backfillIncomplete;
+    private CourseRoster roster;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
         this(owner, owner.findViewById(android.R.id.content), provider, false, result);
@@ -299,15 +300,21 @@ final class CourseDiscovery {
     private void finishPrimaryCatalog() {
         courses.addAll(found.values());
         sync.catalogReached(provider);
-        boolean rosterVerified = saveRoster();
+        if (provider == Provider.UCAS && !partial && currentTerm && courses.stream().noneMatch(course -> course.title().trim().isEmpty())) {
+            roster = CourseRoster.fromCatalog(term, courses.stream().map(course -> new CourseRoster.Card(course.title(), course.target()))
+                    .collect(java.util.stream.Collectors.toList()), System.currentTimeMillis());
+        }
         if (rosterOnly) {
-            checked = rosterVerified ? courses.size() : 0;
-            finish(rosterVerified ? State.READY : State.PARTIAL);
+            checked = roster != null ? courses.size() : 0;
+            finish(roster != null ? State.READY : State.PARTIAL);
             return;
         }
-        if (!reviewedCourses.isEmpty()) courses.removeIf(course -> !CourseReview.includes(reviewedCourses, course.target()));
+        if (!reviewedCourses.isEmpty()) courses.removeIf(course -> reviewedCourses.stream().noneMatch(target ->
+                (!CourseReview.currentOnly(target) || roster != null && roster.targets().containsValue(course.target()))
+                        && CourseReview.matches(target, course.target())));
         missingCourses.addAll(trackedCourses);
         for (var course : courses) missingCourses.removeIf(target -> CourseReview.matches(target, course.target()));
+        missingCourses.removeIf(CourseReview::currentOnly);
         if (provider == Provider.UCAS && !missingCourses.isEmpty() && courses.size() < 120) {
             seekingTrackedCourses = true;
             found.clear();
@@ -346,14 +353,11 @@ final class CourseDiscovery {
     }
 
     private boolean saveRoster() {
-        if (provider != Provider.UCAS || partial || !currentTerm || courses.stream().anyMatch(course -> course.title().trim().isEmpty())) return false;
-        long now = System.currentTimeMillis();
-        var roster = CourseRoster.verified(term, courses.stream().map(Course::title).collect(java.util.stream.Collectors.toList()), now);
         if (roster == null) return false;
         var before = QqCourseGroups.roster(context);
         try { roster.save(context.getFilesDir().toPath()); }
         catch (IOException unavailable) { return false; }
-        if (before == null || !before.scope().equals(roster.scope())) {
+        if (before == null || !before.scope().equals(roster.scope()) || !before.targets().equals(roster.targets())) {
             NotificationCapture.refreshActive();
             InboxStore.changed();
         }
@@ -560,8 +564,12 @@ final class CourseDiscovery {
             result.accept(new Report(state, "", state == State.READY ? 1 : 0, 1, 0));
             return;
         }
-        var report = new Report(state, term, checked, courses.size(), added);
         boolean current = currentScope();
+        if (current && rosterOnly && state == State.READY && !saveRoster()) {
+            state = State.PARTIAL;
+            checked = 0;
+        }
+        var report = new Report(state, term, checked, courses.size(), added);
         if (current && ((!rosterOnly && state == State.READY) || state == State.LOGIN)) clearJournal();
         close();
         if (current) {
@@ -569,9 +577,13 @@ final class CourseDiscovery {
             if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
             if (!rosterOnly && state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete
                     && backfill.stream().anyMatch(CourseBackfill.Work::canBind)) {
-                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, List.copyOf(backfill), () -> result.accept(report));
+                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, List.copyOf(backfill), roster, () -> {
+                    saveRoster();
+                    result.accept(report);
+                });
                 return;
             }
+            if (!rosterOnly) saveRoster();
         }
         result.accept(report);
     }

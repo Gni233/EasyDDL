@@ -5,7 +5,7 @@ import java.time.ZoneId;
 import java.util.Set;
 import java.util.TreeSet;
 
-/** Limits status checks to recent local assignments with official course and assignment identifiers. */
+/** Limits status checks to recent local assignments with course or assignment evidence. */
 public final class CourseReview {
     private CourseReview() {}
 
@@ -18,8 +18,15 @@ public final class CourseReview {
         return CourseLinks.assignmentCourseTarget(link);
     }
 
+    public static void addCurrentTargets(Set<String> tracked, Set<String> classes) {
+        for (String course : classes) if (!tracked.contains(course)) tracked.add("@" + course);
+    }
+
+    public static boolean currentOnly(String target) { return target.startsWith("@"); }
+
     /** A class can be omitted in older links or cards. Two known classes must agree. */
     public static boolean matches(String target, String observed) {
+        if (target != null && currentOnly(target)) return target.substring(1).equals(observed);
         return target != null && observed != null && (target.equals(observed)
                 || target.indexOf('/') < 0 && observed.startsWith(target + '/')
                 || observed.indexOf('/') < 0 && target.startsWith(observed + '/'));

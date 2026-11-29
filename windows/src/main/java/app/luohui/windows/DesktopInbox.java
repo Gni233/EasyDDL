@@ -1283,13 +1283,40 @@ final class DesktopInbox {
         return Set.copyOf(courses);
     }
 
+    Set<String> reviewQqCourseNotices(Map<String, String> checkedGroups, long now) {
+        if (checkedGroups.isEmpty()) return Set.of();
+        long cutoff = CourseReview.cutoff(now, zone);
+        var courses = new LinkedHashSet<String>();
+        for (var item : items) {
+            if (!item.sample && item.kind == Kind.HOMEWORK && item.updated >= cutoff && CourseLinks.assignmentKey(item.link) == null) {
+                courses.addAll(verifiedQqClasses(item, checkedGroups, cutoff));
+            }
+        }
+        return Set.copyOf(courses);
+    }
+
+    static Set<String> verifiedQqClasses(Item item, Map<String, String> checkedGroups, long cutoff) {
+        var classes = new LinkedHashSet<String>();
+        for (var source : item.evidence) {
+            if (source.channel != Channel.QQ || source.approximate || source.time < cutoff) continue;
+            String group = AgendaSource.groupKey(Intake.Source.QQ, source.origin);
+            String target = checkedGroups.get(group);
+            if (target != null && AgendaSource.receipts(source.provenance, source.time).containsKey(group)) classes.add(target);
+        }
+        return classes;
+    }
+
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
         return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
 
     boolean bindCourseBackfill(List<CourseBackfill.Work> rows) throws IOException {
+        return bindCourseBackfill(rows, Map.of());
+    }
+
+    boolean bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups) throws IOException {
         var working = new ArrayList<>(items);
-        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis());
+        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(), checkedGroups);
         if (!result.changed()) return false;
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);

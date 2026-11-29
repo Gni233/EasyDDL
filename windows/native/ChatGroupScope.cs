@@ -64,9 +64,12 @@ internal sealed class ChatGroupScope
         string year = term.Groups[season == "春" || season == "夏" ? 2 : 1].Value;
         string academic = "(?:" + Regex.Escape(CourseTerm) + "|" + year + "年?" + season + "(?:季|季学期)?|" + year.Substring(2) + "年?" + season + "(?:季|季学期)?)";
         const string punctuation = @"[-_·:()【】\[\]]*";
-        string name = course == "c语言" ? "c(?:语言(?:程序设计(?:基础)?)?|程序设计(?:基础)?)" : Regex.Escape(course);
+        string name = course == "c语言" ? @"(?:c(?:语言(?:程序设计(?:基础)?)?|程序设计(?:基础)?)|程序设计基础与实验\(c语言\))" : Regex.Escape(course);
         string group = "(?:教学群|课程群|作业群|班级群|群)?";
-        var expected = new Regex("^(?:" + academic + punctuation + ")?" + name + group + "(?:" + punctuation + academic + @"\)?)?$");
+        string prefix = academic + punctuation;
+        string suffix = punctuation + academic + @"\)?";
+        string section = "(?:[0-9]{1,2}班)?" + group;
+        var expected = new Regex("^(?:" + name + group + "|" + prefix + name + section + "(?:" + suffix + ")?|" + name + section + suffix + ")$");
         return titles.Where(title => Valid(title, 200) && expected.IsMatch(Key(title))).Take(2).ToArray();
     }
 

@@ -18,6 +18,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.time.ZoneId;
@@ -155,7 +156,8 @@ final class HomeworkMerge {
 
     record BackfillChange(boolean changed, Map<Long, Long> transfers) {}
 
-    static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned, ZoneId zone, long now) {
+    static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
+                                         ZoneId zone, long now, Map<String, String> checkedGroups) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
                 && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(false, Map.of());
@@ -169,7 +171,8 @@ final class HomeworkMerge {
                 String group = original.approximate() ? "" : AgendaSource.groupKey(original.channel().source, original.origin());
                 if (!group.isEmpty()) chats.add(group);
             }
-            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof, chats));
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof,
+                    chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedQqClasses(item, checkedGroups, cutoff)));
         }
         var transfers = new LinkedHashMap<Long, Long>();
         boolean changed = false;

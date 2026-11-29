@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.WorkBrief;
@@ -72,7 +73,7 @@ final class ChaoxingConnect {
     interface Observer {
         void scan(Scan scan);
         void report(Report report);
-        default void catalog(String term, List<String> titles) {}
+        default void catalog(String term, List<CourseRoster.Card> cards) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
         default void preview(List<CoursePreviews.Candidate> candidates, Consumer<List<String>> reply) { reply.accept(List.of()); }
         default void previewResult(String reference, WorkBrief work) {}
@@ -211,9 +212,13 @@ final class ChaoxingConnect {
                     var value = new JSONObject(decode(line.substring(13)));
                     var rows = value.getJSONArray("titles");
                     if (rows.length() <= 120) {
-                        var titles = new ArrayList<String>();
-                        for (int i = 0; i < rows.length(); i++) titles.add(rows.getString(i));
-                        observer.catalog(field(value, "term", 80), titles);
+                        var targets = value.optJSONArray("targets");
+                        var cards = new ArrayList<CourseRoster.Card>();
+                        for (int i = 0; i < rows.length(); i++) {
+                            String target = targets != null && targets.length() == rows.length() ? targets.optString(i) : "";
+                            cards.add(new CourseRoster.Card(rows.getString(i), target));
+                        }
+                        observer.catalog(field(value, "term", 80), cards);
                     }
                 } else if (line.startsWith("CHAO_REPORT\t") && line.length() < 5_000) {
                     var value = new JSONObject(decode(line.substring(12)));
