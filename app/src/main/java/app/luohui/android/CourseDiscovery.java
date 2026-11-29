@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
 import app.luohui.android.CourseSync.Report;
@@ -37,7 +38,7 @@ import java.util.function.Consumer;
 
 final class CourseDiscovery {
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
-    private record Course(String url, String title, String key) {}
+    private record Course(String url, String title, String key, String courseId) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
@@ -50,9 +51,11 @@ final class CourseDiscovery {
     private final String assignmentsScript;
     private final String previewScript;
     private final CourseProgress journal;
+    private final CourseSync sync;
     private final String scope;
     private final boolean resume;
     private final boolean rosterOnly;
+    private final java.util.Set<String> reviewedCourses;
     private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
     private final HashSet<String> catalogPages = new HashSet<>();
     private final HashSet<String> assignmentPages = new HashSet<>();
@@ -95,10 +98,12 @@ final class CourseDiscovery {
         this.provider = provider;
         this.result = result;
         this.resume = resume;
-        journal = new CourseSync(owner).progress(provider);
+        sync = new CourseSync(owner);
+        journal = sync.progress(provider);
         var rule = new Preferences(owner).rule();
-        scope = CourseProgress.scope(rule, provider);
-        rosterOnly = CourseSync.rosterOnly(rule, provider);
+        reviewedCourses = sync.reviewCourses(rule, provider);
+        scope = CourseReview.scope(rule, provider, reviewedCourses);
+        rosterOnly = reviewedCourses.isEmpty() && CourseSync.rosterOnly(rule, provider);
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
         workTabScript = frames(raw.replace("__LUOHUI_ACTION__", "work"), false);
@@ -221,7 +226,8 @@ final class CourseDiscovery {
 
     private boolean currentScope() {
         var rule = new Preferences(context).rule();
-        return CourseSync.needed(rule, provider) && scope.equals(CourseProgress.scope(rule, provider));
+        var currentReview = sync.reviewCourses(rule, provider);
+        return CourseSync.needed(rule, provider, currentReview) && scope.equals(CourseReview.scope(rule, provider, currentReview));
     }
 
     private void catalog(JSONObject data) {
@@ -248,7 +254,7 @@ final class CourseDiscovery {
             String key = row.optString("key");
             if (provider.accepts(url) && CourseLinks.studyPage(url) && !key.isEmpty() && key.length() <= 400) {
                 String id = CourseProgress.hash(key);
-                found.putIfAbsent(id, new Course(url, row.optString("title"), id));
+                found.putIfAbsent(id, new Course(url, row.optString("title"), id, CourseLinks.catalogCourseId(key)));
             }
             else partial = true;
         }
@@ -263,12 +269,23 @@ final class CourseDiscovery {
         }
         courses = new ArrayList<>(found.values());
         if (courses.isEmpty() && !data.optBoolean("empty")) { finish(State.UNAVAILABLE); return; }
-        new CourseSync(context).catalogReached(provider);
+        sync.catalogReached(provider);
         boolean rosterVerified = saveRoster();
         if (rosterOnly) {
             checked = rosterVerified ? courses.size() : 0;
             finish(rosterVerified ? State.READY : State.PARTIAL);
             return;
+        }
+        if (!reviewedCourses.isEmpty()) {
+            var matched = new HashSet<String>();
+            found.values().removeIf(course -> {
+                String id = course.courseId();
+                if (id == null || !reviewedCourses.contains(id)) return true;
+                matched.add(id);
+                return false;
+            });
+            courses = new ArrayList<>(found.values());
+            partial |= matched.size() != reviewedCourses.size();
         }
         if (!partial && !courses.isEmpty()) {
             var keys = new ArrayList<>(found.keySet());
@@ -322,7 +339,7 @@ final class CourseDiscovery {
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
         CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
-                !targeted, true, false, targeted ? null : scope, imported -> {
+                !targeted && reviewedCourses.isEmpty(), true, false, targeted ? null : scope, imported -> {
             if (closed) return;
             if (!targeted && !currentScope()) { finish(State.UNAVAILABLE); return; }
             if (imported == null) {
@@ -339,7 +356,7 @@ final class CourseDiscovery {
             reopened.addAll(imported.reopened());
             verifiedAssignments.putAll(imported.verified());
             String next = data.optString("next");
-            if (targeted) finishAssignmentPage(next);
+            if (targeted || !reviewedCourses.isEmpty()) finishAssignmentPage(next);
             else collectPreviews(imported.previews(), () -> finishAssignmentPage(next));
         });
     }
@@ -413,7 +430,7 @@ final class CourseDiscovery {
         if (!complete) submitted.clear();
         submitted.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
         if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), provider, scope, saved -> {
+        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), provider, scope, reviewedCourses, saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -467,8 +484,8 @@ final class CourseDiscovery {
         if (current && ((!rosterOnly && state == State.READY) || state == State.LOGIN)) clearJournal();
         close();
         if (current) {
-            new CourseSync(context).record(provider, report, scope);
-            if (!rosterOnly) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
+            sync.record(provider, report, scope);
+            if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
         }
         result.accept(report);
     }

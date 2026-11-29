@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake;
@@ -83,7 +84,8 @@ final class CourseSync {
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {
         String key = provider.name();
-        String scope = CourseProgress.scope(rule, provider);
+        var reviewed = reviewCourses(rule, provider);
+        String scope = CourseReview.scope(rule, provider, reviewed);
         String scopeHash = CourseProgress.hash(scope);
         long success = values.getLong(key + ".success", 0);
         String state = state(provider);
@@ -94,12 +96,14 @@ final class CourseSync {
                 + (scopeHash.equals(successScope) ? "" : "（先前的检查）");
         String term = values.getString(key + ".term", "");
         if (!term.isEmpty()) details = " · " + term + details;
-        if (!needed(rule, provider)) return "课程作业未纳入当前汇入规则" + details;
+        if (!needed(rule, provider, reviewed)) return "课程作业未纳入当前汇入规则" + details;
         if (checking) return "正在检查课程" + details;
         boolean awaitingScope = !lastScope.isEmpty() && !scopeHash.equals(lastScope);
         String activity = switch (state) {
-            case "READY" -> (awaitingScope ? "汇入范围已更新 · 等待核对" : rosterOnly(rule, provider) ? "课程目录已核对" : "自动同步") + details;
-            case "PARTIAL" -> (awaitingScope ? "汇入范围已更新 · 等待核对" : rosterOnly(rule, provider) ? "学期目录待核对" : "部分课程待核对") + details;
+            case "READY" -> (awaitingScope ? "汇入范围已更新 · 等待核对"
+                    : !reviewed.isEmpty() ? "自动核对提交" : rosterOnly(rule, provider) ? "课程目录已核对" : "自动同步") + details;
+            case "PARTIAL" -> (awaitingScope ? "汇入范围已更新 · 等待核对"
+                    : rosterOnly(rule, provider) && reviewed.isEmpty() ? "学期目录待核对" : "部分课程待核对") + details;
             case "LOGIN" -> "需要在应用内登录" + details;
             case "UNAVAILABLE" -> "课程页暂不可用" + details;
             default -> "等待连接";
@@ -127,6 +131,21 @@ final class CourseSync {
         }
         edit.apply();
         CourseSyncJob.schedule(context);
+    }
+
+    Set<String> reviewCourses(Intake.Rule rule, Provider provider) {
+        if (rule.courseHomework(provider)) return Set.of();
+        try (var inbox = new InboxStore(context)) {
+            return inbox.reviewCourses(provider, System.currentTimeMillis());
+        }
+    }
+
+    boolean tracksAssignments(Intake.Rule rule, Provider provider) {
+        return rule.courseHomework(provider) || !reviewCourses(rule, provider).isEmpty();
+    }
+
+    static boolean needed(Intake.Rule rule, Provider provider, Set<String> reviewed) {
+        return !reviewed.isEmpty() || needed(rule, provider);
     }
 
     static boolean needed(Intake.Rule rule, Provider provider) {
@@ -193,11 +212,11 @@ final class CourseSync {
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Consumer<Boolean> done) {
-        reconcile(context, completed, reopened, null, null, done);
+        reconcile(context, completed, reopened, null, null, Set.of(), done);
     }
 
     static void reconcile(Context context, Set<String> completed, Set<String> reopened, Provider provider,
-                          String scope, Consumer<Boolean> done) {
+                          String scope, Set<String> reviewed, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
@@ -206,10 +225,17 @@ final class CourseSync {
                 if (scope == null) {
                     inbox.reconcileCourse(completed, reopened);
                     saved = true;
-                } else saved = new Preferences(application).withCurrentCourseScope(provider, scope, () -> {
-                    inbox.reconcileCourse(completed, reopened);
-                    return true;
-                }, false);
+                } else {
+                    var preferences = new Preferences(application);
+                    if (reviewed.isEmpty()) saved = preferences.withCurrentCourseScope(provider, scope, () -> {
+                        inbox.reconcileCourse(completed, reopened);
+                        return true;
+                    }, false);
+                    else saved = preferences.withCurrentCourseReview(provider, scope, reviewed, () -> {
+                        inbox.reconcileCourse(completed, reopened, provider, reviewed);
+                        return true;
+                    }, false);
+                }
             }
             catch (RuntimeException unavailable) { saved = false; }
             boolean result = saved;
@@ -276,15 +302,16 @@ final class CourseSync {
                                               boolean includeOpen, boolean respectRule, boolean reconcile, String scope) {
         if (includeOpen && respectRule) {
             return new Preferences(context).withCurrentCourseScope(provider, scope,
-                    () -> importAllowedAssignments(context, provider, page, courseName, true, true, reconcile), emptyImport());
+                    () -> importAllowedAssignments(context, provider, page, courseName, true, true, reconcile, true), emptyImport());
         }
-        return importAllowedAssignments(context, provider, page, courseName, includeOpen, respectRule, reconcile);
+        return importAllowedAssignments(context, provider, page, courseName, includeOpen, respectRule, reconcile,
+                includeOpen || scope == null);
     }
 
     private static Imported emptyImport() { return new Imported(0, true, Set.of(), Set.of(), Set.of(), List.of(), Map.of()); }
 
     private static Imported importAllowedAssignments(Context context, Provider provider, JSONObject page, String courseName,
-                                                     boolean includeOpen, boolean respectRule, boolean reconcile) {
+                                                     boolean includeOpen, boolean respectRule, boolean reconcile, boolean cacheTargets) {
         if (!recognizable(page) || !provider.accepts(page.optString("page")) || !CourseLinks.studyPage(page.optString("page"))) {
             return emptyImport();
         }
@@ -325,7 +352,7 @@ final class CourseSync {
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
                     if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) launch = null;
-                    targets.put(key, new CourseTargetStore.Target(launch, list));
+                    if (cacheTargets) targets.put(key, new CourseTargetStore.Target(launch, list));
                 } else {
                     partial = true;
                     if (course.isEmpty()) continue;

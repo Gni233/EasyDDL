@@ -33,6 +33,7 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SignupMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
+import app.luohui.core.CourseReview;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
@@ -1240,11 +1241,32 @@ final class DesktopInbox {
                 item.workDetail, done ? item.completedAt == null ? now : item.completedAt : null, submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
+    Set<String> reviewCourses(CourseLinks.Provider provider, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var courses = new java.util.TreeSet<String>();
+        for (var item : items) {
+            if (item.sample || item.kind != Kind.HOMEWORK) continue;
+            String course = CourseReview.course(provider, item.link, item.updated, item.due, cutoff);
+            if (course != null) courses.add(course);
+        }
+        return Set.copyOf(courses);
+    }
+
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
+        return reconcileCourse(completed, reopened, null, Set.of());
+    }
+
+    boolean reconcileCourse(Set<String> completed, Set<String> reopened, CourseLinks.Provider provider,
+                            Set<String> reviewedCourses) throws IOException {
         if (completed.isEmpty() && reopened.isEmpty()) return false;
         long now = System.currentTimeMillis();
+        long cutoff = CourseReview.cutoff(now, zone);
         var updated = items.stream().map(item -> {
             if (item.sample || item.kind != Kind.HOMEWORK) return item;
+            if (provider != null) {
+                String course = CourseReview.course(provider, item.link, item.updated, item.due, cutoff);
+                if (course == null || !reviewedCourses.contains(course)) return item;
+            }
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) return item;
             if (CourseLinks.matchesAssignment(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;

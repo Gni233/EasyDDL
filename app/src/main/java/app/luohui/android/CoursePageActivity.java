@@ -192,7 +192,9 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void discoverAfterLogin(String url, int attempt) {
-        if (!visible || automaticStarted || discovery != null || !CourseSync.needed(new Preferences(this).rule(), provider)) return;
+        if (!visible || automaticStarted || discovery != null) return;
+        var rule = new Preferences(this).rule();
+        if (!CourseSync.needed(rule, provider, new CourseSync(this).reviewCourses(rule, provider))) return;
         try {
             String script = CourseSync.asset(this, "chaoxing-courses.js").replace("__LUOHUI_ACTION__", "list");
             page.postDelayed(() -> {
@@ -240,7 +242,10 @@ public final class CoursePageActivity extends Activity {
                     });
                 }
                 if (list != null) toast(report.verified() ? "已核对该作业的提交状态" : "暂未读到该作业的提交状态");
-                else if (assignmentKey == null && CourseSync.rosterOnly(new Preferences(this).rule(), provider)) {
+                else if (assignmentKey == null && !new CourseSync(this).reviewCourses(new Preferences(this).rule(), provider).isEmpty()) {
+                    if (report.verified()) toast("已核对已有作业的提交状态");
+                    else if (requested) toast("暂未核对到已有作业的提交状态");
+                } else if (assignmentKey == null && CourseSync.rosterOnly(new Preferences(this).rule(), provider)) {
                     toast(report.verified() ? "已核对本学期课程目录" : "最新学期课程目录待核对");
                 } else if (report.verified()) toast("已检查 " + report.checked() + "/" + report.total() + " 门 · 收录 " + report.added() + " 项");
                 else if (requested || assignmentKey != null) toast("课程页暂不可用，可重试同步");

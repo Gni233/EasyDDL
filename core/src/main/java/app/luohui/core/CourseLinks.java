@@ -138,12 +138,23 @@ public final class CourseLinks {
         return key != null && (references.contains(key) || references.stream().anyMatch(reference -> assignmentMatch(key, reference) > 0));
     }
 
+    static String assignmentCourse(String address) {
+        return catalogCourseId(assignmentKey(address));
+    }
+
+    public static String catalogCourseId(String key) {
+        int separator = key == null ? -1 : key.indexOf('|');
+        if (separator < 1) return null;
+        String id = assignmentFields(key.substring(separator + 1)).get("courseid");
+        return id != null && id.matches("[a-zA-Z0-9_-]{1,100}") ? id : null;
+    }
+
     private static Map<String, String> assignmentFields(String query) {
         var fields = new HashMap<String, String>();
         for (String term : query.split("&")) {
             int divider = term.indexOf('=');
             if (divider < 1) return java.util.Collections.emptyMap();
-            String name = term.substring(0, divider);
+            String name = term.substring(0, divider).toLowerCase(Locale.ROOT);
             String value = term.substring(divider + 1);
             String previous = fields.putIfAbsent(name.equals("clazzid") ? "classid" : name, value);
             if (previous != null && !previous.equals(value)) return java.util.Collections.emptyMap();

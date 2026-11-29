@@ -36,6 +36,7 @@ import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
+import app.luohui.core.CourseReview;
 import app.luohui.core.ReminderSchedule;
 
 import android.content.ContentValues;
@@ -782,6 +783,7 @@ final class InboxStore extends SQLiteOpenHelper {
         dispatchCapture(() -> {
             if (mergedId != null) Reminders.dismiss(context, mergedId);
             afterCapture(saved, demo, false);
+            if (assignment != null && saved.added()) CourseSyncJob.schedule(context);
         }, afterCommit);
         return result;
     }
@@ -1993,14 +1995,38 @@ final class InboxStore extends SQLiteOpenHelper {
         database.replaceOrThrow("work_details", null, values);
     }
 
+    Set<String> reviewCourses(CourseLinks.Provider provider, long now) {
+        long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
+        var recent = Long.toString(cutoff);
+        var result = new HashSet<String>();
+        try (var rows = getReadableDatabase().rawQuery("SELECT link, updated, due FROM entries WHERE kind='HOMEWORK'"
+                + " AND demo=0 AND link IS NOT NULL AND (updated>=? OR due>=?)", new String[]{recent, recent})) {
+            while (rows.moveToNext()) {
+                String course = CourseReview.course(provider, rows.getString(0), rows.getLong(1),
+                        rows.isNull(2) ? null : rows.getLong(2), cutoff);
+                if (course != null) result.add(course);
+            }
+        }
+        return Set.copyOf(result);
+    }
+
     void reconcileCourse(Set<String> completed, Set<String> reopened) {
+        reconcileCourse(completed, reopened, null, Set.of());
+    }
+
+    void reconcileCourse(Set<String> completed, Set<String> reopened, CourseLinks.Provider provider, Set<String> reviewedCourses) {
         if (completed.isEmpty() && reopened.isEmpty()) return;
+        long cutoff = CourseReview.cutoff(System.currentTimeMillis(), ZoneId.systemDefault());
         SQLiteDatabase database = getWritableDatabase();
         var dismissed = new ArrayList<Long>();
         boolean updated = false;
         database.beginTransaction();
         try {
             for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
+                if (provider != null) {
+                    String course = CourseReview.course(provider, entry.link(), entry.updated(), entry.due(), cutoff);
+                    if (course == null || !reviewedCourses.contains(course)) continue;
+                }
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (key == null) continue;
                 boolean reopen = CourseLinks.matchesAssignment(key, reopened);

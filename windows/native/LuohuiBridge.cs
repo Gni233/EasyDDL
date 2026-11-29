@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Windows.UI.Notifications;
@@ -38,10 +39,13 @@ internal static class LuohuiBridge
                 return Snapshot(args[1]);
             if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
                 return ChatClientLaunch.Open(args[1]);
-            if (args.Length >= 5 && args.Length <= 7 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
-                && (args.Length < 7 || args[6] == "catalog" || args[6] == "homework"))
+            if (args.Length >= 5 && args.Length <= 8 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
+                && (args.Length < 7 || args.Length == 7 && (args[6] == "catalog" || args[6] == "homework")
+                    || args.Length == 8 && args[6] == "review"
+                        && Regex.IsMatch(args[7], @"\A[A-Za-z0-9_-]{1,100}(?:,[A-Za-z0-9_-]{1,100}){0,119}\z")))
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
-                    args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog");
+                    args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog",
+                    args.Length == 8 ? args[7].Split(',') : new string[0]);
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
             bool qq = args.Length > 0 && args[0] == "qq-history";

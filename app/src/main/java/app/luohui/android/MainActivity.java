@@ -1113,16 +1113,17 @@ public final class MainActivity extends Activity {
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
         for (Provider provider : Provider.values()) {
+            boolean tracks = courses.tracksAssignments(rule, provider);
             var platform = ui.column();
             var actions = ui.row();
             ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
-            var open = ui.button(rule.courseHomework(provider) ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
+            var open = ui.button(tracks ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
                     false, () -> openCourseCoverage(provider));
             open.setContentDescription(open.getText() + " · " + provider.label);
             ui.marginButton(actions, open);
             ui.add(platform, actions, 0);
             ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, Paper.MUTED, false), 3);
-            if (CourseSync.rosterOnly(rule, provider)) {
+            if (!tracks && CourseSync.rosterOnly(rule, provider)) {
                 ui.add(platform, ui.button("连接课程目录", false, () -> LinkRouter.connect(this, provider)), 5);
             }
             ui.add(course, platform, 8);
@@ -1672,11 +1673,12 @@ public final class MainActivity extends Activity {
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
+                boolean tracks = courses.tracksAssignments(rule, provider);
                 var card = addCoverage(content, dialog, provider.label,
                         courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
-                        rule.courseHomework(provider) ? courses.openLabel(provider) + provider.label : IntakeConnections.ADD_COURSE,
+                        tracks ? courses.openLabel(provider) + provider.label : IntakeConnections.ADD_COURSE,
                         () -> openCourseCoverage(provider));
-                if (CourseSync.rosterOnly(rule, provider)) {
+                if (!tracks && CourseSync.rosterOnly(rule, provider)) {
                     ui.add(card, ui.button("连接课程目录", false, () -> {
                         dialog.dismiss();
                         LinkRouter.connect(this, provider);
@@ -2450,7 +2452,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openCourseCoverage(Provider provider) {
-        if (preferences.rule().courseHomework(provider)) { LinkRouter.connect(this, provider); return; }
+        if (courses.tracksAssignments(preferences.rule(), provider)) { LinkRouter.connect(this, provider); return; }
         addCourseHomework(IntakeConnections.Course.valueOf(provider.name()));
     }
 

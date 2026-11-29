@@ -11,7 +11,7 @@ import android.os.Looper;
 import android.os.PersistableBundle;
 import android.util.Log;
 import app.luohui.core.CourseLinks.Provider;
-import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 
 import java.io.IOException;
 import java.util.IdentityHashMap;
@@ -44,7 +44,9 @@ public final class CourseSyncJob extends JobService {
         }
         var current = active.selected;
         var rule = new Preferences(app).rule();
-        if (!CourseSync.needed(rule, current.provider()) || !current.scope().equals(CourseProgress.scope(rule, current.provider()))) active.finish();
+        var reviewed = new CourseSync(app).reviewCourses(rule, current.provider());
+        if (!CourseSync.needed(rule, current.provider(), reviewed)
+                || !current.scope().equals(CourseReview.scope(rule, current.provider(), reviewed))) active.finish();
     }
 
     static void beginInteractive(Context context, Object owner, Provider provider) {
@@ -66,8 +68,9 @@ public final class CourseSyncJob extends JobService {
         var sync = new CourseSync(context);
         Check next = null;
         for (var provider : Provider.values()) {
-            if (!CourseSync.needed(rule, provider)) continue;
-            var scope = CourseProgress.scope(rule, provider);
+            var reviewed = sync.reviewCourses(rule, provider);
+            if (!CourseSync.needed(rule, provider, reviewed)) continue;
+            var scope = CourseReview.scope(rule, provider, reviewed);
             long earliest = sync.nextCheck(provider, now, scope);
             if (earliest < 0) continue;
             if (INTERACTIVE.containsValue(provider)) earliest = Math.max(earliest, now + INTERACTIVE_DELAY);

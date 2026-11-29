@@ -274,6 +274,16 @@ final class Preferences {
         }
     }
 
+    <T> T withCurrentCourseReview(app.luohui.core.CourseLinks.Provider provider, String expected, java.util.Set<String> courses,
+                                 java.util.function.Supplier<T> action, T unavailable) {
+        synchronized (WEB_SETTINGS) {
+            var current = rule();
+            return !courses.isEmpty() && !current.courseHomework(provider)
+                    && expected.equals(app.luohui.core.CourseReview.scope(current, provider, courses))
+                    ? action.get() : unavailable;
+        }
+    }
+
     List<PendingWebsites.Pending> pendingWebsites() { return PendingWebsites.decode(store.getString("pendingWebsites", "")); }
 
     RuleEdit editCommon(EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds, int hours, boolean changes,

@@ -8,6 +8,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
@@ -1577,19 +1578,20 @@ public final class Workbench {
             add(body, card, 8);
         }
         if (query.shows(SourceCoverage.Target.COURSES)) {
-            addCoverage(body, "课程平台", courseStatus(), courseHomeworkEnabled() ? "打开课程平台" : IntakeConnections.ADD_COURSE,
-                    courseHomeworkEnabled() ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
+            boolean tracks = readyCourseProviders().stream().anyMatch(this::tracksCourseAssignments);
+            addCoverage(body, "课程平台", courseStatus(), tracks ? "打开课程平台" : IntakeConnections.ADD_COURSE,
+                    tracks ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
         }
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (!query.shows(target)) continue;
-            boolean enabled = inbox.rule().courseHomework(provider.core());
+            boolean enabled = tracksCourseAssignments(provider);
             var card = addCoverage(body, provider.label, courseStatus(provider), enabled ? "打开" + provider.label : IntakeConnections.ADD_COURSE,
                     () -> {
-                        if (inbox.rule().courseHomework(provider.core())) launchChaoxing(provider, false);
+                        if (tracksCourseAssignments(provider)) launchChaoxing(provider, false);
                         else addCourseHomework(provider == Provider.UCAS ? IntakeConnections.Course.UCAS : IntakeConnections.Course.CHAOXING);
                     });
-            if (inbox.rule().courseCatalogOnly(provider.core())) {
+            if (!enabled && inbox.rule().courseCatalogOnly(provider.core())) {
                 add(card, button("连接课程目录", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> launchChaoxing(provider, false));
@@ -3113,7 +3115,7 @@ public final class Workbench {
     }
 
     private void openChaoxing() {
-        String prompt = courseHomeworkEnabled() ? "选择课程平台。登录后会自动收录可提交的作业。" : "选择要查看的课程平台。";
+        String prompt = inbox.rule().courseHomework() ? "选择课程平台。登录后会自动收录可提交的作业。" : "选择要查看的课程平台。";
         var available = readyCourseProviders();
         var provider = available.isEmpty() ? chooseCourse(prompt) : chooseCourse(prompt, available);
         if (provider != null) launchChaoxing(provider, false);
@@ -3159,24 +3161,29 @@ public final class Workbench {
         }
     }
 
-    private boolean courseHomeworkEnabled() { return inbox.rule().courseHomework(); }
+    private Set<String> reviewCourses(Provider provider) {
+        return inbox.rule().courseHomework(provider.core()) ? Set.of() : inbox.reviewCourses(provider.core(), System.currentTimeMillis());
+    }
 
     private boolean needsCourse(Provider provider) {
-        var rule = inbox.rule();
-        return rule.courseHomework(provider.core()) || rule.courseCatalogOnly(provider.core());
+        return tracksCourseAssignments(provider) || inbox.rule().courseCatalogOnly(provider.core());
+    }
+
+    private boolean tracksCourseAssignments(Provider provider) {
+        return inbox.rule().courseHomework(provider.core()) || !reviewCourses(provider).isEmpty();
     }
 
     private List<Provider> readyCourseProviders() { return Arrays.stream(Provider.values()).filter(this::needsCourse).toList(); }
 
-    private String courseScope(Provider provider) { return CourseProgress.scope(inbox.rule(), provider.core()); }
+    private String courseScope(Provider provider) { return CourseReview.scope(inbox.rule(), provider.core(), reviewCourses(provider)); }
 
     private void refreshCourses(boolean requested) {
-        if (requested && !courseHomeworkEnabled()) { addCourseHomework(IntakeConnections.Course.CHOOSE); return; }
         if (courseRun != null) return;
         long now = System.currentTimeMillis();
         var available = readyCourseProviders();
         if (requested) {
-            var homework = available.stream().filter(provider -> inbox.rule().courseHomework(provider.core())).toList();
+            var homework = available.stream().filter(this::tracksCourseAssignments).toList();
+            if (homework.isEmpty()) { addCourseHomework(IntakeConnections.Course.CHOOSE); return; }
             var selected = homework.size() == 1 ? homework.getFirst() : chooseCourse("选择要同步作业的平台。", homework);
             if (selected != null) launchChaoxing(selected, courseSync.canResume(selected));
             return;
@@ -3202,15 +3209,16 @@ public final class Workbench {
             }
             return;
         }
-        var run = new CourseRun(provider, background, courseScope(provider));
-        boolean catalogOnly = !inbox.rule().courseHomework(provider.core());
+        var reviewed = reviewCourses(provider);
+        var run = new CourseRun(provider, background, CourseReview.scope(inbox.rule(), provider.core(), reviewed), reviewed);
+        boolean catalogOnly = !inbox.rule().courseHomework(provider.core()) && reviewed.isEmpty();
         try {
             var journal = courseSync.progress(provider);
             var checkpoint = background && !catalogOnly ? journal.read(run.scope, System.currentTimeMillis()) : null;
             if (!background) {
                 journal.clear();
             }
-            if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, checkpoint, new ChaoxingConnect.Observer() {
+            if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, reviewed, checkpoint, new ChaoxingConnect.Observer() {
                 @Override public void catalog(String term, List<String> titles) {
                     onCourseEvent(run, () -> {
                         if (provider != Provider.UCAS) return;
@@ -3228,7 +3236,7 @@ public final class Workbench {
                         run.approvedPreviews = Map.of();
                         run.partial |= scan.partial();
                         if (catalogOnly) return;
-                        run.batchItems = receiveCourseScan(scan, run.background);
+                        run.batchItems = receiveCourseScan(scan, run);
                         run.lastBatchStored = !scan.partial();
                     });
                 }
@@ -3236,7 +3244,7 @@ public final class Workbench {
                 @Override public void preview(List<CoursePreviews.Candidate> candidates, java.util.function.Consumer<List<String>> reply) {
                     SwingUtilities.invokeLater(() -> {
                         if (courseRun != run || run.cancelled || !frame.isDisplayable()
-                                || catalogOnly || !run.scope.equals(courseScope(provider))) { reply.accept(List.of()); return; }
+                                || catalogOnly || !reviewed.isEmpty() || !run.scope.equals(courseScope(provider))) { reply.accept(List.of()); return; }
                         var approved = new LinkedHashMap<String, Long>();
                         long now = System.currentTimeMillis();
                         for (var candidate : candidates) {
@@ -3337,7 +3345,9 @@ public final class Workbench {
 
     private void updateCourseStatus() {
         courseState.setText(courseStatus());
-        courseSyncButton.setText(courseHomeworkEnabled() ? "立即同步课程" : IntakeConnections.ADD_COURSE);
+        courseSyncButton.setText(inbox.rule().courseHomework() ? "立即同步课程"
+                : readyCourseProviders().stream().anyMatch(provider -> !reviewCourses(provider).isEmpty())
+                ? "立即核对提交" : IntakeConnections.ADD_COURSE);
     }
 
     private String courseStatus() {
@@ -3378,7 +3388,8 @@ public final class Workbench {
                         + (report.unverified().size() > 3 ? " 等" : "");
             }
         }
-        if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n仅用于匹配本学期 QQ 课程群";
+        if (!reviewCourses(provider).isEmpty()) text += "\n核对已收录作业的提交状态";
+        else if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n仅用于匹配本学期 QQ 课程群";
         if (run == null && saved != null && enabled && courseSync.canResume(provider)) {
             long now = System.currentTimeMillis();
             long planned = courseSync.nextCheck(provider, now, scope);
@@ -3403,21 +3414,23 @@ public final class Workbench {
         final Provider provider;
         final boolean background;
         final String scope;
+        final Set<String> reviewedCourses;
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         boolean cancelled, finished, partial, storageFailed, lastBatchStored;
         String message = "";
 
-        CourseRun(Provider provider, boolean background, String scope) {
+        CourseRun(Provider provider, boolean background, String scope, Set<String> reviewedCourses) {
             this.provider = provider;
             this.background = background;
             this.scope = scope;
+            this.reviewedCourses = reviewedCourses;
         }
     }
 
-    private Map<String, Long> receiveCourseScan(ChaoxingConnect.Scan scan, boolean background) throws IOException {
+    private Map<String, Long> receiveCourseScan(ChaoxingConnect.Scan scan, CourseRun run) throws IOException {
         if (!frame.isDisplayable()) return Map.of();
-        var results = inbox.capture(scan.inputs());
+        var results = run.reviewedCourses.isEmpty() ? inbox.capture(scan.inputs()) : List.<DesktopInbox.Result>of();
         Item before = inbox.item(selected);
         var reopened = new java.util.HashSet<String>();
         for (var input : scan.inputs()) {
@@ -3425,7 +3438,17 @@ public final class Workbench {
             String key = CourseLinks.assignmentKey(work.link());
             if (key != null && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
         }
-        boolean completed = inbox.reconcileCourse(scan.partial() ? java.util.Set.of() : scan.completed(), reopened);
+        var confirmed = scan.partial() ? Set.<String>of() : scan.completed();
+        if (!run.reviewedCourses.isEmpty()) {
+            if (inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.reviewedCourses)) {
+                Item after = inbox.item(selected);
+                boolean justCompleted = before != null && !before.done() && after != null && after.done();
+                if (justCompleted) dayFilter = null;
+                render(justCompleted ? -1 : selected);
+            }
+            return Map.of();
+        }
+        boolean completed = inbox.reconcileCourse(confirmed, reopened);
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;
@@ -3436,7 +3459,7 @@ public final class Workbench {
             render(justCompleted ? -1 : selected);
         }
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
-        if (!background || added > 0) status.setText("课程作业 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
+        if (!run.background || added > 0) status.setText("课程作业 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
                 + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
                 + (scan.partial() ? " · 部分内容未能确认" : ""));
         if (inbox.rule().notifyChanges()) {

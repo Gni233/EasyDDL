@@ -84,13 +84,15 @@ final class ChaoxingConnect {
 
     synchronized boolean running() { return process != null; }
 
-    synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, CourseProgress.Checkpoint checkpoint,
+    synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, Set<String> reviewedCourses, CourseProgress.Checkpoint checkpoint,
                               Observer observer) throws IOException {
         if (running()) return false;
         String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
-        Process current = WindowsBridge.start("chaoxing", Long.toString(ProcessHandle.current().pid()),
+        var arguments = new ArrayList<>(List.of("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive",
-                resume, catalogOnly ? "catalog" : "homework");
+                resume, !reviewedCourses.isEmpty() ? "review" : catalogOnly ? "catalog" : "homework"));
+        if (!reviewedCourses.isEmpty()) arguments.add(String.join(",", reviewedCourses.stream().sorted().limit(120).toList()));
+        Process current = WindowsBridge.start(arguments.toArray(String[]::new));
         process = current;
         this.background = background;
         Thread.ofVirtual().name("luohui-chaoxing").start(() -> read(current, provider, observer));
