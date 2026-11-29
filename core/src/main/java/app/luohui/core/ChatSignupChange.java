@@ -19,6 +19,42 @@ public final class ChatSignupChange {
 
     public record Original(String body, long received, boolean sameConversation) {}
 
+    public record Publication(GeneralItems.Feed feed, String name, String form, String publisher, long edition) {
+        public Adoption match(GeneralItems.Item item, List<Original> originals, ZoneId zone) {
+            var state = item.state();
+            if (!unboundRevision(state) || !form.equals(GeneralItems.signupKey(item.link()))) return null;
+            Long publishedDeadline = feed.article().candidate().due();
+            boolean newerEdition = feed.dated() && edition > state.decidedAt();
+            for (var original : originals) {
+                if (original.received >= state.decidedAt() || state.decidedAt() - original.received > NOTICE_WINDOW
+                        || Math.abs(edition - original.received) > NOTICE_WINDOW) continue;
+                var opening = opening(original, name, form, zone);
+                if (opening != null && (newerEdition || publishedDeadline == null || opening.due() == null
+                        || publishedDeadline.equals(opening.due()) || publishedDeadline.equals(item.due()))) {
+                    return new Adoption(this, item);
+                }
+            }
+            return null;
+        }
+    }
+
+    public record Adoption(Publication publication, GeneralItems.Item group) {
+        /** Attach the publication before evaluating its edition so an older page cannot reset the group deadline. */
+        public GeneralItems.Item beforePublication(GeneralItems.Item merged) {
+            var prior = merged.state();
+            if (prior.status().sourceClosed() || (!prior.publisher().isEmpty() && prior.decidedAt() > group.state().decidedAt())
+                    || !prior.reference().isEmpty() && !prior.matches(publication.feed)
+                    || !prior.publisher().isEmpty() && !prior.publisher().equals(publication.publisher)) return merged;
+            var bound = new GeneralItems.State(publication.feed.reference(), publication.publisher, group.state().decidedAt(),
+                    GeneralItems.Status.RESCHEDULED, true);
+            var article = publication.feed.article();
+            String link = prior.articleDecision() && prior.decidedAt() > publication.edition && GeneralItems.signupKey(merged.link()) != null
+                    && !Objects.equals(GeneralItems.linkKey(merged.link()), GeneralItems.linkKey(article.candidate().link()))
+                    ? merged.link() : article.signup();
+            return new GeneralItems.Item(group.due(), link, merged.done(), group.attention(), merged.completedAt(), bound);
+        }
+    }
+
     public record Proposal(String name, String form, long deadline) {
         /** Null means the evidence did not identify this item. An unchanged outcome retains a matching unverified copy. */
         public GeneralItems.Outcome resolve(GeneralItems.Item item, List<Original> originals, long received, long now, ZoneId zone) {
@@ -26,9 +62,7 @@ public final class ChatSignupChange {
             boolean identified = false;
             boolean sameConversation = false;
             for (var original : originals) {
-                if (!name.equals(nameOf(original.body)) || !form.equals(formOf(original.body))) continue;
-                var parsed = Intake.parse(Intake.Source.IMPORT, "", original.body, original.received, zone, Intake.Kind.EVENT);
-                if (parsed == null || parsed.isChange() || !GeneralItems.openingNotice(Intake.normalize(original.body))) continue;
+                if (opening(original, name, form, zone) == null) continue;
                 identified = true;
                 if (original.sameConversation && original.received < received
                         && received - original.received <= NOTICE_WINDOW) sameConversation = true;
@@ -47,6 +81,28 @@ public final class ChatSignupChange {
     }
 
     private ChatSignupChange() {}
+
+    public static boolean unboundRevision(GeneralItems.State state) {
+        return state.status() == GeneralItems.Status.RESCHEDULED && state.reference().isEmpty() && state.publisher().isEmpty();
+    }
+
+    public static Publication publication(GeneralItems.Feed feed, long edition) {
+        if (feed == null || feed.reference().isEmpty() || feed.article() == null || edition <= 0) return null;
+        var article = feed.article();
+        var candidate = article.candidate();
+        if (candidate.kind() != Intake.Kind.EVENT || article.noticeStatus() != GeneralItems.Status.OPEN) return null;
+        String publisher = GeneralItems.origin(candidate.link());
+        String name = nameOf(article.headline());
+        String form = GeneralItems.signupKey(article.signup());
+        return name.isEmpty() || form == null || publisher.isEmpty() || (feed.dated() && !publisher.equals(feed.publisher()))
+                ? null : new Publication(feed, name, form, publisher, edition);
+    }
+
+    private static Intake.Candidate opening(Original original, String name, String form, ZoneId zone) {
+        if (!name.equals(nameOf(original.body)) || !form.equals(formOf(original.body))) return null;
+        var parsed = Intake.parse(Intake.Source.IMPORT, "", original.body, original.received, zone, Intake.Kind.EVENT);
+        return parsed == null || parsed.isChange() || !GeneralItems.openingNotice(Intake.normalize(original.body)) ? null : parsed;
+    }
 
     public static Proposal read(Intake.Candidate notice, String body, long received, ZoneId zone) {
         if (notice.kind() != Intake.Kind.EVENT || !notice.isChange()) return null;

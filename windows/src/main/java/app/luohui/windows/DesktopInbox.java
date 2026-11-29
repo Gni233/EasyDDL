@@ -714,8 +714,12 @@ final class DesktopInbox {
             String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
             if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
             var duplicates = new ArrayList<Item>();
-            int exact = calendar || signupReplay || copyReplay ? -1 : topicArticle ? (previewMatches == 1 ? previewIndex : -1)
-                    : signupMatch(working, linkedIndex, input, candidate);
+            var publication = input.sample ? null : ChatSignupChange.publication(input.feed, input.time);
+            var signup = calendar || copyReplay || topicArticle ? null : signupMatch(working, linkedIndex, input, candidate, publication, signupReplay);
+            var adoption = signup == null ? null : signup.adoption();
+            if (input.feed != null && linkedIndex >= 0 && ChatSignupChange.unboundRevision(working.get(linkedIndex).general)
+                    && (adoption == null || signup.index() != linkedIndex)) linkedIndex = -1;
+            int exact = topicArticle && !copyReplay && previewMatches == 1 ? previewIndex : signup == null ? -1 : signup.index();
             if (exact >= 0 && exact != linkedIndex) duplicates.add(working.get(exact));
             if (published != null && SignupMatch.acceptsPublication(linkedIndex < 0 ? null : generalItem(working.get(linkedIndex)), input.feed, published)
                     && peers.stream().noneMatch(item -> !item.general.matches(input.feed)
@@ -728,7 +732,8 @@ final class DesktopInbox {
                 return new Result(working.get(linkedIndex).id, false, false, knownProvenanceChanged);
             }
             if (linkedIndex < 0 && !duplicates.isEmpty()) linkedIndex = working.indexOf(duplicates.removeFirst());
-            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, copyReplay, duplicates, events, chatOutcome);
+            Result result = mergeGeneral(working, linkedIndex, id, input, candidate, identity, source, knownFeed, copyReplay,
+                    duplicates, events, chatOutcome, adoption);
             for (Item duplicate : duplicates) {
                 transfers.put(duplicate.id, result.id);
                 working.remove(duplicate);
@@ -834,19 +839,32 @@ final class DesktopInbox {
                 || item.evidence.stream().anyMatch(source -> key.equals(GeneralItems.linkKey(source.link))));
     }
 
-    private static int signupMatch(List<Item> working, int parent, Input input, Intake.Candidate candidate) {
+    private record SignupTarget(int index, ChatSignupChange.Adoption adoption) {}
+
+    private SignupTarget signupMatch(List<Item> working, int parent, Input input, Intake.Candidate candidate,
+                                     ChatSignupChange.Publication publication, boolean replay) {
         String key = GeneralItems.linkKey(GeneralItems.articleSignup(input.feed));
-        if (key == null) return -1;
+        if (key == null) return null;
         Long due = candidate.due() != null || parent < 0 ? candidate.due() : working.get(parent).due;
-        int found = -1;
+        SignupTarget found = null;
         for (int index = 0; index < working.size(); index++) {
-            if (index == parent) continue;
             Item item = working.get(index);
             if (item.sample != input.sample || item.kind != Kind.EVENT || !sharesAction(item, key)) continue;
-            if (found >= 0 || !GeneralItems.canJoinSignup(generalItem(item), due)) return -1;
-            found = index;
+            var adoption = publicationMatch(publication, item);
+            if (index == parent && adoption == null) continue;
+            if (found != null || (adoption == null && (replay || ChatSignupChange.unboundRevision(item.general)
+                    || !GeneralItems.canJoinSignup(generalItem(item), due)))) return null;
+            found = new SignupTarget(index, adoption);
         }
         return found;
+    }
+
+    private ChatSignupChange.Adoption publicationMatch(ChatSignupChange.Publication publication, Item item) {
+        if (publication == null || !ChatSignupChange.unboundRevision(item.general)) return null;
+        var originals = item.evidence.stream()
+                .filter(source -> !source.approximate && (source.channel == Channel.QQ || source.channel == Channel.WECHAT))
+                .map(source -> new ChatSignupChange.Original(source.body, source.time, false)).toList();
+        return publication.match(generalItem(item), originals, zone);
     }
 
     private static GeneralItems.Item generalItem(Item item) {
@@ -896,12 +914,13 @@ final class DesktopInbox {
 
     private Result mergeGeneral(List<Item> working, int index, long id, Input input, Intake.Candidate candidate, String identity,
                                 Evidence evidence, boolean knownFeed, boolean copyReplay, List<Item> duplicates,
-                                Map<Long, List<AgendaActivity>> events, GeneralItems.Outcome chatOutcome) {
+                                Map<Long, List<AgendaActivity>> events, GeneralItems.Outcome chatOutcome, ChatSignupChange.Adoption adoption) {
         Item old = index < 0 ? null : working.get(index);
         boolean calendar = GeneralItems.calendar(input.feed);
         if (old == null && calendar && input.feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.skipped();
         GeneralItems.Item previous = old == null ? null : generalItem(old);
         for (var duplicate : duplicates) previous = GeneralItems.combineEvidence(previous, generalItem(duplicate));
+        if (adoption != null) previous = adoption.beforePublication(previous);
         long now = System.currentTimeMillis();
         var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(previous, false)
                 : GeneralItems.apply(previous, candidate, evidence.body, input.feed, input.time, now);
@@ -1387,7 +1406,10 @@ final class DesktopInbox {
             if (mark.sequence() <= reviewedThrough) continue;
             long target = transferredId(mark.itemId(), transfers);
             if (target != mark.itemId() && (mark.change() == null || activity(target).stream().anyMatch(event -> event.key().equals(mark.change())))) continue;
-            marks.merge(target, mark.at(target), (first, next) -> first.sequence() > next.sequence() ? first : next);
+            marks.merge(target, mark.at(target), (first, next) -> {
+                if ((first.change() == null) != (next.change() == null)) return first.change() != null ? first : next;
+                return first.sequence() > next.sequence() ? first : next;
+            });
         }
         var transferredHistory = changed ? mergedActivity(updated, transfers, Map.of()) : Map.<Long, List<AgendaActivity>>of();
         var kept = new HashMap<Long, AgendaUpdate>();

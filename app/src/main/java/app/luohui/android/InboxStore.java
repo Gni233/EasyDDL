@@ -604,12 +604,21 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
             var duplicates = new ArrayList<Entry>();
+            ChatSignupChange.Adoption adoption = null;
             if (topicArticle && !copyReplay) {
                 var preview = findGeneral(database, Intake.Kind.REFERENCE, demo, action, null);
                 if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicates.add(preview);
-            } else if (signup != null && !signupReplay) {
-                var exact = findSignup(database, previous, candidate, demo, signup);
-                if (exact != null) duplicates.add(exact);
+            } else if (signup != null) {
+                var publication = demo ? null : ChatSignupChange.publication(feed, timestamp);
+                var exact = findSignup(database, previous, candidate, demo, signup, publication, signupReplay, zone);
+                if (exact != null) {
+                    adoption = exact.adoption();
+                    if (previous == null || previous.id() != exact.entry().id()) duplicates.add(exact.entry());
+                }
+                if (previous != null && ChatSignupChange.unboundRevision(previous.general())
+                        && (adoption == null || previous.id() != exact.entry().id())) previous = null;
+            } else if (feed != null && previous != null && ChatSignupChange.unboundRevision(previous.general())) {
+                previous = null;
             }
             if (published != null && SignupMatch.acceptsPublication(previous == null ? null : generalItem(previous), feed, published)
                     && peers.stream().noneMatch(entry -> !entry.general().matches(feed)
@@ -626,6 +635,7 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null && calendar && feed.article().noticeStatus() == GeneralItems.Status.CANCELLED) return Result.IGNORED;
             GeneralItems.Item before = previous == null ? null : generalItem(previous);
             for (var duplicate : duplicates) before = GeneralItems.combineEvidence(before, generalItem(duplicate));
+            if (adoption != null) before = adoption.beforePublication(before);
             long now = System.currentTimeMillis();
             var outcome = chatOutcome != null ? chatOutcome : copyReplay ? new GeneralItems.Outcome(before, false)
                     : GeneralItems.apply(before, candidate, text, feed, timestamp, now);
@@ -741,9 +751,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 )
                 """, new Object[]{from, to});
         database.execSQL("""
-                DELETE FROM agenda_updates WHERE entry_id = ? AND seq < COALESCE((
-                    SELECT seq FROM agenda_updates WHERE entry_id = ? AND change_key IS NOT NULL
-                ), 0)
+                DELETE FROM agenda_updates WHERE entry_id = ? AND EXISTS (
+                    SELECT 1 FROM agenda_updates AS forwarded WHERE forwarded.entry_id = ? AND forwarded.change_key IS NOT NULL
+                    AND (agenda_updates.change_key IS NULL OR agenda_updates.seq < forwarded.seq)
+                )
                 """, new Object[]{to, from});
         database.execSQL("UPDATE OR IGNORE agenda_updates SET entry_id = ? WHERE entry_id = ? AND change_key IS NOT NULL", new Object[]{to, from});
         database.execSQL("""
@@ -982,10 +993,32 @@ final class InboxStore extends SQLiteOpenHelper {
         return uniqueAction(database, kind, sample, actionKey, -1);
     }
 
-    private Entry findSignup(SQLiteDatabase database, Entry parent, Intake.Candidate candidate, boolean demo, String signup) {
+    private record SignupTarget(Entry entry, ChatSignupChange.Adoption adoption) {}
+
+    private SignupTarget findSignup(SQLiteDatabase database, Entry parent, Intake.Candidate candidate, boolean demo, String signup,
+                                    ChatSignupChange.Publication publication, boolean replay, ZoneId zone) {
+        if (parent != null && publication != null) {
+            var adoption = publicationMatch(publication, parent, zone);
+            if (adoption != null) {
+                var unique = uniqueAction(database, Intake.Kind.EVENT, demo ? "1" : "0", signup, -1);
+                return unique != null && unique.id() == parent.id() ? new SignupTarget(parent, adoption) : null;
+            }
+        }
         Entry match = uniqueAction(database, Intake.Kind.EVENT, demo ? "1" : "0", signup, parent == null ? -1 : parent.id());
+        if (match == null) return null;
+        var adoption = publicationMatch(publication, match, zone);
         Long due = candidate.due() != null || parent == null ? candidate.due() : parent.due();
-        return match != null && GeneralItems.canJoinSignup(generalItem(match), due) ? match : null;
+        return adoption != null || (!replay && !ChatSignupChange.unboundRevision(match.general()) && GeneralItems.canJoinSignup(generalItem(match), due))
+                ? new SignupTarget(match, adoption) : null;
+    }
+
+    private ChatSignupChange.Adoption publicationMatch(ChatSignupChange.Publication publication, Entry item, ZoneId zone) {
+        if (publication == null || !ChatSignupChange.unboundRevision(item.general())) return null;
+        var originals = evidence(item.id()).stream()
+                .filter(source -> !source.web() && (source.source() == Intake.Source.QQ || source.source() == Intake.Source.WECHAT))
+                .map(source -> new ChatSignupChange.Original(source.body(), source.timestamp(), false))
+                .collect(java.util.stream.Collectors.toList());
+        return publication.match(generalItem(item), originals, zone);
     }
 
     private Entry findNoticeCopy(SQLiteDatabase database, Intake.Candidate candidate, NoticeCopies.Proof copy, ZoneId zone) {
