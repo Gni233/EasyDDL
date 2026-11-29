@@ -35,6 +35,7 @@ public final class CoursePageActivity extends Activity {
     private boolean automaticStarted;
     private boolean refreshEntry;
     private boolean resolvingDiscovery;
+    private boolean visible;
     private CourseDiscovery discovery;
 
     @Override protected void onCreate(Bundle saved) {
@@ -134,6 +135,25 @@ public final class CoursePageActivity extends Activity {
         if (page != null) page.saveState(saved);
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        visible = true;
+        if (provider == null) return;
+        CourseSyncJob.beginInteractive(this, this, provider);
+        if (connecting && page != null && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl(), 0);
+    }
+
+    @Override protected void onStop() {
+        visible = false;
+        if (discovery != null) {
+            discovery.close();
+            discovery = null;
+            automaticStarted = false;
+        }
+        CourseSyncJob.endInteractive(this, this);
+        super.onStop();
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK_FILE || fileRequest == null) return;
@@ -172,13 +192,13 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void discoverAfterLogin(String url, int attempt) {
-        if (automaticStarted || discovery != null || !CourseSync.needed(new Preferences(this).rule(), provider)) return;
+        if (!visible || automaticStarted || discovery != null || !CourseSync.needed(new Preferences(this).rule(), provider)) return;
         try {
             String script = CourseSync.asset(this, "chaoxing-courses.js").replace("__LUOHUI_ACTION__", "list");
             page.postDelayed(() -> {
-                if (isDestroyed() || isFinishing() || automaticStarted || !url.equals(page.getUrl())) return;
+                if (!visible || isDestroyed() || isFinishing() || automaticStarted || !url.equals(page.getUrl())) return;
                 page.evaluateJavascript(CourseDiscovery.frames(script, true), raw -> {
-                    if (isDestroyed() || !url.equals(page.getUrl())) return;
+                    if (!visible || isDestroyed() || !url.equals(page.getUrl())) return;
                     var catalog = CourseDiscovery.object(raw);
                     if (catalog != null) startDiscovery(false);
                     else if (attempt < 7) discoverAfterLogin(url, attempt + 1);
@@ -188,6 +208,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void startDiscovery(boolean requested) {
+        if (!visible) return;
         if (discovery != null || resolvingDiscovery) { if (requested) toast("正在同步课程"); return; }
         automaticStarted = true;
         if (assignmentKey != null) refreshEntry = false;
@@ -195,7 +216,7 @@ public final class CoursePageActivity extends Activity {
             resolvingDiscovery = true;
             CourseSync.resolveTarget(this, address, resolved -> {
                 resolvingDiscovery = false;
-                if (!isFinishing() && !isDestroyed()) runDiscovery(true, resolved.list());
+                if (visible && !isFinishing() && !isDestroyed()) runDiscovery(true, resolved.list());
             });
         } else runDiscovery(requested, null);
     }

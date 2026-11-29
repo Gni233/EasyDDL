@@ -1,0 +1,162 @@
+package app.luohui.android;
+
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.util.Log;
+import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
+
+import java.io.IOException;
+import java.util.IdentityHashMap;
+
+public final class CourseSyncJob extends JobService {
+    private static final int ID = 7223;
+    private static final String PLATFORM = "platform";
+    private static final String EARLIEST = "earliest";
+    private static final long INTERACTIVE_DELAY = 2 * 60_000L;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final IdentityHashMap<Object, Provider> INTERACTIVE = new IdentityHashMap<>();
+    private static CourseSyncJob active;
+
+    private record Check(Provider provider, String scope, long earliest) {}
+
+    private JobParameters running;
+    private Check selected;
+    private CourseDiscovery discovery;
+
+    static void schedule(Context context) {
+        var app = context.getApplicationContext();
+        if (Looper.myLooper() == Looper.getMainLooper()) refresh(app);
+        else MAIN.post(() -> refresh(app));
+    }
+
+    private static void refresh(Context app) {
+        if (active == null) {
+            enqueue(app);
+            return;
+        }
+        var current = active.selected;
+        var rule = new Preferences(app).rule();
+        if (!CourseSync.needed(rule, current.provider()) || !current.scope().equals(CourseProgress.scope(rule))) active.finish();
+    }
+
+    static void beginInteractive(Context context, Object owner, Provider provider) {
+        INTERACTIVE.put(owner, provider);
+        if (checking(provider)) active.finish();
+        else schedule(context);
+    }
+
+    static void endInteractive(Context context, Object owner) {
+        if (INTERACTIVE.remove(owner) != null) schedule(context);
+    }
+
+    static boolean checking(Provider provider) {
+        return active != null && active.selected.provider() == provider;
+    }
+
+    private static Check next(Context context, long now) {
+        var rule = new Preferences(context).rule();
+        var scope = CourseProgress.scope(rule);
+        var sync = new CourseSync(context);
+        Check next = null;
+        for (var provider : Provider.values()) {
+            if (!CourseSync.needed(rule, provider)) continue;
+            long earliest = sync.nextCheck(provider, now, scope);
+            if (earliest < 0) continue;
+            if (INTERACTIVE.containsValue(provider)) earliest = Math.max(earliest, now + INTERACTIVE_DELAY);
+            if (next == null || earliest < next.earliest()) next = new Check(provider, scope, earliest);
+        }
+        return next;
+    }
+
+    private static void enqueue(Context context) {
+        try {
+            var scheduler = context.getSystemService(JobScheduler.class);
+            long now = System.currentTimeMillis();
+            var next = next(context, now);
+            var pending = scheduler.getPendingJob(ID);
+            if (next == null) {
+                if (pending != null) scheduler.cancel(ID);
+                return;
+            }
+            long earliest = next.earliest() <= now ? 0 : next.earliest();
+            if (pending != null && next.provider().name().equals(pending.getExtras().getString(PLATFORM))) {
+                long scheduled = pending.getExtras().getLong(EARLIEST);
+                if (scheduled == earliest || (INTERACTIVE.containsValue(next.provider())
+                        && scheduled > now && scheduled <= earliest)) return;
+            }
+            var extras = new PersistableBundle();
+            extras.putString(PLATFORM, next.provider().name());
+            extras.putLong(EARLIEST, earliest);
+            var job = new JobInfo.Builder(ID, new ComponentName(context, CourseSyncJob.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setExtras(extras);
+            if (earliest > 0) job.setMinimumLatency(earliest - now);
+            scheduler.schedule(job.build());
+        } catch (RuntimeException failure) {
+            Log.w("Luohui", "Could not schedule course sync", failure);
+        }
+    }
+
+    @Override public boolean onStartJob(JobParameters params) {
+        long now = System.currentTimeMillis();
+        var due = next(this, now);
+        if (active != null) return false;
+        if (due == null || due.earliest() > now) {
+            MAIN.post(() -> schedule(this));
+            return false;
+        }
+        running = params;
+        selected = due;
+        active = this;
+        // Start after returning from onStartJob. All WebView operations run on the main thread.
+        MAIN.post(() -> start(params, due));
+        InboxStore.changed();
+        return true;
+    }
+
+    private void start(JobParameters params, Check due) {
+        if (running != params) return;
+        try {
+            discovery = new CourseDiscovery(getApplicationContext(), due.provider(), report -> finish());
+            discovery.start();
+        } catch (IOException | RuntimeException unavailable) {
+            new CourseSync(this).record(due.provider(), new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), due.scope());
+            finish();
+        }
+    }
+
+    private void finish() {
+        var params = running;
+        if (params == null) return;
+        stop();
+        jobFinished(params, false);
+        MAIN.post(() -> schedule(this));
+    }
+
+    private void stop() {
+        if (discovery != null) discovery.close();
+        discovery = null;
+        running = null;
+        selected = null;
+        if (active == this) active = null;
+        InboxStore.changed();
+    }
+
+    @Override public boolean onStopJob(JobParameters params) {
+        if (running != params) return false;
+        stop();
+        return next(this, System.currentTimeMillis()) != null;
+    }
+
+    @Override public void onDestroy() {
+        if (running != null) stop();
+        super.onDestroy();
+    }
+}

@@ -31,6 +31,7 @@
         <activity android:name=".CoursePageActivity" android:exported="false" />
 
         <service android:name=".WebFeedJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".CourseSyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
             android:name=".NotificationCapture"

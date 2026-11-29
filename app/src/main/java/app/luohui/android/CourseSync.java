@@ -49,11 +49,10 @@ final class CourseSync {
         values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE);
     }
 
-    boolean due(Provider provider, long now, String scope) {
+    long nextCheck(Provider provider, long now, String scope) {
         String key = provider.name();
-        if (state(provider).equals(State.LOGIN.name())) return false;
-        if (now < values.getLong(key + ".next", 0) && CourseProgress.hash(scope).equals(values.getString(key + ".scope", ""))) return false;
-        return hasSession(provider) || progress(provider).read(scope, now) != null;
+        if (state(provider).equals(State.LOGIN.name()) || !hasSession(provider) && progress(provider).read(scope, now) == null) return -1;
+        return CourseProgress.hash(scope).equals(values.getString(key + ".scope", "")) ? values.getLong(key + ".next", 0) : 0;
     }
 
     CourseProgress progress(Provider provider) { return new CourseProgress(context.getFilesDir().toPath(), provider.name()); }
@@ -64,11 +63,15 @@ final class CourseSync {
     }
 
     void catalogReached(Provider provider) {
-        values.edit().putLong(provider.name() + ".catalog", System.currentTimeMillis()).apply();
+        String key = provider.name();
+        var edit = values.edit().putLong(key + ".catalog", System.currentTimeMillis());
+        if (state(provider).equals(State.LOGIN.name())) edit.remove(key + ".state").putLong(key + ".next", 0);
+        edit.apply();
     }
 
     void checkSoon(Provider provider) {
         values.edit().putLong(provider.name() + ".next", 0).apply();
+        CourseSyncJob.schedule(context);
     }
 
     private String state(Provider provider) { return values.getString(provider.name() + ".state", ""); }
@@ -102,11 +105,10 @@ final class CourseSync {
             default -> "等待连接";
         };
         long now = System.currentTimeMillis();
-        if (!state.equals(State.LOGIN.name()) && (hasSession(provider) || progress(provider).read(scope, now) != null)) {
-            long planned = values.getLong(key + ".next", 0);
-            activity += planned > now && !due(provider, now, scope)
-                    ? "\n最早 " + Reminders.date(planned) + " · 打开轻松汇时复查"
-                    : "\n打开轻松汇时自动检查";
+        long planned = nextCheck(provider, now, scope);
+        if (planned >= 0) {
+            activity += planned > now ? "\n最早 " + Reminders.date(planned) + " · 由 Android 安排检查"
+                    : "\n等待 Android 安排检查";
         }
         return activity;
     }
@@ -124,6 +126,7 @@ final class CourseSync {
             edit.putString(key + ".successScope", values.getString(key + ".scope", ""));
         }
         edit.apply();
+        CourseSyncJob.schedule(context);
     }
 
     static boolean enabled(Intake.Rule rule) {

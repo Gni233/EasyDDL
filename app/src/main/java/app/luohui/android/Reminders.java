@@ -61,7 +61,10 @@ public final class Reminders extends BroadcastReceiver {
     private static void refreshSchedules(Context context, boolean alarm) {
         try {
             if (alarm) notifyDue(context);
-            else WebFeedJob.schedule(context, false);
+            else {
+                CourseSyncJob.schedule(context);
+                WebFeedJob.schedule(context, false);
+            }
         } catch (RuntimeException failure) {
             Log.w("Luohui", "Background scheduling failed: " + failure.getClass().getSimpleName());
         } finally {

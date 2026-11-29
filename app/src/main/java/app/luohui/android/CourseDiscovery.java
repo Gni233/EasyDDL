@@ -9,12 +9,14 @@ import app.luohui.android.CourseSync.Report;
 import app.luohui.android.CourseSync.State;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -38,7 +40,7 @@ final class CourseDiscovery {
     private record Course(String url, String title, String key) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Activity owner;
+    private final Context context;
     private final Provider provider;
     private final Consumer<Report> result;
     private final FrameLayout parent;
@@ -80,11 +82,16 @@ final class CourseDiscovery {
     private boolean courseRead;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
-        this(owner, provider, false, result);
+        this(owner, owner.findViewById(android.R.id.content), provider, false, result);
     }
 
-    CourseDiscovery(Activity owner, Provider provider, boolean resume, Consumer<Report> result) throws IOException {
-        this.owner = owner;
+    CourseDiscovery(Context service, Provider provider, Consumer<Report> result) throws IOException {
+        this(service.getApplicationContext(), null, provider, true, result);
+    }
+
+    private CourseDiscovery(Context owner, FrameLayout parent, Provider provider, boolean resume, Consumer<Report> result) throws IOException {
+        this.context = owner.getApplicationContext();
+        this.parent = parent;
         this.provider = provider;
         this.result = result;
         this.resume = resume;
@@ -98,7 +105,6 @@ final class CourseDiscovery {
         assignmentsScript = frames(CourseSync.asset(owner, "chaoxing-assignments.js"), true);
         previewScript = CourseSync.asset(owner, "chaoxing-work-previews.js")
                 .replace("__LUOHUI_PREVIEW_DETAIL__", CourseSync.asset(owner, "chaoxing-work-detail.js"));
-        parent = owner.findViewById(android.R.id.content);
         view = new WebView(owner);
         view.setAlpha(0f);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -136,8 +142,13 @@ final class CourseDiscovery {
                 if (error.getStatusCode() == 401) finish(State.LOGIN);
                 else failedPage();
             }
+
+            @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) {
+                finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE);
+                return true;
+            }
         });
-        parent.addView(view, 0, new FrameLayout.LayoutParams(-1, -1));
+        if (parent != null) parent.addView(view, 0, new FrameLayout.LayoutParams(-1, -1));
     }
 
     void start() { navigate(provider.catalog, Step.CATALOG); }
@@ -245,9 +256,9 @@ final class CourseDiscovery {
         }
         courses = new ArrayList<>(found.values());
         if (courses.isEmpty() && !data.optBoolean("empty")) { finish(State.UNAVAILABLE); return; }
+        new CourseSync(context).catalogReached(provider);
         boolean rosterVerified = saveRoster();
         if (rosterOnly) {
-            new CourseSync(owner).catalogReached(provider);
             checked = rosterVerified ? courses.size() : 0;
             finish(rosterVerified ? State.READY : State.PARTIAL);
             return;
@@ -273,8 +284,8 @@ final class CourseDiscovery {
         long now = System.currentTimeMillis();
         var roster = CourseRoster.verified(term, courses.stream().map(Course::title).collect(java.util.stream.Collectors.toList()), now);
         if (roster == null) return false;
-        var before = QqCourseGroups.roster(owner);
-        try { roster.save(owner.getFilesDir().toPath()); }
+        var before = QqCourseGroups.roster(context);
+        try { roster.save(context.getFilesDir().toPath()); }
         catch (IOException unavailable) { return false; }
         if (before == null || !before.scope().equals(roster.scope())) {
             NotificationCapture.refreshActive();
@@ -303,7 +314,7 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
-        CourseSync.readAssignments(owner, provider, data, targeted ? "" : courses.get(courseIndex).title(), !targeted, true, false, imported -> {
+        CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(), !targeted, true, false, imported -> {
             if (closed) return;
             if (imported == null) {
                 if (targeted) finish(State.UNAVAILABLE);
@@ -342,7 +353,7 @@ final class CourseDiscovery {
         var requests = new org.json.JSONArray();
         long now = System.currentTimeMillis();
         try {
-            if (scope.equals(CourseProgress.scope(new Preferences(owner).rule()))) {
+            if (scope.equals(CourseProgress.scope(new Preferences(context).rule()))) {
                 for (var preview : candidates) {
                     if (remainingPreviews == 0) break;
                     if (!CourseSync.PREVIEW_ATTEMPTS.reserve(preview.candidate(), now)) continue;
@@ -366,7 +377,7 @@ final class CourseDiscovery {
             if (closed || navigation != page) return;
             var result = object(raw);
             if (result != null && result.optJSONArray("results") != null) {
-                CourseSync.savePreviews(owner, scope, approved, result);
+                CourseSync.savePreviews(context, scope, approved, result);
                 next.run();
             } else if (result != null && result.optBoolean("pending")) {
                 main.postDelayed(() -> pollPreviews(script, approved, page, until, next), 350);
@@ -378,7 +389,7 @@ final class CourseDiscovery {
         boolean completed = CourseLinks.matchesAssignment(assignmentKey, imported.completed());
         boolean reopened = CourseLinks.matchesAssignment(assignmentKey, imported.reopened());
         if (completed || reopened) {
-            CourseSync.reconcile(owner, completed ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
+            CourseSync.reconcile(context, completed ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
                     reopened ? java.util.Set.of(assignmentKey) : java.util.Set.of(), saved -> {
                         if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
                     });
@@ -393,7 +404,7 @@ final class CourseDiscovery {
         if (!complete) submitted.clear();
         submitted.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
         if (submitted.isEmpty() && reopened.isEmpty()) settleCourse(complete);
-        else CourseSync.reconcile(owner, new HashSet<>(submitted), new HashSet<>(reopened), saved -> {
+        else CourseSync.reconcile(context, new HashSet<>(submitted), new HashSet<>(reopened), saved -> {
             if (!closed) settleCourse(complete && saved);
         });
     }
@@ -402,7 +413,7 @@ final class CourseDiscovery {
         if (courseRead) checked++;
         if (!complete) partial = true;
         if (complete && courseRead && catalogHash != null
-                && scope.equals(CourseProgress.scope(new Preferences(owner).rule()))) {
+                && scope.equals(CourseProgress.scope(new Preferences(context).rule()))) {
             try { journal.remember(scope, catalogHash, courses.get(courseIndex).key(), System.currentTimeMillis()); }
             catch (IOException unavailable) { partial = true; }
         }
@@ -446,8 +457,8 @@ final class CourseDiscovery {
         var report = new Report(state, term, checked, courses.size(), added);
         if ((!rosterOnly && state == State.READY) || state == State.LOGIN) clearJournal();
         close();
-        new CourseSync(owner).record(provider, report, scope);
-        if (!rosterOnly) CourseSync.reconcileHomework(owner, report, scope, Map.copyOf(verifiedAssignments));
+        new CourseSync(context).record(provider, report, scope);
+        if (!rosterOnly) CourseSync.reconcileHomework(context, report, scope, Map.copyOf(verifiedAssignments));
         result.accept(report);
     }
 
@@ -460,7 +471,7 @@ final class CourseDiscovery {
         if (closed) return;
         closed = true;
         main.removeCallbacksAndMessages(null);
-        parent.removeView(view);
+        if (parent != null) parent.removeView(view);
         // WebView callbacks may be on the stack when a redirect ends this scan.
         main.post(view::destroy);
     }

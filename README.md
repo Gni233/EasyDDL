@@ -203,6 +203,8 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 
 也可以说「汇入本学期 QQ 课程群作业」。在轻松汇内连接国科大在线并授权通知后，应用会用最新学期课程目录核对包含群名和会话标识的 QQ 或 TIM 通知。目录核对完成时会补收系统仍保留的通知。同名群发生冲突时，对应课程会等待核对。「汇入状态」显示已核对的课程群数。Android 的系统通知入口能读取系统仍保留的通知和之后收到的通知。[Android 通知监听](https://developer.android.com/reference/android/service/notification/NotificationListenerService#getActiveNotifications())
 
+在轻松汇内完成课程平台登录后，Android 可以在应用退到后台时安排课程检查。检查沿用登录会话和当前汇入范围，正常检查后最早十五分钟再次安排。网络和系统省电策略会影响执行时间。使用同一平台的登录或作答窗口时，后台检查会让开。会话明确失效后，在「汇入状态」打开对应平台重新登录即可恢复。[Android 作业调度](https://developer.android.com/reference/android/app/job/JobScheduler)
+
 ## Android 实现方式
 
 | 节点 | 首版做法 |

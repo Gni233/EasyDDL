@@ -113,7 +113,6 @@ public final class MainActivity extends Activity {
     private String returnedAssignment;
     private int returnedLookup;
     private boolean resolvingReturned;
-    private final Runnable courseTick = this::checkCourses;
     private LinearLayout root;
     private ScrollView scroll;
     private LinearLayout timeline;
@@ -209,8 +208,8 @@ public final class MainActivity extends Activity {
         render(true);
         Reminders.restore(this);
         learnHomework();
-        main.removeCallbacks(courseTick);
-        main.post(courseTick);
+        if (returnedAssignment != null) checkReturnedAssignment();
+        CourseSyncJob.schedule(this);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -221,12 +220,12 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        main.removeCallbacks(courseTick);
         if (courseDiscovery != null) courseDiscovery.close();
         courseDiscovery = null;
         checkingCourse = null;
         returnedLookup++;
         resolvingReturned = false;
+        CourseSyncJob.endInteractive(this, this);
         super.onStop();
     }
 
@@ -1028,7 +1027,7 @@ public final class MainActivity extends Activity {
             ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
             ui.marginButton(actions, ui.button(courses.openLabel(provider), false, () -> LinkRouter.connect(this, provider)));
             ui.add(platform, actions, 0);
-            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider), 13, Paper.MUTED, false), 3);
+            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, Paper.MUTED, false), 3);
             ui.add(course, platform, 8);
         }
         ui.add(body, course, 10);
@@ -1089,7 +1088,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.85", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.86", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1150,39 +1149,10 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void checkCourses() {
-        main.removeCallbacks(courseTick);
-        main.postDelayed(courseTick, 60_000L);
-        if (courseDiscovery != null) return;
-        if (returnedAssignment != null) { checkReturnedAssignment(); return; }
-        var rule = preferences.rule();
-        String scope = CourseProgress.scope(rule);
-        for (Provider provider : Provider.values()) {
-            if (!CourseSync.needed(rule, provider) || !courses.due(provider, System.currentTimeMillis(), scope)) continue;
-            try {
-                courseDiscovery = new CourseDiscovery(this, provider, true, report -> {
-                    courseDiscovery = null;
-                    checkingCourse = null;
-                    if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
-                    main.removeCallbacks(courseTick);
-                    main.postDelayed(courseTick, 2_000L);
-                });
-                checkingCourse = provider;
-                courseDiscovery.start();
-            } catch (java.io.IOException | RuntimeException unavailable) {
-                if (courseDiscovery != null) courseDiscovery.close();
-                courseDiscovery = null;
-                checkingCourse = null;
-                courses.record(provider, new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), scope);
-            }
-            if (settingsOpen && !isFinishing() && !isDestroyed()) render(true);
-            break;
-        }
-    }
-
     private void checkReturnedAssignment() {
-        if (resolvingReturned) return;
+        if (resolvingReturned || courseDiscovery != null) return;
         String address = returnedAssignment;
+        CourseSyncJob.beginInteractive(this, this, CourseSync.provider(address));
         int lookup = ++returnedLookup;
         resolvingReturned = true;
         CourseSync.resolveTarget(this, address, resolved -> {
@@ -1204,8 +1174,7 @@ public final class MainActivity extends Activity {
                         courses.record(provider, report, CourseProgress.scope(preferences.rule()));
                         toast("请在轻松汇内完成课程平台登录");
                     } else if (!report.verified()) courses.checkSoon(provider);
-                    main.removeCallbacks(courseTick);
-                    main.post(courseTick);
+                    CourseSyncJob.endInteractive(this, this);
                 });
                 checkingCourse = provider;
                 courseDiscovery.startAssignmentList(list, CourseLinks.assignmentKey(address));
@@ -1218,8 +1187,7 @@ public final class MainActivity extends Activity {
         }
         returnedAssignment = null;
         courses.checkSoon(provider);
-        main.removeCallbacks(courseTick);
-        main.post(courseTick);
+        CourseSyncJob.endInteractive(this, this);
     }
 
     private boolean listenerGranted() {
@@ -1591,7 +1559,7 @@ public final class MainActivity extends Activity {
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
-                addCoverage(content, dialog, provider.label, courses.summary(provider, rule, checkingCourse == provider),
+                addCoverage(content, dialog, provider.label, courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
                         courses.openLabel(provider) + provider.label, () -> LinkRouter.connect(this, provider));
             }
         }
@@ -2285,8 +2253,8 @@ public final class MainActivity extends Activity {
                 courseDiscovery = null;
                 checkingCourse = null;
             }
-            main.removeCallbacks(courseTick);
-            main.post(courseTick);
+            if (returnedAssignment != null) checkReturnedAssignment();
+            CourseSyncJob.schedule(this);
         }
         replayNotificationsAfterRules(previous, proposal);
         Reminders.schedule(this);
