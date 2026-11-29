@@ -5,6 +5,8 @@ import java.util.stream.Collectors;
 
 /** A complete scan can reconcile known link variants. A noisy list requires an exact, explicit confirmation. */
 public record CourseSubmission(Set<String> compatible, Set<String> exact) {
+    public enum Status { SUBMITTED, REOPENED, PENDING, UNKNOWN }
+
     public CourseSubmission {
         compatible = Set.copyOf(compatible);
         exact = Set.copyOf(exact);
@@ -26,5 +28,15 @@ public record CourseSubmission(Set<String> compatible, Set<String> exact) {
     public boolean matches(String key) {
         return CourseLinks.matchesAssignment(key, compatible)
                 || CourseLinks.fullAssignmentIdentity(key) && exact.stream().anyMatch(observed -> CourseLinks.assignmentMatch(key, observed) == 2);
+    }
+
+    public Status status(String key, Set<String> reportedCompleted, Set<String> pending, Set<String> reopened,
+                         boolean complete, boolean covered) {
+        if (!covered) return Status.UNKNOWN;
+        if (!CourseLinks.matchesAssignment(key, pending)) return matches(key) ? Status.SUBMITTED : Status.UNKNOWN;
+        if (CourseLinks.matchesAssignment(key, reportedCompleted)) return Status.UNKNOWN;
+        boolean confirmedReopen = complete ? CourseLinks.matchesAssignment(key, reopened)
+                : CourseLinks.fullAssignmentIdentity(key) && reopened.stream().anyMatch(observed -> CourseLinks.assignmentMatch(key, observed) == 2);
+        return confirmedReopen ? Status.REOPENED : Status.PENDING;
     }
 }

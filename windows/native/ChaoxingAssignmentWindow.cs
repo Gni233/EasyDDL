@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -11,6 +13,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
 {
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly Label state = new Label { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(10) };
+    private const int ReceiptPages = 10;
     private string previousDetail;
     private bool closeWithoutCheck;
 
@@ -75,9 +78,10 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string detailScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8);
         string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         string statusScript = "(() => { const list = " + listScript + @";
-            if (!list || !list.inspected) return null;
-            const address = new URL(list.page);
-            return {page: address.origin + address.pathname, completed: list.completed, rows: list.rows.map(({url, status}) => ({url, status}))};
+            if (!list || !list.inspected && !list.empty) return null;
+            list.rows = list.rows.map(({url, status, title}) => ({url, status, title}));
+            delete list.listUrl;
+            return list;
         })()";
         await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
         if (IsDisposed) return;
@@ -89,7 +93,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         bool openedAssignment = false;
         Uri receiptPage = null;
         ulong? receiptNavigation = null;
-        var receiptLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> receiptLoaded = null;
         view.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args) { args.Cancel = true; };
         view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
         {
@@ -98,7 +102,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             {
                 args.Cancel = receiptPage == null || !Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || receiptPage.AbsoluteUri != uri.AbsoluteUri;
                 if (!args.Cancel) receiptNavigation = args.NavigationId;
-                else if (receiptNavigation == args.NavigationId) receiptLoaded.TrySetResult(false);
+                else if (receiptNavigation == args.NavigationId && receiptLoaded != null) receiptLoaded.TrySetResult(false);
                 return;
             }
             if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri)) return;
@@ -118,7 +122,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         {
             if (returning)
             {
-                if (receiptNavigation == args.NavigationId) receiptLoaded.TrySetResult(args.IsSuccess);
+                if (receiptNavigation == args.NavigationId && receiptLoaded != null) receiptLoaded.TrySetResult(args.IsSuccess);
                 return;
             }
             if (!args.IsSuccess || IsDisposed) return;
@@ -148,7 +152,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     {
                         if (!workPage)
                         {
-                            Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
+                            var page = ParseReceiptPage(detail);
+                            if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more")) SendReceipt(new[] { page });
                             return;
                         }
                         state.Text = "可直接在下方作答、添附文件并提交。";
@@ -171,22 +176,27 @@ internal sealed class ChaoxingAssignmentWindow : Form
         {
             try
             {
-                receiptPage = await workLinks.ReceiptList(view, reference);
-                if (receiptPage == null || IsDisposed) return;
-                view.NavigateWithWebResourceRequest(view.Environment.CreateWebResourceRequest(receiptPage.AbsoluteUri, "GET", null,
-                    "Cache-Control: no-cache\r\nPragma: no-cache\r\n"));
-                if (!await receiptLoaded.Task) return;
-                for (int attempt = 0; attempt < 6 && !IsDisposed && view.Source == receiptPage.AbsoluteUri; attempt++)
+                Uri start = await workLinks.ReceiptList(view, reference);
+                if (start == null || IsDisposed) return;
+                Func<Uri, Task<Dictionary<string, object>>> load = async address =>
                 {
-                    string result = await view.ExecuteScriptAsync(statusScript);
-                    if (IsDisposed || view.Source != receiptPage.AbsoluteUri) return;
-                    if (result != "null")
+                    receiptPage = address;
+                    receiptNavigation = null;
+                    receiptLoaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    view.NavigateWithWebResourceRequest(view.Environment.CreateWebResourceRequest(address.AbsoluteUri, "GET", null,
+                        "Cache-Control: no-cache\r\nPragma: no-cache\r\n"));
+                    if (!await receiptLoaded.Task) return null;
+                    for (int attempt = 0; attempt < 6 && !IsDisposed && view.Source == address.AbsoluteUri; attempt++)
                     {
-                        Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(result)));
-                        return;
+                        string result = await view.ExecuteScriptAsync(statusScript);
+                        if (IsDisposed || view.Source != address.AbsoluteUri) return null;
+                        if (result != "null") return ParseReceiptPage(result);
+                        await Task.Delay(500);
                     }
-                    await Task.Delay(500);
-                }
+                    return null;
+                };
+                var pages = await ReadReceipt(start, load);
+                if (pages != null && !IsDisposed) SendReceipt(pages);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -203,10 +213,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
             await Task.Yield();
             try
             {
-                await Task.WhenAny(checkReturnedAssignment(), Task.Delay(8000));
+                await Task.WhenAny(checkReturnedAssignment(), Task.Delay(20000));
             }
             finally
             {
+                if (receiptLoaded != null) receiptLoaded.TrySetResult(false);
                 if (!IsDisposed)
                 {
                     closeWithoutCheck = true;
@@ -216,5 +227,66 @@ internal sealed class ChaoxingAssignmentWindow : Form
         };
         view.Navigate(signed);
         Console.WriteLine("WORK_READY");
+    }
+
+    private static Dictionary<string, object> ParseReceiptPage(string raw)
+    {
+        try { return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(raw); }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    internal static async Task<IList<Dictionary<string, object>>> ReadReceipt(Uri start, Func<Uri, Task<Dictionary<string, object>>> load)
+    {
+        Uri current = start;
+        var seen = new HashSet<Uri> { start };
+        var page = await load(start);
+        while (page != null && PageFlag(page, "earlier"))
+        {
+            Uri previous = PageLink(page, "previous", start);
+            if (previous == null || seen.Count >= ReceiptPages || !seen.Add(previous)) return null;
+            current = previous;
+            page = await load(current);
+        }
+        if (page == null) return null;
+        var pages = new List<Dictionary<string, object>>();
+        seen.Clear();
+        seen.Add(current);
+        while (page != null)
+        {
+            Uri next = PageLink(page, "next", start);
+            if (next == null && PageFlag(page, "more")) return null;
+            page.Remove("previous");
+            page.Remove("next");
+            page["more"] = false;
+            pages.Add(page);
+            if (next == null) return pages;
+            if (pages.Count >= ReceiptPages || !seen.Add(next)) return null;
+            page = await load(next);
+        }
+        return null;
+    }
+
+    private static bool PageFlag(Dictionary<string, object> page, string key)
+    {
+        object value;
+        return page.TryGetValue(key, out value) && value is bool && (bool)value;
+    }
+
+    private static Uri PageLink(Dictionary<string, object> page, string key, Uri start)
+    {
+        object value;
+        Uri target;
+        return page.TryGetValue(key, out value) && Uri.TryCreate(value as string, UriKind.Absolute, out target)
+            && ChaoxingWorkLinks.IsProvider(target) && target.IdnHost == start.IdnHost && target.AbsolutePath == start.AbsolutePath
+            ? target : null;
+    }
+
+    private static void SendReceipt(IEnumerable<Dictionary<string, object>> pages)
+    {
+        var packet = new JavaScriptSerializer().Serialize(new { pages = pages });
+        byte[] contents = Encoding.UTF8.GetBytes(packet);
+        if (contents.Length <= 370000)
+            Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(contents));
     }
 }

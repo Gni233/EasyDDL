@@ -140,18 +140,28 @@
     const empty = [...labels].some(value => emptyStatus.test(value));
     const canAdvance = element => visible(element) && !element.closest('[disabled], [aria-disabled="true"], .disabled');
     const more = leaves.some(node => canAdvance(node) && /^(下一页|下页|加载更多|查看更多作业)$/.test(clean(node.innerText)));
+    const earlier = leaves.some(node => canAdvance(node) && /^(上一页|上页)$/.test(clean(node.innerText))) ||
+        [...here.searchParams].some(([name, value]) => /^\d+$/.test(value) &&
+            (/^(page|pageNum|pageNo|currentPage|pageIndex)$/i.test(name) && Number(value) > 1 ||
+                /^(offset|startIndex)$/i.test(name) && Number(value) > 0));
     const nextLinks = [...document.querySelectorAll('a[href]')].filter(link => canAdvance(link) &&
         (/^(下一页|下页)$/.test(clean(link.innerText)) || link.rel.split(/\s+/).includes('next')));
-    const targets = new Set();
-    for (const link of nextLinks) {
-        try {
-            const target = new URL(link.getAttribute('href'), here);
-            if (target.protocol === 'http:' && !target.port) target.protocol = 'https:';
-            target.hash = '';
-            if (isChaoxing(target) && target.origin === here.origin && target.pathname === here.pathname &&
-                target.search !== here.search) targets.add(target.href);
-        } catch (_) { /* Ignore navigation outside the assignment list. */ }
-    }
+    const previousLinks = [...document.querySelectorAll('a[href]')].filter(link => canAdvance(link) &&
+        (/^(上一页|上页)$/.test(clean(link.innerText)) || link.rel.split(/\s+/).includes('prev')));
+    const pageTarget = links => {
+        const targets = new Set();
+        for (const link of links) {
+            try {
+                const target = new URL(link.getAttribute('href'), here);
+                if (target.protocol === 'http:' && !target.port) target.protocol = 'https:';
+                target.hash = '';
+                if (isChaoxing(target) && target.origin === here.origin && target.pathname === here.pathname &&
+                    target.search !== here.search) targets.add(target.href);
+            } catch (_) { /* Ignore navigation outside the assignment list. */ }
+        }
+        return targets.size === 1 ? [...targets][0] : '';
+    };
     return {course, page: page.href, listUrl: here.href, capturedAt, inspected, skipped, empty, more: more || nextLinks.length > 0,
-        next: targets.size === 1 ? [...targets][0] : '', rows, completed, explicitCompleted, pendingConflicts, unresolvedPending};
+        next: pageTarget(nextLinks), earlier: earlier || previousLinks.length > 0, previous: pageTarget(previousLinks),
+        rows, completed, explicitCompleted, pendingConflicts, unresolvedPending};
 })()

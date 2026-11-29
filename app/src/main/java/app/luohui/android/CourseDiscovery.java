@@ -86,6 +86,7 @@ final class CourseDiscovery {
     private boolean coursePartial;
     private boolean courseUnresolved;
     private boolean courseRead;
+    private boolean receiptFromFirstPage;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
         this(owner, owner.findViewById(android.R.id.content), provider, false, result);
@@ -341,6 +342,16 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
+        if (targeted && !receiptFromFirstPage) {
+            String previous = data.optString("previous");
+            if (!previous.isEmpty() || data.optBoolean("earlier")) {
+                if (!receiptPage(previous)) finish(State.UNAVAILABLE);
+                return;
+            }
+            receiptFromFirstPage = true;
+            assignmentPages.clear();
+            assignmentPages.add(view.getUrl());
+        }
         CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
                 !targeted && reviewedCourses.isEmpty(), true, false, targeted ? null : scope, imported -> {
             if (closed) return;
@@ -350,7 +361,6 @@ final class CourseDiscovery {
                 else finishCourse(false, false);
                 return;
             }
-            if (targeted && foundAssignment(imported)) return;
             added += imported.added();
             courseRead = true;
             coursePartial |= imported.partial();
@@ -367,6 +377,11 @@ final class CourseDiscovery {
     }
 
     private void finishAssignmentPage(String next) {
+        if (assignmentKey != null) {
+            if (next.isEmpty()) finishReceipt();
+            else if (!receiptPage(next)) finish(State.UNAVAILABLE);
+            return;
+        }
         if (!next.isEmpty()) {
             if (assignmentPages.size() < 9 && provider.accepts(next) && CourseLinks.assignmentList(next)
                     && !next.equals(view.getUrl()) && assignmentPages.add(next)) {
@@ -376,8 +391,14 @@ final class CourseDiscovery {
             coursePartial = true;
             courseUnresolved = true;
         }
-        if (assignmentKey != null) finish(State.UNAVAILABLE);
-        else finishCourse(!coursePartial, !courseUnresolved);
+        finishCourse(!coursePartial, !courseUnresolved);
+    }
+
+    private boolean receiptPage(String address) {
+        if (assignmentPages.size() >= 10 || !CourseLinks.sameAssignmentList(view.getUrl(), address)
+                || !provider.accepts(address) || !assignmentPages.add(address)) return false;
+        navigate(address, Step.ASSIGNMENTS);
+        return true;
     }
 
     private void collectPreviews(List<CourseSync.Preview> candidates, Runnable next) {
@@ -417,17 +438,20 @@ final class CourseDiscovery {
         });
     }
 
-    private boolean foundAssignment(CourseSync.Imported imported) {
-        boolean completed = CourseLinks.matchesAssignment(assignmentKey, imported.completed());
-        boolean reopened = CourseLinks.matchesAssignment(assignmentKey, imported.reopened());
-        if (completed || reopened) {
-            CourseSync.reconcile(context, completed ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
-                    reopened ? java.util.Set.of(assignmentKey) : java.util.Set.of(), saved -> {
-                        if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
-                    });
-        } else if (CourseLinks.matchesAssignment(assignmentKey, imported.pending())) finish(State.READY);
-        else return false;
-        return true;
+    private void finishReceipt() {
+        var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, !coursePartial, !courseUnresolved);
+        var status = confirmed.status(assignmentKey, submitted, pending, reopened, !coursePartial, !courseUnresolved);
+        switch (status) {
+            case SUBMITTED, REOPENED -> {
+                boolean submittedNow = status == CourseSubmission.Status.SUBMITTED;
+                CourseSync.reconcile(context, submittedNow ? java.util.Set.of(assignmentKey) : java.util.Set.of(),
+                        submittedNow ? java.util.Set.of() : java.util.Set.of(assignmentKey), saved -> {
+                            if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
+                        });
+            }
+            case PENDING -> finish(State.READY);
+            case UNKNOWN -> finish(State.UNAVAILABLE);
+        }
     }
 
     private void finishCourse(boolean complete, boolean covered) {

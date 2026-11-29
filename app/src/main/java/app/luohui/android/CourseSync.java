@@ -377,7 +377,6 @@ final class CourseSync {
                     previews.add(new Preview(captured.id(), preview));
                 }
             }
-            completed.removeIf(key -> CourseLinks.matchesAssignment(key, pending));
             partial |= unresolved;
             if (reconcile) inbox.reconcileCourse(CourseSubmission.from(completed, explicit, pending, !partial,
                     !unresolved && !page.optBoolean("more")), reopened, null, Set.of());

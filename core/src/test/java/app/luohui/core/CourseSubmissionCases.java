@@ -31,6 +31,17 @@ public final class CourseSubmissionCases {
                 "a compatible pending row defeats simultaneous explicit completion");
         require(CourseSubmission.from(Set.of(target), Set.of(), Set.of(), true, true).matches(alias),
                 "complete scans still match compatible assignment link variants");
+        var completion = Set.of(target);
+        var complete = CourseSubmission.from(completion, completion, Set.of(), true, true);
+        require(complete.status(target, completion, Set.of(), Set.of(), true, true) == CourseSubmission.Status.SUBMITTED
+                && complete.status(target, completion, Set.of(alias), Set.of(alias), true, true) == CourseSubmission.Status.UNKNOWN
+                && complete.status(target, completion, Set.of(), Set.of(), false, false) == CourseSubmission.Status.UNKNOWN,
+                "a direct receipt requires coverage and no opposing status, including a reopen on a later page");
+        var none = new CourseSubmission(Set.of());
+        require(none.status(target, Set.of(), completion, completion, false, true) == CourseSubmission.Status.REOPENED
+                && none.status(target, Set.of(), Set.of(alias), Set.of(alias), false, true) == CourseSubmission.Status.PENDING
+                && none.status(target, Set.of(), completion, Set.of(), true, true) == CourseSubmission.Status.PENDING,
+                "only a verified reopen changes the local status; ordinary pending leaves it alone");
     }
 
     private static String key(String route) { return CourseLinks.assignmentKey(LIST + route); }

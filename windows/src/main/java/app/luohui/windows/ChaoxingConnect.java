@@ -66,7 +66,8 @@ final class ChaoxingConnect {
     }
 
     enum State { SCANNING, LOGIN, LOAD_FAILED, CATALOG_UNKNOWN, ERROR, TIMEOUT }
-    record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial) {}
+    record Scan(List<Input> inputs, CourseSubmission completed, List<String> courses, int inspected, int skipped, boolean partial,
+                Set<String> reportedCompleted, Set<String> pending, boolean covered) {}
 
     interface Observer {
         void scan(Scan scan);
@@ -152,25 +153,39 @@ final class ChaoxingConnect {
 
     static Boolean assignmentStatus(String link, JSONObject page) {
         String key = CourseLinks.assignmentKey(link);
-        String address = page.optString("page");
         var provider = Provider.forAssignment(link);
-        if (key == null || provider == null || !CourseLinks.Provider.valueOf(provider.name()).accepts(address)
-                || !CourseLinks.assignmentList(address)) return null;
-        var rows = page.optJSONArray("rows");
-        if (rows == null) return null;
-        boolean pending = false;
-        for (int i = 0; i < Math.min(300, rows.length()); i++) {
-            var row = rows.optJSONObject(i);
-            if (row == null || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(row.optString("url"))) == 0) continue;
-            String state = row.optString("status");
-            if (state.equals("可补交") || state.equals("待重做")) return false;
-            pending |= OPEN_STATES.contains(state);
+        if (key == null || provider == null) return null;
+        var pages = new ArrayList<JSONObject>();
+        if (page.has("pages")) {
+            var series = page.optJSONArray("pages");
+            if (series == null || series.length() == 0 || series.length() > 10) return null;
+            for (int i = 0; i < series.length(); i++) {
+                var next = series.optJSONObject(i);
+                if (next == null) return null;
+                pages.add(next);
+            }
+        } else {
+            pages.add(page);
         }
-        var completed = page.optJSONArray("completed");
-        if (!pending && completed != null) for (int i = 0; i < Math.min(300, completed.length()); i++) {
-            if (CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(completed.optString(i))) > 0) return true;
+        var first = pages.getFirst();
+        String address = first.optString("page");
+        if (first.optBoolean("earlier") || !provider.core().accepts(address) || pages.stream().anyMatch(
+                row -> !CourseLinks.sameAssignmentList(address, row.optString("page")))) return null;
+        var observed = scan(pages, false, false, System.currentTimeMillis());
+        var reopened = new LinkedHashSet<String>();
+        for (var input : observed.inputs) {
+            var work = input.courseWork();
+            if (work.status().equals("可补交") || work.status().equals("待重做")) {
+                String reference = CourseLinks.assignmentKey(work.link());
+                if (reference != null) reopened.add(reference);
+            }
         }
-        return null;
+        return switch (observed.completed.status(key, observed.reportedCompleted, observed.pending, reopened,
+                !observed.partial, observed.covered)) {
+            case SUBMITTED -> true;
+            case REOPENED -> false;
+            default -> null;
+        };
     }
 
     private void read(Process current, Provider provider, Observer observer) {
@@ -352,7 +367,8 @@ final class ChaoxingConnect {
         }
         partial |= pagesMissing || skipped > 0;
         var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
-        return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial);
+        return new Scan(List.copyOf(inputs.values()), submitted, List.copyOf(courses), inspected, skipped, partial,
+                Set.copyOf(completed), Set.copyOf(pending), !pagesMissing);
     }
 
     private static boolean readAssignmentKeys(JSONObject page, String field, Set<String> target) {
