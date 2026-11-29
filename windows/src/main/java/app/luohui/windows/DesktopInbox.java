@@ -19,6 +19,7 @@ import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.FeedReader;
+import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
@@ -149,7 +150,7 @@ final class DesktopInbox {
     private Map<Long, Long> itemTransfers = Map.of();
     private Map<Long, List<AgendaActivity>> activity = Map.of();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
-    private List<Item> items = List.of();
+    private volatile List<Item> items = List.of();
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
@@ -181,6 +182,28 @@ final class DesktopInbox {
         return items.stream().filter(this::visible).sorted(Comparator.comparing(Item::done)
                 .thenComparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
+    }
+
+    Set<FollowedTopic> followedTopics(String address, Rule webRule) {
+        String sourceKey = AgendaSource.websiteKey(address);
+        var matches = new HashMap<FollowedTopic, Long>();
+        for (Item item : items) {
+            var identity = topicProof(item, webRule, sourceKey);
+            if (identity != null) matches.merge(identity, item.id, (first, second) -> first.equals(second) ? first : -1L);
+        }
+        matches.values().removeIf(id -> id < 0);
+        return Set.copyOf(matches.keySet());
+    }
+
+    private static FollowedTopic topicProof(Item item, Rule webRule, String sourceKey) {
+        if (item.sample || item.kind != Kind.OTHER || item.general.reference().isEmpty() || sourceKey.isEmpty()) return null;
+        for (var original : item.evidence) {
+            if (original.channel != Channel.WEB || original.approximate) continue;
+            var identity = FollowedTopic.fromArticle(item.general, item.link, webRule, sourceKey, original.origin, original.body,
+                    original.link, original.time, original.provenance);
+            if (identity != null) return identity;
+        }
+        return null;
     }
 
     List<AgendaActivity> activity(long id) { return activity.getOrDefault(id, List.of()); }
@@ -565,11 +588,24 @@ final class DesktopInbox {
         if (automatic && !topicArticle && !calendar && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
             candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
         }
-        if (candidate == null || automatic && !GeneralItems.supported(candidate.kind())
+        boolean newTopic = topicArticle && routingRule.acceptsTopic(parsingSource, origin, body);
+        if (candidate == null || automatic && !topicArticle && !GeneralItems.supported(candidate.kind())
                 && !routingRule.accepts(parsingSource, candidate.kind(), origin, body)) {
             return Result.skipped();
         }
-        if (topicArticle && !routingRule.acceptsTopic(parsingSource, origin, body)) return Result.skipped();
+        Item continued = null;
+        if (topicArticle && !newTopic) {
+            if (!automatic || input.channel != Channel.WEB || !FollowedTopic.mayContinue(routingRule, origin, body)) return Result.skipped();
+            var identity = FollowedTopic.of(input.feed, candidate.link());
+            String website = AgendaSource.websiteKey(input.webAddress);
+            if (identity == null || !SignupMatch.inspected(origin)) return Result.skipped();
+            for (Item possible : working) {
+                if (!identity.identifies(possible.general, possible.link) || !identity.equals(topicProof(possible, routingRule, website))) continue;
+                if (continued != null) return Result.skipped();
+                continued = possible;
+            }
+            if (continued == null) return Result.skipped();
+        }
         if (automatic && input.channel == Channel.WEB && candidate.kind() == Intake.Kind.HOMEWORK
                 && Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.skipped();
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
@@ -581,7 +617,7 @@ final class DesktopInbox {
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
         boolean webTopic = candidate.kind() == Kind.OTHER && input.feed != null && candidate.key() != null;
-        boolean general = GeneralItems.supported(candidate.kind()) || webTopic;
+        boolean general = GeneralItems.supported(candidate.kind()) || topicArticle || webTopic;
         String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
@@ -611,7 +647,8 @@ final class DesktopInbox {
                     && evidence.origin.equals(origin)).findFirst().orElse(null);
             if (knownEvidence != null) {
                 boolean provenanceChanged = false;
-                if (!sourceKey.isEmpty() && (!automatic || routingRule.accepts(parsingSource, candidate.kind(), origin, body, old.title))) {
+                if (!sourceKey.isEmpty() && (!automatic || continued != null && continued.id == old.id
+                        || routingRule.accepts(parsingSource, candidate.kind(), origin, body, old.title))) {
                     var updated = knownEvidence.withSource(sourceKey, input.time);
                     if (updated != knownEvidence) {
                         var sources = new ArrayList<>(old.evidence);
@@ -714,7 +751,8 @@ final class DesktopInbox {
                 if (formal != null) linkedIndex = working.indexOf(formal);
             }
             String relatedTitle = linkedIndex < 0 ? "" : working.get(linkedIndex).title;
-            if (automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
+            if (continued != null ? linkedIndex < 0 || continued.id != working.get(linkedIndex).id
+                    : automatic && !routingRule.accepts(parsingSource, candidate.kind(), origin, body, relatedTitle)) return Result.skipped();
             var duplicates = new ArrayList<Item>();
             var publication = input.sample ? null : ChatSignupChange.publication(input.feed, input.time);
             var signup = calendar || copyReplay || topicArticle ? null : signupMatch(working, linkedIndex, input, candidate, publication, signupReplay);

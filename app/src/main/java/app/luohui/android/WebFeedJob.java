@@ -196,7 +196,8 @@ public final class WebFeedJob extends JobService {
                 if (!preferences.rule().usesWeb(source)) continue;
                 var scope = scopes.get(source);
                 try {
-                    var loaded = FeedDiscovery.load(source, routes.get(source), histories.get(source), scope,
+                    var followed = scope.topicRule() == null ? scope : scope.withFollowedTopics(inbox.followedTopics(source, scope.topicRule()));
+                    var loaded = FeedDiscovery.load(source, routes.get(source), histories.get(source), followed,
                             articles.getOrDefault(source, java.util.Collections.emptyMap()),
                             System.currentTimeMillis(), websiteNames.get(source), verified.contains(source) ? publicConnections : connections);
                     synchronized (FEED_WRITES) {

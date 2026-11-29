@@ -63,6 +63,11 @@ final class AnnouncementDetails {
     }
 
     static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule, long now) {
+        return read(document, preview, base, zone, topicRule, false, now);
+    }
+
+    static FeedReader.Entry read(Document document, FeedReader.Entry preview, Intake.Candidate base, ZoneId zone, Intake.Rule topicRule,
+                                 boolean followed, long now) {
         String headline = preview.body().split("\n", 2)[0];
         Element content = findContent(document, normalizedTitle(headline));
         if (content == null) return null;
@@ -73,7 +78,9 @@ final class AnnouncementDetails {
         String evidenceBody = headline + "\n" + address + "\n" + original;
         var classified = topicRule == null ? base : Intake.applyTopic(topicRule, Intake.Source.IMPORT,
                 preview.origin(), evidenceBody, preview.time(), zone, base);
-        boolean topic = classified != base && classified.kind() == Kind.OTHER;
+        boolean continues = followed && topicRule != null && (topicRule.acceptsTopic(Intake.Source.IMPORT, preview.origin(), evidenceBody)
+                || FollowedTopic.mayContinue(topicRule, preview.origin(), evidenceBody));
+        boolean topic = continues || classified != base && classified.kind() == Kind.OTHER;
         boolean event = !topic && base.kind() == Kind.EVENT;
         boolean generic = topic || base.kind() == Kind.REFERENCE;
         long revised = (event || generic) && !preview.feed().reference().isEmpty()
@@ -104,10 +111,11 @@ final class AnnouncementDetails {
                 }
             } else if (retainedClock == null) due = cutoff(lines, base.kind(), edition, zone);
         }
+        if (continues && revised == 0) due = null;
         String signup = event ? signup(content, original, address) : null;
         String addressKey = GeneralItems.linkKey(address);
         String key = topic ? (addressKey == null ? null : "OTHER:link:" + addressKey) : base.key();
-        var candidate = new Intake.Candidate(classified.kind(), base.title(), key, address,
+        var candidate = new Intake.Candidate(topic ? Kind.OTHER : classified.kind(), base.title(), key, address,
                 generic || revised != 0 || due != null || noticeStatus == null || noticeStatus == GeneralItems.Status.DEADLINE_PENDING
                         ? due : base.due(), !topic && base.isChange());
         var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus,

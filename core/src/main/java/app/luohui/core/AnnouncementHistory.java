@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class AnnouncementHistory {
@@ -25,12 +26,18 @@ public final class AnnouncementHistory {
     public enum Stop { MORE, END, AGE, LIMIT, UNVERIFIED }
 
     public record Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule,
-                        boolean calendarOnly, boolean references) {
+                        boolean calendarOnly, boolean references, Set<FollowedTopic> followedTopics) {
+        public Scope { followedTopics = Set.copyOf(followedTopics); }
+
         public Scope(String key, boolean homeworkOnly, boolean homework, boolean events) {
             this(key, homeworkOnly, homework, events, null);
         }
         public Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule) {
             this(key, homeworkOnly, homework, events, topicRule, false, false);
+        }
+        public Scope(String key, boolean homeworkOnly, boolean homework, boolean events, Intake.Rule topicRule,
+                     boolean calendarOnly, boolean references) {
+            this(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, Set.of());
         }
 
         public static Scope of(Intake.Rule rule) {
@@ -40,8 +47,19 @@ public final class AnnouncementHistory {
             String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
             return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
-                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT), topics.isEmpty() ? null : web,
+                    kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT),
+                    topics.isEmpty() || !kinds.contains(Intake.Kind.OTHER) ? null : web,
                     kinds.size() == 1 && kinds.contains(Intake.Kind.SCHEDULE), kinds.contains(Intake.Kind.REFERENCE));
+        }
+
+        public Scope withFollowedTopics(Set<FollowedTopic> topics) {
+            return new Scope(key, homeworkOnly, homework, events, topicRule, calendarOnly, references, topics);
+        }
+
+        boolean follows(FeedReader.Entry preview) {
+            if (topicRule == null || followedTopics.isEmpty()) return false;
+            var identity = FollowedTopic.of(preview.feed(), preview.articleAddress());
+            return identity != null && followedTopics.contains(identity);
         }
 
         boolean checksDetails(Intake.Kind kind) {

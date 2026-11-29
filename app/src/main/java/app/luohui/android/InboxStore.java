@@ -10,6 +10,7 @@ import app.luohui.core.IntakeProbe;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.FeedReader;
+import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.SignupMatch;
 import app.luohui.core.NoticeCopies;
@@ -274,6 +275,38 @@ final class InboxStore extends SQLiteOpenHelper {
                 entry.key(), null, entry.feed(), address, null);
     }
 
+    Set<FollowedTopic> followedTopics(String address, Intake.Rule webRule) {
+        String sourceKey = AgendaSource.websiteKey(address);
+        if (sourceKey.isEmpty()) return Set.of();
+        var matches = new LinkedHashMap<FollowedTopic, Long>();
+        try (var rows = getReadableDatabase().rawQuery("SELECT e.id,e.general_state,e.link,v.context,v.body,v.link,v.timestamp,v.provenance"
+                + " FROM entries e JOIN evidence v ON v.entry_id=e.id"
+                + " WHERE e.kind='OTHER' AND e.demo=0 AND v.source='WEB' AND instr(v.provenance,?)>0", new String[]{sourceKey})) {
+            while (rows.moveToNext()) {
+                var identity = FollowedTopic.fromArticle(GeneralItems.State.decode(rows.getString(1)), rows.getString(2), webRule, sourceKey,
+                        rows.getString(3), rows.getString(4), rows.getString(5), rows.getLong(6), rows.getString(7));
+                if (identity != null) matches.merge(identity, rows.getLong(0), (first, second) -> first.equals(second) ? first : -1L);
+            }
+        }
+        matches.values().removeIf(id -> id < 0);
+        return Set.copyOf(matches.keySet());
+    }
+
+    private Entry continuingTopic(SQLiteDatabase database, Intake.Candidate candidate, GeneralItems.Feed feed, Intake.Rule rule,
+                                  String sourceKey, String sender, String text) {
+        var identity = FollowedTopic.of(feed, candidate.link());
+        if (identity == null || !SignupMatch.inspected(sender) || !FollowedTopic.mayContinue(rule, sender, text)) return null;
+        var previous = findGeneral(database, Intake.Kind.OTHER, false, identity.page(), feed);
+        if (previous == null || !identity.identifies(previous.general(), previous.link())) return null;
+        for (var original : evidence(previous.id())) {
+            if (!original.web()) continue;
+            var proof = FollowedTopic.fromArticle(previous.general(), previous.link(), rule, sourceKey, original.context(), original.body(),
+                    original.link(), original.timestamp(), original.provenance());
+            if (identity.equals(proof)) return previous;
+        }
+        return null;
+    }
+
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            QqCourseGroups.Observation conversation) {
@@ -307,11 +340,10 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         boolean web = feedKey != null;
         String sourceKey = demo ? "" : web ? AgendaSource.websiteKey(webAddress) : AgendaSource.groupKey(source, notificationGroup);
-        if (candidate == null || !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
+        if (candidate == null || !topicArticle && !GeneralItems.supported(candidate.kind()) && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
             return Result.IGNORED;
         }
-        if (topicArticle && !rule.acceptsTopic(source, sender, text)) return Result.IGNORED;
         if (web && candidate.kind() == Intake.Kind.HOMEWORK
                 && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.IGNORED;
         if (notificationGroup != null && ChatGroups.supports(source) && candidate.kind() == Intake.Kind.HOMEWORK
@@ -330,7 +362,7 @@ final class InboxStore extends SQLiteOpenHelper {
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
-        if (GeneralItems.supported(candidate.kind()) || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
+        if (GeneralItems.supported(candidate.kind()) || topicArticle || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone, sourceKey, conversationKey);
@@ -543,16 +575,19 @@ final class InboxStore extends SQLiteOpenHelper {
                     return new Result(topic.id(), false, false);
                 }
             }
-            Entry previous = null;
+            boolean continued = topicArticle && !rule.acceptsTopic(source, sender, text);
+            Entry previous = continued && web && !demo ? continuingTopic(database, candidate, feed, rule, sourceKey, sender, text) : null;
+            if (continued && previous == null) return Result.IGNORED;
             boolean knownFeed = false;
             boolean signupReplay = false;
             boolean copyReplay = false;
             try (Cursor existing = database.rawQuery("SELECT entry_id,provenance,timestamp FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
                 if (existing.moveToFirst()) {
                     long id = existing.getLong(0);
+                    if (continued && previous.id() != id) return Result.IGNORED;
                     previous = find(database, "id", Long.toString(id));
                     if (previous != null && previous.kind() == candidate.kind()
-                            && rule.accepts(source, candidate.kind(), sender, text, previous.title())) {
+                            && (continued || rule.accepts(source, candidate.kind(), sender, text, previous.title()))) {
                         attachSource(database, fingerprint, existing.getString(1), existing.getLong(2), sourceKey, conversationKey, timestamp);
                     }
                     if (feed == null || previous == null || previous.kind() != candidate.kind()) {
@@ -601,7 +636,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             }
             String relatedTitle = previous == null ? "" : previous.title();
-            if (!demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, text, relatedTitle)) {
+            if (!continued && !demo && (web || source != Intake.Source.IMPORT) && !rule.accepts(source, candidate.kind(), sender, text, relatedTitle)) {
                 return Result.IGNORED;
             }
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));

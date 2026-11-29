@@ -3304,7 +3304,9 @@ public final class Workbench {
                 var articles = feedChecks.articles(activeFeeds);
                 for (String feed : activeFeeds) {
                     try {
-                        var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), scopes.get(feed),
+                        var scope = scopes.get(feed);
+                        var followed = scope.topicRule() == null ? scope : scope.withFollowedTopics(inbox.followedTopics(feed, scope.topicRule()));
+                        var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), followed,
                                 articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed), websiteNames.get(feed));
                         entries.addAll(loaded.entries());
                         if (loaded.calendar() != null) calendars.put(feed, loaded.calendar());
