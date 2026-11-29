@@ -14,13 +14,22 @@ import java.util.Set;
 
 /** Matches newly verified course rows against homework already collected from chat. */
 public final class CourseBackfill {
+    private static final Set<String> OPEN = Set.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
+            "去作答", "继续作答", "可补交", "补交", "未作答", "待重做");
     private static final Set<String> SUBMITTED = Set.of("已交", "已提交", "已批阅", "待批阅", "待互评");
     private static final Set<String> CLOSED = Set.of("已截止", "已结束", "不可补交", "逾期未交");
+    private enum Disposition { OPEN, SUBMITTED, CLOSED, UNKNOWN }
 
     public record Work(String course, String title, String address, String status, String deadline, long observedAt) {
         public String key() { return CourseLinks.assignmentKey(address); }
         public boolean submitted() { return SUBMITTED.contains(status); }
-        boolean closed() { return closedStatus(status); }
+        public boolean canBind() { return disposition() != Disposition.UNKNOWN; }
+        private Disposition disposition() {
+            if (OPEN.contains(status)) return Disposition.OPEN;
+            if (SUBMITTED.contains(status)) return Disposition.SUBMITTED;
+            if (CLOSED.contains(status)) return Disposition.CLOSED;
+            return Disposition.UNKNOWN;
+        }
         Work unconfirmed() { return new Work(course, title, address, "待核对", deadline, observedAt); }
         public String body() {
             return "【" + course + "】" + title + '\n' + status
@@ -35,6 +44,7 @@ public final class CourseBackfill {
     private record Candidate(Work work, HomeworkMatch.Proof proof, String scope, Long due) {}
     private CourseBackfill() {}
 
+    public static boolean openStatus(String status) { return OPEN.contains(status); }
     public static boolean closedStatus(String status) { return SUBMITTED.contains(status) || CLOSED.contains(status); }
 
     /** The established course label and the official identifiers both come from the inspected list. */
@@ -65,7 +75,7 @@ public final class CourseBackfill {
     }
 
     public static List<Work> confirmed(List<Work> rows, CourseSubmission completion, Set<String> pending) {
-        return rows.stream().map(work -> work.closed() && (CourseLinks.matchesAssignment(work.key(), pending)
+        return rows.stream().map(work -> closedStatus(work.status) && (CourseLinks.matchesAssignment(work.key(), pending)
                 || work.submitted() && !completion.matches(work.key())) ? work.unconfirmed() : work)
                 .collect(java.util.stream.Collectors.toList());
     }
@@ -118,13 +128,13 @@ public final class CourseBackfill {
                         : scope.equals(candidate.scope) && HomeworkMatch.sameWork(item.proof, candidate.proof));
                 if (!(exactLink || text)) continue;
                 if (match != null && (!CourseLinks.matchesAssignment(candidate.work.key(), Set.of(match.key()))
-                        || match.closed() != candidate.work.closed() || match.submitted() != candidate.work.submitted())) {
+                        || match.disposition() != candidate.work.disposition())) {
                     match = null;
                     break;
                 }
                 match = candidate.work;
             }
-            if (match != null && match.closed()) result.put(item.id, match);
+            if (match != null && match.canBind()) result.put(item.id, match);
         }
         return result;
     }

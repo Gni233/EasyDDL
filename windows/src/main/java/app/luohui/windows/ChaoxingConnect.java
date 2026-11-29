@@ -36,8 +36,6 @@ final class ChaoxingConnect {
     static final String UCAS_COURSES = "https://mooc.ucas.edu.cn/courselist/mycourse";
     private static final List<String> COURSE_FIELDS = List.of("courseId", "clazzId", "classId");
     private static final List<String> WORK_FIELDS = List.of("workId", "answerId", "workAnswerId", "workRelationId", "homeworkId");
-    private static final List<String> OPEN_STATES = List.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成", "去作答",
-            "继续作答", "可补交", "补交", "未作答", "待重做");
 
     enum Provider {
         UCAS("国科大在线", UCAS_COURSES), CHAOXING("学习通", HOME);
@@ -361,9 +359,9 @@ final class ChaoxingConnect {
                 String state = field(row, "status", 20);
                 Route work = route(row.optString("url"), true);
                 String key = work == null ? null : CourseLinks.assignmentKey(work.href);
-                if (key == null || !OPEN_STATES.contains(state)) pagesMissing = true;
+                if (key == null || !CourseBackfill.openStatus(state)) pagesMissing = true;
                 else pending.add(key);
-                if (title.isEmpty() || !OPEN_STATES.contains(state) || work == null && scope.isEmpty() && course.isEmpty()) {
+                if (title.isEmpty() || !CourseBackfill.openStatus(state) || work == null && scope.isEmpty() && course.isEmpty()) {
                     skipped++;
                     continue;
                 }

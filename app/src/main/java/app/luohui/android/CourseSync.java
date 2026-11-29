@@ -22,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Arrays;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,9 +38,6 @@ final class CourseSync {
 
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
-    private static final Set<String> OPEN = new HashSet<>(Arrays.asList("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
-            "去作答", "继续作答", "可补交", "补交", "未作答", "待重做"));
-    static boolean openStatus(String status) { return OPEN.contains(status); }
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
     static final CoursePreviews.Attempts PREVIEW_ATTEMPTS = new CoursePreviews.Attempts();
     private final SharedPreferences values;
@@ -261,18 +257,18 @@ final class CourseSync {
         });
     }
 
-    static void bindCourseArchive(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                  Runnable done) {
+    static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
+                                   Runnable done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
-                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseArchive(rows);
+                java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseBackfill(rows);
                 if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
                 else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
             } catch (RuntimeException unavailable) {
-                System.err.println("Course archive binding unavailable: " + unavailable.getClass().getSimpleName());
+                System.err.println("Course assignment binding unavailable: " + unavailable.getClass().getSimpleName());
             } finally { main.post(done); }
         });
     }
@@ -379,7 +375,7 @@ final class CourseSync {
                 String status = row.optString("status").trim();
                 String address = row.optString("url");
                 String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
-                if (!openStatus(status)) { unresolved = true; continue; }
+                if (!CourseBackfill.openStatus(status)) { unresolved = true; continue; }
                 if (key != null) pending.add(key);
                 else unresolved = true;
                 if (title.isEmpty()) { partial = true; continue; }
@@ -387,7 +383,7 @@ final class CourseSync {
                     if (status.equals("可补交") || status.equals("待重做")) reopened.add(key);
                     String launch = row.optString("launchUrl");
                     if (!provider.accepts(launch) || !key.equals(CourseLinks.assignmentKey(launch))) launch = null;
-                    if (cacheTargets) targets.put(key, new CourseTargetStore.Target(launch, list));
+                    if (cacheTargets || backfill != null) targets.put(key, new CourseTargetStore.Target(launch, list));
                 } else if (course.isEmpty()) continue;
                 if (!includeOpen) continue;
                 String deadline = row.optString("deadline").trim().replace('T', ' ').replace('：', ':');

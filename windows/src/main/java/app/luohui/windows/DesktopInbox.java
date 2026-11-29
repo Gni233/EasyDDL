@@ -1287,9 +1287,9 @@ final class DesktopInbox {
         return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
 
-    boolean bindCourseArchive(List<CourseBackfill.Work> rows) throws IOException {
+    boolean bindCourseBackfill(List<CourseBackfill.Work> rows) throws IOException {
         var working = new ArrayList<>(items);
-        var result = HomeworkMerge.attachArchive(working, rows, homeworkPatterns, zone, System.currentTimeMillis());
+        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis());
         if (!result.changed()) return false;
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);

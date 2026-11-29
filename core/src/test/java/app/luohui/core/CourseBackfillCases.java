@@ -27,6 +27,14 @@ public final class CourseBackfillCases {
         require(match(List.of(first, second, notice, ambiguous), List.of(submitted)).isEmpty(), "cross-class chat evidence remains ambiguous");
         require(match(group, List.of(submitted, work(49, 42, "作业2", "待提交"))).isEmpty(),
                 "a second open assignment with the same number prevents backfill");
+        var open = work(49, 32, "第2次作业", "待提交");
+        require(match(group, List.of(open)).equals(java.util.Map.of(3L, open)) && !open.submitted(),
+                "an unopposed open row can supply the assignment link without setting submitted");
+        var conflicting = CourseBackfill.confirmed(List.of(submitted, open), new CourseSubmission(Set.of()), Set.of(submitted.key()));
+        require(match(group, conflicting).isEmpty() && match(group, List.of(open, submitted)).isEmpty(),
+                "disagreement about the same assignment also prevents open backfill");
+        require(match(group, List.of(work(49, 32, "第2次作业", "待核对"))).isEmpty(),
+                "an unknown state cannot supply an entry on its own");
         require(match(group, CourseBackfill.confirmed(List.of(submitted), new CourseSubmission(Set.of()), Set.of(submitted.key()))).isEmpty(),
                 "a contradictory submission cannot be attached");
         var closed = work(49, 32, "第2次作业", "已截止");
@@ -50,7 +58,7 @@ public final class CourseBackfillCases {
         require(CourseBackfill.page(CourseLinks.Provider.UCAS, page, COURSE, NOW).size() == 1
                 && CourseBackfill.page(CourseLinks.Provider.UCAS, page.put("unresolvedClosed", true), COURSE, NOW) == null,
                 "an ambiguous closed list cannot confirm a new attachment");
-        System.out.println("PASS closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
+        System.out.println("PASS open and closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
     }
 
     private static CourseBackfill.Local local(long id, String title, String address, Long due, String group, String chat) {

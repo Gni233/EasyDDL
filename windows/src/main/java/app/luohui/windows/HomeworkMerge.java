@@ -4,6 +4,7 @@ import app.luohui.core.DeadlineEdit;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseReview;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkPatterns;
@@ -152,14 +153,17 @@ final class HomeworkMerge {
         return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
     }
 
-    record ArchiveChange(boolean changed, Map<Long, Long> transfers) {}
+    record BackfillChange(boolean changed, Map<Long, Long> transfers) {}
 
-    static ArchiveChange attachArchive(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned, ZoneId zone, long now) {
+    static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned, ZoneId zone, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
+                && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(false, Map.of());
         var current = new LinkedHashMap<Long, Item>();
         var candidates = new ArrayList<CourseBackfill.Local>();
         for (var item : items) {
             current.put(item.id(), item);
-            if (item.sample() || item.kind() != Kind.HOMEWORK) continue;
+            if (item.sample() || item.kind() != Kind.HOMEWORK || item.updated() < cutoff) continue;
             var chats = new LinkedHashSet<String>();
             for (var original : item.evidence()) {
                 String group = original.approximate() ? "" : AgendaSource.groupKey(original.channel().source, original.origin());
@@ -202,7 +206,7 @@ final class HomeworkMerge {
             items.clear();
             items.addAll(current.values());
         }
-        return new ArchiveChange(changed, transfers);
+        return new BackfillChange(changed, transfers);
     }
 
     private record Work(Item item, HomeworkMatch.Proof proof) {}

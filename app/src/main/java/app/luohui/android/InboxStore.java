@@ -1296,7 +1296,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static boolean courseOriginal(String body) {
         var lines = body.split("\\r?\\n", 3);
-        return lines.length > 1 && (CourseSync.openStatus(lines[1].strip()) || CourseBackfill.closedStatus(lines[1].strip()));
+        return lines.length > 1 && (CourseBackfill.openStatus(lines[1].strip()) || CourseBackfill.closedStatus(lines[1].strip()));
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
@@ -2121,7 +2121,7 @@ final class InboxStore extends SQLiteOpenHelper {
         return merged;
     }
 
-    int bindCourseArchive(List<CourseBackfill.Work> rows) {
+    int bindCourseBackfill(List<CourseBackfill.Work> rows) {
         var database = getWritableDatabase();
         var candidates = new ArrayList<CourseBackfill.Local>();
         var current = new LinkedHashMap<Long, Entry>();
@@ -2133,7 +2133,12 @@ final class InboxStore extends SQLiteOpenHelper {
         int changes = 0;
         database.beginTransaction();
         try {
-            for (var item : query("kind = 'HOMEWORK' AND demo = 0", null, "id")) {
+            var items = query("kind = 'HOMEWORK' AND demo = 0", null, "id");
+            if (items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
+                database.setTransactionSuccessful();
+                return 0;
+            }
+            for (var item : items) {
                 current.put(item.id(), item);
                 if (item.updated() < cutoff) continue;
                 var originals = new ArrayList<HomeworkMatch.Original>();

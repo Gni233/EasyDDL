@@ -658,29 +658,20 @@ internal sealed class ChaoxingWindow : Form
             batch.MissingPages |= (bool)page["more"];
             if (string.IsNullOrWhiteSpace((string)page["course"]) && !string.IsNullOrWhiteSpace(course)) page["course"] = course;
             var archived = (System.Collections.ArrayList)page["closedRows"];
-            string list = statusOnly && archived.Count == 0 || (int)page["inspected"] == 0 ? null
-                : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
+            string list = (int)page["inspected"] == 0 ? null : await workLinks.ObserveList(browser.CoreWebView2, (string)page["listUrl"]);
             page.Remove("listUrl");
-            foreach (Dictionary<string, object> row in (System.Collections.ArrayList)page["rows"])
+            var open = (System.Collections.ArrayList)page["rows"];
+            foreach (var row in open.Cast<Dictionary<string, object>>().Concat(archived.Cast<Dictionary<string, object>>()))
             {
                 string reference = row["url"] as string;
                 object preview;
                 if (row.TryGetValue("previewUrl", out preview))
                 {
                     string address = preview as string;
-                    if (!string.IsNullOrWhiteSpace(reference) && IsOfficial(address, false) &&
+                    if (!statusOnly && !string.IsNullOrWhiteSpace(reference) && IsOfficial(address, false) &&
                         ChaoxingWorkLinks.SameWork(reference, address, false)) batch.Previews[reference] = address;
                     row.Remove("previewUrl");
                 }
-                if (!statusOnly && list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
-                object full;
-                if (!row.TryGetValue("launchUrl", out full)) continue;
-                row.Remove("launchUrl");
-                if (!statusOnly && !string.IsNullOrWhiteSpace(reference) && full is string) targets[reference] = (string)full;
-            }
-            foreach (Dictionary<string, object> row in archived)
-            {
-                string reference = row["url"] as string;
                 if (list != null && !string.IsNullOrWhiteSpace(reference)) lists[reference] = list;
                 object full;
                 if (!row.TryGetValue("launchUrl", out full)) continue;

@@ -568,8 +568,8 @@ final class CourseDiscovery {
             sync.record(provider, report, scope);
             if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
             if (!rosterOnly && state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete
-                    && backfill.stream().anyMatch(work -> CourseBackfill.closedStatus(work.status()))) {
-                CourseSync.bindCourseArchive(context, provider, scope, reviewedCourses, List.copyOf(backfill), () -> result.accept(report));
+                    && backfill.stream().anyMatch(CourseBackfill.Work::canBind)) {
+                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, List.copyOf(backfill), () -> result.accept(report));
                 return;
             }
         }

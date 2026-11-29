@@ -3291,8 +3291,8 @@ public final class Workbench {
                         run.message = "";
                         if (!run.storageFailed && !run.partial && !run.backfillIncomplete && !report.partial()
                                 && report.scanned() == report.total() && report.total() == run.backfillCourses
-                                && run.backfill.stream().anyMatch(work -> CourseBackfill.closedStatus(work.status()))
-                                && inbox.bindCourseArchive(run.backfill)) {
+                                && run.backfill.stream().anyMatch(CourseBackfill.Work::canBind)
+                                && inbox.bindCourseBackfill(run.backfill)) {
                             render(selected);
                             reminders();
                         }
