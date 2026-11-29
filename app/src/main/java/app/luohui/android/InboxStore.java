@@ -2059,7 +2059,7 @@ final class InboxStore extends SQLiteOpenHelper {
         try (var rows = getReadableDatabase().rawQuery("SELECT link, updated, due FROM entries WHERE kind='HOMEWORK'"
                 + " AND demo=0 AND link IS NOT NULL AND (updated>=? OR due>=?)", new String[]{recent, recent})) {
             while (rows.moveToNext()) {
-                String course = CourseReview.course(provider, rows.getString(0), rows.getLong(1),
+                String course = CourseReview.target(provider, rows.getString(0), rows.getLong(1),
                         rows.isNull(2) ? null : rows.getLong(2), cutoff);
                 if (course != null) result.add(course);
             }
@@ -2081,8 +2081,8 @@ final class InboxStore extends SQLiteOpenHelper {
         try {
             for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
                 if (provider != null) {
-                    String course = CourseReview.course(provider, entry.link(), entry.updated(), entry.due(), cutoff);
-                    if (course == null || !reviewedCourses.contains(course)) continue;
+                    String course = CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), cutoff);
+                    if (!CourseReview.includes(reviewedCourses, course)) continue;
                 }
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (key == null) continue;

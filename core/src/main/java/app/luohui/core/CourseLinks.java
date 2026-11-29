@@ -145,15 +145,14 @@ public final class CourseLinks {
         return fields.containsKey("courseid") && fields.containsKey("classid");
     }
 
-    static String assignmentCourse(String address) {
-        return catalogCourseId(assignmentKey(address));
-    }
-
-    public static String catalogCourseId(String key) {
+    static String assignmentCourseTarget(String address) {
+        String key = assignmentKey(address);
         int separator = key == null ? -1 : key.indexOf('|');
         if (separator < 1) return null;
-        String id = assignmentFields(key.substring(separator + 1)).get("courseid");
-        return id != null && id.matches("[a-zA-Z0-9_-]{1,100}") ? id : null;
+        var fields = assignmentFields(key.substring(separator + 1));
+        String course = fields.get("courseid");
+        String section = fields.get("classid");
+        return course == null || section == null ? course : course + '/' + section;
     }
 
     private static Map<String, String> assignmentFields(String query) {

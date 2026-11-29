@@ -1,5 +1,7 @@
 package app.luohui.core;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Set;
 
 public final class CourseSubmissionCases {
@@ -42,6 +44,28 @@ public final class CourseSubmissionCases {
                 && none.status(target, Set.of(), Set.of(alias), Set.of(alias), false, true) == CourseSubmission.Status.PENDING
                 && none.status(target, Set.of(), completion, Set.of(), true, true) == CourseSubmission.Status.PENDING,
                 "only a verified reopen changes the local status; ordinary pending leaves it alone");
+        verifyReviewTargets();
+    }
+
+    private static void verifyReviewTargets() {
+        var provider = CourseLinks.Provider.UCAS;
+        long now = Instant.parse("2026-11-28T12:00:00Z").toEpochMilli();
+        long cutoff = CourseReview.cutoff(now, ZoneOffset.UTC);
+        String link = LIST + "task?courseId=543&clazzId=7&workId=102";
+        String target = CourseReview.target(provider, link, now, null, cutoff);
+        require("543/7".equals(target) && target.equals(CourseReview.target(provider, link.replace("clazzId", "classId"), now, null, cutoff)),
+                "the two official class field names identify the same reviewed target");
+        require("543".equals(CourseReview.target(provider, link.replace("&clazzId=7", ""), now, null, cutoff)),
+                "older links without a class still provide a useful course identifier");
+        require(CourseReview.target(provider, link + "&classId=8", now, null, cutoff) == null
+                && CourseReview.target(provider, link, cutoff - 1, null, cutoff) == null
+                && CourseReview.target(CourseLinks.Provider.CHAOXING, link, now, null, cutoff) == null,
+                "ambiguous classes, another provider and assignments outside the review window are excluded");
+        var targets = Set.of(target);
+        require(CourseReview.includes(targets, "543/7") && !CourseReview.includes(targets, "543/8")
+                && !CourseReview.includes(targets, "5430/7") && CourseReview.includes(targets, "543")
+                && CourseReview.includes(Set.of("543"), "543/7") && !CourseReview.includes(targets, null),
+                "known classes rule out collisions while older links without a class stay eligible");
     }
 
     private static String key(String route) { return CourseLinks.assignmentKey(LIST + route); }

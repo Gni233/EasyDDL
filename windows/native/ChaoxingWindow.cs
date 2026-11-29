@@ -15,6 +15,8 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class ChaoxingWindow : Form
 {
+    private const string ScopePart = @"[A-Za-z0-9_-]{1,100}";
+    internal const string CourseScopePattern = ScopePart + @"(?:/" + ScopePart + ")?";
     private const string Home = "https://i.chaoxing.com/";
     private const string UcasLogin = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
     private const string UcasCourses = ChaoxingNavigation.UcasCourses;
@@ -368,10 +370,10 @@ internal sealed class ChaoxingWindow : Form
             if (reviewOnly)
             {
                 foreach (var entry in available.ToArray())
-                    if (!trackedCourses.Contains(CourseIdentifier(entry.Value.key))) available.Remove(entry.Key);
+                    if (!trackedCourses.Any(target => SameCourse(target, entry.Value.scope))) available.Remove(entry.Key);
             }
             var missing = new HashSet<string>(trackedCourses, StringComparer.Ordinal);
-            missing.ExceptWith(available.Values.Select(course => CourseIdentifier(course.key)));
+            RemoveLocated(missing, available.Values);
             var supplemental = new HashSet<string>(StringComparer.Ordinal);
             if (campus && missing.Count > 0 && available.Count < 120)
             {
@@ -389,7 +391,7 @@ internal sealed class ChaoxingWindow : Form
                             available[entry.Key] = entry.Value;
                             supplemental.Add(entry.Key);
                         }
-                        missing.ExceptWith(available.Values.Select(course => CourseIdentifier(course.key)));
+                        RemoveLocated(missing, available.Values);
                     }
                 }
             }
@@ -480,7 +482,9 @@ internal sealed class ChaoxingWindow : Form
                     result.Partial = true;
                     continue;
                 }
-                if (only != null && !only.Contains(CourseIdentifier(course.key))) continue;
+                if (!string.IsNullOrEmpty(course.scope) && !Regex.IsMatch(course.scope, @"\A" + CourseScopePattern + @"\z"))
+                    course.scope = null;
+                if (only != null && !only.Any(target => SameCourse(target, course.scope))) continue;
                 string key = Hash(course.key);
                 if (result.Courses.Count < 120 || result.Courses.ContainsKey(key)) result.Courses[key] = course;
                 else result.Partial = true;
@@ -500,13 +504,16 @@ internal sealed class ChaoxingWindow : Form
         return result != null && result.state == "list" && (action != "review-all" || result.allTerms) ? result : null;
     }
 
-    private static string CourseIdentifier(string key)
+    private static void RemoveLocated(HashSet<string> targets, IEnumerable<CourseLink> courses)
     {
-        int boundary = key.IndexOf('|');
-        if (boundary < 0) return null;
-        string[] identifiers = key.Substring(boundary + 1).Split('&')
-            .Where(field => field.StartsWith("courseId=", StringComparison.OrdinalIgnoreCase)).ToArray();
-        return identifiers.Length == 1 ? identifiers[0].Substring(9) : null;
+        foreach (var course in courses) targets.RemoveWhere(target => SameCourse(target, course.scope));
+    }
+
+    private static bool SameCourse(string target, string observed)
+    {
+        return !string.IsNullOrEmpty(target) && !string.IsNullOrEmpty(observed) && (target == observed ||
+            target.IndexOf('/') < 0 && observed.StartsWith(target + "/", StringComparison.Ordinal) ||
+            observed.IndexOf('/') < 0 && target.StartsWith(observed + "/", StringComparison.Ordinal));
     }
 
     private void SendReport(string provider, string term, int scanned, int total, bool partial, List<string> failures)
@@ -765,6 +772,7 @@ internal sealed class ChaoxingWindow : Form
         public string url { get; set; }
         public string title { get; set; }
         public string key { get; set; }
+        public string scope { get; set; }
     }
 
     private async Task Scan(bool requested)

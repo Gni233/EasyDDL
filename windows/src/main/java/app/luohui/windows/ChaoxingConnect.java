@@ -91,10 +91,13 @@ final class ChaoxingConnect {
                               Observer observer) throws IOException {
         if (running()) return false;
         String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
+        String targets = String.join(",", trackedCourses.stream().sorted().limit(120).toList());
+        // Leave room for both the bridge command and the profile path on Windows.
+        if (resume.length() + targets.length() > 26_000) resume = "";
         var arguments = new ArrayList<>(List.of("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive",
                 resume, reviewOnly ? "review" : catalogOnly ? "catalog" : "homework"));
-        if (!trackedCourses.isEmpty()) arguments.add(String.join(",", trackedCourses.stream().sorted().limit(120).toList()));
+        if (!targets.isEmpty()) arguments.add(targets);
         Process current = WindowsBridge.start(arguments.toArray(String[]::new));
         process = current;
         this.background = background;

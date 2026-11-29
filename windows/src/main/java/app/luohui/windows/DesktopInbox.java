@@ -1276,7 +1276,7 @@ final class DesktopInbox {
         var courses = new java.util.TreeSet<String>();
         for (var item : items) {
             if (item.sample || item.kind != Kind.HOMEWORK) continue;
-            String course = CourseReview.course(provider, item.link, item.updated, item.due, cutoff);
+            String course = CourseReview.target(provider, item.link, item.updated, item.due, cutoff);
             if (course != null) courses.add(course);
         }
         return Set.copyOf(courses);
@@ -1294,8 +1294,8 @@ final class DesktopInbox {
         var updated = items.stream().map(item -> {
             if (item.sample || item.kind != Kind.HOMEWORK) return item;
             if (provider != null) {
-                String course = CourseReview.course(provider, item.link, item.updated, item.due, cutoff);
-                if (course == null || !reviewedCourses.contains(course)) return item;
+                String course = CourseReview.target(provider, item.link, item.updated, item.due, cutoff);
+                if (!CourseReview.includes(reviewedCourses, course)) return item;
             }
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) return item;

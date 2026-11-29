@@ -42,7 +42,8 @@ internal static class LuohuiBridge
             if (args.Length >= 5 && args.Length <= 8 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
                 && (args.Length < 7 || args.Length == 7 && (args[6] == "catalog" || args[6] == "homework")
                     || args.Length == 8 && (args[6] == "review" || args[6] == "homework")
-                        && Regex.IsMatch(args[7], @"\A[A-Za-z0-9_-]{1,100}(?:,[A-Za-z0-9_-]{1,100}){0,119}\z")))
+                        && Regex.IsMatch(args[7], @"\A" + ChaoxingWindow.CourseScopePattern
+                            + "(?:," + ChaoxingWindow.CourseScopePattern + @"){0,119}\z")))
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
                     args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog",
                     args.Length == 8 && args[6] == "review", args.Length == 8 ? args[7].Split(',') : new string[0]);

@@ -13,9 +13,20 @@ public final class CourseReview {
         return Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
     }
 
-    public static String course(CourseLinks.Provider provider, String link, long collected, Long due, long cutoff) {
+    public static String target(CourseLinks.Provider provider, String link, long collected, Long due, long cutoff) {
         if (collected < cutoff && (due == null || due < cutoff) || !provider.accepts(link)) return null;
-        return CourseLinks.assignmentCourse(link);
+        return CourseLinks.assignmentCourseTarget(link);
+    }
+
+    /** A class can be omitted in older links or cards. Two known classes must agree. */
+    public static boolean matches(String target, String observed) {
+        return target != null && observed != null && (target.equals(observed)
+                || target.indexOf('/') < 0 && observed.startsWith(target + '/')
+                || observed.indexOf('/') < 0 && target.startsWith(observed + '/'));
+    }
+
+    public static boolean includes(Set<String> targets, String observed) {
+        return observed != null && targets.stream().anyMatch(target -> matches(target, observed));
     }
 
     public static String scope(Intake.Rule rule, CourseLinks.Provider provider, Set<String> courses) {

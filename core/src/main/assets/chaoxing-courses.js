@@ -27,6 +27,14 @@
     const workList = /\/(?:work|homework)\//i;
     const hasCourseId = url => [...url.searchParams.keys()].some(key => /^courseid$/i.test(key));
     const campusCatalog = here.hostname === 'mooc.ucas.edu.cn' && /^\/courselist\/mycourse\/?$/i.test(here.pathname);
+    const courseIdentifier = /^[a-z0-9_-]{1,100}$/i;
+    const courseScope = url => {
+        const candidates = pattern => new Set([...url.searchParams].filter(([name]) => pattern.test(name)).map(([, value]) => value));
+        const courses = candidates(/^courseid$/i);
+        const classes = candidates(/^(clazzid|classid)$/i);
+        if (courses.size !== 1 || classes.size > 1 || ![...courses, ...classes].every(value => courseIdentifier.test(value))) return '';
+        return [[...courses][0], ...classes].join('/');
+    };
     const semesterPattern = /^(20\d{2})\s*[-–—]\s*20\d{2}\s*([秋春夏冬])季学期$/;
     const semesterOrder = element => {
         const match = semesterPattern.exec(clean(element.textContent));
@@ -153,12 +161,12 @@
                 link.querySelector('img[alt]')?.alt).slice(0, 120);
             const ids = ['courseId', 'clazzId', 'classId'].flatMap(name => {
                 const value = [...url.searchParams].find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
-                return value && /^[a-z0-9_-]{1,100}$/i.test(value) ? [name + '=' + value] : [];
+                return value && courseIdentifier.test(value) ? [name + '=' + value] : [];
             });
             if (!ids.some(id => id.startsWith('courseId='))) continue;
             const key = url.hostname + '|' + ids.join('&');
             const previous = courseLinks.get(key);
-            courseLinks.set(key, {url: url.href, title: title || previous?.title || '', key});
+            courseLinks.set(key, {url: url.href, title: title || previous?.title || '', key, scope: courseScope(url)});
         }
     }
     const courses = [...courseLinks.values()];

@@ -40,7 +40,7 @@ import java.util.function.Consumer;
 
 final class CourseDiscovery {
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
-    private record Course(String url, String title, String key, String courseId) {}
+    private record Course(String url, String title, String key, String target) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
@@ -269,9 +269,9 @@ final class CourseDiscovery {
             String key = row.optString("key");
             if (provider.accepts(url) && CourseLinks.studyPage(url) && !key.isEmpty() && key.length() <= 400) {
                 String id = CourseProgress.hash(key);
-                String courseId = CourseLinks.catalogCourseId(key);
-                if (!seekingTrackedCourses || courseId != null && missingCourses.contains(courseId)) {
-                    found.putIfAbsent(id, new Course(url, row.optString("title"), id, courseId));
+                String target = row.optString("scope", null);
+                if (!seekingTrackedCourses || CourseReview.includes(missingCourses, target)) {
+                    found.putIfAbsent(id, new Course(url, row.optString("title"), id, target));
                 }
             }
             else partial = true;
@@ -301,9 +301,9 @@ final class CourseDiscovery {
             finish(rosterVerified ? State.READY : State.PARTIAL);
             return;
         }
-        if (!reviewedCourses.isEmpty()) courses.removeIf(course -> !tracked(course.courseId(), reviewedCourses));
+        if (!reviewedCourses.isEmpty()) courses.removeIf(course -> !CourseReview.includes(reviewedCourses, course.target()));
         missingCourses.addAll(trackedCourses);
-        for (var course : courses) missingCourses.remove(course.courseId());
+        for (var course : courses) missingCourses.removeIf(target -> CourseReview.matches(target, course.target()));
         if (provider == Provider.UCAS && !missingCourses.isEmpty() && courses.size() < 120) {
             seekingTrackedCourses = true;
             found.clear();
@@ -315,16 +315,14 @@ final class CourseDiscovery {
         }
     }
 
-    private static boolean tracked(String courseId, Set<String> candidates) { return courseId != null && candidates.contains(courseId); }
-
     private void finishCatalog() {
         if (seekingTrackedCourses) {
             for (var course : found.values()) {
                 if (courses.size() >= 120) { partial = true; break; }
                 courses.add(course);
                 supplementalCourses.add(course.key());
+                missingCourses.removeIf(target -> CourseReview.matches(target, course.target()));
             }
-            for (var course : found.values()) if (supplementalCourses.contains(course.key())) missingCourses.remove(course.courseId());
         }
         partial |= !missingCourses.isEmpty();
         if (!partial && !courses.isEmpty()) {
