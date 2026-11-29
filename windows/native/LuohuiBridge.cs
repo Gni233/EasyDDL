@@ -133,42 +133,44 @@ internal static class LuohuiBridge
             Status("NEEDS_PACKAGE", "");
             return 0;
         }
-        Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (Form consent = new Form())
         {
-            consent.Text = "轻松汇 · 系统通知权限";
-            consent.StartPosition = FormStartPosition.CenterScreen;
-            consent.Width = 385;
-            consent.Height = 122;
-            consent.FormBorderStyle = FormBorderStyle.FixedDialog;
-            consent.MaximizeBox = false;
-            consent.MinimizeBox = false;
-            consent.ShowInTaskbar = false;
-            consent.Opacity = ask ? 1 : 0;
-            consent.Controls.Add(new Label
+            if (!ask) return RunQuiet(async delegate { await Receive(parent, null, false); return 0; });
+            Application.EnableVisualStyles();
+            using (var consent = new Form())
             {
-                Text = "请在 Windows 提示中选择是否允许轻松汇监听通知。",
-                Dock = DockStyle.Fill,
-                TextAlign = System.Drawing.ContentAlignment.MiddleCenter
-            });
-            consent.Shown += async delegate
-            {
-                try
+                consent.Text = "轻松汇 · 系统通知权限";
+                consent.StartPosition = FormStartPosition.CenterScreen;
+                consent.Width = 385;
+                consent.Height = 122;
+                consent.FormBorderStyle = FormBorderStyle.FixedDialog;
+                consent.MaximizeBox = false;
+                consent.MinimizeBox = false;
+                consent.ShowInTaskbar = false;
+                consent.Controls.Add(new Label
                 {
-                    await Receive(parent, consent, ask);
-                }
-                catch (Exception error)
+                    Text = "请在 Windows 提示中选择是否允许轻松汇监听通知。",
+                    Dock = DockStyle.Fill,
+                    TextAlign = System.Drawing.ContentAlignment.MiddleCenter
+                });
+                consent.Shown += async delegate
                 {
-                    Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
-                }
-                finally
-                {
-                    if (!consent.IsDisposed)
-                        consent.Close();
-                }
-            };
-            Application.Run(consent);
+                    try
+                    {
+                        await Receive(parent, consent, true);
+                    }
+                    catch (Exception error)
+                    {
+                        Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
+                    }
+                    finally
+                    {
+                        if (!consent.IsDisposed)
+                            consent.Close();
+                    }
+                };
+                Application.Run(consent);
+            }
         }
         return 0;
     }
@@ -189,19 +191,26 @@ internal static class LuohuiBridge
             Status("NEEDS_PACKAGE", "");
             return 0;
         }
-        using (Form dispatcher = new Form { ShowInTaskbar = false, Opacity = 0 })
+        return RunQuiet(() => ReadSnapshot(sources));
+    }
+
+    private static int RunQuiet(Func<Task<int>> operation)
+    {
+        using (var dispatcher = new ApplicationContext())
+        using (var tick = new System.Windows.Forms.Timer { Interval = 1 })
         {
             int exit = 1;
-            dispatcher.Shown += async delegate
+            tick.Tick += async delegate
             {
-                dispatcher.Hide();
-                try { exit = await ReadSnapshot(sources); }
+                tick.Stop();
+                try { exit = await operation(); }
                 catch (Exception error)
                 {
                     Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
                 }
-                finally { dispatcher.Close(); }
+                finally { dispatcher.ExitThread(); }
             };
+            tick.Start();
             Application.Run(dispatcher);
             return exit;
         }
@@ -248,7 +257,7 @@ internal static class LuohuiBridge
         UserNotificationListenerAccessStatus permission = listener.GetAccessStatus();
         if (ask && permission == UserNotificationListenerAccessStatus.Unspecified)
             permission = await listener.RequestAccessAsync().AsTask();
-        consent.Hide();
+        if (consent != null) consent.Hide();
         if (permission != UserNotificationListenerAccessStatus.Allowed)
         {
             Status(permission == UserNotificationListenerAccessStatus.Denied ? "DENIED" : "NEEDS_PERMISSION", "");

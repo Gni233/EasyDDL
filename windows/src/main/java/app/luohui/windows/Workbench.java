@@ -364,7 +364,7 @@ public final class Workbench {
             var text = wrapped("", SURFACE);
             add(card, text, 7);
             var actions = row(SURFACE, FlowLayout.LEFT);
-            var refresh = button("立即补收", false, event -> syncChat(chat, true));
+            var refresh = button("补收聊天历史", false, event -> requestChatHistory(chat));
             var open = button(chatOpenLabel(chat), false, event -> openChatClient(chat));
             actions.add(refresh);
             actions.add(open);
@@ -1474,32 +1474,36 @@ public final class Workbench {
                 addCoverage(body, chat.label, "未纳入当前汇入规则", "调整汇入范围", () -> composeDraft(null, null, "汇入" + chat.label + "的"));
                 continue;
             }
-            var lines = new ArrayList<String>();
-            String notification = notificationState.getText().lines().findFirst().orElse("");
-            if (rule.hasExclusiveChatScope(chat.source) || !rule.groups(chat.source).isEmpty()) {
-                lines.add(notification + " · 指定群消息由群聊补查");
-            } else if (chat == Channel.QQ && rule.currentQqCourses()) {
-                lines.add(notification + " · 本学期课程群作业由群聊补查");
-            } else lines.add(notification + " · 仅覆盖系统提供的通知正文");
-            String replay = notificationReplayDetail(rule, chat.source);
-            if (!replay.isEmpty()) lines.add(replay);
+            var card = settingsCard(chat.label);
+            var summary = wrapped(chatCoverage(chat), SURFACE);
+            add(card, summary, 6);
+            var actions = row(SURFACE, FlowLayout.LEFT);
+            if (notificationAllowed && toastScope(rule, chat.source)) {
+                actions.add(button("补查保留通知", false, event -> recheckRetained(chat, summary, (JButton) event.getSource())));
+            } else if (!toastScope(rule, chat.source)) {
+                actions.add(button("补收聊天历史", false, event -> {
+                    SwingUtilities.getWindowAncestor(body).dispose();
+                    SwingUtilities.invokeLater(() -> requestChatHistory(chat));
+                }));
+            }
             var base = rule.forSource(chat.source);
             ChatRecovery recovery = ChatRecovery.NONE;
             for (var route : routes) {
-                lines.add(SourceCoverage.chatRange(route, chat.source));
                 var coverage = chatStatus(chat, route, base);
-                lines.addAll(coverage.lines());
                 if (coverage.recovery() == ChatRecovery.OPEN || recovery == ChatRecovery.NONE) recovery = coverage.recovery();
             }
             if (recovery != ChatRecovery.NONE) {
-                var card = addCoverage(body, chat.label, String.join("\n", lines), recovery.caption(chat), () -> openChatClient(chat));
-                add(card, button("查看同步设置", false, event -> {
+                actions.add(button(recovery.caption(chat), false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
-                    SwingUtilities.invokeLater(() -> manageChat(chat));
-                }), 4);
-            } else {
-                addCoverage(body, chat.label, String.join("\n", lines), "查看同步设置", () -> manageChat(chat));
+                    SwingUtilities.invokeLater(() -> openChatClient(chat));
+                }));
             }
+            actions.add(button("查看同步设置", false, event -> {
+                SwingUtilities.getWindowAncestor(body).dispose();
+                SwingUtilities.invokeLater(() -> manageChat(chat));
+            }));
+            add(card, actions, 0);
+            add(body, card, 8);
         }
         if (query.shows(SourceCoverage.Target.COURSES)) {
             addCoverage(body, "课程平台", courseStatus(), courseHomeworkEnabled() ? "打开课程平台" : IntakeConnections.ADD_COURSE,
@@ -1548,6 +1552,52 @@ public final class Workbench {
         int choice = JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                 null, buttons, "关闭");
         if (canProbe && choice == 0) editIntakeProbe(request, null);
+    }
+
+    private String chatCoverage(Channel chat) {
+        var rule = inbox.rule();
+        var lines = new ArrayList<String>();
+        String notification = notificationState.getText().lines().findFirst().orElse("");
+        if (rule.hasExclusiveChatScope(chat.source) || !rule.groups(chat.source).isEmpty()) {
+            lines.add(notification + " · 指定群消息由聊天历史补收");
+        } else if (chat == Channel.QQ && rule.currentQqCourses()) {
+            lines.add(notification + " · 本学期课程群作业由聊天历史补收");
+        } else lines.add(notification + " · 覆盖系统提供的通知正文");
+        String replay = notificationReplayDetail(rule, chat.source);
+        if (!replay.isEmpty()) lines.add(replay);
+        var base = rule.forSource(chat.source);
+        for (var route : rule.chatRoutes(chat.source)) {
+            lines.add(SourceCoverage.chatRange(route, chat.source));
+            lines.addAll(chatStatus(chat, route, base).lines());
+        }
+        return String.join("\n", lines);
+    }
+
+    private void recheckRetained(Channel chat, JTextArea summary, JButton button) {
+        var rule = inbox.rule();
+        Source source = chat.source;
+        if (!notificationAllowed || !toastScope(rule, source)) {
+            summary.setText(chatCoverage(chat));
+            button.setEnabled(false);
+            return;
+        }
+        long requestedAt = System.currentTimeMillis();
+        String scope = NotificationReplay.scope(rule, source);
+        button.setEnabled(false);
+        if (!scope.equals(runningNotificationReplay.get(source))) queueNotificationReplay(Map.of(source, scope), rule);
+        var completion = new Timer(150, null);
+        completion.addActionListener(event -> {
+            if (!button.isShowing()) { completion.stop(); return; }
+            if (notificationAllowed && (scope.equals(runningNotificationReplay.get(source))
+                    || scope.equals(waitingNotificationReplay.get(source)))) return;
+            completion.stop();
+            var current = inbox.rule();
+            var result = NotificationReplay.checked(inbox.directory(), current, source);
+            String detail = chatCoverage(chat);
+            summary.setText(result != null && result.at() >= requestedAt && result.scope().equals(scope) ? detail : "本次补查未完成\n" + detail);
+            button.setEnabled(notificationAllowed && toastScope(current, source));
+        });
+        completion.start();
     }
 
     private void startIntakeProbe(IntakeProbe.Request request) {
@@ -2521,7 +2571,7 @@ public final class Workbench {
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (IOException unavailable) {
-                    status.setText("暂时无法保存通知补查结果。");
+                    System.err.println("Could not save notification replay coverage.");
                 } finally {
                     updateNotificationReplayStatus();
                     startNotificationReplay();
@@ -2633,8 +2683,8 @@ public final class Workbench {
             groups.add(String.join("、", extra.groups(chat.source)) + " · "
                     + (coverage.checkedAt() > 0 ? "上次补查 " + date(coverage.checkedAt()) : "等待补查"));
         }
-        String info = (enabled ? "自动补收已开启。" : "自动补收已暂停。")
-                + "\n轻松汇会在电脑空闲时补查，本轮结束后每隔 30 分钟复查。"
+        String info = (enabled ? "空闲时会切到客户端自动补收，本轮完成后每隔 30 分钟复查。"
+                : "聊天历史按需补收，补收时会在客户端显示搜索过程。")
                 + (rule.kinds().contains(Kind.HOMEWORK) ? "\n作业按消息发送日期补查最近 4 个月。" : "")
                 + (!course.isBlank() ? "\nQQ 作业课程 · " + course : "")
                 + (rule.currentQqCourses() ? roster == null ? "\n等待从国科大在线核对本学期课程目录。" : "\n核对学期 · " + roster.term() : "")
@@ -2648,19 +2698,16 @@ public final class Workbench {
                 + (current && saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
                 + (current && enabled && saved.foregroundOnly() && !saved.needsClient() ? "\n" + focusWait(chat) : "")
                 + (current && saved.wechatCoverage() != null ? "\n" + saved.wechatCoverage().summary() : "")
-                + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
-        String change = enabled ? "暂停自动补收" : "开启自动补收";
+                + (last > 0 ? "\n上次补查 · " + date(last) : "");
+        String change = enabled ? "暂停自动补收" : "允许自动补收";
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty() && !rule.currentQqCourses();
-        var recovery = current ? ChatRecovery.from(saved, enabled) : ChatRecovery.NONE;
-        String[] buttons = new String[]{recovery == ChatRecovery.NONE ? "立即补收" : recovery.caption(chat), change,
+        String[] buttons = new String[]{"补收聊天历史", change,
                 legacyCourse ? "修改作业课程" : chat == Channel.QQ ? "调整汇入" : "查看旧识别", "关闭"};
         int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
-        if (choice == 0) {
-            if (recovery != ChatRecovery.NONE) openChatClient(chat);
-            else syncChat(chat, true);
-        }
+        if (choice == 0) requestChatHistory(chat);
         if (choice == 1) apply(() -> {
+            if (!enabled && !ask("允许自动补收聊天历史", "电脑空闲时会切到" + chat.label + "，客户端会显示搜索过程。", "允许自动补收")) return;
             settings.setAutomatic(!enabled);
             status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
             updateChatStatuses();
@@ -2668,6 +2715,12 @@ public final class Workbench {
         if (choice == 2 && legacyCourse) editQqCourse(settings);
         if (choice == 2 && chat == Channel.QQ && !legacyCourse) draft();
         if (choice == 2 && chat == Channel.WECHAT) previousWechatRecognition(inbox.previousWechatRecognition());
+    }
+
+    private void requestChatHistory(Channel chat) {
+        if (ask(chat.label + "聊天历史", "轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。", "开始补收")) {
+            syncChat(chat, true);
+        }
     }
 
     private void editQqCourse(ChatSettings settings) {
@@ -2704,7 +2757,7 @@ public final class Workbench {
             panel.open().setText(data.recovery().caption(chat));
             panel.open().setEnabled(!chatSettings.get(chat).opening);
             panel.open().setVisible(data.recovery() != ChatRecovery.NONE);
-            panel.refresh().setVisible(data.recovery() == ChatRecovery.NONE);
+            panel.refresh().setVisible(true);
         });
     }
 
@@ -2736,7 +2789,7 @@ public final class Workbench {
         var recovery = current && !running ? ChatRecovery.from(saved, settings.automatic()) : ChatRecovery.NONE;
         var lines = new ArrayList<String>();
         if (running) lines.add("正在补查群聊");
-        else if (!settings.automatic()) lines.add(recovery == ChatRecovery.OPEN ? "自动补收已暂停" : "自动补收已暂停 · 可立即补收");
+        else if (!settings.automatic()) lines.add("聊天历史 · 按需补收");
         else if (recovery == ChatRecovery.OPEN) lines.add(chatProblem(saved.state()));
         else if (recovery == ChatRecovery.FOREGROUND) lines.add(focusWait(chat));
         else if (recheck) lines.add("已学到新作业样式 · 等待电脑空闲后补查");
@@ -2897,11 +2950,10 @@ public final class Workbench {
     private static final class ChatSettings {
         private final Path planFile;
         private final Path preferenceFile;
-        private final Path notificationFlag;
         private final Path courseFile;
         private ChatHistory.Saved saved;
         private final java.util.Map<Path, ChatHistory.Saved> extraCoverage = new java.util.HashMap<>();
-        private Boolean preference;
+        private boolean preference;
         private boolean failed;
         private boolean opening;
         private long retryClientUntil;
@@ -2911,22 +2963,17 @@ public final class Workbench {
             String prefix = chat == Channel.QQ ? "qq-history" : "wechat-history";
             planFile = directory.resolve(prefix + ".properties");
             preferenceFile = directory.resolve(prefix + ".preference");
-            notificationFlag = directory.resolve("notifications.enabled");
             courseFile = chat == Channel.QQ ? directory.resolve("qq-homework-course.txt") : null;
             saved = ChatHistory.read(planFile);
             try {
-                preference = switch (Files.readString(preferenceFile).strip()) {
-                    case "true" -> true;
-                    case "false" -> false;
-                    default -> null;
-                };
+                preference = Files.readString(preferenceFile).strip().equals("visible-automatic");
             } catch (IOException ignored) {}
             if (courseFile != null) {
                 try { course = Files.readString(courseFile).strip(); } catch (IOException ignored) {}
             }
         }
 
-        boolean automatic() { return preference != null ? preference : Files.isRegularFile(notificationFlag); }
+        boolean automatic() { return preference; }
         void clientOpened(long now) { retryClientUntil = now + 5 * 60_000; }
         boolean recheckClient(ChatHistory.Saved coverage, long now) {
             return now < retryClientUntil && (coverage.needsClient() || coverage.foregroundOnly());
@@ -2955,7 +3002,7 @@ public final class Workbench {
         }
 
         void setAutomatic(boolean enabled) throws IOException {
-            Files.writeString(preferenceFile, Boolean.toString(enabled));
+            Files.writeString(preferenceFile, enabled ? "visible-automatic" : "false");
             preference = enabled;
         }
     }
@@ -2970,7 +3017,7 @@ public final class Workbench {
     private String notificationReplayDetail(Rule rule, Source source) {
         String scope = NotificationReplay.scope(rule, source);
         if (notificationAllowed && (scope.equals(waitingNotificationReplay.get(source)) || scope.equals(runningNotificationReplay.get(source)))) {
-            return "正在按新范围重读系统保留的通知";
+            return "正在补查系统保留的通知";
         }
         var previous = NotificationReplay.checked(inbox.directory(), rule, source);
         return previous == null ? "" : previous.describe(this::date);
@@ -3357,11 +3404,6 @@ public final class Workbench {
 
     private void ruleSaved(Rule previous, Rule proposal, boolean stopping, Runnable connected) throws IOException {
         boolean courseScopeChanged = !CourseProgress.scope(previous).equals(CourseProgress.scope(proposal));
-        if (!stopping) {
-            for (var chat : chatSettings.entrySet()) {
-                if (chat.getValue().preference == null && proposal.usesSource(chat.getKey().source)) chat.getValue().setAutomatic(true);
-            }
-        }
         render(selected);
         status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
         if (courseScopeChanged) courseRetryAfter = 0;
