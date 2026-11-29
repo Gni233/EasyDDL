@@ -1061,13 +1061,19 @@ public final class MainActivity extends Activity {
 
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
+        boolean courseEnabled = CourseSync.enabled(rule);
         for (Provider provider : Provider.values()) {
             var platform = ui.column();
             var actions = ui.row();
             ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
-            ui.marginButton(actions, ui.button(courses.openLabel(provider), false, () -> LinkRouter.connect(this, provider)));
+            var open = ui.button(courseEnabled ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE, false, () -> openCourseCoverage(provider));
+            open.setContentDescription(open.getText() + " · " + provider.label);
+            ui.marginButton(actions, open);
             ui.add(platform, actions, 0);
             ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, Paper.MUTED, false), 3);
+            if (CourseSync.rosterOnly(rule, provider)) {
+                ui.add(platform, ui.button("连接课程目录", false, () -> LinkRouter.connect(this, provider)), 5);
+            }
             ui.add(course, platform, 8);
         }
         ui.add(body, course, 10);
@@ -1128,7 +1134,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.95", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.96", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1600,8 +1606,16 @@ public final class MainActivity extends Activity {
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
-                addCoverage(content, dialog, provider.label, courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
-                        courses.openLabel(provider) + provider.label, () -> LinkRouter.connect(this, provider));
+                var card = addCoverage(content, dialog, provider.label,
+                        courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
+                        CourseSync.enabled(rule) ? courses.openLabel(provider) + provider.label : IntakeConnections.ADD_COURSE,
+                        () -> openCourseCoverage(provider));
+                if (CourseSync.rosterOnly(rule, provider)) {
+                    ui.add(card, ui.button("连接课程目录", false, () -> {
+                        dialog.dismiss();
+                        LinkRouter.connect(this, provider);
+                    }), 4);
+                }
             }
         }
         boolean web = query.shows(SourceCoverage.Target.WEB);
@@ -1745,7 +1759,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
+    private LinearLayout addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
         var card = ui.panel(Paper.SURFACE);
         ui.add(card, ui.text(name, 16, Paper.INK, true), 0);
         ui.add(card, ui.text(details, 13, Paper.INK, false), 4);
@@ -1754,6 +1768,7 @@ public final class MainActivity extends Activity {
             open.run();
         }), 7);
         ui.add(content, card, 8);
+        return card;
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
@@ -2258,8 +2273,10 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { toast("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
+        var course = IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
-            String preview = previewIntake(plan.intake(), setup);
+            String preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
+                    : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
         }
         if (plan.group() != null) {
@@ -2300,7 +2317,10 @@ public final class MainActivity extends Activity {
                                 return;
                             }
                             ruleChanged(plan.before().intake(), setup.rule(), plan.changesItems() ? "规则已应用。" : "汇入规则已更新");
-                            if (!stopping) connectIntakeSources(setup.connections());
+                            if (!stopping) {
+                                if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                                else connectIntakeSources(setup.connections());
+                            }
                         });
                     } catch (Exception invalid) {
                         main.post(() -> { if (!isDestroyed() && !isFinishing()) toast("无法保存规则，请重试。"); });
@@ -2316,6 +2336,26 @@ public final class MainActivity extends Activity {
 
     private void ruleChanged(Intake.Rule previous, Intake.Rule proposal) {
         ruleChanged(previous, proposal, "汇入规则已更新");
+    }
+
+    private void openCourseCoverage(Provider provider) {
+        if (CourseSync.enabled(preferences.rule())) { LinkRouter.connect(this, provider); return; }
+        var course = provider == Provider.UCAS ? IntakeConnections.Course.UCAS : IntakeConnections.Course.CHAOXING;
+        confirmPlan(InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), preferences.ruleSnapshot()));
+    }
+
+    private void openAddedCourse(IntakeConnections.Course course) {
+        if (course == IntakeConnections.Course.NONE) return;
+        if (course == IntakeConnections.Course.CHOOSE) {
+            var known = java.util.Arrays.stream(Provider.values()).filter(courses::hasSession).collect(java.util.stream.Collectors.toList());
+            if (known.size() == 1) { LinkRouter.connect(this, known.get(0)); return; }
+            var providers = Provider.values();
+            var labels = java.util.Arrays.stream(providers).map(provider -> provider.label).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("连接课程平台").setItems(labels, (dialog, index) -> LinkRouter.connect(this, providers[index]))
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
+        LinkRouter.connect(this, course == IntakeConnections.Course.UCAS ? Provider.UCAS : Provider.CHAOXING);
     }
 
     private void ruleChanged(Intake.Rule previous, Intake.Rule proposal, String message) {

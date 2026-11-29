@@ -339,6 +339,29 @@ public final class Intake {
             return withWebScopes(web).withVerifiedWebsites(verified);
         }
 
+        Rule withCourseHomework() {
+            var previous = forSource(Source.CHAOXING);
+            if (previous.kinds.contains(Kind.HOMEWORK)) return this;
+            var selected = sources();
+            selected.add(Source.CHAOXING);
+            var types = kinds();
+            types.add(Kind.HOMEWORK);
+            var updated = new EnumMap<Source, Scope>(Source.class);
+            updated.putAll(scopes);
+            if (!types.equals(kinds) && !kinds.isEmpty()) {
+                for (var source : sources) {
+                    if (source != Source.CHAOXING) updated.putIfAbsent(source, new Scope(kinds, keywords, List.of(), topicKeywords));
+                }
+            }
+            var existing = scopes.get(Source.CHAOXING);
+            var work = previous.kinds();
+            work.add(Kind.HOMEWORK);
+            updated.put(Source.CHAOXING, new Scope(work, previous.keywords, existing == null ? List.of() : existing.excludedKeywords,
+                    previous.topicKeywords));
+            return new Rule(selected, types, reminderHours, notifyChanges, keywords, updated, chatGroups, webScopes, verifiedWebsites,
+                    currentQqCourses, excludedKeywords, topicKeywords, chatAdditions, websiteNames);
+        }
+
         public Rule editCommon(EnumSet<Source> selected, EnumSet<Kind> types, int hours, boolean changes, List<String> words) {
             return editCommon(selected, types, hours, changes, words, excludedKeywords);
         }

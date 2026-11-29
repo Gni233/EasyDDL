@@ -156,6 +156,7 @@ public final class Workbench {
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
     private final JButton stopChatButton = button("停止一条群聊汇入", false, event -> stopChatRule());
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
+    private final JButton courseSyncButton = button("立即同步课程", false, event -> refreshCourses(true));
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
     private final JList<Item> list = new JList<>(rows) {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
@@ -375,7 +376,7 @@ public final class Workbench {
         add(course, courseState, 7);
         var courseActions = row(SURFACE, FlowLayout.LEFT);
         courseActions.add(button("打开课程平台", false, event -> openCourseWindow()));
-        courseActions.add(button("立即同步课程", false, event -> refreshCourses(true)));
+        courseActions.add(courseSyncButton);
         courseActions.add(button("切换平台", false, event -> openChaoxing()));
         add(course, courseActions, 0);
         add(setup, course, 9);
@@ -1488,7 +1489,8 @@ public final class Workbench {
             addCoverage(body, chat.label, String.join("\n", lines), "查看同步设置", () -> manageChat(chat));
         }
         if (query.shows(SourceCoverage.Target.COURSES)) {
-            addCoverage(body, "课程平台", courseStatus(), "打开课程平台", this::openCourseWindow);
+            addCoverage(body, "课程平台", courseStatus(), courseHomeworkEnabled() ? "打开课程平台" : IntakeConnections.ADD_COURSE,
+                    courseHomeworkEnabled() ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
         }
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
@@ -1497,10 +1499,20 @@ public final class Workbench {
             var active = courseRun != null && !courseRun.cancelled ? courseRun.provider : saved == null ? null : saved.provider();
             String description = provider == active ? courseStatus()
                     : active == null ? "尚未连接" : "当前记录来自" + active.label + "，此平台尚无同步记录";
-            if (!inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK)) {
+            if (!courseHomeworkEnabled() && provider != active) {
                 description += "\n课程作业未纳入当前汇入规则";
             }
-            addCoverage(body, provider.label, description, "打开" + provider.label, () -> launchChaoxing(provider, false));
+            var card = addCoverage(body, provider.label, description, courseHomeworkEnabled() ? "打开" + provider.label : IntakeConnections.ADD_COURSE,
+                    () -> {
+                        if (courseHomeworkEnabled()) launchChaoxing(provider, false);
+                        else addCourseHomework(provider == Provider.UCAS ? IntakeConnections.Course.UCAS : IntakeConnections.Course.CHAOXING);
+                    });
+            if (!courseHomeworkEnabled() && inbox.rule().currentQqCourses() && provider == Provider.UCAS) {
+                add(card, button("连接课程目录", false, event -> {
+                    SwingUtilities.getWindowAncestor(body).dispose();
+                    SwingUtilities.invokeLater(() -> launchChaoxing(provider, false));
+                }), 4);
+            }
         }
         boolean web = query.shows(SourceCoverage.Target.WEB);
         boolean calendar = query.shows(SourceCoverage.Target.CALENDAR);
@@ -1657,7 +1669,7 @@ public final class Workbench {
         } catch (IllegalArgumentException | IOException unavailable) { error(unavailable.getMessage()); }
     }
 
-    private void addCoverage(JPanel body, String name, String text, String label, Runnable open) {
+    private JPanel addCoverage(JPanel body, String name, String text, String label, Runnable open) {
         var card = settingsCard(name);
         add(card, wrapped(text, SURFACE), 6);
         add(card, button(label, false, event -> {
@@ -1665,6 +1677,7 @@ public final class Workbench {
             SwingUtilities.invokeLater(open);
         }), 0);
         add(body, card, 8);
+        return card;
     }
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
@@ -2180,8 +2193,10 @@ public final class Workbench {
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { status.setText("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
+        var course = IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
-            String preview = previewIntake(plan.intake(), setup);
+            String preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
+                    : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
         }
         if (plan.group() != null) {
@@ -2235,7 +2250,8 @@ public final class Workbench {
             ruleSaved(plan.before().intake(), setup.rule(), stopping, stopping ? null : () -> {
                 var qq = chatSettings.get(Channel.QQ);
                 if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-                connectIntakeSources(setup.connections());
+                if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                else connectIntakeSources(setup.connections());
             });
             if (plan.changesItems()) status.setText("规则已应用。");
         });
@@ -2890,7 +2906,8 @@ public final class Workbench {
 
     private void openChaoxing() {
         String[] platforms = {"国科大在线", "学习通", "取消"};
-        int choice = JOptionPane.showOptionDialog(frame, "请选择课程平台。登录后会直接收录可提交的作业。", "连接课程平台",
+        String prompt = courseHomeworkEnabled() ? "选择课程平台。登录后会自动收录可提交的作业。" : "选择要查看的课程平台。";
+        int choice = JOptionPane.showOptionDialog(frame, prompt, "连接课程平台",
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
         if (choice < 0 || choice == 2) return;
         launchChaoxing(choice == 0 ? Provider.UCAS : Provider.CHAOXING, false);
@@ -2903,15 +2920,28 @@ public final class Workbench {
         else launchChaoxing(saved.provider(), false);
     }
 
-    private boolean includesCourses() { return inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK) || inbox.rule().currentQqCourses(); }
+    private void addCourseHomework(IntakeConnections.Course course) {
+        confirmPlan(InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), inbox.ruleSnapshot()));
+    }
+
+    private void openAddedCourse(IntakeConnections.Course course) {
+        switch (course) {
+            case UCAS -> launchChaoxing(Provider.UCAS, false);
+            case CHAOXING -> launchChaoxing(Provider.CHAOXING, false);
+            case CHOOSE -> openCourseWindow();
+            case NONE -> { }
+        }
+    }
+
+    private boolean courseHomeworkEnabled() { return inbox.rule().forSource(Source.CHAOXING).kinds().contains(Kind.HOMEWORK); }
+
+    private boolean includesCourses() { return courseHomeworkEnabled() || inbox.rule().currentQqCourses(); }
 
     private void refreshCourses(boolean requested) {
+        if (requested && !courseHomeworkEnabled()) { addCourseHomework(IntakeConnections.Course.CHOOSE); return; }
         CourseSync.Snapshot saved = courseSync.snapshot();
         long now = System.currentTimeMillis();
-        if (!includesCourses()) {
-            if (requested) status.setText("当前汇入范围未包含学习通作业。");
-            return;
-        }
+        if (!includesCourses()) return;
         if (requested && (saved == null || !courseSync.canResume(saved.provider()))) openCourseWindow();
         else if (courseRun == null && (requested || now >= courseRetryAfter && courseSync.due(now, CourseProgress.scope(inbox.rule()))))
             launchChaoxing(saved.provider(), true);
@@ -2923,7 +2953,13 @@ public final class Workbench {
                 queuedCourseWindow = provider;
                 courseRun.cancelled = true;
                 chaoxing.interruptBackground();
-            } else if (!background) status.setText("课程平台已打开，请切换到该窗口。");
+            } else if (!background && courseRun.provider != provider) {
+                queuedCourseWindow = provider;
+                status.setText("关闭当前课程窗口后，将打开" + provider.label + "。");
+            } else if (!background) {
+                queuedCourseWindow = null;
+                status.setText("课程平台已打开，请切换到该窗口。");
+            }
             return;
         }
         var run = new CourseRun(provider, background, CourseProgress.scope(inbox.rule()));
@@ -3060,6 +3096,7 @@ public final class Workbench {
 
     private void updateCourseStatus() {
         courseState.setText(courseStatus());
+        courseSyncButton.setText(courseHomeworkEnabled() ? "立即同步课程" : IntakeConnections.ADD_COURSE);
     }
 
     private String courseStatus() {
@@ -3076,6 +3113,7 @@ public final class Workbench {
         else if (!courseSync.rememberLogin()) activity = "记住登录已关闭，自动同步暂停";
         else if (saved.problem() != null) activity = courseMessage(saved.problem());
         else if (!saved.scopeHash().isEmpty() && !saved.scopeHash().equals(scopeHash)) activity = "汇入范围已更新 · 等待核对";
+        else if (saved.report() == null) activity = "等待首次完成课程核对";
         else activity = "自动检查已开启";
         String text = (platform == null ? "" : platform.label + " · ") + activity;
         if (saved != null && saved.provider() == platform && saved.lastCheckedAt() > 0) {
@@ -3091,6 +3129,7 @@ public final class Workbench {
                         + (report.unverified().size() > 3 ? " 等" : "");
             }
         }
+        if (!courseHomeworkEnabled() && includesCourses()) text += "\n课程作业未纳入当前汇入规则";
         if (courseRun == null && saved != null && includesCourses() && courseSync.canResume(platform)) {
             long now = System.currentTimeMillis();
             long planned = courseSync.due(now, scope) ? 0 : saved.nextAttemptAt();
@@ -3149,7 +3188,7 @@ public final class Workbench {
             render(justCompleted ? -1 : selected);
         }
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
-        if (!background || added > 0) status.setText("学习通 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
+        if (!background || added > 0) status.setText("课程作业 · " + source + " · 检查 " + scan.inspected() + " 条 · 收录 " + added
                 + " · 已有 " + unchanged + (excluded > 0 ? " · 未纳入 " + excluded : "")
                 + (scan.partial() ? " · 部分内容未能确认" : ""));
         if (inbox.rule().notifyChanges()) {

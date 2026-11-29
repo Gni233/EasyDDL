@@ -37,7 +37,12 @@ final class CourseSync {
 
     void recordCheckpoint(Provider provider, String scope, String catalog, String course, long now) throws IOException {
         progress(provider).remember(scope, catalog, course, now);
-        if (snapshot == null || snapshot.provider != provider) save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope), ""));
+        if (snapshot == null || snapshot.provider != provider) {
+            save(new Snapshot(provider, null, now, 0, null, CourseProgress.hash(scope), ""));
+        } else if (snapshot.problem == State.LOGIN) {
+            long checkedAt = snapshot.report == null ? now : snapshot.lastCheckedAt;
+            save(new Snapshot(provider, snapshot.report, checkedAt, 0, null, CourseProgress.hash(scope), snapshot.reportScope));
+        }
     }
 
     boolean rememberLogin() {
@@ -78,6 +83,10 @@ final class CourseSync {
 
     void failed(Provider provider, State problem, String scope, long now) throws IOException {
         if (problem == State.LOGIN) progress(provider).clear();
+        if (snapshot == null && problem == State.LOGIN) {
+            save(new Snapshot(provider, null, 0, now + RETRY, problem, CourseProgress.hash(scope), ""));
+            return;
+        }
         if (problem == State.SCANNING || snapshot == null || snapshot.provider != provider) return;
         save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope), snapshot.reportScope));
     }

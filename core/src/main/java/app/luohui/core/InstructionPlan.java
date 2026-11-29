@@ -168,6 +168,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
+        if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        }
         if (CalendarFeed.requested(text)) {
             IntakeConnections.calendarAddresses(text);
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
@@ -236,6 +239,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
+        if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        }
         if (CalendarFeed.requested(text)) {
             IntakeConnections.calendarAddresses(text);
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);

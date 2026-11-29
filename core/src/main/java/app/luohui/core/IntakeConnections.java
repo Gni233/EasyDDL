@@ -9,14 +9,54 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.regex.Pattern;
 
 public record IntakeConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
                                 List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
+    public static final String ADD_COURSE = "纳入课程作业";
+    private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:也|再|同时)\\s*(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
+            + "(学习通|超星|国科大在线|ucas|课程平台|课程)\\s*(?:的\\s*)?作业[。！!]?$");
     public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
+
+    public static Course courseAddition(String text) {
+        var match = COURSE_ADDITION.matcher(Intake.normalize(text));
+        if (!match.matches()) return Course.NONE;
+        return switch (match.group(1)) {
+            case "学习通", "超星" -> Course.CHAOXING;
+            case "国科大在线", "ucas" -> Course.UCAS;
+            default -> Course.CHOOSE;
+        };
+    }
+
+    public static String courseAdditionInstruction(Course course) {
+        return switch (course) {
+            case UCAS -> "也汇入国科大在线作业";
+            case CHAOXING -> "也汇入学习通作业";
+            default -> ADD_COURSE;
+        };
+    }
+
+    public static String courseAdditionPreview(Course course, Rule rule) {
+        String platform = switch (course) {
+            case UCAS -> CourseLinks.Provider.UCAS.label;
+            case CHAOXING -> CourseLinks.Provider.CHAOXING.label;
+            default -> "课程平台";
+        };
+        var scope = rule.forSource(Source.CHAOXING);
+        return ADD_COURSE + " · " + platform
+                + (scope.keywords().isEmpty() ? "" : "\n关键词 " + String.join("、", scope.keywords()))
+                + (scope.excludedKeywords().isEmpty() ? "" : "\n排除 " + String.join("、", scope.excludedKeywords()))
+                + "\n\n确认后进入课程平台，登录后持续汇入符合范围的作业。";
+    }
 
     public static Setup prepare(Rule previous, ModelRules.Draft draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction) {
+        Course addition = courseAddition(instruction);
+        if (addition != Course.NONE) {
+            return new Setup(previous.withCourseHomework(), existing, pending,
+                    new IntakeConnections(false, addition, false, false, List.of(), ""));
+        }
         if (CalendarFeed.requested(instruction)) {
             var addresses = calendarAddresses(instruction);
             var scopes = new LinkedHashMap<>(previous.webScopes());
