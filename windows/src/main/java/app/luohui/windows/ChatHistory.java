@@ -100,6 +100,7 @@ final class ChatHistory {
             this(plan, checkedAt, bindings, ambiguous, missing, newest, coveredThrough, pass, nextCheckAt, state, checkedGroups, lastPartial, null);
         }
         Saved(Plan plan, long checkedAt) { this(plan, checkedAt, Map.of(), Set.of(), Set.of(), 0, null, null, 0, "", -1, false); }
+        boolean needsClient() { return state.equals("NOT_OPEN") || state.equals("LOGIN_REQUIRED"); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
         boolean due(Rule rule, String course, long now) {
             return due(rule, course, null, now);

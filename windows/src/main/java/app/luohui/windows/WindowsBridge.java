@@ -9,6 +9,8 @@ import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
 final class WindowsBridge {
+    enum ChatOpen { STARTED, NOT_FOUND, FAILED }
+
     private WindowsBridge() {}
 
     static Process start(String... args) throws IOException {
@@ -18,6 +20,21 @@ final class WindowsBridge {
         command[0] = program.toString();
         System.arraycopy(args, 0, command, 1, args.length);
         return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    }
+
+    static ChatOpen openChat(DesktopInbox.Channel chat) throws IOException, InterruptedException {
+        Process launch = start("chat-open", chat.name());
+        try {
+            launch.getOutputStream().close();
+            if (!launch.waitFor(8, TimeUnit.SECONDS)) return ChatOpen.FAILED;
+            return switch (launch.exitValue()) {
+                case 0 -> ChatOpen.STARTED;
+                case 3 -> ChatOpen.NOT_FOUND;
+                default -> ChatOpen.FAILED;
+            };
+        } finally {
+            if (launch.isAlive()) launch.destroyForcibly();
+        }
     }
 
     static String readKey(Path file) throws IOException, InterruptedException {

@@ -36,6 +36,8 @@ internal static class LuohuiBridge
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask");
             if (args.Length == 2 && args[0] == "notification-snapshot")
                 return Snapshot(args[1]);
+            if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
+                return ChatClientLaunch.Open(args[1]);
             if ((args.Length == 5 || args.Length == 6) && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background"))
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
                     args.Length == 6 ? args[5] : "");

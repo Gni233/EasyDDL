@@ -48,7 +48,7 @@ internal abstract class ChatWindowInteraction
         }
     }
 
-    protected static IntPtr FindWindow(string title, params string[] names)
+    internal static IntPtr FindWindow(string title, params string[] names)
     {
         IntPtr found = IntPtr.Zero;
         EnumWindows(delegate(IntPtr window, IntPtr ignored)
@@ -103,7 +103,7 @@ internal abstract class ChatWindowInteraction
         return Rectangle.Intersect(result, SystemInformation.VirtualScreen);
     }
 
-    protected static async Task<bool> Focus(IntPtr window)
+    internal static async Task<bool> Focus(IntPtr window)
     {
         if (IsActive(window)) return true;
         if (IsIconic(window)) ShowWindow(window, 9);

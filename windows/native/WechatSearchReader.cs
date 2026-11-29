@@ -31,7 +31,10 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
 
     internal static int Run(ChatHistoryDates.SearchTerm[] terms, bool automatic, DateTime today, ChatGroupScope scope, int depth)
     {
-        if (SignInVisible(Find(MainTitle), "进入微信", "切换账号", "扫码登录", "请在手机上确认")) {
+        var main = Find(MainTitle);
+        var search = Find(SearchTitle);
+        if (main == IntPtr.Zero && search == IntPtr.Zero) { Console.WriteLine("WECHAT_STATE\tNOT_OPEN"); return 0; }
+        if (SignInVisible(main, "进入微信", "切换账号", "扫码登录", "请在手机上确认")) {
             Console.WriteLine("WECHAT_STATE\tLOGIN_REQUIRED");
             return 0;
         }
@@ -39,15 +42,8 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
         if (engine == null) { Console.WriteLine("WECHAT_STATE\tOCR_UNAVAILABLE"); return 0; }
         SetScreenCoordinates();
         var reader = new WechatSearchReader(engine, automatic, today, scope, depth);
-        return reader.Search(terms).GetAwaiter().GetResult();
-    }
-
-    private Task<int> Search(ChatHistoryDates.SearchTerm[] terms)
-    {
-        IntPtr main = Find(MainTitle);
-        IntPtr window = Find(SearchTitle);
-        if (main == IntPtr.Zero && window == IntPtr.Zero) { Console.WriteLine("WECHAT_STATE\tNOT_OPEN"); return Task.FromResult(0); }
-        return InSession("WECHAT", active => active == main || active == Find(SearchTitle), () => CopyFromWindows(terms, main, window));
+        return reader.InSession("WECHAT", active => active == main || active == Find(SearchTitle),
+            () => reader.CopyFromWindows(terms, main, search)).GetAwaiter().GetResult();
     }
 
     private static IntPtr Find(string title) { return FindWindow(title, "Weixin", "WeChat"); }
