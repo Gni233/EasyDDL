@@ -127,8 +127,9 @@ public final class GitHubSyncCases {
                         && fields.get("grant_type").equals("urn:ietf:params:oauth:grant-type:device_code"), "polling sends the private device code");
                 pollTimes.add(clock.get());
                 return switch (pollTimes.size()) {
-                    case 1 -> new JSONObject().put("error", "authorization_pending");
-                    case 2 -> new JSONObject().put("error", "slow_down");
+                    case 1, 4 -> throw new java.net.SocketTimeoutException("simulated connection timeout");
+                    case 2 -> new JSONObject().put("error", "authorization_pending");
+                    case 3 -> new JSONObject().put("error", "slow_down").put("interval", 12);
                     default -> tokenFixture("a");
                 };
             } catch (org.json.JSONException malformed) { throw new IOException(malformed); }
@@ -136,8 +137,8 @@ public final class GitHubSyncCases {
         var challenge = credentials.begin();
         require(challenge.userCode().equals("CODE-TEST"), "the sign-in surface gets the user code");
         var token = credentials.await(challenge);
-        require(pollTimes.equals(java.util.List.of(FIRST + 5000, FIRST + 10000, FIRST + 20000)),
-                "device polling schedules the initial interval and honors slow_down");
+        require(pollTimes.equals(java.util.List.of(FIRST + 5000, FIRST + 15000, FIRST + 20000, FIRST + 32000, FIRST + 56000)),
+                "device polling backs off after network timeouts, respects slow_down, and keeps the same authorization request");
 
         var api = new FakeApi();
         var repo = new GitHubSync(api);

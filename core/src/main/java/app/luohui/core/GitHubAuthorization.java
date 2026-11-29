@@ -7,8 +7,11 @@ import javax.net.ssl.HttpsURLConnection;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -103,17 +106,28 @@ public final class GitHubAuthorization {
     }
 
     public Token await(Challenge challenge) throws IOException, InterruptedException {
-        long interval = challenge.interval;
-        while (now.getAsLong() + interval < challenge.expiresAt) {
-            pause.sleep(interval);
+        var fields = Map.of("device_code", challenge.deviceCode, "grant_type", "urn:ietf:params:oauth:grant-type:device_code");
+        long minimum = challenge.interval;
+        long delay = minimum;
+        while (now.getAsLong() + delay < challenge.expiresAt) {
+            pause.sleep(delay);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (now.getAsLong() >= challenge.expiresAt) break;
-            var reply = post(TOKEN, Map.of("device_code", challenge.deviceCode,
-                    "grant_type", "urn:ietf:params:oauth:grant-type:device_code"));
+            JSONObject reply;
+            try { reply = post(TOKEN, fields); }
+            catch (SocketTimeoutException | SocketException | UnknownHostException unavailable) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                delay = Math.max(delay + 5000L, Math.min(60_000L, delay * 2));
+                continue;
+            }
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             String error = reply.optString("error");
             if (error.isEmpty()) return parseToken(reply);
-            if (error.equals("slow_down")) interval = Math.max(interval + 5000, Math.min(60, reply.optInt("interval")) * 1000L);
-            else if (!error.equals("authorization_pending")) throw failure(error);
+            if (error.equals("slow_down")) {
+                minimum = Math.max(minimum + 5000L, Math.min(3600, reply.optInt("interval")) * 1000L);
+                delay = Math.max(minimum, delay);
+            } else if (error.equals("authorization_pending")) delay = minimum;
+            else throw failure(error);
         }
         throw failure("expired_token");
     }
@@ -151,7 +165,7 @@ public final class GitHubAuthorization {
         return switch (error) {
             case "bad_refresh_token", "invalid_grant" -> new GitHubSync.SignInRequired();
             case "access_denied" -> new IOException("GitHub 授权已取消。");
-            case "expired_token", "bad_verification_code" -> new IOException("GitHub 验证码已过期，请重新连接。");
+            case "expired_token", "token_expired", "bad_verification_code", "incorrect_device_code" -> new IOException("GitHub 验证码已失效，请重新连接。");
             case "device_flow_disabled", "incorrect_client_credentials" -> new IOException("此版本的 GitHub 授权尚未启用。");
             case "unverified_user_email" -> new IOException("请先在 GitHub 验证账号的邮箱。");
             default -> new IOException("GitHub 暂时无法完成授权。");
