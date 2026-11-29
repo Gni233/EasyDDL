@@ -187,10 +187,7 @@ public final class ModelRules {
             return Draft.stopping(current, stop.candidates().get(index - 1));
         }
         if (ChatGroups.adding(instruction)) {
-            var items = object(content).getJSONArray("additions");
-            var additions = additions(items, instruction);
-            if (additions.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
-            return new Draft(current.appendChat(additions), List.of());
+            return new Draft(current.appendChat(chatAdditions(content, instruction)), List.of());
         }
         JSONObject values = draftObject(content);
         var targets = PublicSources.requested(instruction, current.websiteNames());
@@ -316,6 +313,19 @@ public final class ModelRules {
         if (stored.isBlank()) return List.of();
         try { return additions(new JSONArray(stored), null); }
         catch (Exception invalid) { throw new IllegalArgumentException("无法读取追加群聊范围。", invalid); }
+    }
+
+    static List<ChatGroups.Addition> chatAdditions(String reply, String instruction) throws Exception {
+        var additions = additions(object(reply).getJSONArray("additions"), instruction);
+        if (additions.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
+        for (var requested : ChatGroups.localChanges(instruction).entrySet()) {
+            var proposed = additions.stream().filter(addition -> addition.source() == requested.getKey())
+                    .flatMap(addition -> addition.groups().stream()).map(ChatGroups::key).collect(java.util.stream.Collectors.toSet());
+            if (!requested.getValue().stream().map(ChatGroups::key).allMatch(proposed::contains)) {
+                throw new IllegalArgumentException("请为要求中写明的每个群保留一条范围。");
+            }
+        }
+        return additions;
     }
 
     private static List<ChatGroups.Addition> additions(JSONArray values, String instruction) throws Exception {

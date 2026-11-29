@@ -50,6 +50,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["刚才那个网页只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
             Example ["刚才那个群只收报名","并把网页报名排在前面"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["刚才那个群只收报名","关键词是讲座"] => {"routes":["INTAKE","INTAKE"]}.
+            Example ["再收 QQ 群「课程讨论」的作业","同时汇入网页资料"] => {"routes":["INTAKE","INTAKE"]}.
             Example ["这周还有哪些作业"] => {"routes":["QUERY"]}.
             Example ["以后我说程设就是指 C 语言程序设计课","帮我记下来"] => {"routes":["CONTEXT","MEMORY"]}.
             Example ["把记忆里的程设这个简称改成程编"] => {"routes":["MEMORY"]}.
@@ -59,14 +60,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
     private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
-    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
-            + "|(?:汇入|接入|同步|跟进|添加|收录)\\s*(?=(?:(?:这个|这份|这些|以下|下列)\\s*)?(?:日历|日程|icalendar)))",
+    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及|顺便|还)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
+            + "|汇入|接入|同步|跟进|添加|收录|追加|新增|收(?=\\s*(?:qq|微信|网页|网站)))",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅)\\s*)?(?:汇入|接入|同步|跟进|添加|收录)");
     private static final Pattern CALENDAR_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?=(?:日历|日程|icalendar)\\s*[:：]?\\s*⟦)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
+    private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                            InstructionMemory memory) {
@@ -93,7 +95,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
     public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
-    public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null; }
+    public boolean stoppingOnly() {
+        return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null
+                && before.intake.chatAdditions().containsAll(intake.rule().chatAdditions());
+    }
 
     public IntakeConnections.Setup prepare() {
         if (adjustment != null) return adjustment.prepare(before);
@@ -231,7 +236,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
-            return new InstructionPlan(before, ModelRules.localDraft(text, before.intake), text, null, original, null, null, null, null);
+            var parts = mixedChatParts(text);
+            var draft = parts == null ? ModelRules.localDraft(text, before.intake) : localMixedChat(before.intake, parts);
+            return new InstructionPlan(before, draft, text, null, original, null, null, null, null);
         }
     }
 
@@ -366,18 +373,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String intakeText = parts.restore(String.join("，", intakeParts));
         ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
                 before.items, String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)));
-        JSONObject request = intakeParts.isEmpty() ? null : ModelRules.request(name, intakeText, before.intake).put("stream", false);
-        if (request != null && !memory.isEmpty()) {
-            var sent = request.getJSONArray("messages");
-            var system = sent.getJSONObject(0);
-            system.put("content", system.getString("content")
-                    + "\nUse confirmedHistory only to resolve references in the current instruction. Generate only the current requested changes."
-                    + memory.modelGuidance());
-            var user = sent.getJSONObject(1);
-            user.put("content", memory.modelContext(new JSONObject().put("instruction", user.getString("content"))).toString());
-        }
-        ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : ModelRules.content(
-                complete.run(request), before.intake, intakeText);
+        ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : modelIntake(name, intakeText, before, complete);
         AgendaQuery query = null;
         if (!queryParts.isEmpty()) {
             var queryText = String.join("，", queryParts);
@@ -394,6 +390,74 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
         }
         return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+    }
+
+    private record ChatParts(List<String> additions, String other) {}
+
+    private static ChatParts mixedChatParts(String text) {
+        String plain = Intake.normalize(FeedReader.withoutLinks(text));
+        if (!plain.contains("群") || !(Intake.QQ_SOURCE.matcher(plain).find() || plain.contains("微信"))) return null;
+        var parts = split(text);
+        if (parts.clauses.size() < 2) return null;
+        var additions = new ArrayList<String>();
+        var other = new ArrayList<String>();
+        boolean appending = false;
+        for (String raw : parts.clauses) {
+            String clause = parts.restore(raw);
+            if (ChatGroups.adding(clause)) {
+                additions.add(clause);
+                appending = true;
+            } else if (appending && ChatGroups.startsWithGroup(clause)) {
+                additions.add("再收 " + clause);
+            } else if (appending && (SOURCE_FILTER.matcher(clause).find() || CHAT_FILTER.matcher(clause).find())) {
+                int index = additions.size() - 1;
+                additions.set(index, additions.get(index) + "，" + clause);
+            } else {
+                other.add(clause);
+                appending = false;
+            }
+        }
+        return additions.isEmpty() || additions.size() == 1 && other.isEmpty() ? null : new ChatParts(additions, String.join("，", other));
+    }
+
+    private static ModelRules.Draft localMixedChat(Intake.Rule current, ChatParts parts) {
+        var base = parts.other.isEmpty() ? new ModelRules.Draft(current, List.of()) : ModelRules.localDraft(parts.other, current);
+        var additions = parts.additions.stream().map(Intake::localChatAddition).collect(java.util.stream.Collectors.toList());
+        return mergeChatDraft(current, base, additions, parts.other);
+    }
+
+    private static ModelRules.Draft modelIntake(String name, String instruction, Snapshot before, Complete complete) throws Exception {
+        var parts = mixedChatParts(instruction);
+        if (parts == null) return modelDraft(name, instruction, before, complete);
+        var base = parts.other.isEmpty() ? new ModelRules.Draft(before.intake, List.of()) : modelDraft(name, parts.other, before, complete);
+        String chatText = String.join("，", parts.additions);
+        var additions = ModelRules.chatAdditions(intakeReply(name, chatText, before, complete), chatText);
+        return mergeChatDraft(before.intake, base, additions, parts.other);
+    }
+
+    private static ModelRules.Draft mergeChatDraft(Intake.Rule current, ModelRules.Draft base, List<ChatGroups.Addition> additions,
+                                                   String instruction) {
+        var rule = base.rule().preserveUnmentionedSources(current, instruction, !base.suggestions().isEmpty()).appendChat(additions);
+        return new ModelRules.Draft(rule, base.suggestions(), base.stop(), base.calendar());
+    }
+
+    private static ModelRules.Draft modelDraft(String name, String instruction, Snapshot before, Complete complete) throws Exception {
+        return ModelRules.content(intakeReply(name, instruction, before, complete), before.intake, instruction);
+    }
+
+    private static String intakeReply(String name, String instruction, Snapshot before, Complete complete) throws Exception {
+        var request = ModelRules.request(name, instruction, before.intake).put("stream", false);
+        var memory = before.memory;
+        if (!memory.isEmpty()) {
+            var messages = request.getJSONArray("messages");
+            var system = messages.getJSONObject(0);
+            system.put("content", system.getString("content")
+                    + "\nUse confirmedHistory only to resolve references in the current instruction. Generate only the current requested changes."
+                    + memory.modelGuidance());
+            var user = messages.getJSONObject(1);
+            user.put("content", memory.modelContext(new JSONObject().put("instruction", user.getString("content"))).toString());
+        }
+        return complete.run(request);
     }
 
     private static AgendaQuery scopedQuery(String model, SourceAlias.Search source, InstructionMemory memory, Complete complete) throws Exception {

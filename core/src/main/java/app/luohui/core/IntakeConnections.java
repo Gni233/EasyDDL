@@ -90,8 +90,9 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                     new IntakeConnections(false, addition, false, false, List.of(), ""));
         }
         if (draft.stop() == null) return prepare(previous, draft.rule(), existing, pending, instruction, draft.suggestions());
-        var unchanged = new IntakeConnections(false, Course.NONE, false, false, List.of(), "");
-        return new Setup(draft.stop().applyTo(previous), existing, pending, unchanged);
+        boolean addedChat = !previous.chatAdditions().containsAll(draft.rule().chatAdditions());
+        var connections = new IntakeConnections(addedChat, Course.NONE, false, false, List.of(), "");
+        return new Setup(draft.rule(), existing, pending, connections);
     }
 
     private static Setup addCalendars(Setup setup, CalendarFeed.IntakeRequest calendar) {

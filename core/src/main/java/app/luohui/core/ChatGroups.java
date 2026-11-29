@@ -18,7 +18,8 @@ public final class ChatGroups {
     private static final Pattern QUOTED_TITLE = Pattern.compile("[「『“\"]([^」』”\"\\r\\n]{2,60})[」』”\"]");
     private static final Pattern QQ_TERM = Pattern.compile(
             "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期)");
-    private static final Pattern APPEND = Pattern.compile("^\\s*(?:(?:请|帮我)\\s*)?(?:再|也|另外|另|顺便|还)\\s*(?:帮我\\s*)?(?:收|汇入)|^\\s*(?:请\\s*)?(?:追加|新增|加上)");
+    private static final Pattern APPEND = Pattern.compile("^\\s*(?:(?:请|帮我)\\s*)?(?:再|也|另外|另|顺便|还)\\s*(?:帮我\\s*)?(?:收|汇入)|"
+            + "^\\s*(?:请\\s*)?(?:(?:并且|并|同时)\\s*)?(?:追加|新增|加上)");
     private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");
     private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
 
@@ -79,6 +80,10 @@ public final class ChatGroups {
         String text = FeedReader.withoutLinks(instruction);
         return APPEND.matcher(text).find() && text.contains("群")
                 && (Intake.QQ_SOURCE.matcher(Intake.normalize(text)).find() || text.contains("微信"));
+    }
+
+    static boolean startsWithGroup(String instruction) {
+        return GROUP.matcher(Intake.normalize(instruction)).lookingAt();
     }
 
     static boolean stopping(String instruction) {
@@ -199,7 +204,7 @@ public final class ChatGroups {
     }
 
     private static Source sourceOf(String clause) {
-        String text = key(clause);
+        String text = key(QUOTED_TITLE.matcher(clause).replaceAll(" "));
         boolean qq = text.contains("qq");
         boolean wechat = text.contains("微信");
         if (qq == wechat) return null;

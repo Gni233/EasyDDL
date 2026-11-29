@@ -261,7 +261,11 @@ public final class Intake {
         }
 
         public boolean acceptsChatRoute(Source source, String confirmedGroup, Rule route) {
-            return (chatOverride(source, confirmedGroup) == null ? chatRoutes(source) : chatRoutes(source, confirmedGroup)).contains(route);
+            // The base QQ route may already be bound to a longer verified group title.
+            if (route.equals(forSource(source)) && chatOverride(source, confirmedGroup) == null) {
+                return chatRoutes(source).contains(route);
+            }
+            return chatRoutes(source, confirmedGroup).contains(route);
         }
 
         private Rule chatRoute(ChatGroups.Addition addition) {
@@ -290,6 +294,32 @@ public final class Intake {
         public Rule withChatAdditions(List<ChatGroups.Addition> additions) {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes, chatGroups,
                     webScopes, verifiedWebsites, currentQqCourses, excludedKeywords, topicKeywords, additions, websiteNames, courseProviders);
+        }
+
+        Rule preserveUnmentionedSources(Rule previous, String instruction, boolean hasWebsiteSuggestions) {
+            String text = normalize(FeedReader.withoutLinks(instruction));
+            if (text.contains("全部来源") || text.contains("所有来源") || text.matches(".*(?:只|仅)\\s*(?:收|汇入|保留).*")) return this;
+            var edited = mentionedSources(normalize(instruction), previous.websiteNames);
+            if (hasWebsiteSuggestions) edited.add(Source.IMPORT);
+            if (edited.isEmpty()) return this;
+            var selected = previous.sources();
+            selected.removeAll(edited);
+            for (Source source : edited) if (sources.contains(source)) selected.add(source);
+            var allKinds = previous.kinds();
+            var retainedScopes = new EnumMap<Source, Scope>(Source.class);
+            var retainedGroups = new EnumMap<Source, List<String>>(Source.class);
+            for (Source source : selected) {
+                Rule owner = edited.contains(source) ? this : previous;
+                var route = owner.forSource(source);
+                allKinds.addAll(route.kinds);
+                if (!route.kinds.isEmpty()) {
+                    retainedScopes.put(source, new Scope(route.kinds, route.keywords, route.excludedKeywords, route.topicKeywords));
+                }
+                if (!route.groups(source).isEmpty()) retainedGroups.put(source, route.groups(source));
+            }
+            return new Rule(selected, allKinds, reminderHours, notifyChanges, previous.keywords, retainedScopes, retainedGroups,
+                    webScopes, verifiedWebsites, edited.contains(Source.QQ) ? currentQqCourses : previous.currentQqCourses,
+                    previous.excludedKeywords, previous.topicKeywords, chatAdditions, websiteNames, courseProviders);
         }
 
         public Rule forSource(Source source) {
@@ -569,17 +599,7 @@ public final class Intake {
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入汇入要求。");
         if (ChatGroups.stopping(instruction)) return ChatGroups.stopRequest(current, instruction).localTarget().applyTo(current);
-        if (ChatGroups.adding(instruction)) {
-            var groups = ChatGroups.localChanges(instruction);
-            var types = literalKinds(phrase);
-            if (groups.size() != 1 || types.isEmpty() || EXCLUSION.matcher(phrase).find()) {
-                throw new IllegalArgumentException("请用模型识别要追加的群聊范围。");
-            }
-            var entry = groups.entrySet().iterator().next();
-            List<String> words = explicitKeywords(phrase);
-            return current.appendChat(List.of(new ChatGroups.Addition(entry.getKey(), entry.getValue(),
-                    new Scope(types, words == null ? List.of() : words))));
-        }
+        if (ChatGroups.adding(instruction)) return current.appendChat(List.of(localChatAddition(instruction)));
         if (EXCLUSION.matcher(phrase).find()) throw new IllegalArgumentException("请用模型生成排除条件，或在编辑规则中设置通用排除词。");
         var websites = PublicSources.requested(instruction, current.websiteNames());
         if (PublicSources.onlyRemembered(instruction, websites, current.websiteNames())) {
@@ -635,6 +655,18 @@ public final class Intake {
                 words, scopes).withFilterWords(current.excludedKeywords, current.topicKeywords)
                 .withChatSelection(current, ChatGroups.localChanges(instruction), instruction);
         return WebIntake.bind(current, proposed, instruction, Collections.emptyMap());
+    }
+
+    static ChatGroups.Addition localChatAddition(String instruction) {
+        var text = normalize(FeedReader.withoutLinks(instruction));
+        var groups = ChatGroups.localChanges(instruction);
+        var types = literalKinds(text);
+        if (groups.size() != 1 || types.isEmpty() || EXCLUSION.matcher(text).find()) {
+            throw new IllegalArgumentException("请用模型识别要追加的群聊范围。");
+        }
+        var entry = groups.entrySet().iterator().next();
+        var words = explicitKeywords(text);
+        return new ChatGroups.Addition(entry.getKey(), entry.getValue(), new Scope(types, words == null ? List.of() : words));
     }
 
     private static EnumSet<Source> mentionedSources(String phrase, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
