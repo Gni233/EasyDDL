@@ -52,7 +52,11 @@ public final class CourseChecks {
         }
     }
 
-    public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
+    public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink) {
+        public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
+            this(provider, receipt, condition, false);
+        }
+
         public Action action() {
             if (condition == null) return null;
             return switch (condition) {
@@ -61,6 +65,11 @@ public final class CourseChecks {
                 case LOGIN, PAUSED -> Action.SIGN_IN;
                 case CHECKING, OUTSIDE -> null;
             };
+        }
+
+        public String actionLabel() {
+            var action = action();
+            return action == null ? "" : pendingLink && action == Action.REVIEW ? "核对正式作业" : action.label(provider);
         }
 
         public String describe(boolean submitted, boolean done, ZoneId zone) {
@@ -72,6 +81,7 @@ public final class CourseChecks {
             else if (receipt != null) lines.add("提交状态 · 上次核对时平台显示" + receipt.status.label);
             else lines.add("提交状态 · 暂未核对到已提交记录");
             if (done && !submitted) lines.set(0, lines.get(0) + " · 本机已处理");
+            if (pendingLink) lines.add("已定位课程班级，正式作业入口待关联。");
             if (receipt != null) {
                 String label = differs ? "上次显示" + receipt.status.label : "核对";
                 lines.add(provider.label + label + " · " + TIME.format(Instant.ofEpochMilli(receipt.checkedAt).atZone(zone)));

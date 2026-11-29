@@ -1354,6 +1354,11 @@ final class DesktopInbox {
         return classes;
     }
 
+    CourseBackfill.Target courseBackfillTarget(long id, Map<String, String> checkedGroups, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        return CourseBackfill.reviewTarget(HomeworkMerge.backfillLocals(items, homeworkPatterns, cutoff, checkedGroups), id, zone, now);
+    }
+
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
         return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }

@@ -126,7 +126,15 @@ public final class HomeworkMatch {
     }
 
     private static boolean exactTitle(Proof left, Proof right) {
-        return left.title().length() >= 3 && left.title().equals(right.title()) && !GENERIC_TITLE.matcher(left.title()).matches();
+        return left.title().equals(right.title()) && distinctTitle(left.title());
+    }
+
+    private static boolean distinctTitle(String title) {
+        return title.length() >= 3 && !GENERIC_TITLE.matcher(title).matches();
+    }
+
+    static boolean identifiesWork(Proof proof) {
+        return proof.signatures().size() == 1 || proof.signatures().isEmpty() && distinctTitle(proof.title());
     }
 
     private static void addLink(Set<String> links, String address) {

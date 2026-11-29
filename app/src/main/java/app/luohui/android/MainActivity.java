@@ -2003,8 +2003,9 @@ public final class MainActivity extends Activity {
     }
 
     private void addCourseAnswerAction(LinearLayout row, AgendaSelection.Ref ref, CourseChecks.Detail check, long now) {
-        if (check == null || check.action() == null || !courseReviewable(store.rememberedEntry(ref), check.provider(), now)) return;
-        ui.add(row, ui.button(check.action().label(check.provider()), false, () -> checkCourseAnswer(ref)), 4);
+        if (check == null || check.action() == null
+                || !check.pendingLink() && !courseReviewable(store.rememberedEntry(ref), check.provider(), now)) return;
+        ui.add(row, ui.button(check.actionLabel(), false, () -> checkCourseAnswer(ref)), 4);
     }
 
     private boolean courseReviewable(InboxStore.Entry item, Provider provider, long now) {
@@ -2017,7 +2018,7 @@ public final class MainActivity extends Activity {
         var item = store.rememberedEntry(ref);
         var rule = preferences.rule();
         var check = courses.checkDetail(item, rule, checkingCourse, now);
-        if (check == null || check.action() == null || !courseReviewable(item, check.provider(), now)) return;
+        if (check == null || check.action() == null || !check.pendingLink() && !courseReviewable(item, check.provider(), now)) return;
         var provider = check.provider();
         if (!courses.tracksAssignments(rule, provider)) return;
         if (check.action() != CourseChecks.Action.REVIEW) { LinkRouter.connect(this, provider); return; }

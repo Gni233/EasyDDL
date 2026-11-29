@@ -39,13 +39,20 @@ public final class CourseBackfill {
         public String fingerprint() { return CourseProgress.hash("course-archive\n" + body()); }
     }
 
-    public record Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats, Set<String> verifiedClasses) {
+    public record Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats, Set<String> verifiedClasses,
+                        Set<String> confirmedChats) {
         public Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats) {
             this(id, address, due, proof, chats, Set.of());
         }
+
+        public Local(long id, String address, Long due, HomeworkMatch.Proof proof, Set<String> chats, Set<String> verifiedClasses) {
+            this(id, address, due, proof, chats, verifiedClasses, Set.of());
+        }
     }
 
-    private record Candidate(Work work, HomeworkMatch.Proof proof, String scope, Long due) {}
+    public record Target(CourseLinks.Provider provider, String course) {}
+    private record ClassEvidence(Target target, boolean conflict) {}
+    private record Candidate(Work work, HomeworkMatch.Proof proof, Target scope, Long due) {}
     private CourseBackfill() {}
 
     public static boolean openStatus(String status) { return OPEN.contains(status); }
@@ -84,44 +91,88 @@ public final class CourseBackfill {
                 .collect(java.util.stream.Collectors.toList());
     }
 
-    public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now) {
-        var byChat = new HashMap<String, Map<String, Set<String>>>();
-        long cutoff = CourseReview.cutoff(now, zone);
+    private static Map<String, Map<Target, Set<String>>> anchors(List<Local> local, long cutoff, boolean confirmedOnly) {
+        var byChat = new HashMap<String, Map<Target, Set<String>>>();
         for (var item : local) {
-            if (!item.proof.course() || item.proof.updated() < cutoff || item.chats.isEmpty()) continue;
+            var chats = confirmedOnly ? item.confirmedChats : item.chats;
+            if (!item.proof.course() || item.proof.updated() < cutoff || chats.isEmpty()) continue;
             String key = CourseLinks.assignmentKey(item.address);
             if (!CourseLinks.fullAssignmentIdentity(key) || item.proof.links().size() != 1
                     || !CourseLinks.matchesAssignment(key, item.proof.links())) continue;
-            String scope = CourseLinks.assignmentCourseTarget(item.address);
-            for (var chat : item.chats) {
+            var scope = target(item.address);
+            if (scope == null) continue;
+            // Host aliases may refer to one assignment. Distinct course work identifiers count as anchors.
+            String identity = scope.provider.name() + key.substring(key.indexOf('|'));
+            for (var chat : chats) {
                 var assignments = byChat.computeIfAbsent(chat, ignored -> new HashMap<>())
                         .computeIfAbsent(scope, ignored -> new HashSet<>());
-                if (!CourseLinks.matchesAssignment(key, assignments)) assignments.add(key);
+                if (!CourseLinks.matchesAssignment(identity, assignments)) assignments.add(identity);
             }
         }
+        return byChat;
+    }
+
+    private static ClassEvidence classEvidence(Local item, Map<String, Map<Target, Set<String>>> byChat, Set<String> chats) {
+        var scopes = new HashSet<Target>();
+        for (String verified : item.verifiedClasses) scopes.add(new Target(CourseLinks.Provider.UCAS, verified));
+        for (String chat : chats) {
+            var known = byChat.get(chat);
+            if (known == null) continue;
+            if (known.size() > 1) return new ClassEvidence(null, true);
+            known.forEach((scope, assignments) -> {
+                if (assignments.size() >= 2 || !item.verifiedClasses.isEmpty()) scopes.add(scope);
+            });
+        }
+        return new ClassEvidence(scopes.size() == 1 ? scopes.iterator().next() : null, scopes.size() > 1);
+    }
+
+    private static Target target(String address) {
+        String scope = CourseLinks.assignmentCourseTarget(address);
+        if (scope == null) return null;
+        for (var provider : CourseLinks.Provider.values()) if (provider.accepts(address)) return new Target(provider, scope);
+        return null;
+    }
+
+    private static boolean linkless(Local item, long cutoff) {
+        return !item.proof.course() && !item.chats.isEmpty() && item.proof.updated() >= cutoff
+                && CourseLinks.assignmentKey(item.address) == null;
+    }
+
+    public static Target reviewTarget(List<Local> local, long id, ZoneId zone, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var item = local.stream().filter(candidate -> candidate.id == id).findFirst().orElse(null);
+        if (item == null || !linkless(item, cutoff) || !item.proof.links().isEmpty() || !HomeworkMatch.identifiesWork(item.proof)) return null;
+        var broad = classEvidence(item, anchors(local, cutoff, false), item.chats);
+        if (broad.target == null || broad.conflict) return null;
+        var confirmed = classEvidence(item, anchors(local, cutoff, true), item.confirmedChats);
+        return broad.target.equals(confirmed.target) ? confirmed.target : null;
+    }
+
+    public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var byChat = anchors(local, cutoff, false);
+        var byConfirmedChat = anchors(local, cutoff, true);
         var candidates = new ArrayList<Candidate>();
         for (var row : rows) {
+            var scope = target(row.address);
+            if (scope == null || !CourseLinks.fullAssignmentIdentity(row.key())) continue;
             Long due = row.due(zone);
             if (due != null && due < cutoff) continue;
             var proof = HomeworkMatch.describe(row.title, row.address, row.observedAt,
                     List.of(new HomeworkMatch.Original(row.course, row.body(), row.address, true, false)), HomeworkPatterns.Rules.empty());
-            candidates.add(new Candidate(row, proof, CourseLinks.assignmentCourseTarget(row.address), due));
+            candidates.add(new Candidate(row, proof, scope, due));
         }
         var result = new LinkedHashMap<Long, Work>();
         for (var item : local) {
-            if (item.proof.course() || item.chats.isEmpty() || item.proof.updated() < cutoff || CourseLinks.assignmentKey(item.address) != null) continue;
-            var scopes = new HashSet<>(item.verifiedClasses);
-            boolean ambiguousChat = false;
-            for (var chat : item.chats) {
-                var known = byChat.get(chat);
-                if (known == null) continue;
-                if (known.size() > 1) { ambiguousChat = true; break; }
-                known.forEach((scope, assignments) -> {
-                    if (assignments.size() >= 2 || !item.verifiedClasses.isEmpty()) scopes.add(scope);
-                });
+            if (!linkless(item, cutoff)) continue;
+            var evidence = classEvidence(item, byChat, item.chats);
+            if (evidence.conflict) continue;
+            var scope = evidence.target;
+            if (!item.confirmedChats.isEmpty()) {
+                var confirmed = classEvidence(item, byConfirmedChat, item.confirmedChats);
+                if (confirmed.conflict || confirmed.target != null && scope != null && !confirmed.target.equals(scope)) continue;
+                scope = confirmed.target;
             }
-            if (ambiguousChat || scopes.size() > 1) continue;
-            String scope = scopes.isEmpty() ? null : scopes.iterator().next();
             Work match = null;
             for (var candidate : candidates) {
                 boolean sameDay = item.due != null && candidate.due != null

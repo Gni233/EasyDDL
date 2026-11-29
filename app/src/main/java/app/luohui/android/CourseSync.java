@@ -91,13 +91,14 @@ final class CourseSync {
     }
 
     CourseChecks.Detail checkDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {
-        if (item == null || item.demo() || item.kind() != Intake.Kind.HOMEWORK || CourseLinks.assignmentKey(item.link()) == null) return null;
-        var provider = provider(item.link());
+        if (item == null || item.demo() || item.kind() != Intake.Kind.HOMEWORK) return null;
+        boolean pendingLink = CourseLinks.assignmentKey(item.link()) == null;
+        var provider = pendingLink ? pendingCourseProvider(item, rule, now) : provider(item.link());
         if (provider == null) return null;
         var zone = ZoneId.systemDefault();
         String state = state(provider);
         CourseChecks.Condition condition;
-        if (!rule.courseHomework(provider)
+        if (!pendingLink && !rule.courseHomework(provider)
                 && CourseReview.target(provider, item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
             condition = CourseChecks.Condition.OUTSIDE;
         } else if (checking == provider || CourseSyncJob.checking(provider)) condition = CourseChecks.Condition.CHECKING;
@@ -105,7 +106,20 @@ final class CourseSync {
         else if (state.equals(State.UNAVAILABLE.name()) || state.equals(State.PARTIAL.name())) condition = CourseChecks.Condition.UNAVAILABLE;
         else if (!hasSession(provider)) condition = CourseChecks.Condition.CONNECT;
         else condition = CourseChecks.Condition.WAITING;
-        return CourseChecks.detail(context.getFilesDir().toPath(), provider, item.link(), now, zone, condition);
+        return pendingLink ? new CourseChecks.Detail(provider, null, condition, true)
+                : CourseChecks.detail(context.getFilesDir().toPath(), provider, item.link(), now, zone, condition);
+    }
+
+    private Provider pendingCourseProvider(InboxStore.Entry item, Intake.Rule rule, long now) {
+        if (item.updated() < CourseReview.cutoff(now, ZoneId.systemDefault())) return null;
+        var checkedGroups = CourseChatGroups.verifiedTargets(context, rule, CourseChatGroups.roster(context));
+        try (var inbox = new InboxStore(context)) {
+            var target = inbox.courseBackfillTarget(item.id(), checkedGroups, now);
+            if (target == null) return null;
+            var provider = target.provider();
+            return rule.courseHomework(provider) || CourseReview.includes(reviewCourses(rule, provider), target.course())
+                    ? provider : null;
+        }
     }
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {

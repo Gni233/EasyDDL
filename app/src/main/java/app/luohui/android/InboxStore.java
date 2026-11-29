@@ -2234,16 +2234,48 @@ final class InboxStore extends SQLiteOpenHelper {
         return bindCourseBackfill(rows, Map.of());
     }
 
+    CourseBackfill.Target courseBackfillTarget(long id, Map<String, String> checkedGroups, long now) {
+        var zone = ZoneId.systemDefault();
+        long cutoff = CourseReview.cutoff(now, zone);
+        var items = query("kind = 'HOMEWORK' AND demo = 0 AND updated >= ?", new String[]{Long.toString(cutoff)}, "id");
+        return CourseBackfill.reviewTarget(backfillLocals(items, checkedGroups, cutoff), id, zone, now);
+    }
+
+    private List<CourseBackfill.Local> backfillLocals(List<Entry> items, Map<String, String> checkedGroups, long cutoff) {
+        var candidates = new ArrayList<CourseBackfill.Local>();
+        var learned = preferences.homeworkPatterns();
+        var rule = preferences.rule();
+        for (var item : items) {
+            if (item.updated() < cutoff) continue;
+            var originals = new ArrayList<HomeworkMatch.Original>();
+            var chats = new LinkedHashSet<String>();
+            var confirmedChats = new LinkedHashSet<String>();
+            var classes = new LinkedHashSet<String>();
+            for (var original : evidence(item.id())) {
+                boolean course = original.source() == Intake.Source.CHAOXING && courseOriginal(original.body());
+                originals.add(new HomeworkMatch.Original(original.context(), original.body(), original.link(), course, false, original.web()));
+                String group = original.web() ? "" : AgendaSource.groupKey(original.source(), original.context());
+                if (!group.isEmpty()) chats.add(group);
+                if (group.isEmpty() || original.timestamp() < cutoff) continue;
+                var receipts = AgendaSource.receipts(original.provenance(), original.timestamp()).keySet();
+                if (receipts.contains(group)) for (String key : receipts) if (!key.equals(group)) confirmedChats.add(key);
+                if (!checkedGroups.isEmpty() && rule.courseGroup(original.source(), original.context())) {
+                    addVerifiedClasses(classes, checkedGroups, original.provenance(), original.timestamp());
+                }
+            }
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(),
+                    HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned), chats, classes, confirmedChats));
+        }
+        return candidates;
+    }
+
     int bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups) {
         var database = getWritableDatabase();
-        var candidates = new ArrayList<CourseBackfill.Local>();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
         var zone = ZoneId.systemDefault();
         long now = System.currentTimeMillis();
         long cutoff = CourseReview.cutoff(now, zone);
-        var learned = preferences.homeworkPatterns();
-        var rule = preferences.rule();
         int changes = 0;
         database.beginTransaction();
         try {
@@ -2252,24 +2284,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.setTransactionSuccessful();
                 return 0;
             }
-            for (var item : items) {
-                current.put(item.id(), item);
-                if (item.updated() < cutoff) continue;
-                var originals = new ArrayList<HomeworkMatch.Original>();
-                var chats = new LinkedHashSet<String>();
-                var classes = new LinkedHashSet<String>();
-                for (var original : evidence(item.id())) {
-                    boolean course = original.source() == Intake.Source.CHAOXING && courseOriginal(original.body());
-                    originals.add(new HomeworkMatch.Original(original.context(), original.body(), original.link(), course, false, original.web()));
-                    String group = original.web() ? "" : AgendaSource.groupKey(original.source(), original.context());
-                    if (!group.isEmpty()) chats.add(group);
-                    if (!checkedGroups.isEmpty() && original.timestamp() >= cutoff && rule.courseGroup(original.source(), original.context())) {
-                        addVerifiedClasses(classes, checkedGroups, original.provenance(), original.timestamp());
-                    }
-                }
-                if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(),
-                        HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned), chats, classes));
-            }
+            items.forEach(item -> current.put(item.id(), item));
+            var candidates = backfillLocals(items, checkedGroups, cutoff);
             for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {
                 var notice = current.get(binding.getKey());
                 if (notice == null) continue;

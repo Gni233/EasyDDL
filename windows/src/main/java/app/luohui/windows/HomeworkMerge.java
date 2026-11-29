@@ -156,24 +156,35 @@ final class HomeworkMerge {
 
     record BackfillChange(boolean changed, Map<Long, Long> transfers) {}
 
+    static List<CourseBackfill.Local> backfillLocals(List<Item> items, HomeworkPatterns.Rules learned, long cutoff,
+                                                     Map<String, String> checkedGroups) {
+        var candidates = new ArrayList<CourseBackfill.Local>();
+        for (var item : items) {
+            if (item.sample() || item.kind() != Kind.HOMEWORK || item.updated() < cutoff) continue;
+            var chats = new LinkedHashSet<String>();
+            var confirmedChats = new LinkedHashSet<String>();
+            for (var original : item.evidence()) {
+                String group = original.approximate() ? "" : AgendaSource.groupKey(original.channel().source, original.origin());
+                if (group.isEmpty()) continue;
+                chats.add(group);
+                if (original.time() >= cutoff && AgendaSource.receipts(original.provenance(), original.time()).containsKey(group)) {
+                    confirmedChats.add(group);
+                }
+            }
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof,
+                    chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff), confirmedChats));
+        }
+        return candidates;
+    }
+
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
                                          ZoneId zone, long now, Map<String, String> checkedGroups) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
                 && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(false, Map.of());
         var current = new LinkedHashMap<Long, Item>();
-        var candidates = new ArrayList<CourseBackfill.Local>();
-        for (var item : items) {
-            current.put(item.id(), item);
-            if (item.sample() || item.kind() != Kind.HOMEWORK || item.updated() < cutoff) continue;
-            var chats = new LinkedHashSet<String>();
-            for (var original : item.evidence()) {
-                String group = original.approximate() ? "" : AgendaSource.groupKey(original.channel().source, original.origin());
-                if (!group.isEmpty()) chats.add(group);
-            }
-            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof,
-                    chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff)));
-        }
+        items.forEach(item -> current.put(item.id(), item));
+        var candidates = backfillLocals(items, learned, cutoff, checkedGroups);
         var transfers = new LinkedHashMap<Long, Long>();
         boolean changed = false;
         for (var binding : CourseBackfill.match(candidates, rows, zone, now).entrySet()) {

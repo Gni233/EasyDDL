@@ -22,16 +22,38 @@ public final class CourseBackfillCases {
         var submitted = work(49, 32, "第2次作业", "已提交");
         var otherClass = work(50, 32, "第2次作业", "已提交");
         var group = List.of(first, second, notice);
+        require(CourseBackfill.reviewTarget(group, notice.id(), ZoneOffset.UTC, NOW) == null,
+                "a matching display name alone cannot expose a course check entry");
+        var confirmedGroup = group.stream().map(item -> withConversation(item, "confirmed-qq-1")).toList();
+        var courseTarget = new CourseBackfill.Target(CourseLinks.Provider.UCAS, "882/49");
+        require(courseTarget.equals(CourseBackfill.reviewTarget(confirmedGroup, notice.id(), ZoneOffset.UTC, NOW)),
+                "two distinct formal assignments in a verified conversation expose the same class");
+        var independent = List.of(confirmedGroup.get(0), confirmedGroup.get(1), withConversation(notice, "another-chat"));
+        require(CourseBackfill.reviewTarget(independent, notice.id(), ZoneOffset.UTC, NOW) == null && match(independent, List.of(submitted)).isEmpty(),
+                "a different identified conversation cannot borrow a matching group's class or ordinal-only assignment");
         require(match(group, List.of(otherClass, submitted)).get(3L).equals(submitted),
                 "two formal items in the same chat identify the original class");
         require(match(List.of(first, notice), List.of(submitted)).isEmpty(), "a single forwarded reference cannot bind ordinal-only notices");
         var current = new CourseBackfill.Local(notice.id(), notice.address(), notice.due(), notice.proof(), notice.chats(), Set.of("882/49"));
+        require(courseTarget.equals(CourseBackfill.reviewTarget(List.of(current), current.id(), ZoneOffset.UTC, NOW)),
+                "the verified current catalog can expose the first linkless assignment");
         require(match(List.of(current), List.of(otherClass, submitted)).equals(java.util.Map.of(3L, submitted)),
                 "a verified current class identifies the first notice without an existing platform item");
         require(match(List.of(current, local(4, "课堂练习", link(50, 38), null, GROUP, CHAT)), List.of(submitted)).isEmpty(),
                 "a contrary official assignment outweighs a proposed group binding");
         var ambiguous = local(4, "课堂练习", link(50, 38), null, GROUP, CHAT);
         require(match(List.of(first, second, notice, ambiguous), List.of(submitted)).isEmpty(), "cross-class chat evidence remains ambiguous");
+        require(CourseBackfill.reviewTarget(List.of(confirmedGroup.get(0), confirmedGroup.get(1), confirmedGroup.get(2),
+                withConversation(ambiguous, "confirmed-qq-1")), notice.id(), ZoneOffset.UTC, NOW) == null,
+                "conflicting class evidence withholds the course check entry");
+        var alias = local(19, "期中作业", link(49, 31).replace("mooc.mooc.ucas", "mooc.ucas"), null, GROUP, CHAT);
+        require(CourseBackfill.reviewTarget(List.of(confirmedGroup.get(0), withConversation(alias, "confirmed-qq-1"), confirmedGroup.get(2)),
+                notice.id(), ZoneOffset.UTC, NOW) == null, "two official host variants of one assignment are still one anchor");
+        var sameNumericScope = new CourseBackfill.Work(COURSE, submitted.title(), submitted.address().replace("mooc.mooc.ucas.edu.cn",
+                "mooc1.chaoxing.com"), "已提交", submitted.deadline(), NOW);
+        require(match(confirmedGroup, List.of(sameNumericScope)).isEmpty()
+                && match(confirmedGroup, List.of(sameNumericScope, submitted)).equals(java.util.Map.of(3L, submitted)),
+                "identical course and class numbers on another provider cannot supply the assignment");
         require(match(group, List.of(submitted, work(49, 42, "作业2", "待提交"))).isEmpty(),
                 "a second open assignment with the same number prevents backfill");
         var open = work(49, 32, "第2次作业", "待提交");
@@ -106,6 +128,10 @@ public final class CourseBackfillCases {
         originals.add(new HomeworkMatch.Original(group, title, null, false, false));
         if (address != null) originals.add(new HomeworkMatch.Original(COURSE, title, address, true, false));
         return new CourseBackfill.Local(id, address, due, HomeworkMatch.describe(title, address, NOW, originals, HomeworkPatterns.Rules.empty()), Set.of(chat));
+    }
+
+    private static CourseBackfill.Local withConversation(CourseBackfill.Local item, String conversation) {
+        return new CourseBackfill.Local(item.id(), item.address(), item.due(), item.proof(), item.chats(), item.verifiedClasses(), Set.of(conversation));
     }
 
     private static CourseBackfill.Work work(int clazz, int id, String title, String status) {

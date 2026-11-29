@@ -1949,8 +1949,9 @@ public final class Workbench {
     }
 
     private JButton courseAnswerAction(AgendaSelection.Ref ref, CourseChecks.Detail check, long now) {
-        if (check == null || check.action() == null || !courseReviewable(inbox.rememberedItem(ref), check.provider(), now)) return null;
-        return button(check.action().label(check.provider()), false, event -> checkCourseAnswer(ref));
+        if (check == null || check.action() == null
+                || !check.pendingLink() && !courseReviewable(inbox.rememberedItem(ref), check.provider(), now)) return null;
+        return button(check.actionLabel(), false, event -> checkCourseAnswer(ref));
     }
 
     private boolean courseReviewable(Item item, CourseLinks.Provider provider, long now) {
@@ -1961,20 +1962,20 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var item = inbox.rememberedItem(ref);
         var check = courseCheckDetail(item, now);
-        if (check == null || check.action() == null || !courseReviewable(item, check.provider(), now)) return;
+        if (check == null || check.action() == null || !check.pendingLink() && !courseReviewable(item, check.provider(), now)) return;
         var provider = Provider.valueOf(check.provider().name());
         if (!tracksCourseAssignments(provider)) return;
         launchChaoxing(provider, check.action() == CourseChecks.Action.REVIEW && courseRun == null);
     }
 
     private CourseChecks.Detail courseCheckDetail(Item item, long now) {
-        if (item == null || item.sample() || item.kind() != Kind.HOMEWORK || CourseLinks.assignmentKey(item.link()) == null) return null;
-        var provider = Provider.forAssignment(item.link());
+        if (item == null || item.sample() || item.kind() != Kind.HOMEWORK) return null;
+        boolean pendingLink = CourseLinks.assignmentKey(item.link()) == null;
+        var provider = pendingLink ? pendingCourseProvider(item, now) : Provider.forAssignment(item.link());
         if (provider == null) return null;
         var saved = courseSync.snapshot(provider);
         CourseChecks.Condition condition;
-        if (!inbox.rule().courseHomework(provider.core())
-                && CourseReview.target(provider.core(), item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
+        if (!pendingLink && !inbox.rule().courseHomework(provider.core()) && !courseReviewable(item, provider.core(), now)) {
             condition = CourseChecks.Condition.OUTSIDE;
         } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled) {
             condition = CourseChecks.Condition.CHECKING;
@@ -1983,7 +1984,18 @@ public final class Workbench {
         else if (!courseSync.rememberLogin()) condition = CourseChecks.Condition.PAUSED;
         else if (saved.problem() != null || saved.report() != null && saved.report().partial()) condition = CourseChecks.Condition.UNAVAILABLE;
         else condition = CourseChecks.Condition.WAITING;
-        return CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, condition);
+        return pendingLink ? new CourseChecks.Detail(provider.core(), null, condition, true)
+                : CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, condition);
+    }
+
+    private Provider pendingCourseProvider(Item item, long now) {
+        if (item.updated() < CourseReview.cutoff(now, zone)) return null;
+        var roster = CourseRoster.read(inbox.directory(), now);
+        var target = inbox.courseBackfillTarget(item.id(), verifiedCourseGroups(roster), now);
+        if (target == null) return null;
+        var provider = Provider.valueOf(target.provider().name());
+        return inbox.rule().courseHomework(target.provider()) || CourseReview.includes(reviewCourses(provider), target.course())
+                ? provider : null;
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
