@@ -20,7 +20,7 @@ internal sealed class QqSearchReader : ChatWindowInteraction
     private readonly ChatGroupScope scope;
     private readonly int depth;
 
-    private QqSearchReader(bool automatic, DateTime today, string course, ChatGroupScope scope, int depth) : base(automatic)
+    private QqSearchReader(bool automatic, bool focused, DateTime today, string course, ChatGroupScope scope, int depth) : base(automatic, focused)
     {
         this.today = today;
         this.courseQuery = course;
@@ -29,20 +29,21 @@ internal sealed class QqSearchReader : ChatWindowInteraction
         this.depth = depth;
     }
 
-    internal static int Run(ChatHistoryDates.SearchTerm[] terms, bool automatic, DateTime today, string course, ChatGroupScope scope, int depth)
+    internal static int Run(ChatHistoryDates.SearchTerm[] terms, bool automatic, bool focused, DateTime today, string course, ChatGroupScope scope, int depth)
     {
         SetScreenCoordinates();
         var main = FindWindow(MainTitle, "QQ");
         if (main == IntPtr.Zero) return State("NOT_OPEN");
+        if (focused && !IsActive(main) && !IsActive(FindWindow(SearchTitle, "QQ"))) return State("FOCUS");
         if (SignInVisible(main, "自动登录", "扫码登录", "一键登录", "使用密码登录")) return State("LOGIN_REQUIRED");
-        var reader = new QqSearchReader(automatic, today, course, scope, depth);
+        var reader = new QqSearchReader(automatic, focused, today, course, scope, depth);
         return reader.InSession("QQ", active => active == main || active == FindWindow(SearchTitle, "QQ"),
             () => reader.Search(main, terms)).GetAwaiter().GetResult();
     }
 
     private async Task<int> Search(IntPtr main, ChatHistoryDates.SearchTerm[] terms)
     {
-        if (!await Focus(main)) return State("FOCUS");
+        if (!await FocusForScan(main)) return State(CanContinue() ? "FOCUS" : "INTERRUPTED");
         bool coursework = terms.Any(term => term.Since.HasValue);
         bool general = terms.Any(term => !term.Since.HasValue);
         var roster = scope.CourseScoped && !coursework ? new HashSet<string>() : scope.Restricted || scope.CourseScoped ? await ResolveScope(main) :
@@ -63,13 +64,13 @@ internal sealed class QqSearchReader : ChatWindowInteraction
             if (allowed.Count == 0) { partial = true; continue; }
             IntPtr active = window == IntPtr.Zero ? main : window;
             if (!CanContinue()) return State("INTERRUPTED");
-            if (!await Focus(active)) return State("FOCUS");
+            if (!await FocusForScan(active)) return State(CanContinue() ? "FOCUS" : "INTERRUPTED");
             if (!await SearchFor(active, term.Text, window == IntPtr.Zero)) { partial = true; continue; }
             if (window == IntPtr.Zero)
             {
                 window = await OpenHistory(main);
                 if (window == IntPtr.Zero) { partial = true; continue; }
-                if (!await Focus(window)) return State("FOCUS");
+                if (!await FocusForScan(window)) return State(CanContinue() ? "FOCUS" : "INTERRUPTED");
             }
             var inspected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // The list is virtualized. A bounded number of pages keeps a broad query responsive.

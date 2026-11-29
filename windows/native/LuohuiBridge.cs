@@ -51,13 +51,16 @@ internal static class LuohuiBridge
             // The Java plan can include eight base terms, eight topic terms, and two learned homework cues.
             if (args.Length > termStart && args.Length <= termStart + 18 && (qq || args[0] == "wechat-history") &&
                 depth >= 3 && depth <= 12 &&
-                (args[1] == "auto" || args[1] == "manual") && args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
+                (args[1] == "auto" || args[1] == "manual" || args[1] == "focused") &&
+                args.Skip(termStart).All(term => term.Length >= 1 && term.Length <= 40 && !term.Any(char.IsControl)))
             {
                 var today = DateTime.ParseExact(args[2], "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 var scope = new ChatGroupScope(args[5]);
                 var terms = ChatHistoryDates.SearchTerms(args.Skip(termStart).ToArray(), args[3]);
-                return qq ? QqSearchReader.Run(terms, args[1] == "auto", today, args[4], scope, depth) :
-                    WechatSearchReader.Run(terms, args[1] == "auto", today, scope, depth);
+                bool automatic = args[1] != "manual";
+                bool focused = args[1] == "focused";
+                return qq ? QqSearchReader.Run(terms, automatic, focused, today, args[4], scope, depth) :
+                    WechatSearchReader.Run(terms, automatic, focused, today, scope, depth);
             }
             return 2;
         }

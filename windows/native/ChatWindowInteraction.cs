@@ -12,9 +12,15 @@ using System.Windows.Forms;
 internal abstract class ChatWindowInteraction
 {
     private readonly bool automatic;
+    private readonly bool focused;
     private ChatInputActivity activity;
+    private Func<IntPtr, bool> trackedWindows;
 
-    protected ChatWindowInteraction(bool automatic) { this.automatic = automatic; }
+    protected ChatWindowInteraction(bool automatic, bool focused)
+    {
+        this.automatic = automatic;
+        this.focused = focused;
+    }
 
     protected static void SetScreenCoordinates()
     {
@@ -24,10 +30,12 @@ internal abstract class ChatWindowInteraction
 
     protected async Task<int> InSession(string protocol, Func<IntPtr, bool> ownsWindow, Func<Task<int>> scan)
     {
+        IntPtr previousWindow = GetForegroundWindow();
+        if (focused && (previousWindow == IntPtr.Zero || !ownsWindow(previousWindow)))
+            { Console.WriteLine(protocol + "_STATE\tFOCUS"); return 0; }
         uint inputTick = 0;
         if (automatic && (!LastInput(out inputTick) || unchecked((uint)Environment.TickCount - inputTick) < 60000U))
             { Console.WriteLine(protocol + "_STATE\tBUSY"); return 0; }
-        IntPtr previousWindow = GetForegroundWindow();
         Point pointer = Point.Empty;
         bool restorePointer = automatic && GetCursorPos(out pointer);
         using (activity = automatic ? new ChatInputActivity() : null)
@@ -35,6 +43,9 @@ internal abstract class ChatWindowInteraction
             uint currentInputTick;
             if (automatic && (!activity.Available || !LastInput(out currentInputTick) || currentInputTick != inputTick))
                 { Console.WriteLine(protocol + "_STATE\tBUSY"); return 0; }
+            if (focused && GetForegroundWindow() != previousWindow)
+                { Console.WriteLine(protocol + "_STATE\tFOCUS"); return 0; }
+            trackedWindows = ownsWindow;
             try { return await scan(); }
             finally
             {
@@ -114,6 +125,17 @@ internal abstract class ChatWindowInteraction
             await Task.Delay(50);
         }
         return false;
+    }
+
+    protected Task<bool> FocusForScan(IntPtr window)
+    {
+        if (!CanContinue()) return Task.FromResult(false);
+        if (focused)
+        {
+            var active = GetForegroundWindow();
+            if (active == IntPtr.Zero || !trackedWindows(active)) return Task.FromResult(false);
+        }
+        return Focus(window);
     }
 
     protected static bool IsActive(IntPtr window) { return window != IntPtr.Zero && GetForegroundWindow() == window; }

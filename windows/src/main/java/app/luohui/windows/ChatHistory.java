@@ -94,7 +94,16 @@ final class ChatHistory {
 
     record Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
                  long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial,
-                 WechatCoverage wechatCoverage) {
+                 WechatCoverage wechatCoverage, boolean foregroundOnly) {
+        Saved {
+            foregroundOnly |= state.equals("FOCUS");
+        }
+        Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
+              long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial,
+              WechatCoverage wechatCoverage) {
+            this(plan, checkedAt, bindings, ambiguous, missing, newest, coveredThrough, pass, nextCheckAt, state, checkedGroups,
+                    lastPartial, wechatCoverage, false);
+        }
         Saved(Plan plan, long checkedAt, Map<String, String> bindings, Set<String> ambiguous, Set<String> missing,
               long newest, LocalDate coveredThrough, Pass pass, long nextCheckAt, String state, int checkedGroups, boolean lastPartial) {
             this(plan, checkedAt, bindings, ambiguous, missing, newest, coveredThrough, pass, nextCheckAt, state, checkedGroups, lastPartial, null);
@@ -201,7 +210,8 @@ final class ChatHistory {
                     Long.parseLong(values.getProperty("newest", "0")), covered.isBlank() ? null : LocalDate.parse(covered), pass,
                     Long.parseLong(values.getProperty("nextCheckAt", "0")), values.getProperty("state", ""),
                     Integer.parseInt(values.getProperty("checkedGroups", "-1")), Boolean.parseBoolean(values.getProperty("lastPartial")),
-                    WechatCoverage.parse(values.getProperty("wechat.originals"), values.getProperty("wechat.unread"), values.getProperty("wechat.unclearRooms")));
+                    WechatCoverage.parse(values.getProperty("wechat.originals"), values.getProperty("wechat.unread"), values.getProperty("wechat.unclearRooms")),
+                    Boolean.parseBoolean(values.getProperty("foregroundOnly")));
         } catch (IOException | IllegalArgumentException | DateTimeException invalid) {
             return new Saved(null, 0);
         }
@@ -238,6 +248,7 @@ final class ChatHistory {
         if (saved.coveredThrough() != null) values.setProperty("coveredThrough", saved.coveredThrough().toString());
         values.setProperty("nextCheckAt", Long.toString(saved.nextCheckAt()));
         values.setProperty("state", saved.state());
+        if (saved.foregroundOnly()) values.setProperty("foregroundOnly", "true");
         values.setProperty("checkedGroups", Integer.toString(saved.checkedGroups()));
         values.setProperty("lastPartial", Boolean.toString(saved.lastPartial()));
         if (saved.wechatCoverage() != null) {
@@ -351,7 +362,9 @@ final class ChatHistory {
         LocalDate today = LocalDate.now(zone);
         LocalDate homeworkSince = today.minusMonths(4);
         boolean homework = rule.kinds().contains(Kind.HOMEWORK);
-        boolean samePlan = saved.plan() != null && saved.plan().scope().equals(plan.scope()) && saved.plan().baseTerms().equals(plan.baseTerms());
+        boolean sameScope = saved.plan() != null && saved.plan().scope().equals(plan.scope());
+        boolean samePlan = sameScope && saved.plan().baseTerms().equals(plan.baseTerms());
+        boolean foregroundOnly = sameScope && saved.foregroundOnly();
         boolean retainsCoverage = samePlan && !saved.newHomeworkShapes(rule, learned);
         LocalDate covered = retainsCoverage ? saved.coveredThrough() : null;
         LocalDate begin = homeworkSince;
@@ -385,7 +398,8 @@ final class ChatHistory {
             selection.add(courseScoped ? "" : exactGroupNames ? request.getValue() : existing.getOrDefault(request.getKey(), ""));
         }
         String scope = Base64.getEncoder().encodeToString(String.join("\n", selection).getBytes(StandardCharsets.UTF_8));
-        var command = new ArrayList<>(List.of(commandName, automatic ? "auto" : "manual", today.toString(), searchDates(jobs, searchSince),
+        String mode = !automatic ? "manual" : foregroundOnly ? "focused" : "auto";
+        var command = new ArrayList<>(List.of(commandName, mode, today.toString(), searchDates(jobs, searchSince),
                 requests.isEmpty() && jobs.stream().allMatch(Query::homework) ? course : "", scope,
                 Integer.toString(automatic ? pass.depths().get(pass.next()) : MAX_DEPTH)));
         jobs.forEach(job -> command.add(job.term()));
@@ -489,7 +503,7 @@ final class ChatHistory {
         boolean lastPartial = state.equals("DONE") ? partial : samePlan && saved.lastPartial();
         if (!state.equals("DONE")) wechatCoverage = samePlan ? saved.wechatCoverage() : null;
         var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
-                pass, nextCheck, state, checkedGroups, lastPartial, wechatCoverage);
+                pass, nextCheck, state, checkedGroups, lastPartial, wechatCoverage, foregroundOnly && pass != null);
         return new Scan(List.copyOf(messages), groups, partial, state, progress);
     }
 

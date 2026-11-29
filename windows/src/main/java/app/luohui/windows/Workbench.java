@@ -1484,15 +1484,15 @@ public final class Workbench {
             String replay = notificationReplayDetail(rule, chat.source);
             if (!replay.isEmpty()) lines.add(replay);
             var base = rule.forSource(chat.source);
-            boolean needsClient = false;
+            ChatRecovery recovery = ChatRecovery.NONE;
             for (var route : routes) {
                 lines.add(SourceCoverage.chatRange(route, chat.source));
                 var coverage = chatStatus(chat, route, base);
                 lines.addAll(coverage.lines());
-                needsClient |= coverage.needsClient();
+                if (coverage.recovery() == ChatRecovery.OPEN || recovery == ChatRecovery.NONE) recovery = coverage.recovery();
             }
-            if (needsClient) {
-                var card = addCoverage(body, chat.label, String.join("\n", lines), chatOpenLabel(chat), () -> openChatClient(chat));
+            if (recovery != ChatRecovery.NONE) {
+                var card = addCoverage(body, chat.label, String.join("\n", lines), recovery.caption(chat), () -> openChatClient(chat));
                 add(card, button("查看同步设置", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> manageChat(chat));
@@ -2646,17 +2646,18 @@ public final class Workbench {
                 + saved.pass().depths().size() + " 个关键词 · 自动续查" : "")
                 + (current && saved.state().equals("NOT_OPEN") ? "\n等待 " + chat.label + " 主窗口打开" : "")
                 + (current && saved.state().equals("LOGIN_REQUIRED") ? "\n等待在 " + chat.label + " 登录" : "")
+                + (current && enabled && saved.foregroundOnly() && !saved.needsClient() ? "\n" + focusWait(chat) : "")
                 + (current && saved.wechatCoverage() != null ? "\n" + saved.wechatCoverage().summary() : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "\n补查会在" + chat.label + "登录且电脑空闲时运行。");
         String change = enabled ? "暂停自动补收" : "开启自动补收";
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty() && !rule.currentQqCourses();
-        boolean needsClient = current && saved.needsClient();
-        String[] buttons = new String[]{needsClient ? chatOpenLabel(chat) : "立即补收", change,
+        var recovery = current ? ChatRecovery.from(saved, enabled) : ChatRecovery.NONE;
+        String[] buttons = new String[]{recovery == ChatRecovery.NONE ? "立即补收" : recovery.caption(chat), change,
                 legacyCourse ? "修改作业课程" : chat == Channel.QQ ? "调整汇入" : "查看旧识别", "关闭"};
         int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
         if (choice == 0) {
-            if (needsClient) openChatClient(chat);
+            if (recovery != ChatRecovery.NONE) openChatClient(chat);
             else syncChat(chat, true);
         }
         if (choice == 1) apply(() -> {
@@ -2700,13 +2701,28 @@ public final class Workbench {
             var lines = data.lines();
             if (routes.size() > 1) lines.add("分开补查 " + routes.size() + " 个群聊范围");
             panel.status().setText(String.join("\n", lines));
+            panel.open().setText(data.recovery().caption(chat));
             panel.open().setEnabled(!chatSettings.get(chat).opening);
-            panel.open().setVisible(data.needsClient());
-            panel.refresh().setVisible(!data.needsClient());
+            panel.open().setVisible(data.recovery() != ChatRecovery.NONE);
+            panel.refresh().setVisible(data.recovery() == ChatRecovery.NONE);
         });
     }
 
-    private record ChatStatus(List<String> lines, boolean needsClient) {}
+    private enum ChatRecovery {
+        NONE, OPEN, FOREGROUND;
+
+        static ChatRecovery from(ChatHistory.Saved saved, boolean automatic) {
+            if (saved.needsClient()) return OPEN;
+            return automatic && saved.foregroundOnly() ? FOREGROUND : NONE;
+        }
+
+        String caption(Channel chat) {
+            if (this != FOREGROUND) return chatOpenLabel(chat);
+            return chat == Channel.QQ ? "切到 QQ" : "切到微信";
+        }
+    }
+
+    private record ChatStatus(List<String> lines, ChatRecovery recovery) {}
 
     private ChatStatus chatStatus(Channel chat, Rule rule, Rule base) {
         var settings = chatSettings.get(chat);
@@ -2717,16 +2733,17 @@ public final class Workbench {
         var learned = inbox.homeworkPatterns();
         boolean recheck = current && saved.newHomeworkShapes(rule, learned);
         boolean running = runningChat == chat && rule.equals(runningChatRule);
-        boolean needsClient = current && !running && saved.needsClient();
+        var recovery = current && !running ? ChatRecovery.from(saved, settings.automatic()) : ChatRecovery.NONE;
         var lines = new ArrayList<String>();
         if (running) lines.add("正在补查群聊");
-        else if (!settings.automatic()) lines.add(needsClient ? "自动补收已暂停" : "自动补收已暂停 · 可立即补收");
-        else if (needsClient) lines.add(chatProblem(saved.state()));
+        else if (!settings.automatic()) lines.add(recovery == ChatRecovery.OPEN ? "自动补收已暂停" : "自动补收已暂停 · 可立即补收");
+        else if (recovery == ChatRecovery.OPEN) lines.add(chatProblem(saved.state()));
+        else if (recovery == ChatRecovery.FOREGROUND) lines.add(focusWait(chat));
         else if (recheck) lines.add("已学到新作业样式 · 等待电脑空闲后补查");
         else if (settings.failed) lines.add("群聊补查失败 · 可重试");
         else if (current && !saved.state().isEmpty() && !saved.state().equals("DONE")) lines.add(chatProblem(saved.state()));
         else lines.add("自动补收 · 等待电脑空闲");
-        if (needsClient && !settings.automatic()) lines.add(chatProblem(saved.state()));
+        if (recovery == ChatRecovery.OPEN && !settings.automatic()) lines.add(chatProblem(saved.state()));
         if (current) {
             if (saved.checkedAt() > 0) lines.add("上次检查 " + date(saved.checkedAt())
                     + (saved.checkedGroups() >= 0 ? " · " + saved.checkedGroups() + " 个群" : "")
@@ -2736,16 +2753,17 @@ public final class Workbench {
             if (!recheck && saved.coveredThrough() != null) lines.add("最近完整补查 " + saved.coveredThrough() + " · 作业近 4 个月");
             long now = System.currentTimeMillis();
             if (settings.automatic() && !running && !settings.failed && !saved.due(rule, course, roster, now, learned)
-                    && !saved.needsClient() && saved.nextCheckAt() > now) {
+                    && recovery == ChatRecovery.NONE && saved.nextCheckAt() > now) {
                 lines.add("最早 " + date(saved.nextCheckAt()) + " · 电脑空闲时复查");
             }
         } else if (!running) lines.add("当前范围尚无补查记录");
         if (rule.currentQqCourses()) lines.add(roster == null ? "等待国科大在线课程目录" : roster.term() + " · 自动匹配课程群"
                 + (current ? " · 已确认 " + saved.bindings().size() + " 个" : ""));
-        return new ChatStatus(lines, needsClient);
+        return new ChatStatus(lines, recovery);
     }
 
     private static String chatOpenLabel(Channel chat) { return chat == Channel.QQ ? "打开 QQ" : "打开微信"; }
+    private static String focusWait(Channel chat) { return "等待 " + chat.label + " 在前台空闲时续查"; }
 
     private void openChatClient(Channel chat) {
         var settings = chatSettings.get(chat);
@@ -2762,8 +2780,8 @@ public final class Workbench {
                     switch (get()) {
                         case STARTED -> {
                             settings.clientOpened(System.currentTimeMillis());
-                            status.setText(settings.automatic() ? "请在" + chat.label + "完成登录，轻松汇会在电脑空闲时补查。"
-                                    : "已请求打开" + chat.label + "。");
+                            status.setText("已请求打开" + chat.label + "。"
+                                    + (settings.automatic() ? "客户端就绪后，会在电脑空闲时补查。" : ""));
                         }
                         case NOT_FOUND -> error("Windows 开始菜单中找不到可用的" + chat.label + "入口。请先打开电脑版客户端，再回到轻松汇补收。");
                         case FAILED -> error("暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
@@ -2786,7 +2804,7 @@ public final class Workbench {
             case "BUSY" -> "等待电脑空闲";
             case "OCR_UNAVAILABLE" -> "本机缺少中文文字识别组件";
             case "CLIPBOARD_UNAVAILABLE" -> "暂时无法保护剪贴板内容 · 可重试";
-            case "FOCUS" -> "客户端未切到前台 · 可重试";
+            case "FOCUS" -> "客户端需要切到前台";
             case "INTERRUPTED" -> "补查已中断 · 进度可继续";
             case "GROUPS_UNAVAILABLE" -> "等待 QQ 主窗口提供群聊名册";
             case "COURSE_NOT_FOUND" -> "QQ 群名册尚未匹配课程";
@@ -2910,7 +2928,9 @@ public final class Workbench {
 
         boolean automatic() { return preference != null ? preference : Files.isRegularFile(notificationFlag); }
         void clientOpened(long now) { retryClientUntil = now + 5 * 60_000; }
-        boolean recheckClient(ChatHistory.Saved coverage, long now) { return now < retryClientUntil && coverage.needsClient(); }
+        boolean recheckClient(ChatHistory.Saved coverage, long now) {
+            return now < retryClientUntil && (coverage.needsClient() || coverage.foregroundOnly());
+        }
         String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) && rule.groups(Source.QQ).isEmpty() && !rule.currentQqCourses() ? course : ""; }
 
         Path fileFor(Rule route, Rule base) {
