@@ -141,6 +141,28 @@ public final class CourseLinks {
         return key != null && (references.contains(key) || references.stream().anyMatch(reference -> assignmentMatch(key, reference) > 0));
     }
 
+    public static boolean issuedAnswerOf(String reference, String candidate) {
+        if (assignmentMatch(reference, candidate) != 1) return false;
+        var before = assignmentFields(reference.substring(reference.indexOf('|') + 1));
+        var after = assignmentFields(candidate.substring(candidate.indexOf('|') + 1));
+        boolean issued = false;
+        for (String field : new String[]{"answerid", "workanswerid"}) {
+            String oldValue = before.get(field);
+            String newValue = after.get(field);
+            if (oldValue == null) continue;
+            if (!unassigned(oldValue) && !oldValue.equals(newValue)) return false;
+            if (unassigned(oldValue) && newValue != null && !unassigned(newValue)) issued = true;
+        }
+        return issued;
+    }
+
+    public static boolean assignmentListFor(String key, String list) {
+        if (!fullAssignmentIdentity(key) || !assignmentList(list)) return false;
+        var uri = URI.create(list);
+        if (!uri.getHost().equalsIgnoreCase(key.substring(0, key.indexOf('|')))) return false;
+        return courseTarget(assignmentFields(key.substring(key.indexOf('|') + 1))).equals(listCourseTarget(list));
+    }
+
     static boolean fullAssignmentIdentity(String key) {
         int separator = key == null ? -1 : key.indexOf('|');
         if (separator < 1) return false;

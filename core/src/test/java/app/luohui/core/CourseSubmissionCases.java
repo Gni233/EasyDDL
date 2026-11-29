@@ -60,6 +60,16 @@ public final class CourseSubmissionCases {
         require(CourseLinks.assignmentMatch(after, otherAnswer) == 0 && CourseLinks.assignmentMatch(before, otherClass) == 0
                 && CourseLinks.assignmentMatch(before, otherWork) == 0 && CourseLinks.assignmentMatch(before, anotherHost) == 0,
                 "different issued answers, courses, assignments, and hosts stay separate");
+        require(CourseLinks.issuedAnswerOf(before, after) && !CourseLinks.issuedAnswerOf(after, before)
+                && !CourseLinks.issuedAnswerOf(before, otherClass) && !CourseLinks.issuedAnswerOf(before, anotherHost)
+                && !CourseLinks.issuedAnswerOf(after, otherAnswer), "opening an issued answer is directional and requires identity");
+        String list = LIST + "worklist?courseId=543&clazzId=7";
+        require(CourseLinks.assignmentListFor(after, list) && !CourseLinks.assignmentListFor(after, list.replace("clazzId=7", "clazzId=8"))
+                && !CourseLinks.assignmentListFor(after, list.replace("mooc.mooc.ucas.edu.cn", "mooc.ucas.edu.cn")),
+                "an updated answer can return only to its own official class list");
+        String link = LIST + "task?courseId=543&clazzId=7&workId=102";
+        require(ItemActions.label(Intake.Kind.HOMEWORK, link, true).equals("查看提交详情")
+                && ItemActions.label(Intake.Kind.HOMEWORK, link).equals("作业详情与提交"), "submission controls reflect the item state");
         var submitted = Set.of(after);
         require(CourseSubmission.from(submitted, submitted, Set.of(), true, true).matches(before)
                 && !CourseSubmission.from(submitted, submitted, Set.of(), false, true).matches(before)

@@ -7,9 +7,13 @@ public final class ItemActions {
     private ItemActions() {}
 
     public static String label(Intake.Kind kind, String link) {
+        return label(kind, link, false);
+    }
+
+    public static String label(Intake.Kind kind, String link, boolean submitted) {
         if (kind == Intake.Kind.EVENT) return "查看报名原文";
         if (kind != Intake.Kind.HOMEWORK) return kind.action;
-        if (CourseLinks.assignmentKey(link) != null) return "作业详情与提交";
+        if (CourseLinks.assignmentKey(link) != null) return submitted ? "查看提交详情" : "作业详情与提交";
         if (!CourseLinks.coursePage(link)) return "打开作业原链接";
         var path = URI.create(link).getPath().toLowerCase(Locale.ROOT);
         if (path.isEmpty() || path.equals("/")) return "打开课程平台";

@@ -26,14 +26,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private ChaoxingAssignmentWindow(string profile, string reference)
     {
-        Text = "轻松汇 · 作业详情与提交";
+        Text = "轻松汇 · 作业详情";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(670, 480);
         Size = new Size(1100, 790);
         Font = new Font("Microsoft YaHei UI", 9);
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true,
             BackColor = Color.FromArgb(246, 240, 225) };
-        toolbar.Controls.Add(new Label { AutoSize = true, Text = "作业详情与提交", Padding = new Padding(4, 6, 14, 0) });
         var close = new Button { Text = "返回轻松汇", AutoSize = true };
         close.Click += delegate { Close(); };
         toolbar.Controls.Add(close);
@@ -68,8 +67,12 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private async Task LoadAssignment(string profile, string reference)
     {
         var workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
-        string signed = workLinks.Resolve(reference);
-        if (signed == null)
+        await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
+        if (IsDisposed) return;
+        var view = browser.CoreWebView2;
+        var target = await workLinks.Resolve(view, reference);
+        if (IsDisposed) return;
+        if (target == null)
         {
             state.Text = "作业入口需要刷新。返回轻松汇，打开课程平台同步一次。";
             Console.WriteLine("WORK_STALE");
@@ -84,9 +87,6 @@ internal sealed class ChaoxingAssignmentWindow : Form
             delete list.listUrl;
             return list;
         })()";
-        await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
-        if (IsDisposed) return;
-        var view = browser.CoreWebView2;
         view.Settings.AreDevToolsEnabled = false;
         view.Settings.AreHostObjectsAllowed = false;
         view.Settings.IsWebMessageEnabled = false;
@@ -138,11 +138,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (signedInAgain && !continued && !ChaoxingWorkLinks.IsWorkPage(uri))
             {
                 continued = true;
-                view.Navigate(signed);
+                view.Navigate(target.Address);
                 return;
             }
             bool workPage = ChaoxingWorkLinks.IsWorkPage(uri);
-            openedAssignment |= workPage && ChaoxingWorkLinks.SameWork(reference, uri.AbsoluteUri, false);
+            if (workPage && !ChaoxingWorkLinks.SameWork(target.Reference, uri.AbsoluteUri, false)
+                && !ChaoxingWorkLinks.IssuedAnswerOf(target.Reference, uri.AbsoluteUri)) return;
+            openedAssignment |= workPage;
             try
             {
                 for (int attempt = 0; attempt < 6 && !IsDisposed && !returning && view.Source == uri.AbsoluteUri; attempt++)
@@ -157,7 +159,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                             if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more")) SendReceipt(new[] { page });
                             return;
                         }
-                        state.Text = "可直接在下方作答、添附文件并提交。";
+                        state.Text = "";
                         if (previousDetail != detail)
                         {
                             previousDetail = detail;
@@ -177,7 +179,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         {
             try
             {
-                Uri start = await workLinks.ReceiptList(view, reference);
+                Uri start = await workLinks.ReceiptList(view, target.Reference);
                 if (start == null || IsDisposed) return;
                 Func<Uri, Task<Dictionary<string, object>>> load = async address =>
                 {
@@ -227,7 +229,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 }
             }
         };
-        view.Navigate(signed);
+        view.Navigate(target.Address);
         Console.WriteLine("WORK_READY");
     }
 

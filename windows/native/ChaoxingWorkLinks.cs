@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -23,14 +24,57 @@ internal sealed class ChaoxingWorkLinks
         listPath = Path.Combine(directory, "course-work-lists.dpapi");
     }
 
-    internal string Resolve(string url)
+    internal sealed class Target
+    {
+        internal readonly string Reference;
+        internal readonly string Address;
+        internal Target(string reference, string address) { Reference = reference; Address = address; }
+    }
+
+    internal async Task<Target> Resolve(CoreWebView2 view, string url)
     {
         Uri uri;
         if (!TryWorkUrl(url, out uri)) return null;
+        var routes = await Task.Run(() => Read(path));
+        var known = HttpUtility.ParseQueryString(uri.Query);
+        if (Placeholder(known["answerId"]) || Placeholder(known["workAnswerId"]))
+        {
+            try
+            {
+                var current = await IssuedTarget(view, url, routes);
+                if (current != null) return current;
+            }
+            catch (InvalidOperationException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+        }
         string signed;
-        if (Read(path).TryGetValue(url, out signed) && SameWork(url, signed)) return signed;
+        if (routes.TryGetValue(url, out signed) && SameWork(url, signed)) return new Target(url, signed);
         // A platform task URL requires the signed address published by its work list.
-        return uri.AbsolutePath.EndsWith("/task", StringComparison.OrdinalIgnoreCase) ? null : url;
+        return uri.AbsolutePath.EndsWith("/task", StringComparison.OrdinalIgnoreCase) ? null : new Target(url, url);
+    }
+
+    private async Task<Target> IssuedTarget(CoreWebView2 view, string reference, Dictionary<string, string> routes)
+    {
+        var lists = await Task.Run(() => Read(listPath));
+        Target result = null;
+        long lastSeen = 0;
+        foreach (var route in routes)
+        {
+            string observed;
+            if (!IssuedAnswerOf(reference, route.Key) || !SameWork(route.Key, route.Value) || !lists.TryGetValue(route.Key, out observed)) continue;
+            var fields = ListFields(route.Key, observed);
+            if (fields == null) continue;
+            var work = new Uri(route.Key);
+            var list = new Uri(fields[2]);
+            if (!SameClass(HttpUtility.ParseQueryString(work.Query), HttpUtility.ParseQueryString(list.Query))
+                || fields[1] != await SessionStamp(view, list)) continue;
+            if (result != null && !(SameWork(result.Reference, route.Key, false) && SameWork(route.Key, result.Reference, false))) return null;
+            long seen = long.Parse(fields[0]);
+            if (seen <= lastSeen) continue;
+            result = new Target(route.Key, route.Value);
+            lastSeen = seen;
+        }
+        return result;
     }
 
     internal void Save(Dictionary<string, string> targets)
@@ -166,6 +210,50 @@ internal sealed class ChaoxingWorkLinks
         var target = HttpUtility.ParseQueryString(right.Query);
         foreach (string key in Ids) if (known[key] != null && known[key] != target[key]) return false;
         return true;
+    }
+
+    internal static bool IssuedAnswerOf(string reference, string candidate)
+    {
+        Uri left, right;
+        if (!TryWorkUrl(reference, out left) || !TryWorkUrl(candidate, out right) || left.IdnHost != right.IdnHost) return false;
+        var known = HttpUtility.ParseQueryString(left.Query);
+        var target = HttpUtility.ParseQueryString(right.Query);
+        if (!SameClass(known, target) ||
+            !(SameAssigned(known["workId"], target["workId"]) || SameAssigned(known["homeworkId"], target["homeworkId"]))) return false;
+        foreach (string key in new[] { "workId", "homeworkId", "workRelationId" })
+            if (known[key] != null && target[key] != null && known[key] != target[key]) return false;
+        bool issued = false;
+        foreach (string key in new[] { "answerId", "workAnswerId" })
+        {
+            if (known[key] == null) continue;
+            if (!Placeholder(known[key]) && known[key] != target[key]) return false;
+            if (Placeholder(known[key]) && Assigned(target[key])) issued = true;
+        }
+        return issued;
+    }
+
+    private static bool SameClass(NameValueCollection left, NameValueCollection right)
+    {
+        return SameAssigned(left["courseId"], right["courseId"]) && SameAssigned(ClassId(left), ClassId(right));
+    }
+
+    private static string ClassId(NameValueCollection query)
+    {
+        string standard = query["classId"], legacy = query["clazzId"];
+        return standard == null || legacy == null || standard == legacy ? standard ?? legacy : null;
+    }
+
+    private static bool SameAssigned(string left, string right) { return left == right && Assigned(left); }
+
+    private static bool Assigned(string value)
+    {
+        return value != null && !Placeholder(value) && System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{1,100}\z");
+    }
+
+    private static bool Placeholder(string value)
+    {
+        return value == "0" || value == "-1" || string.Equals(value, "null", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "undefined", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool IsProvider(Uri uri)

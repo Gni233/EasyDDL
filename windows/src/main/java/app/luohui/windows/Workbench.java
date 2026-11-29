@@ -1037,7 +1037,7 @@ public final class Workbench {
             if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
             if (!item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
-                add(pane, button("作业详情与提交", true, event -> openItemLink(item)), 8);
+                add(pane, button(ItemActions.label(item.kind(), item.link(), item.submitted()), true, event -> openItemLink(item)), 8);
                 addWorkDetail(pane, item.workDetail());
             } else if (!item.general().status().sourceClosed() && item.link() != null) {
                 var entry = item.kind() == Kind.EVENT ? itemEntry(item) : null;

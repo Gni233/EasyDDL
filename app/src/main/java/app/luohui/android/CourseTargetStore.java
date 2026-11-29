@@ -45,12 +45,33 @@ final class CourseTargetStore {
     static synchronized Target resolve(Context app, Provider provider, String reference, long now) {
         String key = CourseLinks.assignmentKey(reference);
         if (key == null || !provider.accepts(reference)) return new Target(reference, null);
-        var saved = entries(app, provider).get(key);
-        if (saved == null) return new Target(reference, null);
+        var stored = entries(app, provider);
         var sessions = new HashMap<String, String>();
+        var saved = issuedAnswer(stored, key, sessions, now);
+        if (saved == null) saved = stored.get(key);
+        if (saved == null) return new Target(reference, null);
         String launch = usable(saved.launch(), sessions, now) ? saved.launch().url() : reference;
         String list = usable(saved.list(), sessions, now) ? saved.list().url() : null;
         return new Target(launch, list);
+    }
+
+    private static Saved issuedAnswer(Map<String, Saved> saved, String reference, Map<String, String> sessions, long now) {
+        String selectedKey = null;
+        Saved selected = null;
+        for (var entry : saved.entrySet()) {
+            String key = entry.getKey();
+            var candidate = entry.getValue();
+            if (!CourseLinks.issuedAnswerOf(reference, key)
+                    || candidate.launch() == null || candidate.launch().session() == null
+                    || !usable(candidate.launch(), sessions, now)) continue;
+            if (selectedKey != null && CourseLinks.assignmentMatch(selectedKey, key) != 2) return null;
+            if (selected == null || candidate.launch().seen() >= selected.launch().seen()) {
+                selectedKey = key;
+                var list = candidate.list();
+                selected = new Saved(candidate.launch(), list != null && CourseLinks.assignmentListFor(key, list.url()) ? list : null);
+            }
+        }
+        return selected;
     }
 
     static synchronized void remember(Context app, Provider provider, Map<String, Target> targets, long now) {
