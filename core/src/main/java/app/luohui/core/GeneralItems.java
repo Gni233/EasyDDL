@@ -203,6 +203,7 @@ public final class GeneralItems {
     public static Outcome apply(Item previous, Intake.Candidate notice, String body, Feed feed, long received, long now) {
         Item before = previous == null ? new Item(null, null, false, false, null, State.EMPTY) : previous;
         if (calendar(feed) && notice.kind() == Kind.SCHEDULE) return calendar(before, notice, feed, received, now);
+        if (notice.kind() == Kind.REFERENCE || notice.kind() == Kind.OTHER) return collection(before, notice, feed, received, now);
         State state = before.state;
         String reference = state.reference;
         boolean direct = feed != null && feed.dated && !feed.publisher.isEmpty();
@@ -211,19 +212,6 @@ public final class GeneralItems {
         if (reference.isEmpty() && feed != null || direct && !revision && state.publisher.isEmpty()) reference = feed.reference;
         String link = before.link == null ? notice.link() : before.link;
         String signup = articleSignup(feed);
-        if (notice.kind() == Kind.OTHER && topicArticle(feed)) {
-            return result(notice.due(), notice.link(), before.done, !before.done && before.due != null && notice.due() == null,
-                    before.completedAt, new State(reference, state.publisher, state.decidedAt, Status.OPEN), false);
-        }
-        if (notice.kind() == Kind.REFERENCE) {
-            if (direct && notice.link() != null && (state.publisher.isEmpty() || state.publisher.equals(feed.publisher) && received > state.decidedAt)) {
-                return result(before.due, notice.link(), before.done, before.attention, before.completedAt,
-                        new State(reference, feed.publisher, received, Status.OPEN), false);
-            }
-            return result(before.due, link, before.done, before.attention, before.completedAt,
-                    new State(reference, state.publisher, state.decidedAt, state.status), false);
-        }
-
         Signal signal = article != null && article.noticeStatus() == Status.CANCELLED ? Signal.CANCEL
                 : article != null && article.noticeStatus() == Status.REOPENED ? Signal.REOPEN
                 : revision && article.noticeStatus() == Status.DEADLINE_PENDING ? Signal.WITHDRAW_DEADLINE
@@ -310,6 +298,33 @@ public final class GeneralItems {
         } else if (signal == Signal.CHANGED && !done) attention = true;
         return result(due, link, done, attention, completed,
                 new State(reference, publisher, firstPublisher ? received : Math.max(received, state.decidedAt), status, revision), alert);
+    }
+
+    private static Outcome collection(Item before, Intake.Candidate notice, Feed feed, long received, long now) {
+        var prior = before.state;
+        String link = before.link == null ? notice.link() : before.link;
+        String canonical = linkKey(notice.link());
+        boolean samePage = feed != null && !feed.reference.isEmpty() && canonical != null && canonical.equals(linkKey(link))
+                && (prior.reference.isEmpty() || prior.matches(feed));
+        boolean official = samePage && feed.dated && !feed.publisher.isEmpty() && feed.publisher.equals(origin(link))
+                && (prior.publisher.isEmpty() || prior.publisher.equals(feed.publisher));
+        String reference = samePage ? feed.reference : prior.reference;
+        if (official && feed.article != null && (!prior.articleDecision || received > prior.decidedAt)) {
+            boolean withdrawn = feed.article.noticeStatus.awaitingDeadline();
+            Long due = notice.due();
+            if (withdrawn || due != null) {
+                boolean changed = !withdrawn && (prior.status.awaitingDeadline() || before.due != null && !before.due.equals(due));
+                Status status = withdrawn ? Status.DEADLINE_PENDING : changed ? Status.RESCHEDULED : prior.status;
+                return result(due, notice.link(), before.done, false, before.completedAt,
+                        new State(reference, feed.publisher, received, status, true), changed && !before.done && due > now);
+            }
+        }
+        if (prior.articleDecision) return new Outcome(before, false);
+        Long due = before.due;
+        if (samePage && notice.due() != null && (due == null || notice.kind() == Kind.OTHER && feed.article != null)) due = notice.due();
+        String publisher = official ? feed.publisher : prior.publisher;
+        return result(due, link, before.done, before.attention, before.completedAt,
+                new State(reference, publisher, prior.decidedAt, prior.status), false);
     }
 
     private static Outcome calendar(Item before, Intake.Candidate notice, Feed feed, long received, long now) {

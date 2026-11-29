@@ -330,7 +330,7 @@ final class InboxStore extends SQLiteOpenHelper {
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
-        if (GeneralItems.supported(candidate.kind()) || topicArticle) {
+        if (GeneralItems.supported(candidate.kind()) || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone, sourceKey, conversationKey);
@@ -383,7 +383,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("link", candidate.link());
                 long id = insertEntry(database, values);
                 result = new Result(id, true, false);
-            } else if (copied) {
+            } else if (copied || candidate.kind() == Intake.Kind.OTHER && previous.general().articleDecision()) {
                 result = new Result(previous.id(), true, false);
             } else {
                 boolean isNewer = reobservedCourse || timestamp >= previous.updated();
@@ -525,6 +525,7 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean dismissWithdrawn = false;
         var absorbed = new ArrayList<Long>();
         boolean topicArticle = GeneralItems.topicArticle(feed);
+        boolean webTopic = candidate.kind() == Intake.Kind.OTHER && feed != null;
         var published = !demo && web ? SignupMatch.incoming(feed, text, timestamp, zone) : null;
         var forwarded = !demo && !web && candidate.kind() == Intake.Kind.EVENT && !candidate.isChange() && signupChat(source)
                 ? SignupMatch.forwarded(text, candidate.due(), candidate.link(), timestamp, zone) : null;
@@ -536,7 +537,7 @@ final class InboxStore extends SQLiteOpenHelper {
             String action = calendar ? null : GeneralItems.linkKey(candidate.link());
             boolean topicPreview = candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null
                     && action != null && !rule.forSource(Intake.Source.IMPORT).topicKeywords().isEmpty();
-            if (candidate.kind() == Intake.Kind.REFERENCE && feed != null && feed.article() == null) {
+            if (candidate.kind() == Intake.Kind.REFERENCE && feed != null) {
                 var topic = findGeneral(database, Intake.Kind.OTHER, demo, action, null);
                 if (topic != null && GeneralItems.sameAnnouncement(topic.general(), topic.link(), feed, candidate.link())) {
                     return new Result(topic.id(), false, false);
@@ -571,9 +572,9 @@ final class InboxStore extends SQLiteOpenHelper {
                     knownFeed = true;
                 }
             }
-            String topicKey = topicArticle && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
+            String topicKey = webTopic && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
-            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, topicArticle || topicPreview ? null : feed);
+            if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, webTopic || topicPreview ? null : feed);
             GeneralItems.Outcome chatOutcome = null;
             if (previous != null && !demo && !web && feed == null && (source == Intake.Source.QQ || source == Intake.Source.WECHAT)
                     && candidate.kind() == Intake.Kind.EVENT) {
@@ -657,8 +658,8 @@ final class InboxStore extends SQLiteOpenHelper {
             values.put("attention", item.attention() ? 1 : 0);
             values.put("completed_at", item.completedAt());
             values.put("general_state", item.state().encode());
+            if (topicKey != null) values.put("item_key", topicKey);
             if (topicArticle) {
-                values.put("item_key", topicKey);
                 values.put("kind", candidate.kind().name());
                 values.put("title", candidate.title());
             }
@@ -707,7 +708,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     GeneralItems.linkKey(candidate.link()), sourceKey, conversationKey);
             if (!demo && feed != null) {
                 boolean awaiting = before != null && before.state().status().awaitingDeadline();
-                var change = AgendaActivity.transition(before, item, withdrawn || awaiting ? timestamp : now);
+                boolean publisherTime = withdrawn || awaiting || candidate.kind() != Intake.Kind.EVENT && item.state().articleDecision();
+                var change = AgendaActivity.transition(before, item, publisherTime ? timestamp : now);
                 if (change != null && previousRuleDeadline != null) change = change.withPreviousDate(previousRuleDeadline);
                 recordActivity(database, id, change);
             }

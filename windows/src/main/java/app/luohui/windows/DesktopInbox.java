@@ -579,7 +579,8 @@ final class DesktopInbox {
         String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
-        boolean general = GeneralItems.supported(candidate.kind()) || topicArticle;
+        boolean webTopic = candidate.kind() == Kind.OTHER && input.feed != null && candidate.key() != null;
+        boolean general = GeneralItems.supported(candidate.kind()) || webTopic;
         String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
@@ -647,7 +648,7 @@ final class DesktopInbox {
                 break;
             }
             if (old.sample != input.sample) continue;
-            if (candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null && old.kind == Kind.OTHER
+            if (candidate.kind() == Kind.REFERENCE && input.feed != null && old.kind == Kind.OTHER
                     && GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())) return new Result(old.id, false, false);
             if (topicArticle && old.kind == Kind.REFERENCE && GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())) {
                 previewIndex = i;
@@ -655,7 +656,7 @@ final class DesktopInbox {
             }
             if (candidate.kind() != old.kind) continue;
             if (general) {
-                boolean sameReference = topicArticle || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())
+                boolean sameReference = webTopic || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())
                         : old.general.matches(input.feed);
                 int strength = sameReference ? 3
                         : sharesAction(old, actionKey) ? 2
@@ -750,6 +751,12 @@ final class DesktopInbox {
         }
 
         Item old = working.get(linkedIndex);
+        if (old.kind == Kind.OTHER && old.general.articleDecision()) {
+            var sources = new ArrayList<>(old.evidence);
+            sources.add(source);
+            working.set(linkedIndex, withEvidence(old, sources));
+            return new Result(old.id, true, false);
+        }
         boolean newer = reobservedCourse || input.time >= old.updated;
         boolean different = candidate.due() != null && !Objects.equals(old.due, candidate.due());
         boolean amend = different && newer && (candidate.isChange() && (old.sample || old.kind != Kind.HOMEWORK)
@@ -927,7 +934,9 @@ final class DesktopInbox {
         var resolved = outcome.item();
         boolean withdrawn = old != null && resolved.state().status().awaitingDeadline() && !old.general.status().awaitingDeadline();
         if (old != null && !old.sample && input.feed != null) {
-            var change = AgendaActivity.transition(previous, resolved, withdrawn || old.general.status().awaitingDeadline() ? input.time : now);
+            boolean publisherTime = withdrawn || old.general.status().awaitingDeadline()
+                    || candidate.kind() != Kind.EVENT && resolved.state().articleDecision();
+            var change = AgendaActivity.transition(previous, resolved, publisherTime ? input.time : now);
             if (change != null && withdrawn && change.before() == null && itemRules.hasDeadlineMarker(old.kind)) {
                 change = change.withPreviousDate(recoveredDeadline(old, itemRules, CourseRoster.read(directory(), now)));
             }

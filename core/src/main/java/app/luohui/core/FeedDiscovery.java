@@ -329,8 +329,8 @@ public final class FeedDiscovery {
 
     private static Loaded feedDetails(URI source, Loaded feed, AnnouncementHistory.Scope scope, Map<String, Long> checks,
                                       long now, long deadline, Connections connections) throws InterruptedException {
-        if (feed.calendar() != null || scope == null || !scope.events() && scope.topicRule() == null || checks == null) return feed;
-        var articleScope = new AnnouncementHistory.Scope(scope.key(), false, false, scope.events(), scope.topicRule());
+        if (feed.calendar() != null || scope == null || !scope.events() && !scope.references() && scope.topicRule() == null || checks == null) return feed;
+        var articleScope = new AnnouncementHistory.Scope(scope.key(), false, false, scope.events(), scope.topicRule(), false, scope.references());
         var details = enrich(source, feed.entries(), articleScope, checks, now, deadline, connections, ARTICLES_PER_REFRESH);
         var entries = new ArrayList<>(feed.entries());
         entries.addAll(details.entries());
@@ -356,7 +356,9 @@ public final class FeedDiscovery {
             URI address = sameSite(source, source, preview.articleAddress());
             if (address == null || address.getPath().matches("(?i).+\\.(?:pdf|docx?|xlsx?|pptx?|zip|rar)$")) continue;
             boolean event = base.kind() == Intake.Kind.EVENT && scope.events();
-            String suffix = event ? "\nevent-article\n" : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
+            boolean reference = base.kind() == Intake.Kind.REFERENCE && scope.references();
+            String suffix = event ? "\nevent-article\n" : reference ? "\nreference-article\n"
+                    : scope.topicRule() == null ? "\n" : "\ntopic-article\n";
             String key = FeedChecks.key(scope.key() + suffix + preview.key());
             if (checks.containsKey(key)) continue;
             attempts++;
@@ -370,7 +372,9 @@ public final class FeedDiscovery {
             } catch (Exception unavailable) {
                 // Preserve the listing and retry this original after a short interval.
             }
-            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : event ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
+            boolean hasDeadline = article != null && (article.feed().article().candidate().due() != null
+                    || article.feed().article().noticeStatus().awaitingDeadline());
+            long retry = article == null ? TimeUnit.HOURS.toMillis(3) : event || hasDeadline ? TimeUnit.HOURS.toMillis(1) : TimeUnit.DAYS.toMillis(1);
             checks.put(key, now + retry);
             if (article != null && (scope.checksDetails(base.kind()) || GeneralItems.topicArticle(article.feed()))) entries.add(article);
         }

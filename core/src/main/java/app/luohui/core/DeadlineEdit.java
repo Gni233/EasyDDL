@@ -64,7 +64,7 @@ public record DeadlineEdit(LocalDate day, Long time) {
     }
 
     public static boolean eligible(Intake.Kind kind, GeneralItems.State state) {
-        return (kind == Intake.Kind.HOMEWORK || kind == Intake.Kind.EVENT) && state.allDay() == null && !state.status().sourceClosed();
+        return kind != Intake.Kind.SCHEDULE && state.allDay() == null && !state.status().sourceClosed();
     }
 
     public static HomeworkDates.Date corrected(Saved saved) { return saved == null ? null : saved.edit.date(); }
