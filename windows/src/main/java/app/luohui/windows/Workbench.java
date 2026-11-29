@@ -1565,9 +1565,10 @@ public final class Workbench {
             var summary = wrapped(chatCoverage(chat), SURFACE);
             add(card, summary, 6);
             var actions = row(SURFACE, FlowLayout.LEFT);
+            var named = routes.stream().filter(route -> namedChatRoute(chat, route)).toList();
             if (notificationAllowed && toastScope(rule, chat.source)) {
                 actions.add(button("补查保留通知", false, event -> recheckRetained(chat, summary, (JButton) event.getSource())));
-            } else if (!toastScope(rule, chat.source)) {
+            } else if (!toastScope(rule, chat.source) && named.isEmpty()) {
                 actions.add(button("补收聊天历史", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> requestChatHistory(chat));
@@ -1590,6 +1591,12 @@ public final class Workbench {
                 SwingUtilities.invokeLater(() -> manageChat(chat));
             }));
             add(card, actions, 0);
+            for (var route : named) {
+                add(card, scopedChatButton(chat, route, () -> {
+                    SwingUtilities.getWindowAncestor(body).dispose();
+                    SwingUtilities.invokeLater(() -> requestChatHistory(chat, route));
+                }), 5);
+            }
             add(body, card, 8);
         }
         if (query.shows(SourceCoverage.Target.COURSES)) {
@@ -2536,20 +2543,34 @@ public final class Workbench {
                 var qq = chatSettings.get(Channel.QQ);
                 if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
                 if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
-                else connectIntakeSources(setup.connections());
+                else connectIntakeSources(setup.connections(), plan.before().intake());
             });
             if (plan.changesItems()) status.setText("规则已应用。");
         });
     }
 
-    private void connectIntakeSources(IntakeConnections plan) {
+    private void connectIntakeSources(IntakeConnections plan, Rule previous) {
         if (connectionsWindow != null) connectionsWindow.dispose();
         JPanel form = column(PAPER);
         form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
-        if (plan.notifications() && !notifications.running()) {
+        var rule = inbox.rule();
+        var scopedChats = new EnumMap<Channel, List<Rule>>(Channel.class);
+        for (Channel chat : CHAT_SOURCES) {
+            var earlier = previous.chatRoutes(chat.source).stream().map(route -> NotificationReplay.scope(route, chat.source))
+                    .collect(java.util.stream.Collectors.toSet());
+            var changed = rule.chatRoutes(chat.source).stream()
+                    .filter(route -> namedChatRoute(chat, route))
+                    .filter(route -> !earlier.contains(NotificationReplay.scope(route, chat.source))).toList();
+            if (!changed.isEmpty()) scopedChats.put(chat, changed);
+        }
+        boolean needsNotifications = plan.notifications() && NotificationReplay.SOURCES.stream().anyMatch(source ->
+                toastScope(rule, source) && (scopedChats.isEmpty() || !NotificationReplay.scope(rule.forSource(source), source)
+                        .equals(NotificationReplay.scope(previous.forSource(source), source))));
+        if (needsNotifications && !notifications.running()) {
             if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
             else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
         }
+        scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, chat, routes, rule.forSource(chat.source)));
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
                 && inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null;
         Provider course = switch (plan.course()) {
@@ -2577,10 +2598,43 @@ public final class Workbench {
         if (form.getComponentCount() == 0) return;
         connectionsWindow = new JDialog(frame, "接入信息源");
         connectionsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        connectionsWindow.setContentPane(form);
+        var size = form.getPreferredSize();
+        if (size.height > 420) {
+            var choices = scroll(form);
+            choices.setPreferredSize(new Dimension(size.width + 18, 420));
+            connectionsWindow.setContentPane(choices);
+        } else connectionsWindow.setContentPane(form);
         connectionsWindow.pack();
         connectionsWindow.setLocationRelativeTo(frame);
         connectionsWindow.setVisible(true);
+    }
+
+    private void addChatConnectionActions(JPanel form, Channel chat, List<Rule> routes, Rule base) {
+        if (chatSettings.get(chat).automatic()) {
+            var recovery = routes.stream().map(route -> chatStatus(chat, route, base).recovery())
+                    .filter(action -> action != ChatRecovery.NONE).findFirst().orElse(ChatRecovery.NONE);
+            if (recovery != ChatRecovery.NONE) add(form, button(recovery.caption(chat), false, event -> openChatClient(chat)), 7);
+            return;
+        }
+        add(form, button(chatOpenLabel(chat), false, event -> openChatClient(chat)), 7);
+        for (var route : routes) {
+            add(form, scopedChatButton(chat, route, () -> requestChatHistory(chat, route)), 7);
+        }
+    }
+
+    private static boolean namedChatRoute(Channel chat, Rule route) {
+        return !route.groups(chat.source).isEmpty() || route.currentQqCourses();
+    }
+
+    private JButton scopedChatButton(Channel chat, Rule route, Runnable onClick) {
+        var groups = route.groups(chat.source);
+        String first = route.currentQqCourses() ? "本学期课程群" : groups.getFirst();
+        int length = first.codePointCount(0, first.length());
+        String group = length > 24 ? first.substring(0, first.offsetByCodePoints(0, 24)) + "…" : first;
+        if (groups.size() > 1) group += "等 " + groups.size() + " 个群";
+        var action = button("补收 " + chat.label + " · " + group, false, event -> onClick.run());
+        action.setToolTipText(SourceCoverage.chatRange(route, chat.source));
+        return action;
     }
 
     private void configureModel() {
@@ -2943,8 +2997,25 @@ public final class Workbench {
     }
 
     private void requestChatHistory(Channel chat) {
-        if (ask(chat.label + "聊天历史", "轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。", "开始补收")) {
-            syncChat(chat, true);
+        requestChatHistory(chat, null);
+    }
+
+    private void requestChatHistory(Channel chat, Rule selected) {
+        if (selected != null && !inbox.rule().chatRoutes(chat.source).contains(selected)) {
+            status.setText("群聊范围已更新，请从汇入状态继续。");
+            if (connectionsWindow != null) connectionsWindow.dispose();
+            return;
+        }
+        var details = new ArrayList<Object>();
+        if (selected != null) {
+            var range = area(SourceCoverage.chatRange(selected, chat.source), 3);
+            range.setColumns(36);
+            range.setEditable(false);
+            details.add(scroll(range));
+        }
+        details.add("轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。");
+        if (ask(chat.label + "聊天历史", details.toArray(), "开始补收")) {
+            syncChat(chat, true, selected);
         }
     }
 
@@ -3103,6 +3174,10 @@ public final class Workbench {
     }
 
     private void syncChat(Channel chat, boolean manual) {
+        syncChat(chat, manual, null);
+    }
+
+    private void syncChat(Channel chat, boolean manual, Rule requestedRoute) {
         if (runningChat != null) {
             if (manual) status.setText("群聊补查正在运行…");
             return;
@@ -3112,12 +3187,16 @@ public final class Workbench {
         if (!manual && !settings.automatic()) return;
         long now = System.currentTimeMillis();
         var learned = inbox.homeworkPatterns();
-        var next = inbox.rule().chatRoutes(chat.source).stream().map(route -> new ChatCheck(route, settings.fileFor(route, base),
+        var next = inbox.rule().chatRoutes(chat.source).stream().filter(route -> requestedRoute == null || route.equals(requestedRoute))
+                .map(route -> new ChatCheck(route, settings.fileFor(route, base),
                         settings.coverage(route, base), settings.course(route), currentCourseRoster(route)))
                 .filter(check -> manual || settings.recheckClient(check.saved(), now)
                         || check.saved().due(check.rule(), check.course(), check.roster(), now, learned))
                 .min(java.util.Comparator.comparingLong(check -> manual ? check.saved().checkedAt() : check.saved().nextCheckAt())).orElse(null);
-        if (next == null) return;
+        if (next == null) {
+            if (manual && requestedRoute != null) status.setText("群聊范围已更新，请从汇入状态继续。");
+            return;
+        }
         Rule current = next.rule();
         var saved = next.saved();
         runningChat = chat;

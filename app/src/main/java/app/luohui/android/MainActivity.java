@@ -225,6 +225,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (preferences.capturing() && !NotificationCapture.isConnected()) refreshNotificationConnection();
         render(true);
         courseAnswersChanged.run();
         Reminders.restore(this);
@@ -2641,8 +2642,13 @@ public final class MainActivity extends Activity {
     private void connectIntakeSources(IntakeConnections plan) {
         LinearLayout actions = dialogContent();
         var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).create();
-        if (plan.notifications() && !listenerGranted()) {
-            ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
+        boolean granted = listenerGranted();
+        if (plan.notifications() && (!granted || !preferences.capturing() || !NotificationCapture.isConnected())) {
+            String label = !granted ? "授权通知采集" : !preferences.capturing() ? "开启通知采集" : "重新接入通知";
+            ui.add(actions, ui.button(label, true, () -> {
+                dialog.dismiss();
+                enableCapture();
+            }), 0);
         }
         Provider requested = switch (plan.course()) {
             case CHAOXING -> Provider.CHAOXING;
