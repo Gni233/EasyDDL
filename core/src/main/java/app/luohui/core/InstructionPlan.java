@@ -26,6 +26,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Include time, source, and status qualifiers for a query in QUERY.
             Use QUERY for another set of records requested as part of a preceding query, even when its clause omits the query verb.
             MEMORY for an explicit request to save, see, correct or forget a long-term memory about a fact, alias or preference.
+            Use MEMORY also for the user's declaration of what their own terminology should mean in future conversations.
             When a clause provides the fact to be remembered in another clause, tag that fact CONTEXT.
             A direct request to change an app rule is still INTAKE or ITEMS, even if it applies in the future.
             CONTEXT only for supporting words unrelated to any additional requested action. Preserve the reach of
@@ -163,6 +164,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        var learned = before.memory.learnAlias(text);
+        if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
         if (CalendarFeed.requested(text)) {
@@ -205,6 +208,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 var query = AgendaQuery.local(source.filters()).scoped(source.target());
                 return new InstructionPlan(before, null, "", null, original, null, null, query, null);
             }
+            var courseQuery = MemoryAliases.courseQuery(text, before.memory);
+            if (courseQuery != null) return queryOnly(before, courseQuery, original);
             return new InstructionPlan(before, null, "", null, original, null, null, AgendaQuery.local(text), null);
         }
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
@@ -227,6 +232,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        var learned = before.memory.learnAlias(text);
+        if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
         if (CalendarFeed.requested(text)) {
@@ -257,6 +264,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 var query = scopedQuery(name, source, before.memory, complete);
                 return new InstructionPlan(before, null, "", null, original, null, null, query, null);
             }
+            var courseQuery = MemoryAliases.courseQuery(text, before.memory);
+            if (courseQuery != null) return queryOnly(before, courseQuery, original);
             var query = AgendaQuery.completeLocal(text);
             if (query != null) return new InstructionPlan(before, null, "", null, original, null, null, query, null);
             if (ItemRules.recognizesLocal(text)) {
@@ -278,8 +287,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
             if (readsOrEditsMemory) {
                 if (otherAction) throw new IllegalArgumentException("请把记忆和其他要求分开说。");
-                var proposal = memory.propose(name, text, complete);
-                return new InstructionPlan(before, null, "", null, original, null, null, null, null, null, proposal);
+                return memoryOnly(before, original, memory.propose(name, text, complete));
             }
         }
         var intakeParts = new ArrayList<String>();
@@ -376,6 +384,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             query = AgendaQuery.response(complete.run(AgendaQuery.request(model, source.filters(), java.time.LocalDate.now(), memory, null)));
         }
         return query.scoped(source.target());
+    }
+
+    private static InstructionPlan memoryOnly(Snapshot before, String original, InstructionMemory.Proposal proposal) {
+        return new InstructionPlan(before, null, "", null, original, null, null, null, null, null, proposal);
     }
 
     private static JSONArray route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,

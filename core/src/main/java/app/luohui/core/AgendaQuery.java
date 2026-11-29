@@ -22,6 +22,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                           Set<AgendaActivity.Type> activityTypes, AgendaSource target, List<AgendaQuery> alternatives) {
     private static final Set<String> FIELDS = Set.of("kinds", "sources", "keywords", "status", "period", "dateBy", "from", "through", "activityTypes");
     static final int MAX_ALTERNATIVES = 4;
+    private static final int KEYWORD_LENGTH = 60;
     private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有啥|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)|发生了什么");
     private static final Pattern ACTIVITY = Pattern.compile("变化|变动|动态|发生了什么");
     private static final Pattern TYPES = Pattern.compile("改期|延期|推迟|(?<!已)取消|重新开放|恢复报名|恢复日程|恢复(?=了|的|[？?。！!]*$)|日历缺席|从日历移除");
@@ -370,6 +371,13 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         catch (IllegalArgumentException specific) { return null; }
     }
 
+    AgendaQuery withKeyword(String keyword) {
+        if (combined() || keyword.length() > KEYWORD_LENGTH) return null;
+        var words = new ArrayList<>(keywords);
+        words.add(keyword);
+        return new AgendaQuery(kinds, sources, words, status, period, dateBy, from, through, activityTypes, target);
+    }
+
     static AgendaQuery namedLocal(List<SourceAlias.QueryPart> parts) {
         return union(parts.stream().map(part -> bindNamedFilter(local(part.filters()), part)).collect(java.util.stream.Collectors.toList()));
     }
@@ -477,7 +485,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         var keywords = new ArrayList<String>();
         for (int i = 0; i < words.length(); i++) {
             String value = words.getString(i).trim();
-            if (value.isBlank() || value.length() > 60 || value.codePoints().anyMatch(Character::isISOControl)) {
+            if (value.isBlank() || value.length() > KEYWORD_LENGTH || value.codePoints().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("查询关键词格式无效。");
             }
             keywords.add(value);

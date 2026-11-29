@@ -8,7 +8,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 record SourceAlias(String alias, Intake.Source source, String name) {
-    private static final String TYPE = "qq\\s*群(?:聊)?|微信\\s*群(?:聊)?|网页源?|网站|栏目";
+    static final String TYPE = "qq\\s*群(?:聊)?|微信\\s*群(?:聊)?|网页源?|网站|栏目";
     private static final int IGNORE_CASE = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
     private static final Pattern NOTE = Pattern.compile("^(?:我说的\\s*)?(.{1,42}?)\\s*(?:就是|是|指的是|指)\\s*(" + TYPE
             + ")\\s*(.{1,122}?)(?:的(?:简称|别名))?[。.!！]?$", IGNORE_CASE);
@@ -50,15 +50,20 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         SourceAlias found = null;
         String query = "";
         for (var alias : bindings(before.memory())) {
-            var match = Pattern.compile("^(" + QUERY_PREFIX + ")(?:来自|从)?\\s*" + alias.subject()
-                    + "\\s*(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")", IGNORE_CASE).matcher(input);
-            if (!match.find()) continue;
+            String filters = queryFilters(input, alias.alias);
+            if (filters == null) continue;
             if (found != null && !found.sameTarget(alias)) throw ambiguous(alias.alias);
             found = alias;
-            query = match.group(1) + input.substring(match.end());
+            query = filters;
         }
         if (found == null) return null;
         return new Search(found.target(before), query);
+    }
+
+    static String queryFilters(String input, String alias) {
+        var match = Pattern.compile("^(" + QUERY_PREFIX + ")(?:来自|从)?\\s*" + subject(alias)
+                + "\\s*(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")", IGNORE_CASE).matcher(input);
+        return match.find() ? match.group(1) + input.substring(match.end()) : null;
     }
 
     static List<QueryPart> combinedSearch(String text, InstructionPlan.Snapshot before) {
@@ -200,13 +205,20 @@ record SourceAlias(String alias, Intake.Source source, String name) {
     private static Set<SourceAlias> bindings(InstructionMemory memory) {
         var aliases = new LinkedHashSet<SourceAlias>();
         for (String note : memory.notes()) {
-            var direct = NOTE.matcher(normalized(note));
-            var reverse = REVERSE.matcher(normalized(note));
-            if (direct.matches()) add(aliases, direct.group(1), direct.group(2), direct.group(3));
-            else if (reverse.matches()) add(aliases, reverse.group(3), reverse.group(1), reverse.group(2));
+            var alias = fromNote(note);
+            if (alias != null) aliases.add(alias);
         }
         return aliases;
     }
+
+    static SourceAlias fromNote(String note) {
+        var direct = NOTE.matcher(normalized(note));
+        if (direct.matches()) return binding(direct.group(1), direct.group(2), direct.group(3));
+        var reverse = REVERSE.matcher(normalized(note));
+        return reverse.matches() ? binding(reverse.group(3), reverse.group(1), reverse.group(2)) : null;
+    }
+
+    static boolean reserved(String alias) { return RESERVED.contains(Intake.normalize(alias)); }
 
     private static IllegalArgumentException ambiguous(String alias) {
         return new IllegalArgumentException("简称「" + alias + "」在记忆里指向多个来源，请写明全名或更新记忆。");
@@ -217,7 +229,7 @@ record SourceAlias(String alias, Intake.Source source, String name) {
                 && PublicSources.requested(clause).isEmpty();
     }
 
-    private static void add(Set<SourceAlias> aliases, String rawAlias, String type, String target) {
+    private static SourceAlias binding(String rawAlias, String type, String target) {
         // The original note editor could trim the outer quote of each of two separately quoted names.
         String opens = "「『“\"";
         String closes = "」』”\"";
@@ -233,10 +245,10 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         }
         String alias = InstructionMemory.unquote(rawAlias).strip();
         String name = InstructionMemory.unquote(target).strip();
-        if (alias.isEmpty() || name.isEmpty() || RESERVED.contains(Intake.normalize(alias)) || name.contains("〈网址〉")) return;
+        if (alias.isEmpty() || name.isEmpty() || reserved(alias) || name.contains("〈网址〉")) return null;
         String platform = Intake.normalize(type);
         var source = platform.startsWith("qq") ? Intake.Source.QQ : platform.startsWith("微信") ? Intake.Source.WECHAT : Intake.Source.IMPORT;
-        aliases.add(new SourceAlias(alias, source, name));
+        return new SourceAlias(alias, source, name);
     }
 
     private boolean sameTarget(SourceAlias other) {
@@ -244,7 +256,9 @@ record SourceAlias(String alias, Intake.Source source, String name) {
                 : ChatGroups.key(name).equals(ChatGroups.key(other.name)));
     }
 
-    private String subject() {
+    private String subject() { return subject(alias); }
+
+    private static String subject(String alias) {
         String literal = Pattern.quote(alias);
         return "(?:「" + literal + "」|『" + literal + "』|“" + literal + "”|\"" + literal + "\"|" + literal + ")";
     }
