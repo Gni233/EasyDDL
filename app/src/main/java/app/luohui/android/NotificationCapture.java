@@ -33,7 +33,7 @@ public final class NotificationCapture extends NotificationListenerService {
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
-                           QqCourseGroups.Observation conversation) {}
+                           CourseChatGroups.Observation conversation) {}
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
@@ -105,16 +105,17 @@ public final class NotificationCapture extends NotificationListenerService {
         });
         if (selected.isEmpty()) return;
         var retained = new EnumMap<Intake.Source, List<Payload>>(Intake.Source.class);
-        var qq = new ArrayList<QqCourseGroups.Observation>();
+        var groups = new EnumMap<Intake.Source, List<CourseChatGroups.Observation>>(Intake.Source.class);
         if (active != null) for (var posted : active) {
             var source = source(posted);
             if (source == null || !selected.containsKey(source)) continue;
             var conversation = chatConversation(posted, ranking);
-            if (conversation != null && source == Intake.Source.QQ && rule.currentQqCourses()) qq.add(conversation);
+            if (conversation != null) groups.computeIfAbsent(source, ignored -> new ArrayList<>()).add(conversation);
             retained.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(payloads(posted, source, true, conversation));
         }
-        if (!qq.isEmpty() && attached.getAsBoolean()) {
-            preferences.withNotificationScope(Intake.Source.QQ, selected.get(Intake.Source.QQ), () -> QqCourseGroups.observe(context, qq));
+        if (attached.getAsBoolean()) {
+            groups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source),
+                    () -> CourseChatGroups.observe(context, source, observations)));
         }
         try (var store = new InboxStore(context)) {
             for (var entry : selected.entrySet()) {
@@ -155,18 +156,17 @@ public final class NotificationCapture extends NotificationListenerService {
         try {
             StatusBarNotification[] active = getActiveNotifications();
             if (active == null) return;
-            var conversations = new LinkedHashMap<String, QqCourseGroups.Observation>();
+            var conversations = new LinkedHashMap<String, CourseChatGroups.Observation>();
             RankingMap ranking;
             try { ranking = getCurrentRanking(); } catch (RuntimeException unavailable) { ranking = null; }
-            var qq = new ArrayList<QqCourseGroups.Observation>();
-            boolean courseGroups = preferences.rule().currentQqCourses();
+            var groups = new EnumMap<Intake.Source, List<CourseChatGroups.Observation>>(Intake.Source.class);
             for (var posted : active) {
                 var group = chatConversation(posted, ranking);
                 if (group == null) continue;
                 conversations.put(posted.getKey(), group);
-                if (courseGroups && source(posted) == Intake.Source.QQ) qq.add(group);
+                groups.computeIfAbsent(source(posted), ignored -> new ArrayList<>()).add(group);
             }
-            if (!qq.isEmpty()) QqCourseGroups.observe(this, qq);
+            groups.forEach((source, observed) -> CourseChatGroups.observe(this, source, observed));
             java.util.Arrays.sort(active, Comparator.comparingLong(StatusBarNotification::getPostTime));
             for (StatusBarNotification posted : active) capture(posted, true, conversations.get(posted.getKey()));
         } catch (RuntimeException unavailable) {
@@ -180,14 +180,14 @@ public final class NotificationCapture extends NotificationListenerService {
             var preferences = new Preferences(this);
             if (!preferences.capturing()) return;
             var conversation = chatConversation(posted, ranking);
-            if (conversation != null && source(posted) == Intake.Source.QQ && preferences.rule().currentQqCourses()) {
-                QqCourseGroups.observe(this, Collections.singletonList(conversation));
+            if (conversation != null) {
+                CourseChatGroups.observe(this, source(posted), Collections.singletonList(conversation));
             }
             capture(posted, false, conversation);
         });
     }
 
-    private void capture(StatusBarNotification posted, boolean backlog, QqCourseGroups.Observation courseConversation) {
+    private void capture(StatusBarNotification posted, boolean backlog, CourseChatGroups.Observation courseConversation) {
         var source = source(posted);
         if (source == null) return;
         var preferences = new Preferences(this);
@@ -205,7 +205,7 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     private static List<Payload> payloads(StatusBarNotification posted, Intake.Source source, boolean backlog,
-                                          QqCourseGroups.Observation courseConversation) {
+                                          CourseChatGroups.Observation courseConversation) {
         Notification notification = posted.getNotification();
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0 || notification.extras == null) return List.of();
         Bundle extras = notification.extras;
@@ -234,7 +234,7 @@ public final class NotificationCapture extends NotificationListenerService {
         return body.isEmpty() ? List.of() : List.of(new Payload(source, origin, group, body, timestamp, courseConversation));
     }
 
-    private static QqCourseGroups.Observation chatConversation(StatusBarNotification posted, RankingMap ranking) {
+    private static CourseChatGroups.Observation chatConversation(StatusBarNotification posted, RankingMap ranking) {
         String app = posted.getPackageName();
         var source = source(posted);
         if (source != Intake.Source.QQ && source != Intake.Source.WECHAT) return null;
@@ -249,7 +249,7 @@ public final class NotificationCapture extends NotificationListenerService {
             if (ranking.getRanking(posted.getKey(), entry) && entry.getChannel() != null) id = entry.getChannel().getConversationId();
         }
         if (id == null || id.trim().isEmpty()) return null;
-        return new QqCourseGroups.Observation(group, CourseProgress.hash(app + '\n' + posted.getUser() + '\n' + id));
+        return new CourseChatGroups.Observation(group, CourseProgress.hash(app + '\n' + posted.getUser() + '\n' + id));
     }
 
     private static boolean save(InboxStore store, Payload payload) {

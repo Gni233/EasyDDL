@@ -325,7 +325,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Map<Long, LocalSync.NativeItem> syncProjection(ItemRules rules) {
         var result = new HashMap<Long, LocalSync.NativeItem>();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         var receipts = readReceipts(getReadableDatabase(),
                 "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 GROUP BY entry_id, source");
         var zone = ZoneId.systemDefault();
@@ -592,9 +592,9 @@ final class InboxStore extends SQLiteOpenHelper {
         return captureNotification(source, origin, group, body, timestamp, null);
     }
 
-    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, QqCourseGroups.Observation conversation) {
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, CourseChatGroups.Observation conversation) {
         Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation);
-        if (source == Intake.Source.QQ && conversation != null && result.id() > 0) CourseSyncJob.schedule(context);
+        if (conversation != null && result.id() > 0 && preferences.rule().courseGroup(source, group)) CourseSyncJob.schedule(context);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -645,14 +645,14 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
-                           QqCourseGroups.Observation conversation) {
+                           CourseChatGroups.Observation conversation) {
         return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
                 conversation, null, null);
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
-                           QqCourseGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit) {
+                           CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -703,14 +703,14 @@ final class InboxStore extends SQLiteOpenHelper {
         String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
-        String qqConversation = liveHomework && !web && source == Intake.Source.QQ && !sourceKey.isEmpty() && conversation != null
-                && !conversation.identity().isEmpty() ? QqCourseGroups.conversationKey(conversation.identity()) : "";
+        String homeworkConversation = liveHomework && !web && !sourceKey.isEmpty() && conversation != null
+                ? AgendaSource.conversationKey(source, conversation.identity()) : "";
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
         if (GeneralItems.supported(candidate.kind()) || topicArticle || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
-                    && !conversation.identity().isEmpty() ? CourseProgress.hash("agenda-conversation\n" + source.name() + "\n" + conversation.identity()) : "";
+                    ? AgendaSource.conversationKey(source, conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
                     sourceKey, conversationKey, imported != null, afterCommit);
         }
@@ -724,7 +724,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, qqConversation, timestamp);
+                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation, timestamp);
                 }
             }
             if (known != null && !platform) {
@@ -797,7 +797,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.update("entries", values, "id = ?", new String[]{Long.toString(previous.id())});
                 result = new Result(previous.id(), known == null, canUpdateDue);
             }
-            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey, qqConversation);
+            if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp, candidate.link(), fingerprint, web, null, sourceKey, homeworkConversation);
             else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
                 clock.put("body", text);
@@ -847,11 +847,11 @@ final class InboxStore extends SQLiteOpenHelper {
     private record NotificationRoute(Intake.Rule rule, Intake.Candidate candidate) {}
 
     private NotificationRoute notificationRoute(Intake.Rule full, Intake.Source source, String group, String sender, String body,
-                                                long timestamp, ZoneId zone, QqCourseGroups.Observation conversation,
+                                                long timestamp, ZoneId zone, CourseChatGroups.Observation conversation,
                                                 Intake.Candidate recognized) {
         NotificationRoute related = null;
         for (var route : IntakeProbe.notification(full, source, group, sender, body, timestamp, zone, recognized,
-                ignored -> conversation != null && QqCourseGroups.verified(context, conversation))) {
+                ignored -> conversation != null && CourseChatGroups.verified(context, conversation))) {
             var match = route.match();
             var candidate = match.candidate();
             if (match.included()) return new NotificationRoute(route.rule(), candidate);
@@ -1058,7 +1058,7 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous != null && replacedClock && before.due() == null && before.state().deadlineDay() == null) {
                 var itemRules = preferences.itemRules();
                 if (itemRules.hasDeadlineMarker(previous.kind())) {
-                    previousRuleDeadline = recoveredDeadline(previous, itemRules, QqCourseGroups.roster(context));
+                    previousRuleDeadline = recoveredDeadline(previous, itemRules, CourseChatGroups.roster(context));
                 }
             }
             var values = new ContentValues();
@@ -1510,7 +1510,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private void preserveCopyReminder(SQLiteDatabase database, long id, List<Entry> duplicates) {
         var anchor = find(database, "id", Long.toString(id));
         var rules = preferences.itemRules();
-        Long effective = exactDeadline(anchor, rules, rules.rules().isEmpty() ? null : QqCourseGroups.roster(context));
+        Long effective = exactDeadline(anchor, rules, rules.rules().isEmpty() ? null : CourseChatGroups.roster(context));
         if (effective == null || effective.equals(anchor.reminderSentFor())
                 || duplicates.stream().noneMatch(duplicate -> effective.equals(duplicate.reminderSentFor()))) return;
         var values = new ContentValues();
@@ -1712,7 +1712,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
         var rules = new Preferences(context).itemRules();
-        return reminderTarget(getReadableDatabase(), ref, now, rules, rules.rules().isEmpty() ? null : QqCourseGroups.roster(context));
+        return reminderTarget(getReadableDatabase(), ref, now, rules, rules.rules().isEmpty() ? null : CourseChatGroups.roster(context));
     }
 
     private AgendaReminder.Target reminderTarget(SQLiteDatabase database, AgendaSelection.Ref ref, long now, ItemRules rules, CourseRoster roster) {
@@ -1782,7 +1782,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     DeadlineEdit.Target deadlineTarget(AgendaSelection.Ref ref) {
         var rules = new Preferences(context).itemRules();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         return deadlineTarget(getReadableDatabase(), ref, rules, roster);
     }
 
@@ -1792,7 +1792,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     AgendaReference.Choices<DeadlineEdit.Target> deadlineTargets(DeadlineFollowUp request, AgendaSelection.Ref scope, Preferences preferences, long now) {
         var rules = preferences.itemRules();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         var database = getReadableDatabase();
         return request.resolve(scope, preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> deadlineTarget(database, ref, rules, roster));
@@ -1804,7 +1804,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     AgendaReference.Choices<AgendaReference.Item> itemTargets(AgendaItemAction action, AgendaSelection.Ref scope, Preferences preferences, long now) {
         var rules = preferences.itemRules();
-        var roster = action.type() == AgendaItemAction.Type.REMINDER && !rules.rules().isEmpty() ? QqCourseGroups.roster(context) : null;
+        var roster = action.type() == AgendaItemAction.Type.REMINDER && !rules.rules().isEmpty() ? CourseChatGroups.roster(context) : null;
         var database = getReadableDatabase();
         return action.resolve(scope, preferences.recentlyOpened(), preferences.agendaSelection(), now,
                 ref -> reminderTarget(database, ref, now, rules, roster), ref -> statusTarget(database, ref));
@@ -1814,7 +1814,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var database = getReadableDatabase();
         var zone = ZoneId.systemDefault();
         var rules = preferences.itemRules();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         return question.resolve(preferences.recentlyOpened(), preferences.agendaSelection(), now, ref -> {
             var item = rememberedEntry(database, ref);
             if (item == null) return null;
@@ -1833,7 +1833,7 @@ final class InboxStore extends SQLiteOpenHelper {
         HomeworkDates.Date time = correction;
         if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general().status().sourceClosed()) {
             var rules = preferences.itemRules();
-            var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+            var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
             time = sourceDeadline(item, rules, roster);
         }
         var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? evidence(item.id()).stream()
@@ -1857,7 +1857,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     boolean applyDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
         var rules = new Preferences(context).itemRules();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
@@ -1884,7 +1884,7 @@ final class InboxStore extends SQLiteOpenHelper {
         if (targets.isEmpty()) return false;
         long now = System.currentTimeMillis();
         var rules = new Preferences(context).itemRules();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
@@ -2071,16 +2071,17 @@ final class InboxStore extends SQLiteOpenHelper {
         return Set.copyOf(result);
     }
 
-    Set<String> reviewQqCourseNotices(Map<String, String> checkedGroups, long now) {
+    Set<String> reviewChatCourseNotices(Map<String, String> checkedGroups, Intake.Rule rule, long now) {
         if (checkedGroups.isEmpty()) return Set.of();
         var cutoff = Long.toString(CourseReview.cutoff(now, ZoneId.systemDefault()));
         var courses = new HashSet<String>();
-        try (var rows = getReadableDatabase().rawQuery("SELECT e.link, v.provenance, v.timestamp FROM entries e"
+        try (var rows = getReadableDatabase().rawQuery("SELECT e.link, v.source, v.context, v.provenance, v.timestamp FROM entries e"
                 + " JOIN evidence v ON v.entry_id=e.id WHERE e.kind='HOMEWORK' AND e.demo=0"
-                + " AND e.updated>=? AND v.source='QQ' AND v.timestamp>=? AND v.provenance<>''", new String[]{cutoff, cutoff})) {
+                + " AND e.updated>=? AND v.source IN ('QQ','WECHAT') AND v.timestamp>=? AND v.provenance<>''", new String[]{cutoff, cutoff})) {
             while (rows.moveToNext()) {
-                if (CourseLinks.assignmentKey(rows.getString(0)) == null) {
-                    addVerifiedClasses(courses, checkedGroups, rows.getString(1), rows.getLong(2));
+                if (CourseLinks.assignmentKey(rows.getString(0)) == null
+                        && rule.courseGroup(Intake.Source.valueOf(rows.getString(1)), rows.getString(2))) {
+                    addVerifiedClasses(courses, checkedGroups, rows.getString(3), rows.getLong(4));
                 }
             }
         }
@@ -2160,6 +2161,7 @@ final class InboxStore extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         long cutoff = CourseReview.cutoff(now, zone);
         var learned = preferences.homeworkPatterns();
+        var rule = preferences.rule();
         int changes = 0;
         database.beginTransaction();
         try {
@@ -2179,7 +2181,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     originals.add(new HomeworkMatch.Original(original.context(), original.body(), original.link(), course, false));
                     String group = original.web() ? "" : AgendaSource.groupKey(original.source(), original.context());
                     if (!group.isEmpty()) chats.add(group);
-                    if (!checkedGroups.isEmpty() && original.source() == Intake.Source.QQ && original.timestamp() >= cutoff) {
+                    if (!checkedGroups.isEmpty() && original.timestamp() >= cutoff && rule.courseGroup(original.source(), original.context())) {
                         addVerifiedClasses(classes, checkedGroups, original.provenance(), original.timestamp());
                     }
                 }
@@ -2231,7 +2233,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var learned = preferences.homeworkPatterns();
         var rules = preferences.itemRules();
         var intake = preferences.rule();
-        var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         var zone = ZoneId.systemDefault();
         long since = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         var database = getWritableDatabase();

@@ -291,7 +291,7 @@ public final class MainActivity extends Activity {
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
-        itemRoster = itemRules.rules().isEmpty() ? null : QqCourseGroups.roster(this);
+        itemRoster = itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(this);
         boolean home = !settingsOpen && openedId < 0;
         int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         root.removeAllViews();
@@ -450,7 +450,7 @@ public final class MainActivity extends Activity {
         var focus = memory.focusedUpdates();
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
-        var roster = focus == null ? null : QqCourseGroups.roster(this);
+        var roster = focus == null ? null : CourseChatGroups.roster(this);
         boolean scoped = focus != null && focus.query().usesTargets();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = focus == null ? Map.<Long, Map<ItemRules.Source, Long>>of() : store.syncedReceipts();
@@ -1203,7 +1203,7 @@ public final class MainActivity extends Activity {
         long received = preferences.lastNotification(source);
         String coverage = received == 0 ? "未记录到匹配通知" : "最近收录 " + Reminders.date(received);
         if (rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
-        if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + QqCourseGroups.coverage(this);
+        if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + CourseChatGroups.coverage(this);
         var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);
         if (replay != null) coverage += "\n" + replay.describe(Reminders::date);
         return coverage;
@@ -1367,7 +1367,7 @@ public final class MainActivity extends Activity {
     private String previewItemRules(ItemRules current, ItemRules draft) {
         var facts = new ArrayList<ItemRules.Facts>();
         var after = new ArrayList<ItemRules.Facts>();
-        var roster = QqCourseGroups.roster(this);
+        var roster = CourseChatGroups.roster(this);
         for (var item : store.all()) if (!item.done()) {
             facts.add(itemFacts(item, roster));
             var date = recoverDate(item, draft, roster);
@@ -2055,7 +2055,7 @@ public final class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
         var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
-        var roster = QqCourseGroups.roster(this);
+        var roster = CourseChatGroups.roster(this);
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var entries = new LinkedHashMap<Long, ItemActions.Entry>();
@@ -2512,7 +2512,7 @@ public final class MainActivity extends Activity {
             case CHOOSE, NONE -> null;
         };
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
-                && preferences.rule().currentQqCourses() && QqCourseGroups.roster(this) == null
+                && preferences.rule().currentQqCourses() && CourseChatGroups.roster(this) == null
                 && !courses.hasSession(Provider.UCAS);
         if (needsQqCatalog && requested != Provider.UCAS) {
             ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);

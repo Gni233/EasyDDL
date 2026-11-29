@@ -76,7 +76,7 @@ public final class Reminders extends BroadcastReceiver {
         var preferences = new Preferences(context);
         var settings = preferences.reminderSettings();
         if (!enabled(context)) return;
-        var roster = settings.rules().rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var roster = settings.rules().rules().isEmpty() ? null : CourseChatGroups.roster(context);
         long now = System.currentTimeMillis();
         try (InboxStore store = new InboxStore(context)) {
             for (var reminder : store.dueReminders(now, settings, roster)) {
@@ -105,7 +105,7 @@ public final class Reminders extends BroadcastReceiver {
             Long at = null;
             long now = System.currentTimeMillis();
             if (enabled(context)) {
-                var roster = settings.rules().rules().isEmpty() ? null : QqCourseGroups.roster(context);
+                var roster = settings.rules().rules().isEmpty() ? null : CourseChatGroups.roster(context);
                 try (InboxStore store = new InboxStore(context)) { at = store.nextReminderAt(now, settings, roster); }
             }
             AlarmManager alarms = context.getSystemService(AlarmManager.class);

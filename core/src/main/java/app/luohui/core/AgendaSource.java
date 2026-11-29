@@ -18,6 +18,11 @@ public record AgendaSource(ItemRules.Source platform, String key, String label) 
         return CourseProgress.hash("agenda-group\n" + platform.name() + "\n" + ChatGroups.key(group));
     }
 
+    public static String conversationKey(Intake.Source platform, String identity) {
+        return !ChatGroups.supports(platform) || identity == null || identity.isBlank() ? ""
+                : CourseProgress.hash("agenda-conversation\n" + platform.name() + "\n" + identity);
+    }
+
     public static String websiteKey(String address) {
         return address == null || address.isBlank() ? "" : RememberedWebsite.id(address);
     }

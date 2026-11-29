@@ -3167,21 +3167,23 @@ public final class Workbench {
         if (rule.courseHomework(provider.core())) return Set.of();
         long now = System.currentTimeMillis();
         var targets = new java.util.HashSet<>(inbox.reviewCourses(provider.core(), now));
-        if (provider == Provider.UCAS && rule.currentQqCourses()) {
-            CourseReview.addCurrentTargets(targets, inbox.reviewQqCourseNotices(verifiedQqCourseGroups(currentCourseRoster(rule)), now));
+        if (provider == Provider.UCAS && rule.courseCatalogOnly(provider.core())) {
+            var roster = CourseRoster.read(inbox.directory(), now);
+            CourseReview.addCurrentTargets(targets, inbox.reviewChatCourseNotices(verifiedCourseGroups(roster), now));
         }
         return Set.copyOf(targets);
     }
 
-    private Map<String, String> verifiedQqCourseGroups(CourseRoster roster) {
+    private Map<String, String> verifiedCourseGroups(CourseRoster roster) {
         var rule = inbox.rule();
-        if (roster == null || roster.targets().isEmpty() || !rule.currentQqCourses()) return Map.of();
-        var base = rule.forSource(Source.QQ);
+        if (roster == null || roster.targets().isEmpty()) return Map.of();
         var groups = new java.util.HashMap<String, String>();
-        for (var route : rule.chatRoutes(Source.QQ)) {
-            if (route.currentQqCourses()) {
-                var saved = chatSettings.get(Channel.QQ).coverage(route, base);
-                groups.putAll(saved.verifiedCourseGroups(route, roster));
+        for (var chat : CHAT_SOURCES) {
+            var base = rule.forSource(chat.source);
+            var settings = chatSettings.get(chat);
+            for (var route : rule.chatRoutes(chat.source)) {
+                if (!route.currentQqCourses() && route.groups(chat.source).isEmpty()) continue;
+                groups.putAll(settings.coverage(route, base).verifiedCourseGroups(chat.source, rule, route, roster));
             }
         }
         return groups;
@@ -3310,7 +3312,7 @@ public final class Workbench {
                         if (!run.storageFailed && !run.partial && !run.backfillIncomplete && !report.partial()
                                 && report.scanned() == report.total() && report.total() == run.backfillCourses
                                 && run.backfill.stream().anyMatch(CourseBackfill.Work::canBind)
-                                && inbox.bindCourseBackfill(run.backfill, verifiedQqCourseGroups(run.roster))) {
+                                && inbox.bindCourseBackfill(run.backfill, verifiedCourseGroups(run.roster))) {
                             render(selected);
                             reminders();
                         }
@@ -3430,7 +3432,7 @@ public final class Workbench {
             }
         }
         if (!reviewCourses(provider).isEmpty()) text += "\n核对已收录作业的提交状态";
-        else if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n仅用于匹配本学期 QQ 课程群";
+        else if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n用于匹配已汇入的课程群";
         if (run == null && saved != null && enabled && courseSync.canResume(provider)) {
             long now = System.currentTimeMillis();
             long planned = courseSync.nextCheck(provider, now, scope);

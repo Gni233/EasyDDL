@@ -137,9 +137,9 @@ final class CourseSync {
         long now = System.currentTimeMillis();
         try (var inbox = new InboxStore(context)) {
             var courses = new java.util.HashSet<>(inbox.reviewCourses(provider, now));
-            if (provider == Provider.UCAS && rule.currentQqCourses()) {
+            if (provider == Provider.UCAS && rule.courseCatalogOnly(provider)) {
                 CourseReview.addCurrentTargets(courses,
-                        inbox.reviewQqCourseNotices(QqCourseGroups.verifiedTargets(context, QqCourseGroups.roster(context)), now));
+                        inbox.reviewChatCourseNotices(CourseChatGroups.verifiedTargets(context, rule, CourseChatGroups.roster(context)), rule, now));
             }
             return Set.copyOf(courses);
         }
@@ -275,8 +275,7 @@ final class CourseSync {
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
                 java.util.function.Supplier<Integer> bind = () -> inbox.bindCourseBackfill(rows,
-                        provider == Provider.UCAS && preferences.rule().currentQqCourses()
-                                ? QqCourseGroups.verifiedTargets(application, roster) : Map.of());
+                        provider == Provider.UCAS ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of());
                 if (reviewed.isEmpty()) preferences.withCurrentCourseScope(provider, scope, bind, 0);
                 else preferences.withCurrentCourseReview(provider, scope, reviewed, bind, 0);
             } catch (RuntimeException unavailable) {

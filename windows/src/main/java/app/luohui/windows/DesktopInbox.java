@@ -1283,23 +1283,23 @@ final class DesktopInbox {
         return Set.copyOf(courses);
     }
 
-    Set<String> reviewQqCourseNotices(Map<String, String> checkedGroups, long now) {
+    Set<String> reviewChatCourseNotices(Map<String, String> checkedGroups, long now) {
         if (checkedGroups.isEmpty()) return Set.of();
         long cutoff = CourseReview.cutoff(now, zone);
         var courses = new LinkedHashSet<String>();
         for (var item : items) {
             if (!item.sample && item.kind == Kind.HOMEWORK && item.updated >= cutoff && CourseLinks.assignmentKey(item.link) == null) {
-                courses.addAll(verifiedQqClasses(item, checkedGroups, cutoff));
+                courses.addAll(verifiedChatClasses(item, checkedGroups, cutoff));
             }
         }
         return Set.copyOf(courses);
     }
 
-    static Set<String> verifiedQqClasses(Item item, Map<String, String> checkedGroups, long cutoff) {
+    static Set<String> verifiedChatClasses(Item item, Map<String, String> checkedGroups, long cutoff) {
         var classes = new LinkedHashSet<String>();
         for (var source : item.evidence) {
-            if (source.channel != Channel.QQ || source.approximate || source.time < cutoff) continue;
-            String group = AgendaSource.groupKey(Intake.Source.QQ, source.origin);
+            if (!ChatGroups.supports(source.channel.source) || source.approximate || source.time < cutoff) continue;
+            String group = AgendaSource.groupKey(source.channel.source, source.origin);
             String target = checkedGroups.get(group);
             if (target != null && AgendaSource.receipts(source.provenance, source.time).containsKey(group)) classes.add(target);
         }

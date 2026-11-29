@@ -113,15 +113,18 @@ final class ChatHistory {
         boolean needsClient() { return state.equals("NOT_OPEN") || state.equals("LOGIN_REQUIRED"); }
         long lastCheck(Rule rule, String course) { return plan != null && plan.matches(rule, course) ? checkedAt : 0; }
 
-        Map<String, String> verifiedCourseGroups(Rule route, CourseRoster roster) {
-            if (checkedAt <= 0 || !state.equals("DONE") || plan == null || !plan.matches(route, "", roster)) return Map.of();
+        Map<String, String> verifiedCourseGroups(Intake.Source source, Rule full, Rule route, CourseRoster roster) {
+            if (!route.kinds().contains(Kind.HOMEWORK) || checkedAt <= 0 || !state.equals("DONE") || plan == null
+                    || !plan.matches(route, "", roster)) return Map.of();
+            var named = route.groups(source).stream().map(ChatGroups::key).collect(java.util.stream.Collectors.toSet());
             var groups = new LinkedHashMap<String, String>();
             bindings.forEach((name, exactTitle) -> {
                 if (ambiguous.contains(name) || missing.contains(name)) return;
                 String course = roster.courseForGroup(exactTitle);
-                if (course == null || !ChatGroups.key(course).equals(name)) return;
+                if (course == null || (route.currentQqCourses() ? !ChatGroups.key(course).equals(name) : !named.contains(name))
+                        || !full.acceptsChatRoute(source, exactTitle, route)) return;
                 String target = roster.targets().get(course);
-                if (target != null) groups.put(AgendaSource.groupKey(Intake.Source.QQ, exactTitle), target);
+                if (target != null) groups.put(AgendaSource.groupKey(source, exactTitle), target);
             });
             return Map.copyOf(groups);
         }

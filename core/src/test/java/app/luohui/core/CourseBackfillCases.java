@@ -2,7 +2,9 @@ package app.luohui.core;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -88,6 +90,14 @@ public final class CourseBackfillCases {
         require(review.equals(Set.of("881/33", "@882/49")) && CourseReview.includes(review, "882/49")
                 && !CourseReview.includes(review, "882/50") && !CourseReview.includes(review, "882"),
                 "directory-only targets require an exact class in the current catalog");
+        var chatsOnly = new Intake.Rule(EnumSet.of(Intake.Source.WECHAT), EnumSet.of(Intake.Kind.HOMEWORK), 24, true, List.of());
+        var namedChat = chatsOnly.withChatSelection(chatsOnly, Map.of(Intake.Source.WECHAT, List.of(GROUP)), "");
+        require(!chatsOnly.courseCatalogOnly(CourseLinks.Provider.UCAS) && namedChat.courseCatalogOnly(CourseLinks.Provider.UCAS)
+                && !namedChat.courseCatalogOnly(CourseLinks.Provider.CHAOXING) && namedChat.courseGroup(Intake.Source.WECHAT, GROUP)
+                && !namedChat.courseGroup(Intake.Source.QQ, GROUP) && !namedChat.courseGroup(Intake.Source.WECHAT, "别的群"),
+                "only an explicit homework group's own platform can bootstrap its current class");
+        require(!AgendaSource.conversationKey(Intake.Source.QQ, "same-id").equals(AgendaSource.conversationKey(Intake.Source.WECHAT, "same-id")),
+                "a reused conversation identifier never proves a different source");
         System.out.println("PASS open and closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
     }
 

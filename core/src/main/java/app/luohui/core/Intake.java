@@ -382,7 +382,22 @@ public final class Intake {
         }
 
         public boolean courseCatalogOnly(CourseLinks.Provider provider) {
-            return provider == CourseLinks.Provider.UCAS && currentQqCourses && !courseHomework(provider);
+            return provider == CourseLinks.Provider.UCAS && !courseHomework(provider)
+                    && (currentQqCourses || !namedHomeworkGroups(Source.QQ).isEmpty() || !namedHomeworkGroups(Source.WECHAT).isEmpty());
+        }
+
+        public Set<String> namedHomeworkGroups(Source source) {
+            if (!ChatGroups.supports(source)) return Set.of();
+            var groups = new LinkedHashSet<String>();
+            for (var route : chatRoutes(source)) if (route.kinds.contains(Kind.HOMEWORK)) groups.addAll(route.groups(source));
+            groups.removeIf(group -> chatRoutes(source, group).stream()
+                    .noneMatch(route -> route.kinds.contains(Kind.HOMEWORK) && !route.groups(source).isEmpty()));
+            return Set.copyOf(groups);
+        }
+
+        public boolean courseGroup(Source source, String group) {
+            return ChatGroups.supports(source) && group != null && !group.isBlank() && chatRoutes(source, group).stream()
+                    .anyMatch(route -> route.kinds.contains(Kind.HOMEWORK) && (route.currentQqCourses() || !route.groups(source).isEmpty()));
         }
 
         Rule withCourseProviders(Set<CourseLinks.Provider> providers) {

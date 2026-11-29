@@ -172,7 +172,7 @@ final class HomeworkMerge {
                 if (!group.isEmpty()) chats.add(group);
             }
             if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof,
-                    chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedQqClasses(item, checkedGroups, cutoff)));
+                    chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff)));
         }
         var transfers = new LinkedHashMap<Long, Long>();
         boolean changed = false;

@@ -354,7 +354,7 @@ final class CourseDiscovery {
 
     private boolean saveRoster() {
         if (roster == null) return false;
-        var before = QqCourseGroups.roster(context);
+        var before = CourseChatGroups.roster(context);
         try { roster.save(context.getFilesDir().toPath()); }
         catch (IOException unavailable) { return false; }
         if (before == null || !before.scope().equals(roster.scope()) || !before.targets().equals(roster.targets())) {
