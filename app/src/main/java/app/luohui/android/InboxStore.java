@@ -52,6 +52,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
@@ -93,7 +94,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Preferences preferences;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 14);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 15);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -127,10 +128,11 @@ final class InboxStore extends SQLiteOpenHelper {
         createActivityHistory(database);
         createAgendaUpdates(database);
         createSyncJournal(database);
+        createSyncReceipts(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 14) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 15) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -160,10 +162,21 @@ final class InboxStore extends SQLiteOpenHelper {
             UUID workspace = LocalSync.savedWorkspace(readSyncField(database, "stored"));
             if (workspace != null) database.execSQL("UPDATE sync_journal SET workspace = ? WHERE id = 1", new Object[]{workspace.toString()});
         }
+        if (oldVersion < 15) createSyncReceipts(database);
     }
 
     private static void createSyncJournal(SQLiteDatabase database) {
         database.execSQL("CREATE TABLE sync_journal (id INTEGER PRIMARY KEY CHECK (id = 1), stored TEXT NOT NULL, workspace TEXT)");
+    }
+
+    private static void createSyncReceipts(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE sync_receipts (
+                    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                    source TEXT NOT NULL, received_at INTEGER NOT NULL,
+                    PRIMARY KEY (entry_id, source)
+                )
+                """);
     }
 
     SyncState prepareSync(UUID workspace) throws Exception {
@@ -268,10 +281,30 @@ final class InboxStore extends SQLiteOpenHelper {
     private Map<Long, LocalSync.NativeItem> syncProjection(ItemRules rules) {
         var result = new HashMap<Long, LocalSync.NativeItem>();
         var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
+        var receipts = readReceipts(getReadableDatabase(),
+                "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 GROUP BY entry_id, source");
         for (var item : all()) {
             if (item.demo()) continue;
             result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
-                    item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(), item.link()));
+                    item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
+                    item.link(), receipts.getOrDefault(item.id(), Map.of())));
+        }
+        return result;
+    }
+
+    Map<Long, Map<ItemRules.Source, Long>> syncedReceipts() { return readSyncReceipts(getReadableDatabase()); }
+
+    private static Map<Long, Map<ItemRules.Source, Long>> readSyncReceipts(SQLiteDatabase database) {
+        return readReceipts(database, "SELECT entry_id, source, received_at FROM sync_receipts");
+    }
+
+    private static Map<Long, Map<ItemRules.Source, Long>> readReceipts(SQLiteDatabase database, String query) {
+        var result = new HashMap<Long, Map<ItemRules.Source, Long>>();
+        try (var rows = database.rawQuery(query, null)) {
+            while (rows.moveToNext()) {
+                result.computeIfAbsent(rows.getLong(0), id -> new EnumMap<>(ItemRules.Source.class))
+                        .put(ItemRules.Source.valueOf(rows.getString(1)), rows.getLong(2));
+            }
         }
         return result;
     }
@@ -323,6 +356,23 @@ final class InboxStore extends SQLiteOpenHelper {
         values.put("stored", journal.encode());
         values.put("workspace", journal.workspace().toString());
         if (database.replaceOrThrow("sync_journal", null, values) < 0) throw new IllegalStateException("无法保存同步记录。");
+        var previous = readSyncReceipts(database);
+        var next = journal.receiptIndex();
+        for (long id : previous.keySet()) {
+            if (!previous.get(id).equals(next.get(id))) {
+                database.delete("sync_receipts", "entry_id = ?", new String[]{Long.toString(id)});
+            }
+        }
+        for (var entry : next.entrySet()) {
+            if (entry.getValue().equals(previous.get(entry.getKey()))) continue;
+            for (var receipt : entry.getValue().entrySet()) {
+                values.clear();
+                values.put("entry_id", entry.getKey());
+                values.put("source", receipt.getKey().name());
+                values.put("received_at", receipt.getValue());
+                database.insertOrThrow("sync_receipts", null, values);
+            }
+        }
     }
 
     private long restoreSync(SQLiteDatabase database, UUID portableId, Entry local, LocalSync.Change change, ZoneId zone, long now) {

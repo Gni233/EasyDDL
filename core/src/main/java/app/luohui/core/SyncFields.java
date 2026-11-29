@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Map;
 
 /** Converts the data owned by sync without using the source fields to reconstruct local evidence. */
 public final class SyncFields {
@@ -13,7 +14,7 @@ public final class SyncFields {
     public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
                                                 HomeworkDates.Date sourceDate, HomeworkDates.Date correction,
                                                 GeneralItems.State state, boolean done, Long completed, boolean submitted,
-                                                Integer reminder, String link) {
+                                                Integer reminder, String link, Map<ItemRules.Source, Long> receipts) {
         var date = correction == null ? sourceDate : correction;
         var day = date == null ? state.allDay() : date.exactTime() == null && !date.approximate() ? date.day() : null;
         Long time = date == null ? null : date.exactTime();
@@ -30,7 +31,7 @@ public final class SyncFields {
         var titleForSync = title.isBlank() ? "未命名事项" : title.substring(0, Math.min(500, title.length()));
         var value = new SyncState.Item(new SyncState.Summary(kind, titleForSync, Math.max(1, received)), deadline,
                 new SyncState.Completion(status, status == SyncState.Status.OPEN || completed == null || completed <= 0 ? null : completed),
-                reminder);
+                reminder, receipts);
         return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null);
     }
 

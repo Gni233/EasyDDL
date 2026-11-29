@@ -17,6 +17,7 @@ import java.util.UUID;
 public final class SyncState {
     private static final int FORMAT = 1;
     private static final int FORMAT_WITH_DEFAULTS = 2;
+    private static final int FORMAT_WITH_RECEIPTS = 3;
     private static final int MAX_ITEMS = 15_000;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
 
@@ -47,7 +48,12 @@ public final class SyncState {
         }
     }
 
-    public record Item(Summary summary, Deadline deadline, Completion completion, Integer reminderMinutes) {
+    public record Item(Summary summary, Deadline deadline, Completion completion, Integer reminderMinutes,
+                       Map<ItemRules.Source, Long> receipts) {
+        public Item(Summary summary, Deadline deadline, Completion completion, Integer reminderMinutes) {
+            this(summary, deadline, completion, reminderMinutes, Map.of());
+        }
+
         public Item {
             Objects.requireNonNull(summary);
             Objects.requireNonNull(deadline);
@@ -55,7 +61,18 @@ public final class SyncState {
             if (reminderMinutes != null && (reminderMinutes < 0 || reminderMinutes > ReminderSchedule.MAX_MINUTES)) {
                 throw new IllegalArgumentException("Invalid item reminder");
             }
+            receipts = Map.copyOf(receipts);
+            if (receipts.values().stream().anyMatch(at -> at <= 0)) throw new IllegalArgumentException("Invalid source timestamp");
         }
+    }
+
+    static Map<ItemRules.Source, Long> mergeReceipts(Map<ItemRules.Source, Long> left, Map<ItemRules.Source, Long> right) {
+        if (left.isEmpty()) return right;
+        if (right.isEmpty()) return left;
+        var merged = new EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
+        merged.putAll(left);
+        right.forEach((source, at) -> merged.merge(source, at, Math::min));
+        return Map.copyOf(merged);
     }
 
     private record Stamp(long count, UUID device) implements Comparable<Stamp> {
@@ -86,17 +103,18 @@ public final class SyncState {
     }
 
     private record Row(Field<Summary> summary, Field<Deadline> deadline, Field<Completion> completion,
-                       Field<Integer> reminder, Stamp deleted) {
-        static Row deleted(Stamp revision) { return new Row(null, null, null, null, revision); }
+                       Field<Integer> reminder, Map<ItemRules.Source, Long> receipts, Stamp deleted) {
+        static Row deleted(Stamp revision) { return new Row(null, null, null, null, Map.of(), revision); }
 
-        Item value() { return new Item(summary.value, deadline.value, completion.value, reminder.value); }
+        Item value() { return new Item(summary.value, deadline.value, completion.value, reminder.value, receipts); }
 
         static Row edit(Row row, Item item, Stamp revision) {
             if (row == null) return new Row(new Field<>(revision, item.summary), new Field<>(revision, item.deadline),
-                    new Field<>(revision, item.completion), new Field<>(revision, item.reminderMinutes), null);
+                    new Field<>(revision, item.completion), new Field<>(revision, item.reminderMinutes), item.receipts, null);
             if (row.deleted != null) throw new IllegalArgumentException("已删除的事项需要新的标识才能重新加入。");
             return new Row(Field.edit(row.summary, item.summary, revision), Field.edit(row.deadline, item.deadline, revision),
-                    Field.edit(row.completion, item.completion, revision), Field.edit(row.reminder, item.reminderMinutes, revision), null);
+                    Field.edit(row.completion, item.completion, revision), Field.edit(row.reminder, item.reminderMinutes, revision),
+                    mergeReceipts(row.receipts, item.receipts), null);
         }
 
         static Row merge(Row left, Row right) {
@@ -105,7 +123,8 @@ public final class SyncState {
             }
             if (right.deleted != null) return right;
             return new Row(Field.merge(left.summary, right.summary), Field.merge(left.deadline, right.deadline),
-                    Field.merge(left.completion, right.completion), Field.merge(left.reminder, right.reminder), null);
+                    Field.merge(left.completion, right.completion), Field.merge(left.reminder, right.reminder),
+                    mergeReceipts(left.receipts, right.receipts), null);
         }
     }
 
@@ -136,6 +155,11 @@ public final class SyncState {
     public boolean isDeleted(UUID id) {
         var row = rows.get(id);
         return row != null && row.deleted != null;
+    }
+
+    Map<ItemRules.Source, Long> receipts(UUID id) {
+        var row = rows.get(id);
+        return row == null ? Map.of() : row.receipts;
     }
 
     public SyncRules rules() {
@@ -198,6 +222,7 @@ public final class SyncState {
 
     JSONObject encode() throws Exception {
         var entries = new JSONArray();
+        boolean hasReceipts = false;
         for (var entry : new TreeMap<>(rows).entrySet()) {
             var row = entry.getValue();
             var data = new JSONObject().put("id", entry.getKey().toString());
@@ -210,10 +235,17 @@ public final class SyncState {
                 data.put("deadline", encodeField(row.deadline, encodeDeadline(date)));
                 data.put("completion", encodeField(row.completion, new JSONArray().put(status.status.name()).put(nullable(status.time))));
                 data.put("reminder", encodeField(row.reminder, nullable(row.reminder.value)));
+                if (!row.receipts.isEmpty()) {
+                    hasReceipts = true;
+                    var records = new JSONObject();
+                    for (var receipt : new TreeMap<>(row.receipts).entrySet()) records.put(receipt.getKey().name(), receipt.getValue());
+                    data.put("receipts", records);
+                }
             }
             entries.put(data);
         }
-        var data = new JSONObject().put("format", agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS)
+        int format = hasReceipts ? FORMAT_WITH_RECEIPTS : agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS;
+        var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
             data.put("intake", encodeField(intake, SyncRules.encodeIntake(intake.value)));
@@ -232,7 +264,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format != FORMAT && format != FORMAT_WITH_DEFAULTS) throw new IllegalArgumentException("同步格式版本不受支持。");
+        if (format < FORMAT || format > FORMAT_WITH_RECEIPTS) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
         var entries = data.getJSONArray("items");
@@ -255,12 +287,12 @@ public final class SyncState {
                             throw new IllegalArgumentException("Invalid item reminder");
                         }
                         return minutes;
-                    }), null);
+                    }), readReceipts(row, format), null);
             if (rows.putIfAbsent(id, value) != null) throw new IllegalArgumentException("Duplicate item ID");
         }
         if (data.has("intake") != data.has("rules")) throw new IllegalArgumentException("Incomplete sync settings");
         var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
-        if (format == FORMAT_WITH_DEFAULTS) {
+        if (format == FORMAT_WITH_DEFAULTS || format == FORMAT_WITH_RECEIPTS && data.has("agendaDefaults")) {
             var encoded = data.getJSONObject("agendaDefaults");
             for (var keys = encoded.keys(); keys.hasNext(); ) {
                 String key = keys.next();
@@ -275,6 +307,20 @@ public final class SyncState {
         return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,
                 array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null, data.has("rules") ? readField(data, "rules", clock,
                 array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults);
+    }
+
+    private static Map<ItemRules.Source, Long> readReceipts(JSONObject row, int format) throws JSONException {
+        if (!row.has("receipts")) return Map.of();
+        if (format != FORMAT_WITH_RECEIPTS) throw new IllegalArgumentException("同步格式与数据不匹配。");
+        var encoded = row.getJSONObject("receipts");
+        var receipts = new EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
+        for (var keys = encoded.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            long at = encoded.getLong(key);
+            if (at <= 0) throw new IllegalArgumentException("Invalid source timestamp");
+            receipts.put(ItemRules.Source.valueOf(key), at);
+        }
+        return Map.copyOf(receipts);
     }
 
     private interface ReadValue<T> { T read(JSONArray field) throws Exception; }

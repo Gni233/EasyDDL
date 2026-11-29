@@ -3,6 +3,7 @@ package app.luohui.core;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
@@ -22,7 +23,7 @@ public final class SyncStateCases {
 
     public static void main(String[] args) throws Exception {
         verify();
-        System.out.println("PASS encrypted sync data, defaults, independent changes, deletion, and conditional writes");
+        System.out.println("PASS encrypted sync data, defaults, platform receipts, independent changes, deletion, and conditional writes");
     }
 
     public static byte[] fromWindows() throws Exception {
@@ -92,6 +93,7 @@ public final class SyncStateCases {
         require(SyncExchange.exchange(WORKSPACE, KEY, windows, repo).sameRevision(combined), "reconnect does not lose edits");
         verifyLocalJournal(baseline);
         verifyAgendaDefaults();
+        verifySourceReceipts();
     }
 
     private static void verifyLocalJournal(SyncState.Item baseline) throws Exception {
@@ -180,6 +182,59 @@ public final class SyncStateCases {
                 "clearing a restored default immediately after apply reaches other devices");
         require(roundTrip.restoreMemory(scopedMemory).agendaDefaults().get(Intake.Kind.HOMEWORK).equals(scoped),
                 "remote removal leaves a device-specific default in place");
+    }
+
+    private static void verifySourceReceipts() throws Exception {
+        var baseline = initial();
+        var original = baseline.items().get(ITEM);
+        var qq = ItemRules.Source.QQ;
+        var wechat = ItemRules.Source.WECHAT;
+        var course = ItemRules.Source.CHAOXING;
+        long messageDay = CAPTURED + 86_400_000;
+        long courseDay = messageDay + 86_400_000;
+        var windows = baseline.edit(WINDOWS, Map.of(ITEM, new SyncState.Item(original.summary(), original.deadline(),
+                original.completion(), null, Map.of(qq, CAPTURED, wechat, messageDay))), Set.of(), null);
+        var completed = complete(baseline).items().get(ITEM).completion();
+        var android = baseline.edit(ANDROID, Map.of(ITEM, new SyncState.Item(original.summary(), original.deadline(),
+                completed, null, Map.of(qq, CAPTURED - 60_000, course, courseDay))), Set.of(), null);
+        var merged = windows.merge(android);
+        require(merged.sameRevision(android.merge(windows)) && merged.sameRevision(merged.merge(baseline)),
+                "platform metadata converges, including when an older device reports no metadata");
+        var restored = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, merged)).items().get(ITEM);
+        require(restored.receipts().equals(Map.of(qq, CAPTURED - 60_000, wechat, messageDay, course, courseDay))
+                && restored.completion().equals(completed) && merged.encode().getInt("format") == 3,
+                "encrypted restoral preserves the earliest observed time and separate completion");
+        require(windows.edit(WINDOWS, Map.of(), Set.of(ITEM), null).merge(android).isDeleted(ITEM)
+                && windows.edit(WINDOWS, Map.of(), Set.of(ITEM), null).encode().getInt("format") == 1,
+                "deleting the item drops its platform metadata");
+
+        var kind = Intake.Kind.HOMEWORK;
+        var fact = new AgendaQuery.Fact(3, new ItemRules.Facts(kind, original.summary().title(), "", Set.of(), original.deadline().day()),
+                original.summary().title(), List.of(), null, completed.time(), true, false, false, false, false, List.of(), restored.receipts());
+        for (var source : List.of(qq, wechat, course, ItemRules.Source.WEB)) {
+            var query = new AgendaQuery(Set.of(kind), Set.of(source), List.of(), AgendaQuery.Status.ALL,
+                    AgendaQuery.Period.ANY, AgendaQuery.DateBy.RECEIVED, null, null);
+            boolean expect = source != ItemRules.Source.WEB;
+            require(query.find(List.of(fact), CAPTURED, ZoneOffset.UTC).contains(fact) == expect,
+                    "platform query works with an empty local evidence list for " + source);
+            if (expect) require(query.basis(fact, ZoneOffset.UTC).equals(java.time.Instant.ofEpochMilli(restored.receipts().get(source))
+                    .atZone(ZoneOffset.UTC).toLocalDate()), "received date comes from that platform");
+        }
+        var group = new AgendaSource(qq, AgendaSource.groupKey(Intake.Source.QQ, "本机名册"), "本机名册");
+        var scoped = new AgendaQuery(Set.of(kind), Set.of(qq), List.of(), AgendaQuery.Status.ALL,
+                AgendaQuery.Period.ANY, AgendaQuery.DateBy.RECEIVED, null, null).scoped(group);
+        require(scoped.find(List.of(fact), CAPTURED, ZoneOffset.UTC).isEmpty() && fact.origins().isEmpty(),
+                "platform information cannot stand in for a named source or an original");
+
+        var rules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var memory = InstructionMemory.empty();
+        var store = LocalSync.open(null, WORKSPACE);
+        var first = new LocalSync.NativeItem(restored, null);
+        var second = new LocalSync.NativeItem(original, null);
+        var staged = store.observe(Map.of(1L, first, 2L, second), id -> id, rules, memory);
+        var combined = staged.observe(Map.of(2L, second), id -> 2L, rules, memory);
+        require(combined.receiptIndex().equals(Map.of(2L, restored.receipts())),
+                "an observed item merge transfers receipts to its surviving item");
     }
 
     private static SyncState initial() throws Exception {

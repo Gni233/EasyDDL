@@ -167,6 +167,7 @@ final class DesktopInbox {
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
     private long nextId = 1;
     private String syncJournal = "";
+    private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
     private UUID syncWorkspace;
 
     DesktopInbox(Path path, ZoneId zone) throws IOException {
@@ -324,8 +325,14 @@ final class DesktopInbox {
         for (var item : values) {
             if (item.sample || !visible(item) && !tracked.contains(item.id)) continue;
             var date = item.due != null ? HomeworkDates.fromTime(item.due, false, zone) : recoveredDeadline(item, rules, roster);
+            var receipts = new java.util.EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
+            for (var evidence : item.evidence) {
+                if (!evidence.approximate && evidence.time > 0) {
+                    receipts.merge(ItemRules.Source.valueOf(evidence.channel.name()), evidence.time, Math::min);
+                }
+            }
             result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.correctedDeadline(),
-                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link));
+                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts));
         }
         return result;
     }
@@ -360,11 +367,14 @@ final class DesktopInbox {
             commit(updated, newRule, feeds, pendingWebsites, next, rules, memory, recentAgenda, agendaSelection,
                     recentlyOpened, discussion, transfers, Map.of(), 0);
             syncWorkspace = journal.workspace();
+            syncReceipts = journal.receiptIndex();
         } catch (Exception unavailable) {
             syncJournal = previous;
             throw unavailable;
         }
     }
+
+    Map<ItemRules.Source, Long> syncedReceipts(long id) { return syncReceipts.getOrDefault(id, Map.of()); }
 
     Item item(long id) {
         return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
@@ -1476,6 +1486,10 @@ final class DesktopInbox {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
             syncJournal = values.getProperty("sync.journal", "");
             syncWorkspace = LocalSync.savedWorkspace(syncJournal);
+            if (syncWorkspace != null) {
+                try { syncReceipts = LocalSync.open(syncJournal, syncWorkspace).receiptIndex(); }
+                catch (Exception invalid) { /* Keep the local inbox available when the optional sync journal cannot be read. */ }
+            }
             if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
             instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
             recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));

@@ -2234,7 +2234,7 @@ public final class Workbench {
                 title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                 item.completedAt(), item.done(), item.submitted(),
                 item.general().status() == GeneralItems.Status.CANCELLED, item.sample(),
-                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes);
+                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes, inbox.syncedReceipts(item.id()));
     }
 
     private void showAgendaReminder(AgendaReminder edit) {

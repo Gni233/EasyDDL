@@ -153,6 +153,7 @@ public final class LocalSync {
         var retained = new LinkedHashMap<Long, Link>();
         var removed = new HashSet<UUID>();
         var used = new HashSet<UUID>();
+        var transferredReceipts = new HashMap<Long, Map<ItemRules.Source, Long>>();
         links.forEach((id, link) -> {
             if (current.containsKey(id)) {
                 retained.put(id, link);
@@ -162,8 +163,15 @@ public final class LocalSync {
         links.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             if (current.containsKey(entry.getKey())) return;
             long target = redirects.applyAsLong(entry.getKey());
-            if (current.containsKey(target) && retained.putIfAbsent(target, entry.getValue()) == null) used.add(entry.getValue().id);
-            else removed.add(entry.getValue().id);
+            var id = entry.getValue().id;
+            if (current.containsKey(target)) {
+                transferredReceipts.merge(target, state.receipts(id), SyncState::mergeReceipts);
+                if (retained.putIfAbsent(target, entry.getValue()) == null) {
+                    used.add(id);
+                    return;
+                }
+            }
+            removed.add(id);
         });
         var previouslySynced = state.items();
         var edited = new HashMap<UUID, SyncState.Item>();
@@ -185,7 +193,8 @@ public final class LocalSync {
                         actual.summary().equals(before.summary()) ? agreed.summary() : actual.summary(),
                         actual.deadline().equals(before.deadline()) ? agreed.deadline() : actual.deadline(),
                         actual.completion().equals(before.completion()) ? agreed.completion() : actual.completion(),
-                        Objects.equals(actual.reminderMinutes(), before.reminderMinutes()) ? agreed.reminderMinutes() : actual.reminderMinutes()));
+                        Objects.equals(actual.reminderMinutes(), before.reminderMinutes()) ? agreed.reminderMinutes() : actual.reminderMinutes(),
+                        SyncState.mergeReceipts(actual.receipts(), transferredReceipts.getOrDefault(entry.getKey(), Map.of()))));
                 retained.put(entry.getKey(), new Link(old.id, actual));
             }
         });
@@ -208,6 +217,15 @@ public final class LocalSync {
         var locations = new HashMap<UUID, Long>();
         links.forEach((local, link) -> locations.put(link.id, local));
         return locations;
+    }
+
+    public Map<Long, Map<ItemRules.Source, Long>> receiptIndex() {
+        var result = new HashMap<Long, Map<ItemRules.Source, Long>>();
+        links.forEach((local, link) -> {
+            var receipts = state.receipts(link.id);
+            if (!receipts.isEmpty()) result.put(local, receipts);
+        });
+        return Map.copyOf(result);
     }
 
     public LocalSync applied(SyncState merged, Map<UUID, Long> locations, Map<Long, NativeItem> current, SyncRules rules,

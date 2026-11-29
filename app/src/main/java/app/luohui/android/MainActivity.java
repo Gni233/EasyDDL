@@ -91,6 +91,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -452,6 +453,7 @@ public final class MainActivity extends Activity {
         var roster = focus == null ? null : QqCourseGroups.roster(this);
         boolean scoped = focus != null && focus.query().usesTargets();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
+        var receipts = focus == null ? Map.<Long, Map<ItemRules.Source, Long>>of() : store.syncedReceipts();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
             var item = store.find(mark.itemId());
@@ -460,7 +462,7 @@ public final class MainActivity extends Activity {
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
             var originals = focus != null || item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
             boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, originals,
-                    scoped, List.of()), event, now, zone);
+                    scoped, List.of(), receipts.getOrDefault(item.id(), Map.of())), event, now, zone);
             updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item, originals)));
         }
         if (updates.isEmpty()) return;
@@ -2057,6 +2059,7 @@ public final class MainActivity extends Activity {
         var entries = new LinkedHashMap<Long, ItemActions.Entry>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         var changes = query.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
+        var receipts = store.syncedReceipts();
         boolean scoped = query.usesTargets();
         for (var item : store.all()) {
             var point = point(item);
@@ -2066,8 +2069,12 @@ public final class MainActivity extends Activity {
                 refs.put(item.id(), new AgendaSelection.Ref(item.id(), originals.get(0).key()));
                 var entry = itemEntry(item, originals);
                 if (entry != null) entries.put(item.id(), entry);
+            } else {
+                var ref = store.itemRef(item.id());
+                if (ref != null) refs.put(item.id(), ref);
             }
-            facts.add(agendaFact(item, point, roster, originals, scoped, changes.getOrDefault(item.id(), List.of())));
+            facts.add(agendaFact(item, point, roster, originals, scoped, changes.getOrDefault(item.id(), List.of()),
+                    receipts.getOrDefault(item.id(), Map.of())));
         }
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
@@ -2119,7 +2126,7 @@ public final class MainActivity extends Activity {
     }
 
     private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,
-                                        boolean scoped, List<AgendaActivity> changes) {
+                                        boolean scoped, List<AgendaActivity> changes, Map<ItemRules.Source, Long> syncedReceipts) {
         var origins = new ArrayList<AgendaQuery.Origin>();
         for (var record : originals) {
             var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
@@ -2130,7 +2137,7 @@ public final class MainActivity extends Activity {
                 title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                 item.completedAt(), item.done(), item.submitted(),
                 item.general().status() == GeneralItems.Status.CANCELLED, item.demo(),
-                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes);
+                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes, syncedReceipts);
     }
 
     private void showAgendaReminder(AgendaReminder edit) {

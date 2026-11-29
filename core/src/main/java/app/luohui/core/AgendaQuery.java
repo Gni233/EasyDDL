@@ -14,8 +14,10 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources, List<String> keywords,
                           Status status, Period period, DateBy dateBy, LocalDate from, LocalDate through,
@@ -110,7 +112,12 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
     public record Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins,
                        Long preciseDue, Long completed, boolean done, boolean submitted, boolean cancelled,
-                       boolean sample, boolean sourceMissing, List<AgendaActivity> changes) {
+                       boolean sample, boolean sourceMissing, List<AgendaActivity> changes,
+                       Map<ItemRules.Source, Long> syncedReceipts) {
+        public Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins, Long preciseDue, Long completed,
+                    boolean done, boolean submitted, boolean cancelled, boolean sample, boolean sourceMissing, List<AgendaActivity> changes) {
+            this(id, item, displayTitle, origins, preciseDue, completed, done, submitted, cancelled, sample, sourceMissing, changes, Map.of());
+        }
         public Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins, Long preciseDue, Long completed,
                     boolean done, boolean submitted, boolean cancelled, boolean sample, boolean sourceMissing) {
             this(id, item, displayTitle, origins, preciseDue, completed, done, submitted, cancelled, sample, sourceMissing, List.of());
@@ -597,11 +604,12 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 item.item.sources(), earlier.time() == null ? earlier.day() : day(earlier.time(), zone));
         return new Fact(item.id, previous, item.displayTitle, item.origins, earlier == null ? item.preciseDue : earlier.time(),
                 closed ? null : item.completed, !closed && item.done, item.submitted, !closed && item.cancelled,
-                item.sample, !closed && item.sourceMissing, item.changes);
+                item.sample, !closed && item.sourceMissing, item.changes, item.syncedReceipts);
     }
 
     private boolean matchesFields(Fact row) {
-        if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
+        if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty()
+                && Collections.disjoint(sources, row.item.sources()) && Collections.disjoint(sources, row.syncedReceipts.keySet())) return false;
         if (target != null && row.origins().stream().noneMatch(this::chosenOrigin)) return false;
         boolean matchesStatus = switch (status) {
             case OPEN -> !row.done && !row.cancelled && !row.sourceMissing;
@@ -635,7 +643,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return switch (dateBy) {
             case DEADLINE -> fact.item.date();
             case COMPLETED -> day(fact.completed, zone);
-            case RECEIVED -> day(fact.origins.stream().filter(this::chosenOrigin).map(this::receiptTime).min(Long::compare).orElse(null), zone);
+            case RECEIVED -> day(receiptOrigins(fact).filter(this::chosenOrigin).map(this::receiptTime).min(Long::compare).orElse(null), zone);
             case ACTIVITY -> {
                 var event = activity(fact, zone);
                 yield event == null ? null : day(event.at(), zone);
@@ -643,16 +651,21 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         };
     }
 
+    // Only date calculations use these unnamed records. Group matching still requires a local receipt.
+    private Stream<Origin> receiptOrigins(Fact fact) {
+        var originals = fact.origins.stream();
+        if (target != null || fact.syncedReceipts.isEmpty()) return originals;
+        return Stream.concat(originals, fact.syncedReceipts.entrySet().stream()
+                .map(entry -> new Origin(entry.getKey(), "", entry.getValue())));
+    }
+
     private AgendaActivity receipt(Fact fact, ZoneId zone) {
         if (!acceptsType(AgendaActivity.Type.RECEIVED)) return null;
-        var first = fact.origins().stream().filter(origin -> target == null || chosenOrigin(origin))
-                .mapToLong(this::receiptTime).filter(time -> time > 0).min();
-        if (first.isPresent() && acceptsActivityDay(first.getAsLong(), zone)) {
-            for (var origin : fact.origins()) if (chosenOrigin(origin) && receiptTime(origin) == first.getAsLong()) {
-                return new AgendaActivity(AgendaActivity.Type.RECEIVED, origin.source(), first.getAsLong());
-            }
-        }
-        return null;
+        var first = receiptOrigins(fact).filter(origin -> target == null || chosenOrigin(origin))
+                .filter(origin -> receiptTime(origin) > 0)
+                .min(Comparator.comparingLong(this::receiptTime).thenComparing(origin -> !chosenOrigin(origin))).orElse(null);
+        return first != null && chosenOrigin(first) && acceptsActivityDay(receiptTime(first), zone)
+                ? new AgendaActivity(AgendaActivity.Type.RECEIVED, first.source(), receiptTime(first)) : null;
     }
 
     private AgendaActivity activity(Fact fact, ZoneId zone) {
