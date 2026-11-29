@@ -562,6 +562,36 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
                 .thenComparingLong(match -> match.fact.id);
     }
 
+    public boolean relatesToUpdate(Fact item, AgendaActivity event, long time, ZoneId zone) {
+        LocalDate today = day(time, zone);
+        var before = priorUpdateFact(item, event, zone);
+        for (var filter : anchor(today).filtersInOrder()) {
+            if (filter.matchesUpdate(item, event, today, time, zone)
+                    || before != null && filter.matchesUpdate(before, event, today, time, zone)) return true;
+        }
+        return false;
+    }
+
+    private boolean matchesUpdate(Fact item, AgendaActivity event, LocalDate today, long time, ZoneId zone) {
+        if (!matchesFields(item)) return false;
+        if (dateBy != DateBy.ACTIVITY) return matchesDate(item, today, time, zone);
+        return event == null ? receipt(item, zone) != null : acceptsType(event.type())
+                && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone);
+    }
+
+    private static Fact priorUpdateFact(Fact item, AgendaActivity event, ZoneId zone) {
+        if (event == null) return null;
+        boolean closed = !item.submitted && (event.type() == AgendaActivity.Type.CANCELLED && item.cancelled
+                || event.type() == AgendaActivity.Type.SOURCE_MISSING && item.sourceMissing);
+        var earlier = event.before();
+        if (!closed && earlier == null) return null;
+        var previous = earlier == null ? item.item : new ItemRules.Facts(item.item.kind(), item.item.title(), item.item.course(),
+                item.item.sources(), earlier.time() == null ? earlier.day() : day(earlier.time(), zone));
+        return new Fact(item.id, previous, item.displayTitle, item.origins, earlier == null ? item.preciseDue : earlier.time(),
+                closed ? null : item.completed, !closed && item.done, item.submitted, !closed && item.cancelled,
+                item.sample, !closed && item.sourceMissing, item.changes);
+    }
+
     private boolean matchesFields(Fact row) {
         if (!kinds.isEmpty() && !kinds.contains(row.item.kind()) || !sources.isEmpty() && Collections.disjoint(sources, row.item.sources())) return false;
         if (target != null && row.origins().stream().noneMatch(this::chosenOrigin)) return false;
@@ -605,16 +635,20 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         };
     }
 
-    private AgendaActivity activity(Fact fact, ZoneId zone) {
+    private AgendaActivity receipt(Fact fact, ZoneId zone) {
+        if (!acceptsType(AgendaActivity.Type.RECEIVED)) return null;
         var first = fact.origins().stream().filter(origin -> target == null || chosenOrigin(origin))
                 .mapToLong(this::receiptTime).filter(time -> time > 0).min();
-        AgendaActivity latest = null;
-        if (acceptsType(AgendaActivity.Type.RECEIVED) && first.isPresent() && acceptsActivityDay(first.getAsLong(), zone)) {
+        if (first.isPresent() && acceptsActivityDay(first.getAsLong(), zone)) {
             for (var origin : fact.origins()) if (chosenOrigin(origin) && receiptTime(origin) == first.getAsLong()) {
-                latest = new AgendaActivity(AgendaActivity.Type.RECEIVED, origin.source(), first.getAsLong());
-                break;
+                return new AgendaActivity(AgendaActivity.Type.RECEIVED, origin.source(), first.getAsLong());
             }
         }
+        return null;
+    }
+
+    private AgendaActivity activity(Fact fact, ZoneId zone) {
+        AgendaActivity latest = receipt(fact, zone);
         for (var event : fact.changes()) {
             if (acceptsType(event.type()) && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone)
                     && (latest == null || event.at() >= latest.at())) latest = event;

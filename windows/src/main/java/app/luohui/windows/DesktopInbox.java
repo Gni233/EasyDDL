@@ -339,6 +339,10 @@ final class DesktopInbox {
         writeInstructionMemory(instructionMemory.editSavedQuery(expected, updated));
     }
 
+    void followUpdates(SavedAgendaQuery focus) throws IOException {
+        writeInstructionMemory(instructionMemory.followUpdates(focus));
+    }
+
     private void writeInstructionMemory(InstructionMemory next) throws IOException {
         if (next != instructionMemory) commit(items, rule, feeds, pendingWebsites, nextId, itemRules, next, recentAgenda, agendaSelection,
                 recentlyOpened, discussion);

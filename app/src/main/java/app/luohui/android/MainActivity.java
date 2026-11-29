@@ -404,6 +404,12 @@ public final class MainActivity extends Activity {
             renderUpdateCount();
             return;
         }
+        var memory = preferences.ruleSnapshot().memory();
+        var focus = memory.focusedUpdates();
+        long now = System.currentTimeMillis();
+        var zone = ZoneId.systemDefault();
+        var roster = focus == null ? null : QqCourseGroups.roster(this);
+        boolean scoped = focus != null && focus.query().usesTargets();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
@@ -411,18 +417,49 @@ public final class MainActivity extends Activity {
             if (item == null) continue;
             var ref = store.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event));
+            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster,
+                    store.evidence(item.id()), scoped, List.of()), event, now, zone);
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized));
         }
         if (updates.isEmpty()) return;
-        var labels = updates.stream().map(row -> row.title() + "\n" + row.caption(ZoneId.systemDefault())).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle(AgendaUpdate.HEADING).setItems(labels, (dialog, position) -> {
+        updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
+        var labels = updates.stream().map(row -> row.title() + "\n" + row.caption(zone)).toArray(String[]::new);
+        String heading = AgendaUpdate.HEADING + (focus == null ? "" : " · " + focus.name());
+        var builder = new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, position) -> {
             var ref = updates.get(position).ref();
             if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
         }).setNegativeButton("关闭", null).setNeutralButton(AgendaUpdate.REVIEWED, (dialog, button) -> {
             store.reviewUpdates(pending.get(0).sequence());
             renderUpdateCount();
-        }).show();
+        });
+        if (!memory.savedQueries().isEmpty()) builder.setPositiveButton(AgendaUpdate.FOCUS, (dialog, button) -> chooseUpdateFocus(memory));
+        builder.show();
+    }
+
+    private void chooseUpdateFocus(InstructionMemory memory) {
+        var queries = memory.savedQueries();
+        var labels = new ArrayList<>(List.of(AgendaUpdate.BY_TIME));
+        queries.forEach(query -> labels.add(query.name()));
+        var focus = memory.focusedUpdates();
+        new AlertDialog.Builder(this).setTitle(AgendaUpdate.FOCUS).setNegativeButton("取消", null)
+                .setSingleChoiceItems(labels.toArray(String[]::new), focus == null ? 0 : queries.indexOf(focus) + 1, (dialog, index) -> {
+                    dialog.dismiss();
+                    followUpdates(index == 0 ? null : queries.get(index - 1), true);
+                }).show();
+    }
+
+    private void followUpdates(SavedAgendaQuery focus, boolean reopen) {
+        executor.execute(() -> {
+            try {
+                preferences.followUpdates(focus);
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    toast(AgendaUpdate.focusResult(focus));
+                    if (reopen) showUpdates();
+                });
+            } catch (Exception unavailable) { main.post(() -> toast(instructionError(unavailable))); }
+        });
     }
 
     private void showSourceFilter() {
@@ -991,7 +1028,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.4.81", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.4.82", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1362,6 +1399,8 @@ public final class MainActivity extends Activity {
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             var snapshot = preferences.ruleSnapshot();
+            var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
+            if (focus != null) return () -> () -> followUpdates(focus.query(), false);
             var edit = SavedQueryEdit.read(text, snapshot.memory());
             if (edit != null) return () -> {
                 var updated = edit.propose(query -> remote ? model.instructionPlan(query, snapshot, null) : InstructionPlan.local(query, snapshot));
@@ -1774,25 +1813,14 @@ public final class MainActivity extends Activity {
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
-        var changes = query.usesActivity()
-                ? store.agendaActivity() : java.util.Map.<Long, List<app.luohui.core.AgendaActivity>>of();
+        var changes = query.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         boolean scoped = query.usesTargets();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
             var originals = store.evidence(item.id());
             if (!originals.isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), originals.get(0).key()));
-            var origins = new ArrayList<AgendaQuery.Origin>();
-            for (var record : originals) {
-                var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
-                origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp(),
-                        scoped ? AgendaSource.receipts(record.provenance(), record.timestamp()) : java.util.Map.of()));
-            }
-            facts.add(new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
-                    title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
-                    item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.demo(),
-                    item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes.getOrDefault(item.id(), List.of())));
+            facts.add(agendaFact(item, point, roster, originals, scoped, changes.getOrDefault(item.id(), List.of())));
         }
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
@@ -1829,6 +1857,21 @@ public final class MainActivity extends Activity {
             if (ref == null) toast(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
         });
+    }
+
+    private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,
+                                        boolean scoped, List<AgendaActivity> changes) {
+        var origins = new ArrayList<AgendaQuery.Origin>();
+        for (var record : originals) {
+            var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
+            origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp(),
+                    scoped ? AgendaSource.receipts(record.provenance(), record.timestamp()) : java.util.Map.of()));
+        }
+        return new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
+                title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
+                item.completedAt(), item.done(), item.submitted(),
+                item.general().status() == GeneralItems.Status.CANCELLED, item.demo(),
+                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes);
     }
 
     private void showAgendaReminder(AgendaReminder edit) {

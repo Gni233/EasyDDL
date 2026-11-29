@@ -621,15 +621,23 @@ public final class Workbench {
             renderUpdateCount();
             return;
         }
+        var memory = inbox.ruleSnapshot().memory();
+        var focus = memory.focusedUpdates();
+        long now = System.currentTimeMillis();
+        var roster = focus == null ? null : CourseRoster.read(inbox.directory(), now);
+        boolean scoped = focus != null && focus.query().usesTargets();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
             var item = inbox.item(mark.itemId());
             if (item == null) continue;
             var ref = inbox.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
-            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event));
+            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, List.of()),
+                    event, now, zone);
+            updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized));
         }
         if (updates.isEmpty()) return;
+        updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
         var list = new JList<>(updates.stream().map(row -> row.title() + "   ·   " + row.caption(zone)).toArray(String[]::new));
         var renderer = new javax.swing.DefaultListCellRenderer();
         renderer.putClientProperty("html.disable", true);
@@ -639,17 +647,48 @@ public final class Workbench {
         list.setVisibleRowCount(Math.min(12, updates.size()));
         var pane = scroll(list);
         pane.setPreferredSize(new Dimension(540, Math.min(330, Math.max(80, updates.size() * 30))));
-        String[] choices = {"查看详情", AgendaUpdate.REVIEWED, "关闭"};
-        int result = JOptionPane.showOptionDialog(frame, pane, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]);
+        var body = column(PAPER);
+        if (focus != null) add(body, label(AgendaUpdate.focusLabel(focus), 13, MUTED, false), 8);
+        add(body, pane, 0);
+        var choices = new ArrayList<>(List.of("查看详情", AgendaUpdate.REVIEWED, "关闭"));
+        if (!memory.savedQueries().isEmpty()) choices.add(AgendaUpdate.FOCUS);
+        int result = JOptionPane.showOptionDialog(frame, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
         if (result == 0 && list.getSelectedIndex() >= 0) {
             var ref = updates.get(list.getSelectedIndex()).ref();
             if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
-        } else if (result == 1) apply(() -> {
-            inbox.reviewUpdates(pending.getFirst().sequence());
-            renderUpdateCount();
-        });
+        } else if (result == 1) {
+            apply(() -> {
+                inbox.reviewUpdates(pending.getFirst().sequence());
+                renderUpdateCount();
+            });
+        } else if (result == 3) chooseUpdateFocus(memory);
+    }
+
+    private void chooseUpdateFocus(InstructionMemory memory) {
+        var queries = memory.savedQueries();
+        var labels = new ArrayList<>(List.of(AgendaUpdate.BY_TIME));
+        queries.forEach(query -> labels.add(query.name()));
+        var choices = new JList<>(labels.toArray(String[]::new));
+        choices.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        var focus = memory.focusedUpdates();
+        choices.setSelectedIndex(focus == null ? 0 : queries.indexOf(focus) + 1);
+        var pane = scroll(choices);
+        pane.setPreferredSize(new Dimension(350, Math.min(260, Math.max(72, labels.size() * 24))));
+        if (!ask(AgendaUpdate.FOCUS, pane, "使用")) return;
+        int index = choices.getSelectedIndex();
+        if (index >= 0) followUpdates(index == 0 ? null : queries.get(index - 1), true);
+    }
+
+    private void followUpdates(SavedAgendaQuery focus, boolean reopen) {
+        try {
+            apply(() -> {
+                inbox.followUpdates(focus);
+                status.setText(AgendaUpdate.focusResult(focus));
+                if (reopen) SwingUtilities.invokeLater(this::showUpdates);
+            });
+        } catch (IllegalArgumentException stale) { error(stale.getMessage()); }
     }
 
     private HomeworkDates.Date recoveredDate(Item item) {
@@ -1232,6 +1271,11 @@ public final class Workbench {
                         return;
                     }
                     var snapshot = inbox.ruleSnapshot();
+                    var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
+                    if (focus != null) {
+                        followUpdates(focus.query(), false);
+                        return;
+                    }
                     var edit = SavedQueryEdit.read(text, snapshot.memory());
                     if (edit != null) {
                         if (remote) startModelDraft(() -> edit.propose(query -> model.instructionPlan(config, query, snapshot, null)),
@@ -1830,15 +1874,7 @@ public final class Workbench {
             var point = point(item);
             indexed.put(item.id(), point);
             if (!item.evidence().isEmpty()) refs.put(item.id(), new AgendaSelection.Ref(item.id(), item.evidence().getFirst().key()));
-            var origins = item.evidence().stream().filter(source -> !source.approximate())
-                    .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time(),
-                            scoped ? AgendaSource.receipts(source.provenance(), source.time()) : java.util.Map.of())).toList();
-            facts.add(new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
-                    title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
-                    item.completedAt(), item.done(), item.submitted(),
-                    item.general().status() == GeneralItems.Status.CANCELLED, item.sample(),
-                    item.general().status() == GeneralItems.Status.SOURCE_MISSING,
-                    changes ? inbox.activity(item.id()) : List.of()));
+            facts.add(agendaFact(item, point, roster, scoped, changes ? inbox.activity(item.id()) : List.of()));
         }
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
@@ -1884,6 +1920,17 @@ public final class Workbench {
             if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
             else openAnswerDetails(ref, null);
         }
+    }
+
+    private AgendaQuery.Fact agendaFact(Item item, Timeline.Point point, CourseRoster roster, boolean scoped, List<AgendaActivity> changes) {
+        var origins = item.evidence().stream().filter(source -> !source.approximate())
+                .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time(),
+                        scoped ? AgendaSource.receipts(source.provenance(), source.time()) : java.util.Map.of())).toList();
+        return new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
+                title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
+                item.completedAt(), item.done(), item.submitted(),
+                item.general().status() == GeneralItems.Status.CANCELLED, item.sample(),
+                item.general().status() == GeneralItems.Status.SOURCE_MISSING, changes);
     }
 
     private void showAgendaReminder(AgendaReminder edit) {

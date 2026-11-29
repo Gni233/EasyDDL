@@ -166,6 +166,13 @@ final class Preferences {
         }
     }
 
+    void followUpdates(SavedAgendaQuery focus) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            var current = instructionMemory();
+            writeInstructionMemory(current, current.followUpdates(focus));
+        }
+    }
+
     private void writeInstructionMemory(InstructionMemory previous, InstructionMemory next) throws Exception {
         if (next != previous && !store.edit().putString("instructionMemory", next.encoded()).commit()) {
             throw new IllegalStateException("无法保存记忆，请重试。");

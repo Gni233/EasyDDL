@@ -8,7 +8,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
-public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries) {
+public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries,
+                                String updateFocus) {
     public static final String CLEAR_PROMPT = "删除本机的长期记忆、常用查询、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
     public static final String NOTE_HINT = "例如：记住，程设是 QQ 群『C 语言程序设计』的简称。";
     public static final String PREVIEW = "预览记忆";
@@ -44,6 +45,12 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         turns = Collections.unmodifiableList(new ArrayList<>(turns.subList(Math.max(0, turns.size() - LIMIT), turns.size())));
         notes = List.copyOf(notes);
         savedQueries = List.copyOf(savedQueries);
+        String key = SavedAgendaQuery.key(updateFocus);
+        updateFocus = savedQueries.stream().anyMatch(entry -> SavedAgendaQuery.key(entry.name()).equals(key)) ? key : "";
+    }
+
+    public InstructionMemory(List<Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries) {
+        this(turns, notes, savedQueries, "");
     }
 
     public InstructionMemory(List<Turn> turns, List<String> notes) { this(turns, notes, List.of()); }
@@ -58,6 +65,14 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         return savedQueries.stream().filter(entry -> SavedAgendaQuery.key(entry.name()).equals(key)).findFirst().orElse(null);
     }
 
+    public SavedAgendaQuery focusedUpdates() { return updateFocus.isEmpty() ? null : savedQuery(updateFocus); }
+
+    public InstructionMemory followUpdates(SavedAgendaQuery focus) {
+        if (focus != null && !focus.equals(savedQuery(focus.name()))) throw new IllegalArgumentException(SavedAgendaQuery.STALE);
+        String key = focus == null ? "" : SavedAgendaQuery.key(focus.name());
+        return key.equals(updateFocus) ? this : new InstructionMemory(turns, notes, savedQueries, key);
+    }
+
     public InstructionMemory editSavedQuery(SavedAgendaQuery expected, SavedAgendaQuery updated) {
         var current = savedQuery(updated == null ? expected.name() : updated.name());
         if (!java.util.Objects.equals(current, expected)) throw new IllegalArgumentException(SavedAgendaQuery.STALE);
@@ -69,7 +84,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= SavedAgendaQuery.LIMIT) throw new IllegalArgumentException("最多保存 " + SavedAgendaQuery.LIMIT + " 条常用查询。");
             next.add(updated);
         }
-        return new InstructionMemory(turns, notes, next);
+        return new InstructionMemory(turns, notes, next, updateFocus);
     }
 
     public static boolean readsNotes(String instruction) { return READ.matcher(instruction.strip()).matches(); }
@@ -100,7 +115,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             if (next.size() >= NOTE_LIMIT) throw new IllegalArgumentException("最多可保存 " + NOTE_LIMIT + " 条长期记忆，请先忘记一条。");
             next.add(edit.note());
         }
-        return new InstructionMemory(turns, next, savedQueries);
+        return new InstructionMemory(turns, next, savedQueries, updateFocus);
     }
 
     Proposal propose(String model, String instruction, InstructionPlan.Complete complete) throws Exception {
@@ -155,7 +170,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         if (!original.equals(note) && notes.contains(note)) throw new IllegalArgumentException("已有相同的记忆，请核对后再试。");
         var next = new ArrayList<>(notes);
         next.set(index - 1, note);
-        return new Proposal("原记忆\n" + original + "\n\n更新为\n" + note, new InstructionMemory(turns, next, savedQueries));
+        return new Proposal("原记忆\n" + original + "\n\n更新为\n" + note, new InstructionMemory(turns, next, savedQueries, updateFocus));
     }
 
     public InstructionMemory remember(String requirement, String applied) {
@@ -169,7 +184,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         var turn = new Turn(text, cleaned(applied, 650), identities(websiteIds), identities(chatIds));
         if (!next.isEmpty() && next.get(next.size() - 1).equals(turn)) return this;
         next.add(turn);
-        return new InstructionMemory(next, notes, savedQueries);
+        return new InstructionMemory(next, notes, savedQueries, updateFocus);
     }
 
     private static List<String> identities(List<String> values) {
@@ -186,6 +201,7 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
             for (var entry : savedQueries) queries.put(entry.json());
             document.put("savedQueries", queries);
         }
+        if (!updateFocus.isEmpty()) document.put("updateFocus", updateFocus);
         return document.toString();
     }
 
@@ -232,7 +248,8 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
                     // Keep other entries if one saved note is damaged.
                 }
             }
-            return new InstructionMemory(result.turns, notes, SavedAgendaQuery.stored(document == null ? null : document.optJSONArray("savedQueries")));
+            return new InstructionMemory(result.turns, notes, SavedAgendaQuery.stored(document == null ? null : document.optJSONArray("savedQueries")),
+                    document == null ? "" : document.optString("updateFocus", ""));
         } catch (Exception invalid) { return empty(); }
     }
 
@@ -260,6 +277,8 @@ public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String>
         if (!discussed.isBlank()) entries.add("上次问答 · " + discussed);
         if (!opened.isBlank()) entries.add("最近打开 · " + opened);
         if (query != null) entries.add("最近查询 · " + query.summary());
+        var focus = focusedUpdates();
+        if (focus != null) entries.add(AgendaUpdate.focusLabel(focus));
         entries.add(summary());
         return String.join("\n\n", entries);
     }
