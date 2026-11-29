@@ -1393,7 +1393,7 @@ final class DesktopInbox {
             }
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) return item;
-            if (CourseLinks.matchesAssignment(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;
+            if (completed.canReopen(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;
             return completed.matches(key) ? withDone(item, true, true, now) : item;
         }).toList();
         if (updated.equals(items)) return false;

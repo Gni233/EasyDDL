@@ -2206,7 +2206,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (key == null) continue;
-                boolean reopen = CourseLinks.matchesAssignment(key, reopened);
+                boolean reopen = completed.canReopen(key, reopened);
                 boolean submitted = !reopen && completed.matches(key);
                 if (!submitted && !(reopen && entry.submitted()) || submitted && entry.submitted()) continue;
                 var values = new ContentValues();

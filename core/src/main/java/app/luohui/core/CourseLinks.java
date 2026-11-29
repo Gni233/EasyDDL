@@ -122,16 +122,19 @@ public final class CourseLinks {
         var right = assignmentFields(rightKey.substring(separator + 1));
         if (left.isEmpty() || right.isEmpty()) return 0;
         if (left.equals(right)) return 2;
+        if (!shared(left, right, "courseid")) return 0;
+        boolean stableWork = sharedAssigned(left, right, "courseid") && sharedAssigned(left, right, "classid")
+                && (sharedAssigned(left, right, "workid") || sharedAssigned(left, right, "homeworkid"));
         for (var field : left.entrySet()) {
             String other = right.get(field.getKey());
-            if (other != null && !other.equals(field.getValue())) return 0;
+            if (other == null || other.equals(field.getValue())) continue;
+            // A course can assign the student's answer ID only after the first submission.
+            boolean answer = field.getKey().equals("answerid") || field.getKey().equals("workanswerid");
+            if (!stableWork || !answer || !(unassigned(field.getValue()) || unassigned(other))) return 0;
         }
-        if (!shared(left, right, "courseid")) return 0;
-        boolean sameClass = shared(left, right, "classid");
-        boolean sameWork = shared(left, right, "workid") || shared(left, right, "homeworkid");
-        boolean sameCourseRecord = shared(left, right, "workrelationid") || shared(left, right, "answerid")
-                || shared(left, right, "workanswerid");
-        return sameCourseRecord || sameWork && sameClass ? 1 : 0;
+        boolean sameCourseRecord = sharedAssigned(left, right, "workrelationid") || sharedAssigned(left, right, "answerid")
+                || sharedAssigned(left, right, "workanswerid");
+        return sameCourseRecord || stableWork ? 1 : 0;
     }
 
     public static boolean matchesAssignment(String key, Collection<String> references) {
@@ -180,6 +183,14 @@ public final class CourseLinks {
     private static boolean shared(Map<String, String> left, Map<String, String> right, String field) {
         String value = left.get(field);
         return value != null && value.equals(right.get(field));
+    }
+
+    private static boolean sharedAssigned(Map<String, String> left, Map<String, String> right, String field) {
+        return shared(left, right, field) && !unassigned(left.get(field));
+    }
+
+    private static boolean unassigned(String value) {
+        return "0".equals(value) || "-1".equals(value) || "null".equalsIgnoreCase(value) || "undefined".equalsIgnoreCase(value);
     }
 
     private static URI https(String value) {

@@ -44,7 +44,32 @@ public final class CourseSubmissionCases {
                 && none.status(target, Set.of(), Set.of(alias), Set.of(alias), false, true) == CourseSubmission.Status.PENDING
                 && none.status(target, Set.of(), completion, Set.of(), true, true) == CourseSubmission.Status.PENDING,
                 "only a verified reopen changes the local status; ordinary pending leaves it alone");
+        verifyAssignedAnswerId();
         verifyReviewTargets();
+    }
+
+    private static void verifyAssignedAnswerId() {
+        String before = key("task?courseId=543&classId=7&workId=102&answerId=0");
+        String after = key("task?courseId=543&classId=7&workId=102&answerId=101");
+        String otherAnswer = key("task?courseId=543&classId=7&workId=102&answerId=102");
+        String otherClass = after.replace("classid=7", "classid=8");
+        String otherWork = after.replace("workid=102", "workid=200");
+        String anotherHost = after.replace("mooc.mooc.ucas.edu.cn", "mooc.ucas.edu.cn");
+        require(CourseLinks.assignmentMatch(before, after) == 1 && CourseLinks.assignmentMatch(after, before) == 1,
+                "submission adds an answer ID without changing the assignment identity");
+        require(CourseLinks.assignmentMatch(after, otherAnswer) == 0 && CourseLinks.assignmentMatch(before, otherClass) == 0
+                && CourseLinks.assignmentMatch(before, otherWork) == 0 && CourseLinks.assignmentMatch(before, anotherHost) == 0,
+                "different issued answers, courses, assignments, and hosts stay separate");
+        var submitted = Set.of(after);
+        require(CourseSubmission.from(submitted, submitted, Set.of(), true, true).matches(before)
+                && !CourseSubmission.from(submitted, submitted, Set.of(), false, true).matches(before)
+                && CourseSubmission.from(submitted, submitted, Set.of(before), true, true).isEmpty(),
+                "only completed coverage confirms a changed answer ID and a conflicting row defeats it");
+        var differentAttempts = CourseSubmission.from(submitted, submitted, Set.of(otherAnswer), true, true);
+        require(differentAttempts.matches(after) && !differentAttempts.matches(before)
+                && !differentAttempts.canReopen(before, Set.of(otherAnswer))
+                && differentAttempts.canReopen(otherAnswer, Set.of(otherAnswer)),
+                "an old link with no issued answer waits when two issued answers disagree");
     }
 
     private static void verifyReviewTargets() {
