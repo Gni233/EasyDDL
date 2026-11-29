@@ -38,6 +38,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
@@ -1473,6 +1474,24 @@ final class DesktopInbox {
         var change = question.asks(AgendaItemQuery.Field.CHANGE) ? AgendaActivity.answer(ref.activity(), activity(item.id)) : null;
         return new AgendaItemQuery.Facts(ref.at(item.id), item.title, item.kind, time, item.general.allDay(), correction != null,
                 item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents, change);
+    }
+
+    List<SubmissionQuestion.Match> submissionMatches(SubmissionQuestion question, long now) {
+        var roster = CourseRoster.read(directory(), now);
+        long cutoff = CourseReview.cutoff(now, zone);
+        var candidates = new ArrayList<SubmissionQuestion.Target>();
+        for (var item : items) {
+            if (item.sample || item.kind != Kind.HOMEWORK || item.updated < cutoff && (item.due == null || item.due < cutoff)) continue;
+            var ref = itemRef(item.id);
+            if (ref == null) continue;
+            boolean official = HomeworkMerge.official(item);
+            var originals = item.evidence.stream().filter(source -> !source.approximate())
+                    .map(source -> new HomeworkMatch.Original(source.origin(), source.body(), source.link(),
+                            official && source.channel() == Channel.CHAOXING, false, source.channel() == Channel.WEB)).toList();
+            String course = itemFacts(item, roster, null).course();
+            candidates.add(SubmissionQuestion.Target.of(ref, item.title, course, item.due, item.updated, item.link, originals));
+        }
+        return question.resolve(candidates, cutoff);
     }
 
     private AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now, CourseRoster roster) {

@@ -40,6 +40,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 
@@ -1900,6 +1901,23 @@ final class InboxStore extends SQLiteOpenHelper {
         if (!item.equals(rememberedEntry(ref))) return null;
         return new AgendaItemQuery.Facts(ref.at(item.id()), item.title(), item.kind(), time, item.general().allDay(), correction != null,
                 item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins, contents, change);
+    }
+
+    List<SubmissionQuestion.Match> submissionMatches(SubmissionQuestion question, long now) {
+        var roster = CourseChatGroups.roster(context);
+        long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
+        String recent = Long.toString(cutoff);
+        var candidates = new ArrayList<SubmissionQuestion.Target>();
+        for (var item : query("kind='HOMEWORK' AND demo=0 AND (updated>=? OR due>=?)", new String[]{recent, recent}, "updated DESC, id DESC")) {
+            var ref = itemRef(item.id());
+            if (ref == null) continue;
+            var sources = evidence(item.id());
+            var originals = sources.stream().map(source -> new HomeworkMatch.Original(source.context(), source.body(), source.link(),
+                    source.source() == Intake.Source.CHAOXING && courseOriginal(source.body()), false, source.web())).toList();
+            String course = itemFacts(item, roster, null, sources).course();
+            candidates.add(SubmissionQuestion.Target.of(ref, item.title(), course, item.due(), item.updated(), item.link(), originals));
+        }
+        return question.resolve(candidates, cutoff);
     }
 
     private DeadlineEdit.Target deadlineTarget(SQLiteDatabase database, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {

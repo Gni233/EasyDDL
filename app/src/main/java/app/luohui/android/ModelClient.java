@@ -7,6 +7,7 @@ import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ScopeAdjustment;
 import java.time.ZoneId;
@@ -127,6 +128,12 @@ final class ModelClient {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return AgendaItemQuery.modelFollowUp(settings.model(), question, previousFields, request -> complete(settings, request.toString()));
+    }
+
+    SubmissionQuestion submissionQuestion(String question) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return SubmissionQuestion.model(settings.model(), question, request -> complete(settings, request.toString()));
     }
 
     private String complete(Configuration settings, String request) throws Exception {

@@ -8,6 +8,7 @@ import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.SubmissionQuestion;
 
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
@@ -159,6 +160,10 @@ final class DesktopModel {
 
     AgendaItemQuery itemQuestion(Configuration config, String question, List<AgendaItemQuery.Field> previousFields) throws Exception {
         return AgendaItemQuery.modelFollowUp(config.model(), question, previousFields, request -> complete(config, request));
+    }
+
+    SubmissionQuestion submissionQuestion(Configuration config, String question) throws Exception {
+        return SubmissionQuestion.model(config.model(), question, request -> complete(config, request));
     }
 
     private String complete(Configuration config, JSONObject request) throws Exception {

@@ -11,6 +11,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
@@ -1484,6 +1485,14 @@ public final class Workbench {
                     presentItemQuery(question, inbox.questionTargets(question, now));
                     return;
                 }
+                if (target == null && scope == null) {
+                    var submission = SubmissionQuestion.read(text);
+                    if (submission != null) { showSubmissionAnswers(submission); return; }
+                    if (remote && SubmissionQuestion.mightAskModel(text)) {
+                        startModelDraft(() -> model.submissionQuestion(config, text), this::showSubmissionAnswers, retry);
+                        return;
+                    }
+                }
                 var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
                 if (action != null) {
                     var items = inbox.itemTargets(action, scope, now);
@@ -1814,6 +1823,42 @@ public final class Workbench {
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
         chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void showSubmissionAnswers(SubmissionQuestion question) {
+        if (question == null) { error(SubmissionQuestion.ASK_NAME); return; }
+        var body = column(PAPER);
+        var matches = inbox.submissionMatches(question, System.currentTimeMillis());
+        for (var match : matches) {
+            var row = column(PAPER);
+            add(body, row, 10);
+            if (match.options().size() == 1) showSubmissionAnswer(row, match.options().getFirst().ref());
+            else {
+                add(row, wrapped(match.term() + (match.options().isEmpty() ? "\n" + SubmissionQuestion.MISSING : ""), PAPER), 4);
+                if (!match.options().isEmpty()) {
+                    add(row, button("选择作业", false, event -> chooseItem(match.choices(), "选择「" + match.term() + "」的作业",
+                            item -> (item.course().isEmpty() ? "" : " · " + item.course()) + (item.due() == null ? "" : " · " + date(item.due())),
+                            item -> showSubmissionAnswer(row, item.ref()))), 0);
+                }
+            }
+        }
+        var pane = scroll(body);
+        pane.setPreferredSize(new Dimension(475, Math.min(438, 116 * matches.size())));
+        JOptionPane.showMessageDialog(frame, pane, SubmissionQuestion.HEADING, JOptionPane.PLAIN_MESSAGE);
+    }
+
+    private void showSubmissionAnswer(JPanel row, AgendaSelection.Ref ref) {
+        long now = System.currentTimeMillis();
+        var facts = inbox.answer(SubmissionQuestion.ITEM, ref, now);
+        row.removeAll();
+        if (facts == null) add(row, wrapped(AgendaItemQuery.UNAVAILABLE, PAPER), 0);
+        else {
+            var check = courseCheckDetail(inbox.rememberedItem(facts.ref()), now);
+            var answer = SubmissionQuestion.ITEM.answer(facts, zone, null, check).getFirst().text();
+            add(row, wrapped(agendaItemTitle(facts) + "\n" + answer, PAPER), 0);
+        }
+        row.revalidate();
+        row.repaint();
     }
 
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {

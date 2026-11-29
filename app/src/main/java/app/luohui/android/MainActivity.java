@@ -17,6 +17,7 @@ import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.WorkBrief;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
@@ -1594,6 +1595,15 @@ public final class MainActivity extends Activity {
             var items = store.questionTargets(question, preferences, now);
             return () -> () -> presentItemQuery(question, items);
         }
+        if (target == null && scope == null) {
+            var submission = SubmissionQuestion.read(text);
+            if (submission != null || remote && SubmissionQuestion.mightAskModel(text)) return () -> {
+                var request = submission == null ? model.submissionQuestion(text) : submission;
+                if (request == null) throw new IllegalArgumentException(SubmissionQuestion.ASK_NAME);
+                var matches = store.submissionMatches(request, System.currentTimeMillis());
+                return () -> showSubmissionAnswers(matches);
+            };
+        }
         var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
         if (action != null) {
             var items = store.itemTargets(action, scope, preferences, now);
@@ -1875,6 +1885,37 @@ public final class MainActivity extends Activity {
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
         chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void showSubmissionAnswers(List<SubmissionQuestion.Match> matches) {
+        var content = dialogContent();
+        for (var match : matches) {
+            var row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            ui.add(content, row, 12);
+            if (match.options().size() == 1) showSubmissionAnswer(row, match.options().get(0).ref());
+            else {
+                ui.add(row, ui.text(match.term(), 16, Paper.INK, true), 0);
+                if (match.options().isEmpty()) ui.add(row, ui.text(SubmissionQuestion.MISSING, 14, Paper.MUTED, false), 4);
+                else ui.add(row, ui.button("选择作业", false, () -> chooseItem(match.choices(), "选择「" + match.term() + "」的作业",
+                        item -> (item.course().isEmpty() ? "" : " · " + item.course()) + (item.due() == null ? "" : " · " + Reminders.date(item.due())),
+                        item -> showSubmissionAnswer(row, item.ref()))), 4);
+            }
+        }
+        new AlertDialog.Builder(this).setTitle(SubmissionQuestion.HEADING).setView(scrollDialog(content)).setPositiveButton("关闭", null).show();
+    }
+
+    private void showSubmissionAnswer(LinearLayout row, AgendaSelection.Ref ref) {
+        long now = System.currentTimeMillis();
+        var facts = store.answer(SubmissionQuestion.ITEM, ref, preferences);
+        row.removeAllViews();
+        if (facts == null) { ui.add(row, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 0); return; }
+        var check = courses.checkDetail(store.rememberedEntry(facts.ref()), preferences.rule(), checkingCourse, now);
+        var answer = SubmissionQuestion.ITEM.answer(facts, ZoneId.systemDefault(), null, check).get(0).text();
+        ui.add(row, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
+        var line = ui.text(answer, 14, Paper.INK, false);
+        line.setTextIsSelectable(true);
+        ui.add(row, line, 4);
     }
 
     private void showItemAnswer(AgendaItemQuery question, AgendaSelection.Ref ref) {
