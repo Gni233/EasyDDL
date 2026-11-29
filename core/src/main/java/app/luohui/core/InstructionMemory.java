@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 public record InstructionMemory(List<InstructionMemory.Turn> turns, List<String> notes, List<SavedAgendaQuery> savedQueries,
                                 String updateFocus, Map<Intake.Kind, AgendaQuery> agendaDefaults,
                                 List<AgendaHabits.Observation> agendaHabits) {
-    public static final String CLEAR_PROMPT = "删除本机的长期记忆、默认和常用查询、重复查询记录、最近确认的要求、查询、打开和问答记录？已应用的规则会保留。";
+    public static final String CLEAR_PROMPT = "删除长期记忆、默认和常用查询、重复查询记录、最近确认的要求、查询、打开和问答记录？已同步的默认查询会在其他设备上清除。";
     public static final String NOTE_HINT = "试试说「以后我说程设，就是 C 语言程序设计课」。";
     public static final String PREVIEW = "预览记忆";
     public static final String CHANGED = "长期记忆已更新。";

@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -17,6 +18,7 @@ public final class LocalSync {
     private static final String RESTORED = "live:sync:";
     public record NativeItem(SyncState.Item item, String assignmentKey) {}
     private record Link(UUID id, SyncState.Item baseline) {}
+    private record PendingDefaults(UUID receipt, Map<Intake.Kind, AgendaQuery> baseline) {}
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
         public boolean summaryChanged() { return previous == null || !previous.summary().equals(incoming.summary()); }
         public boolean deadlineChanged() { return previous == null || !previous.deadline().equals(incoming.deadline()); }
@@ -28,17 +30,24 @@ public final class LocalSync {
     private final SyncState state;
     private final Map<Long, Link> links;
     private final SyncRules nativeRules;
+    private final Map<Intake.Kind, AgendaQuery> nativeAgendaDefaults;
+    private final PendingDefaults pendingDefaults;
 
-    private LocalSync(UUID workspace, UUID device, SyncState state, Map<Long, Link> links, SyncRules nativeRules) {
+    private LocalSync(UUID workspace, UUID device, SyncState state, Map<Long, Link> links, SyncRules nativeRules,
+                      Map<Intake.Kind, AgendaQuery> nativeAgendaDefaults, PendingDefaults pendingDefaults) {
         this.workspace = workspace;
         this.device = device;
         this.state = state;
         this.links = Map.copyOf(links);
         this.nativeRules = nativeRules;
+        this.nativeAgendaDefaults = Map.copyOf(nativeAgendaDefaults);
+        this.pendingDefaults = pendingDefaults;
     }
 
     public static LocalSync open(String stored, UUID workspace) throws Exception {
-        if (stored == null || stored.isEmpty()) return new LocalSync(workspace, UUID.randomUUID(), SyncState.empty(), Map.of(), null);
+        if (stored == null || stored.isEmpty()) {
+            return new LocalSync(workspace, UUID.randomUUID(), SyncState.empty(), Map.of(), null, Map.of(), null);
+        }
         var object = new JSONObject(stored);
         if (!workspace.toString().equals(object.getString("workspace"))) throw new IllegalArgumentException("本机已绑定另一个同步工作区。");
         var state = SyncState.decode(object.getJSONObject("state"));
@@ -55,7 +64,10 @@ public final class LocalSync {
         }
         SyncRules baseline = object.has("intake") ? new SyncRules(SyncRules.decodeIntake(object.getJSONObject("intake")),
                 ItemRules.response(object.getJSONObject("rules").toString())) : null;
-        return new LocalSync(workspace, UUID.fromString(object.getString("device")), state, links, baseline);
+        var pending = object.optJSONObject("pendingAgendaDefaults");
+        return new LocalSync(workspace, UUID.fromString(object.getString("device")), state, links, baseline,
+                readDefaults(object.optJSONObject("nativeAgendaDefaults")), pending == null ? null : new PendingDefaults(
+                UUID.fromString(pending.getString("receipt")), readDefaults(pending.getJSONObject("baseline"))));
     }
 
     public String encode() throws Exception {
@@ -67,7 +79,50 @@ public final class LocalSync {
         var object = new JSONObject().put("workspace", workspace.toString()).put("device", device.toString())
                 .put("state", state.encode()).put("links", entries);
         if (nativeRules != null) object.put("intake", SyncRules.encodeIntake(nativeRules.intake())).put("rules", nativeRules.items().json());
+        if (!nativeAgendaDefaults.isEmpty()) object.put("nativeAgendaDefaults", encodeDefaults(nativeAgendaDefaults));
+        if (pendingDefaults != null) object.put("pendingAgendaDefaults", new JSONObject()
+                .put("receipt", pendingDefaults.receipt.toString()).put("baseline", encodeDefaults(pendingDefaults.baseline)));
         return object.toString();
+    }
+
+    private static JSONObject encodeDefaults(Map<Intake.Kind, AgendaQuery> defaults) throws Exception {
+        var result = new JSONObject();
+        for (var entry : defaults.entrySet()) result.put(entry.getKey().name(), entry.getValue().json());
+        return result;
+    }
+
+    private static Map<Intake.Kind, AgendaQuery> readDefaults(JSONObject encoded) throws Exception {
+        if (encoded == null) return Map.of();
+        var result = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        for (var keys = encoded.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            var kind = Intake.Kind.valueOf(key);
+            result.put(kind, AgendaDefaults.readPortable(kind, encoded.getJSONObject(key)));
+        }
+        return result;
+    }
+
+    private static Map<Intake.Kind, AgendaQuery> portableDefaults(InstructionMemory memory) {
+        var result = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        memory.agendaDefaults().forEach((kind, query) -> {
+            if (!query.usesTargets()) result.put(kind, query);
+        });
+        return result;
+    }
+
+    /** For separate item and settings stores, stage the settings baseline until the settings write commits. */
+    public LocalSync stageAgendaDefaults(InstructionMemory nextMemory) {
+        var next = portableDefaults(nextMemory);
+        if (nativeAgendaDefaults.equals(next)) return this;
+        return new LocalSync(workspace, device, state, links, nativeRules, nativeAgendaDefaults,
+                new PendingDefaults(UUID.randomUUID(), next));
+    }
+
+    public String agendaReceipt() { return pendingDefaults == null ? "" : pendingDefaults.receipt.toString(); }
+
+    public LocalSync acknowledgeAgendaDefaults(String receipt) {
+        if (pendingDefaults == null || !agendaReceipt().equals(receipt)) return this;
+        return new LocalSync(workspace, device, state, links, nativeRules, pendingDefaults.baseline, null);
     }
 
     public SyncState state() { return state; }
@@ -93,7 +148,8 @@ public final class LocalSync {
                 : UUID.nameUUIDFromBytes((workspace + "\nassignment\n" + assignmentKey).getBytes(StandardCharsets.UTF_8));
     }
 
-    public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules) {
+    public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
+                             InstructionMemory memory) {
         var retained = new LinkedHashMap<Long, Link>();
         var removed = new HashSet<UUID>();
         var used = new HashSet<UUID>();
@@ -139,7 +195,13 @@ public final class LocalSync {
         var desired = untouchedDefaults ? null : nativeRules == null || knownRules == null ? rules : new SyncRules(
                 rules.intake().equals(nativeRules.intake()) ? knownRules.intake() : rules.intake(),
                 rules.items().equals(nativeRules.items()) ? knownRules.items() : rules.items());
-        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired), retained, rules);
+        var defaults = portableDefaults(memory);
+        var changes = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        for (var kind : Intake.Kind.values()) {
+            var query = defaults.get(kind);
+            if (!Objects.equals(nativeAgendaDefaults.get(kind), query)) changes.put(kind, query);
+        }
+        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, changes), retained, rules, defaults, null);
     }
 
     public Map<UUID, Long> locations() {
@@ -148,7 +210,8 @@ public final class LocalSync {
         return locations;
     }
 
-    public LocalSync applied(SyncState merged, Map<UUID, Long> locations, Map<Long, NativeItem> current, SyncRules rules) {
+    public LocalSync applied(SyncState merged, Map<UUID, Long> locations, Map<Long, NativeItem> current, SyncRules rules,
+                             InstructionMemory memory) {
         var retained = new HashMap<Long, Link>();
         for (var id : merged.items().keySet()) {
             Long local = locations.get(id);
@@ -157,6 +220,6 @@ public final class LocalSync {
                 throw new IllegalArgumentException("两条同步事项指向同一条本机事项。");
             }
         }
-        return new LocalSync(workspace, device, merged, retained, rules);
+        return new LocalSync(workspace, device, merged, retained, rules, portableDefaults(memory), null);
     }
 }

@@ -248,7 +248,7 @@ final class DesktopInbox {
     SyncState prepareSync(UUID workspace) throws IOException {
         try {
             var local = observeSync(workspace);
-            saveSync(local, items, nextId, rule, itemRules, Map.of());
+            saveSync(local, items, nextId, rule, itemRules, instructionMemory, Map.of());
             return local.state();
         } catch (Exception failure) {
             throw new IOException("无法准备本机同步数据。", failure);
@@ -293,18 +293,19 @@ final class DesktopInbox {
             var rules = merged.rules();
             var nextRule = rules == null ? rule : rules.restoreIntake(rule);
             var nextItems = rules == null ? itemRules : rules.items();
+            var nextMemory = merged.restoreMemory(instructionMemory);
             var updated = new ArrayList<>(working.values());
             var synchronizedRules = new SyncRules(nextRule, nextItems);
             var journal = local.applied(merged, locations, syncProjection(updated, Set.copyOf(locations.values()), nextItems),
-                    synchronizedRules);
+                    synchronizedRules, nextMemory);
             var transfers = HomeworkMerge.attachRestored(updated, workspace);
             if (!transfers.isEmpty()) {
                 var targets = Set.copyOf(transfers.values());
                 updated.replaceAll(item -> targets.contains(item.id) ? withHomeworkRevision(item, homeworkRevision(item)) : item);
                 journal = journal.observe(syncProjection(updated, Set.copyOf(locations.values()), nextItems),
-                        id -> transferredId(id, transfers), synchronizedRules);
+                        id -> transferredId(id, transfers), synchronizedRules, nextMemory);
             }
-            saveSync(journal, updated, next, nextRule, nextItems, transfers);
+            saveSync(journal, updated, next, nextRule, nextItems, nextMemory, transfers);
             return journal.state();
         } catch (Exception failure) {
             throw new IOException("无法写入本机同步数据。", failure);
@@ -314,7 +315,7 @@ final class DesktopInbox {
     private LocalSync observeSync(UUID workspace) throws Exception {
         var local = LocalSync.open(syncJournal, workspace);
         return local.observe(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
-                id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules));
+                id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules), instructionMemory);
     }
 
     private Map<Long, LocalSync.NativeItem> syncProjection(List<Item> values, Set<Long> tracked, ItemRules rules) {
@@ -349,13 +350,14 @@ final class DesktopInbox {
     }
 
     private void saveSync(LocalSync journal, List<Item> updated, long next, Rule newRule, ItemRules rules,
-                          Map<Long, Long> transfers) throws Exception {
+                          InstructionMemory memory, Map<Long, Long> transfers) throws Exception {
         String encoded = journal.encode();
-        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(newRule) && itemRules.equals(rules) && transfers.isEmpty()) return;
+        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(newRule) && itemRules.equals(rules)
+                && instructionMemory.equals(memory) && transfers.isEmpty()) return;
         String previous = syncJournal;
         syncJournal = encoded;
         try {
-            commit(updated, newRule, feeds, pendingWebsites, next, rules, instructionMemory, recentAgenda, agendaSelection,
+            commit(updated, newRule, feeds, pendingWebsites, next, rules, memory, recentAgenda, agendaSelection,
                     recentlyOpened, discussion, transfers, Map.of(), 0);
             syncWorkspace = journal.workspace();
         } catch (Exception unavailable) {

@@ -15,6 +15,8 @@ import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
+import app.luohui.core.SyncRules;
+import app.luohui.core.SyncState;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -66,13 +68,21 @@ final class Preferences {
         synchronized (WEB_SETTINGS) { return action.call(); }
     }
 
-    void applySyncRules(app.luohui.core.SyncRules updates) throws Exception {
-        if (updates == null) return;
-        var local = new app.luohui.core.SyncRules(rule(), itemRules());
-        if (updates.equals(local)) return;
-        var editor = ruleEditor(updates.restoreIntake(rule()), false, webFeeds(), pendingWebsites());
-        if (!editor.putString("itemRules", updates.items().json().toString()).commit()) {
-            throw new IllegalStateException("无法保存同步规则。");
+    String syncAgendaReceipt() { return store.getString("syncAgendaReceipt", ""); }
+
+    void applySyncSettings(SyncState state, String agendaReceipt) throws Exception {
+        var updates = state.rules();
+        var localRule = rule();
+        boolean rulesChanged = updates != null && !updates.equals(new SyncRules(localRule, itemRules()));
+        if (!rulesChanged && agendaReceipt.isEmpty()) return;
+        var editor = rulesChanged ? ruleEditor(updates.restoreIntake(localRule), false, webFeeds(), pendingWebsites())
+                .putString("itemRules", updates.items().json().toString()) : store.edit();
+        if (!agendaReceipt.isEmpty()) {
+            editor.putString("instructionMemory", state.restoreMemory(instructionMemory()).encoded())
+                    .putString("syncAgendaReceipt", agendaReceipt);
+        }
+        if (!editor.commit()) {
+            throw new IllegalStateException("无法保存同步的汇入设置。");
         }
     }
 
@@ -109,7 +119,7 @@ final class Preferences {
         }
     }
 
-    private InstructionMemory instructionMemory() {
+    InstructionMemory instructionMemory() {
         return InstructionMemory.stored(store.getString("instructionMemory", ""));
     }
 

@@ -5,6 +5,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.LocalDate;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -15,6 +16,7 @@ import java.util.UUID;
 /** The portable item fields and their independent clocks. Local database IDs are mapped by each device. */
 public final class SyncState {
     private static final int FORMAT = 1;
+    private static final int FORMAT_WITH_DEFAULTS = 2;
     private static final int MAX_ITEMS = 15_000;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
 
@@ -111,16 +113,19 @@ public final class SyncState {
     private final Map<UUID, Row> rows;
     private final Field<Intake.Rule> intake;
     private final Field<ItemRules> itemRules;
+    private final Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults;
 
-    private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules) {
+    private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules,
+                      Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults) {
         if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
         this.clock = clock;
         this.rows = Map.copyOf(rows);
         this.intake = intake;
         this.itemRules = itemRules;
+        this.agendaDefaults = Map.copyOf(agendaDefaults);
     }
 
-    public static SyncState empty() { return new SyncState(0, Map.of(), null, null); }
+    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of()); }
 
     public Map<UUID, Item> items() {
         var result = new LinkedHashMap<UUID, Item>();
@@ -137,8 +142,23 @@ public final class SyncState {
         return intake == null ? null : new SyncRules(intake.value, itemRules.value);
     }
 
+    public InstructionMemory restoreMemory(InstructionMemory local) {
+        var updated = local;
+        for (var entry : agendaDefaults.entrySet()) {
+            var kind = entry.getKey();
+            var current = local.agendaDefaults().get(kind);
+            if (current == null || !current.usesTargets()) updated = updated.withAgendaDefault(kind, entry.getValue().value);
+        }
+        return updated;
+    }
+
     /** Record local edits and explicit removals. An absent ID in changes does not imply deletion. */
     public SyncState edit(UUID device, Map<UUID, Item> changes, Set<UUID> removals, SyncRules rules) {
+        return edit(device, changes, removals, rules, Map.of());
+    }
+
+    SyncState edit(UUID device, Map<UUID, Item> changes, Set<UUID> removals, SyncRules rules,
+                   Map<Intake.Kind, AgendaQuery> defaultChanges) {
         if (changes.keySet().stream().anyMatch(removals::contains)) throw new IllegalArgumentException("Conflicting item change");
         var revision = new Stamp(clock + 1, device);
         var next = new LinkedHashMap<>(rows);
@@ -149,20 +169,31 @@ public final class SyncState {
         }
         var collection = rules == null ? intake : Field.edit(intake, rules.intake(), revision);
         var processing = rules == null ? itemRules : Field.edit(itemRules, rules.items(), revision);
-        if (next.equals(rows) && collection == intake && processing == itemRules) return this;
-        return new SyncState(revision.count, next, collection, processing);
+        var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
+        defaults.putAll(agendaDefaults);
+        defaultChanges.forEach((kind, query) -> {
+            if (kind == Intake.Kind.OTHER || query != null && (query.usesTargets() || !AgendaDefaults.matchesKind(query, kind))) {
+                throw new IllegalArgumentException("同步的默认查询范围无效。");
+            }
+            defaults.put(kind, Field.edit(defaults.get(kind), query, revision));
+        });
+        if (next.equals(rows) && collection == intake && processing == itemRules && defaults.equals(agendaDefaults)) return this;
+        return new SyncState(revision.count, next, collection, processing, defaults);
     }
 
     public SyncState merge(SyncState other) {
         var combined = new LinkedHashMap<>(rows);
         other.rows.forEach((id, row) -> combined.merge(id, row, Row::merge));
+        var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
+        defaults.putAll(agendaDefaults);
+        other.agendaDefaults.forEach((kind, field) -> defaults.merge(kind, field, Field::merge));
         return new SyncState(Math.max(clock, other.clock), combined,
-                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules));
+                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults);
     }
 
     boolean sameRevision(SyncState other) {
         return clock == other.clock && rows.equals(other.rows) && Objects.equals(intake, other.intake)
-                && Objects.equals(itemRules, other.itemRules);
+                && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults);
     }
 
     JSONObject encode() throws Exception {
@@ -182,16 +213,26 @@ public final class SyncState {
             }
             entries.put(data);
         }
-        var data = new JSONObject().put("format", FORMAT).put("clock", clock).put("items", entries);
+        var data = new JSONObject().put("format", agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS)
+                .put("clock", clock).put("items", entries);
         if (intake != null) {
             data.put("intake", encodeField(intake, SyncRules.encodeIntake(intake.value)));
             data.put("rules", encodeField(itemRules, itemRules.value.json()));
+        }
+        if (!agendaDefaults.isEmpty()) {
+            var defaults = new JSONObject();
+            for (var entry : new TreeMap<>(agendaDefaults).entrySet()) {
+                var field = entry.getValue();
+                defaults.put(entry.getKey().name(), encodeField(field, field.value == null ? JSONObject.NULL : field.value.json()));
+            }
+            data.put("agendaDefaults", defaults);
         }
         return data;
     }
 
     static SyncState decode(JSONObject data) throws Exception {
-        if (data.getInt("format") != FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
+        int format = data.getInt("format");
+        if (format != FORMAT && format != FORMAT_WITH_DEFAULTS) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
         var entries = data.getJSONArray("items");
@@ -218,9 +259,22 @@ public final class SyncState {
             if (rows.putIfAbsent(id, value) != null) throw new IllegalArgumentException("Duplicate item ID");
         }
         if (data.has("intake") != data.has("rules")) throw new IllegalArgumentException("Incomplete sync settings");
+        var defaults = new EnumMap<Intake.Kind, Field<AgendaQuery>>(Intake.Kind.class);
+        if (format == FORMAT_WITH_DEFAULTS) {
+            var encoded = data.getJSONObject("agendaDefaults");
+            for (var keys = encoded.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                var kind = Intake.Kind.valueOf(key);
+                if (kind == Intake.Kind.OTHER) throw new IllegalArgumentException("同步的默认查询范围无效。");
+                defaults.put(kind, readField(encoded, key, clock, array -> array.isNull(2) ? null
+                        : AgendaDefaults.readPortable(kind, array.getJSONObject(2))));
+            }
+        } else if (data.has("agendaDefaults")) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
         return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,
                 array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null, data.has("rules") ? readField(data, "rules", clock,
-                array -> ItemRules.response(array.getJSONObject(2).toString())) : null);
+                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults);
     }
 
     private interface ReadValue<T> { T read(JSONArray field) throws Exception; }

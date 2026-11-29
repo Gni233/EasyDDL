@@ -190,7 +190,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var dismissed = new ArrayList<Long>();
         SyncState result = preferences.withSyncSettings(() -> {
             var database = getWritableDatabase();
-            SyncState merged;
+            LocalSync savedJournal;
             database.beginTransaction();
             try {
                 var local = observeSync(database, workspace, dismissed);
@@ -226,16 +226,17 @@ final class InboxStore extends SQLiteOpenHelper {
                     if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
                 }
                 var rules = new SyncRules(preferences.rule(), preferences.itemRules());
-                var journal = local.applied(exchanged, locations, syncProjection(rules.items()), rules);
+                var memory = preferences.instructionMemory();
+                var journal = local.applied(exchanged, locations, syncProjection(rules.items()), rules, memory);
                 if (attachRestored(database, workspace, dismissed)) {
-                    journal = journal.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules);
+                    journal = journal.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules, memory);
                 }
-                saveSync(database, journal);
-                merged = journal.state();
+                savedJournal = journal.stageAgendaDefaults(journal.state().restoreMemory(memory));
+                saveSync(database, savedJournal);
                 database.setTransactionSuccessful();
             } finally { database.endTransaction(); }
-            preferences.applySyncRules(merged.rules());
-            return merged;
+            preferences.applySyncSettings(savedJournal.state(), savedJournal.agendaReceipt());
+            return savedJournal.state();
         });
         for (long id : dismissed) Reminders.dismiss(context, id);
         changed();
@@ -256,10 +257,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private LocalSync observeSync(SQLiteDatabase database, UUID workspace, List<Long> dismissed) throws Exception {
-        var local = LocalSync.open(readSyncField(database, "stored"), workspace);
+        var local = LocalSync.open(readSyncField(database, "stored"), workspace)
+                .acknowledgeAgendaDefaults(preferences.syncAgendaReceipt());
         attachRestored(database, workspace, dismissed);
         var rules = new SyncRules(preferences.rule(), preferences.itemRules());
-        return local.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules);
+        return local.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules,
+                preferences.instructionMemory());
     }
 
     private Map<Long, LocalSync.NativeItem> syncProjection(ItemRules rules) {

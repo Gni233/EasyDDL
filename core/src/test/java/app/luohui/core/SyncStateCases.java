@@ -22,7 +22,7 @@ public final class SyncStateCases {
 
     public static void main(String[] args) throws Exception {
         verify();
-        System.out.println("PASS encrypted sync data, independent changes, deletion, and conditional writes");
+        System.out.println("PASS encrypted sync data, defaults, independent changes, deletion, and conditional writes");
     }
 
     public static byte[] fromWindows() throws Exception {
@@ -91,29 +91,31 @@ public final class SyncStateCases {
         repo.offline = false;
         require(SyncExchange.exchange(WORKSPACE, KEY, windows, repo).sameRevision(combined), "reconnect does not lose edits");
         verifyLocalJournal(baseline);
+        verifyAgendaDefaults();
     }
 
     private static void verifyLocalJournal(SyncState.Item baseline) throws Exception {
         var nativeRules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var memory = InstructionMemory.empty();
         var localItem = new LocalSync.NativeItem(baseline, null);
-        var local = LocalSync.open(null, WORKSPACE).observe(Map.of(17L, localItem), id -> id, nativeRules);
+        var local = LocalSync.open(null, WORKSPACE).observe(Map.of(17L, localItem), id -> id, nativeRules, memory);
         var portableId = local.state().items().keySet().iterator().next();
         var reopened = LocalSync.open(local.encode(), WORKSPACE);
-        var redirected = reopened.observe(Map.of(23L, localItem), id -> id == 17 ? 23 : id, nativeRules);
+        var redirected = reopened.observe(Map.of(23L, localItem), id -> id == 17 ? 23 : id, nativeRules, memory);
         require(redirected.locations().equals(Map.of(portableId, 23L)) && redirected.state().sameRevision(local.state()),
                 "a native merge redirect retains the portable ID after reload");
 
         var deadline = new SyncState.Deadline(DUE, null, false);
         var remote = redirected.state().edit(ANDROID, Map.of(portableId,
                 new SyncState.Item(baseline.summary(), deadline, baseline.completion(), null)), Set.of(), null);
-        var applied = redirected.applied(remote, redirected.locations(), Map.of(23L, localItem), nativeRules);
+        var applied = redirected.applied(remote, redirected.locations(), Map.of(23L, localItem), nativeRules, memory);
         var done = new SyncState.Completion(SyncState.Status.DONE, CAPTURED + 5_000);
         var nativeEdit = new LocalSync.NativeItem(new SyncState.Item(baseline.summary(), baseline.deadline(), done, null), null);
-        var edited = LocalSync.open(applied.encode(), WORKSPACE).observe(Map.of(23L, nativeEdit), id -> id, nativeRules);
+        var edited = LocalSync.open(applied.encode(), WORKSPACE).observe(Map.of(23L, nativeEdit), id -> id, nativeRules, memory);
         var shared = edited.state().items().get(portableId);
         require(shared.deadline().equals(deadline) && shared.completion().equals(done),
                 "preserving a native source date does not overwrite the agreed date on unrelated edits");
-        require(edited.observe(Map.of(), id -> id, nativeRules).state().isDeleted(portableId),
+        require(edited.observe(Map.of(), id -> id, nativeRules, memory).state().isDeleted(portableId),
                 "a disappeared native row exports a tombstone for the same portable ID");
 
         var schedule = new SyncState.Item(new SyncState.Summary(Intake.Kind.SCHEDULE, baseline.summary().title(), CAPTURED),
@@ -131,11 +133,53 @@ public final class SyncStateCases {
                 && !canonical.equals(LocalSync.assignmentId(WORKSPACE, CourseLinks.assignmentKey(link.replace("2001", "2002")))),
                 "reattachment matches formal identifiers, ignoring transient session data and distinguishing another course");
         var formal = new LocalSync.NativeItem(baseline, assignment);
-        var separate = reopened.observe(Map.of(17L, localItem, 23L, formal), id -> id, nativeRules);
+        var separate = reopened.observe(Map.of(17L, localItem, 23L, formal), id -> id, nativeRules, memory);
         require(LocalSync.savedWorkspace(separate.encode()).equals(WORKSPACE), "workspace remains available for ordinary local capture");
-        var joined = separate.observe(Map.of(23L, formal), id -> 23L, nativeRules);
+        var joined = separate.observe(Map.of(23L, formal), id -> 23L, nativeRules, memory);
         require(joined.locations().equals(Map.of(canonical, 23L)) && joined.state().isDeleted(portableId),
                 "moving old evidence into the canonical row retires only the duplicate portable ID");
+    }
+
+    private static void verifyAgendaDefaults() throws Exception {
+        var homework = new AgendaQuery(Set.of(Intake.Kind.HOMEWORK), Set.of(ItemRules.Source.QQ), List.of(),
+                AgendaQuery.Status.OPEN, AgendaQuery.Period.NEXT_7_DAYS, AgendaQuery.DateBy.DEADLINE, null, null);
+        var events = new AgendaQuery(Set.of(Intake.Kind.EVENT), Set.of(), List.of(),
+                AgendaQuery.Status.ALL, AgendaQuery.Period.NEXT_WEEK, AgendaQuery.DateBy.DEADLINE, null, null);
+        var scoped = homework.scoped(new AgendaSource(ItemRules.Source.QQ,
+                AgendaSource.groupKey(Intake.Source.QQ, "本机群名"), "本机群名"));
+        var empty = InstructionMemory.empty();
+        var localMemory = new InstructionMemory(List.of(), List.of("仅本机的记忆"));
+        var nativeRules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var windows = LocalSync.open(null, WORKSPACE).observe(Map.of(), id -> id, nativeRules,
+                localMemory.withAgendaDefault(Intake.Kind.HOMEWORK, homework));
+        var android = LocalSync.open(null, WORKSPACE).observe(Map.of(), id -> id, nativeRules,
+                empty.withAgendaDefault(Intake.Kind.EVENT, events));
+        var combined = windows.state().merge(android.state());
+        var encrypted = SyncEnvelope.seal(WORKSPACE, KEY, combined);
+        var restored = SyncEnvelope.open(WORKSPACE, KEY, encrypted);
+        require(restored.sameRevision(android.state().merge(windows.state())), "encrypted defaults converge by category");
+        require(restored.restoreMemory(empty).agendaDefaults().equals(Map.of(Intake.Kind.HOMEWORK, homework, Intake.Kind.EVENT, events))
+                && restored.restoreMemory(empty).notes().isEmpty(), "only structured defaults travel");
+        require(SyncState.decode(initial().encode()).sameRevision(initial()) && restored.encode().getInt("format") == 2,
+                "old states still load and old clients cannot rewrite the new format");
+        var scopedMemory = localMemory.withAgendaDefault(Intake.Kind.HOMEWORK, scoped);
+        require(LocalSync.open(null, WORKSPACE).observe(Map.of(), id -> id, nativeRules, scopedMemory).state().sameRevision(SyncState.empty())
+                && restored.restoreMemory(scopedMemory).agendaDefaults().get(Intake.Kind.HOMEWORK).equals(scoped),
+                "a source-specific query stays on its own device and takes precedence there");
+
+        var current = restored.restoreMemory(localMemory);
+        var staged = android.applied(restored, Map.of(), Map.of(), nativeRules, localMemory).stageAgendaDefaults(current);
+        var journal = LocalSync.open(staged.encode(), WORKSPACE);
+        require(!staged.agendaReceipt().isBlank() && current.notes().equals(localMemory.notes()), "restoring preserves local notes");
+        require(journal.acknowledgeAgendaDefaults("older-receipt").observe(Map.of(), id -> id, nativeRules, localMemory)
+                .state().sameRevision(restored), "interrupted preference write does not roll back the remote default");
+        var cancelled = current.withAgendaDefault(Intake.Kind.HOMEWORK, null);
+        var removed = journal.acknowledgeAgendaDefaults(staged.agendaReceipt()).observe(Map.of(), id -> id, nativeRules, cancelled).state();
+        var roundTrip = SyncState.decode(removed.encode()).merge(combined);
+        require(roundTrip.restoreMemory(current).agendaDefaults().equals(Map.of(Intake.Kind.EVENT, events)),
+                "clearing a restored default immediately after apply reaches other devices");
+        require(roundTrip.restoreMemory(scopedMemory).agendaDefaults().get(Intake.Kind.HOMEWORK).equals(scoped),
+                "remote removal leaves a device-specific default in place");
     }
 
     private static SyncState initial() throws Exception {

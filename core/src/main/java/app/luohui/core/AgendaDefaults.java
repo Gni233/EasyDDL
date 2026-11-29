@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 /** User-confirmed defaults for unqualified category queries. */
 public final class AgendaDefaults {
@@ -79,6 +80,14 @@ public final class AgendaDefaults {
 
     static boolean matchesKind(AgendaQuery query, Intake.Kind kind) {
         return kind != Intake.Kind.OTHER && query.filtersInOrder().stream().allMatch(filter -> filter.kinds().equals(Set.of(kind)));
+    }
+
+    static AgendaQuery readPortable(Intake.Kind kind, JSONObject encoded) {
+        var query = AgendaQuery.stored(encoded.toString());
+        if (query == null || query.usesTargets() || !matchesKind(query, kind)) {
+            throw new IllegalArgumentException("同步的默认查询范围无效。");
+        }
+        return query;
     }
 
     private static AgendaQuery forKind(AgendaQuery query, Intake.Kind kind) {
