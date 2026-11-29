@@ -144,6 +144,7 @@ public final class Workbench {
     private final WindowsNotifications notifications = new WindowsNotifications();
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final CourseSync courseSync;
+    private final DesktopSync deviceSync;
     private final FeedChecks feedChecks;
     private final ZoneId zone;
     private final JFrame frame = new JFrame("轻松汇");
@@ -222,6 +223,12 @@ public final class Workbench {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
         this.courseSync = new CourseSync(inbox.directory());
+        this.deviceSync = new DesktopSync(inbox, () -> {
+            render(selected);
+            updateCourseStatus();
+            updateChatStatuses();
+            updateWebStatus();
+        });
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
@@ -329,6 +336,7 @@ public final class Workbench {
         catch (IOException unavailable) { status.setText("课程连接状态暂时无法保存。"); }
         courseTimer.setInitialDelay(6500);
         courseTimer.start();
+        deviceSync.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
@@ -405,6 +413,12 @@ public final class Workbench {
             var itemRules = settingsCard("事项规则");
             add(itemRules, wrapped(inbox.itemRules().summary(), SURFACE), 6);
             add(setup, itemRules, 9);
+        }
+
+        if (deviceSync.available()) {
+            var devices = settingsCard("跨设备同步");
+            add(devices, deviceSync.content(), 0);
+            add(setup, devices, 9);
         }
 
         var toolsCard = settingsCard("模型与数据");
@@ -3771,6 +3785,7 @@ public final class Workbench {
         chatTimer.stop();
         homeworkTimer.stop();
         courseTimer.stop();
+        deviceSync.stop();
         notifications.stop();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
@@ -3796,7 +3811,7 @@ public final class Workbench {
         return basics;
     }
 
-    private static JTextArea wrapped(String text, java.awt.Color back) {
+    static JTextArea wrapped(String text, java.awt.Color back) {
         JTextArea plain = area(text, 0);
         plain.setEditable(false);
         if (plain.getCaret() instanceof javax.swing.text.DefaultCaret caret)

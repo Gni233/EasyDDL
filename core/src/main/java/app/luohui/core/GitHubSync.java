@@ -56,7 +56,7 @@ public final class GitHubSync {
     private final Transport transport;
 
     public GitHubSync(String accessToken) {
-        if (accessToken == null || !accessToken.matches("ghu_[A-Za-z0-9_]{20,252}")) {
+        if (!validToken(accessToken)) {
             throw new IllegalArgumentException("GitHub 授权凭据无效。");
         }
         transport = (verb, path, accept, body, limit) -> request(accessToken, verb, path, accept, body, limit);
@@ -64,11 +64,32 @@ public final class GitHubSync {
 
     GitHubSync(Transport transport) { this.transport = Objects.requireNonNull(transport); }
 
+    static boolean validToken(String token) { return token != null && token.matches("ghu_[A-Za-z0-9_]{20,252}"); }
+
+    public static final class SignInRequired extends IOException {
+        public SignInRequired() { super("GitHub 授权已失效，请重新连接。"); }
+    }
+
     /** Creates the private repository on first connection, or locates an existing binding. */
     public Binding connect(Binding saved) throws IOException {
         var account = account();
         if (saved != null) return verify(account, saved).binding;
         return locateOrCreate(account).binding;
+    }
+
+    void checkAccount(Binding saved) throws IOException {
+        var current = account();
+        if (saved != null) ensureAccount(current, saved);
+    }
+
+    boolean hasState(Binding binding) throws IOException {
+        return readHead(verify(account(), binding)) != null;
+    }
+
+    void verifyRecoveryKey(Binding binding, String recoveryKey) throws IOException {
+        var head = readHead(verify(account(), binding));
+        if (head == null) throw new IOException("同步仓库还没有可恢复的事项。");
+        SyncEnvelope.open(binding.workspace, recoveryKey, head.ciphertext());
     }
 
     public SyncState exchange(Binding binding, String recoveryKey, SyncState local) throws IOException {
@@ -243,8 +264,8 @@ public final class GitHubSync {
     }
 
     private static IOException failure(int status) {
+        if (status == 401) return new SignInRequired();
         return new IOException(switch (status) {
-            case 401 -> "GitHub 授权已失效，请重新连接。";
             case 403, 429 -> "GitHub 请求受限，请检查授权或稍后重试。";
             case 404 -> "无法读取已绑定的 GitHub 仓库，请检查访问权限。";
             default -> "GitHub 同步请求失败（" + status + "）。";

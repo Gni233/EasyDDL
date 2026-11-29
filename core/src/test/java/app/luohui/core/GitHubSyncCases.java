@@ -81,6 +81,124 @@ public final class GitHubSyncCases {
         rival.description = "Another intentionally private project";
         reject(() -> new GitHubSync(rival).connect(null));
         require(rival.creates == 1 && rival.writes == 0, "unrelated same-name repository is left alone");
+        verifySignInAndRecovery(initial);
+    }
+
+    private static void verifySignInAndRecovery(SyncState initial) throws Exception {
+        var app = new GitHubAuthorization.App("fixture-client-id", "fixture-sync");
+        var clock = new java.util.concurrent.atomic.AtomicLong(FIRST);
+        var pollTimes = new java.util.ArrayList<Long>();
+        var rotations = new java.util.concurrent.atomic.AtomicInteger();
+        var credentials = new GitHubAuthorization(app, (path, fields) -> {
+            require(fields.get("client_id").equals(app.clientId()) && !fields.containsKey("client_secret"),
+                    "device authorization and refresh use the public client only");
+            try {
+                if (path.equals("/login/device/code")) {
+                    require(fields.get("scope").equals("offline_access"), "the authorization requests expiring credentials");
+                    return new JSONObject().put("device_code", "test-device-code-is-opaque").put("user_code", "CODE-TEST")
+                            .put("verification_uri", GitHubAuthorization.VERIFY.toString()).put("expires_in", 900).put("interval", 5);
+                }
+                require(path.equals("/login/oauth/access_token"), "credentials are submitted only to GitHub's endpoint");
+                if (fields.get("grant_type").equals("refresh_token")) {
+                    require(fields.get("refresh_token").equals(refreshFixture("a")), "rotation uses the saved refresh credential");
+                    rotations.incrementAndGet();
+                    return tokenFixture("b");
+                }
+                require(fields.get("device_code").equals("test-device-code-is-opaque")
+                        && fields.get("grant_type").equals("urn:ietf:params:oauth:grant-type:device_code"), "polling sends the private device code");
+                pollTimes.add(clock.get());
+                return switch (pollTimes.size()) {
+                    case 1 -> new JSONObject().put("error", "authorization_pending");
+                    case 2 -> new JSONObject().put("error", "slow_down");
+                    default -> tokenFixture("a");
+                };
+            } catch (org.json.JSONException malformed) { throw new IOException(malformed); }
+        }, clock::get, clock::addAndGet);
+        var challenge = credentials.begin();
+        require(challenge.userCode().equals("CODE-TEST"), "the sign-in surface gets the user code");
+        var token = credentials.await(challenge);
+        require(pollTimes.equals(java.util.List.of(FIRST + 5000, FIRST + 10000, FIRST + 20000)),
+                "device polling schedules the initial interval and honors slow_down");
+
+        var api = new FakeApi();
+        var repo = new GitHubSync(api);
+        var primaryVault = new MemoryVault();
+        var windows = new GitHubSyncSession(app, credentials, primaryVault, ignored -> repo, clock::get);
+        require(windows.status().phase() == GitHubSyncSession.Phase.SIGN_IN, "fresh install waits for explicit login");
+        require(windows.authorize(token).phase() == GitHubSyncSession.Phase.FINISH_SETUP && api.creates == 0,
+                "accepting credentials binds the account before provisioning");
+        require(windows.finishSetup().phase() == GitHubSyncSession.Phase.CONNECTED && api.creates == 1,
+                "first device creates a private repository and its recovery key");
+        String key = windows.recoveryKey();
+        var first = new MemoryInbox(initial);
+        windows.sync(first);
+        require(api.writes == 1 && windows.status().lastSuccess() == clock.get(), "sync reaches the native inbox before recording success");
+
+        var secondVault = new MemoryVault();
+        var android = new GitHubSyncSession(app, credentials, secondVault, ignored -> repo, clock::get);
+        android.authorize(token);
+        require(android.finishSetup().phase() == GitHubSyncSession.Phase.RECOVERY_KEY && api.creates == 1,
+                "second device detects the existing encrypted state and defers synchronization");
+        var second = new MemoryInbox(SyncState.empty());
+        reject(() -> android.sync(second));
+        reject(() -> android.restoreKey(SyncEnvelope.newRecoveryKey()));
+        require(second.state.items().isEmpty() && api.writes == 1 && !android.status().hasRecoveryKey(),
+                "a wrong recovery key cannot change the inbox, repository, or saved credentials");
+        android.restoreKey(key);
+        android.sync(second);
+        require(second.state.sameRevision(first.state) && api.writes == 1, "the authenticated device restores without a duplicate write");
+
+        var raceApi = new FakeApi();
+        var raceRepo = new GitHubSync(raceApi);
+        var winner = new GitHubSyncSession(app, credentials, new MemoryVault(), ignored -> raceRepo, clock::get);
+        var pending = new GitHubSyncSession(app, credentials, new MemoryVault(), ignored -> raceRepo, clock::get);
+        winner.authorize(token);
+        pending.authorize(token);
+        raceApi.rootDenied = true;
+        reject(winner::finishSetup);
+        require(winner.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP && raceApi.writes == 0,
+                "a repository access failure remains a recoverable setup state");
+        raceApi.rootDenied = false;
+        winner.finishSetup();
+        pending.finishSetup();
+        require(!winner.recoveryKey().equals(pending.recoveryKey()), "two initial devices can generate independent keys");
+        winner.sync(new MemoryInbox(initial));
+        reject(() -> pending.sync(new MemoryInbox(SyncState.empty())));
+        require(raceApi.creates == 1 && raceApi.writes == 1, "the losing key cannot replace the first device's ciphertext");
+        pending.restoreKey(winner.recoveryKey());
+        pending.sync(new MemoryInbox(SyncState.empty()));
+
+        clock.set(token.expiresAt());
+        var reopened = new GitHubSyncSession(app, credentials, primaryVault, ignored -> repo, clock::get);
+        reopened.sync(first);
+        require(rotations.get() == 1 && new JSONObject(primaryVault.value).getJSONObject("authorization").getString("refresh").equals(refreshFixture("b")),
+                "refresh rotation is saved durably before sync proceeds");
+        reopened.disconnect();
+        reject(() -> reopened.sync(first));
+        api.userId++;
+        reject(() -> reopened.authorize(token));
+        require(reopened.status().phase() == GitHubSyncSession.Phase.SIGN_IN && reopened.recoveryKey().equals(key) && api.writes == 1,
+                "disconnect stops further sync while preserving the recovery key and original account binding");
+    }
+
+    private static String refreshFixture(String value) { return "ghr_" + value.repeat(32); }
+
+    private static JSONObject tokenFixture(String value) throws org.json.JSONException {
+        return new JSONObject().put("token_type", "bearer").put("access_token", "ghu_" + value.repeat(32))
+                .put("refresh_token", refreshFixture(value)).put("expires_in", 28800).put("refresh_token_expires_in", 15897600);
+    }
+
+    private static final class MemoryVault implements GitHubSyncSession.Vault {
+        String value;
+        @Override public String read() { return value; }
+        @Override public void write(String text) { value = text; }
+    }
+
+    private static final class MemoryInbox implements GitHubSyncSession.Inbox {
+        SyncState state;
+        MemoryInbox(SyncState state) { this.state = state; }
+        @Override public SyncState prepare(UUID workspace) { return state; }
+        @Override public void apply(UUID workspace, SyncState incoming) { state = incoming; }
     }
 
     private static SyncState.Item item(long due, boolean done) {

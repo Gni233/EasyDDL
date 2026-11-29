@@ -29,6 +29,10 @@ public final class SyncEnvelope {
 
     private SyncEnvelope() {}
 
+    public static final class KeyMismatch extends IOException {
+        private KeyMismatch() { super("无法验证同步数据，请核对恢复密钥。"); }
+    }
+
     public static String newRecoveryKey() {
         var key = new byte[KEY_BYTES];
         try {
@@ -77,7 +81,7 @@ public final class SyncEnvelope {
             String json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain)).toString();
             return SyncState.decode(new JSONObject(json));
         } catch (AEADBadTagException invalid) {
-            throw new IOException("无法验证同步数据，请核对恢复密钥。");
+            throw new KeyMismatch();
         } catch (Exception invalid) {
             throw new IOException("同步数据无法读取。", invalid);
         } finally {
