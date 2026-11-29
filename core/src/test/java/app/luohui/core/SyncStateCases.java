@@ -1,0 +1,157 @@
+package app.luohui.core;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.Base64;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+public final class SyncStateCases {
+    public static final UUID WORKSPACE = UUID.fromString("e821fae5-53cf-4b73-b5d6-a2b3f0ba76ac");
+    public static final UUID WINDOWS = UUID.fromString("46bbcaba-6972-44a1-9d9a-967eb47dbacf");
+    public static final UUID ANDROID = UUID.fromString("7ab60002-937e-471e-9e74-0a69a8a9906c");
+    public static final UUID ITEM = UUID.fromString("2c546366-76f7-4caa-ac1e-ddcf2066f5f8");
+    private static final String KEY = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+    private static final long CAPTURED = 1_795_000_000_000L;
+    private static final long DUE = CAPTURED + 120_000L;
+    private static final String PRIVATE_FEED = "https://example.test/calendar?secret=not-a-real-token";
+
+    public static void main(String[] args) throws Exception {
+        verify();
+        System.out.println("PASS encrypted sync data, independent changes, deletion, and conditional writes");
+    }
+
+    public static byte[] fromWindows() throws Exception {
+        return SyncEnvelope.seal(WORKSPACE, KEY, initial());
+    }
+
+    public static byte[] verifyOnAndroid(byte[] input) throws Exception {
+        verify();
+        var windows = SyncEnvelope.open(WORKSPACE, KEY, input);
+        require(windows.sameRevision(initial()), "Windows file is portable to Android");
+        return SyncEnvelope.seal(WORKSPACE, KEY, complete(windows));
+    }
+
+    public static void verifyOnWindows(byte[] input) throws Exception {
+        var android = SyncEnvelope.open(WORKSPACE, KEY, input);
+        require(android.sameRevision(complete(initial())), "Android file is portable to Windows");
+    }
+
+    public static void verify() throws Exception {
+        var initial = initial();
+        var baseline = initial.items().get(ITEM);
+        var due = new SyncState.Deadline(DUE, null, false);
+        var windows = initial.edit(WINDOWS, Map.of(ITEM, new SyncState.Item(baseline.summary(), due, baseline.completion(), 80)), Set.of(), null);
+        var android = complete(initial);
+        var combined = windows.merge(android);
+        require(combined.sameRevision(android.merge(windows)) && combined.merge(combined).sameRevision(combined), "merge converges in either order");
+        require(combined.items().get(ITEM).deadline().equals(due) && combined.items().get(ITEM).reminderMinutes() == 80
+                && combined.items().get(ITEM).completion().status() == SyncState.Status.DONE, "both offline edits survive");
+        require(windows.edit(WINDOWS, Map.of(ITEM, windows.items().get(ITEM)), Set.of(), null) == windows, "unchanged data preserves revision");
+        var removed = windows.edit(WINDOWS, Map.of(), Set.of(ITEM), null);
+        require(removed.merge(android).isDeleted(ITEM) && android.merge(removed).items().isEmpty(), "offline edit does not resurrect a deletion");
+        require(removed.encode().toString().indexOf(baseline.summary().title()) < 0, "current tombstone contains no item contents");
+
+        var raw = windows.encode().toString();
+        require(!raw.contains(PRIVATE_FEED) && windows.rules().intake().webScopes().isEmpty(), "device feed address and credentials excluded");
+        require(windows.rules().restoreIntake(rule()).webScopes().containsKey(PRIVATE_FEED), "restoring portable settings preserves local feed setup");
+        var cleaned = new SyncRules(rule(), ItemRules.empty());
+        var narrowed = new SyncRules(rule().withCourseProviders(Set.of(CourseLinks.Provider.CHAOXING)), initial.rules().items());
+        var settings = initial.edit(ANDROID, Map.of(), Set.of(), cleaned).merge(initial.edit(WINDOWS, Map.of(), Set.of(), narrowed));
+        require(settings.rules().intake().courseProviders().equals(Set.of(CourseLinks.Provider.CHAOXING))
+                && settings.rules().items().equals(ItemRules.empty()), "independent rule groups also merge");
+        byte[] first = SyncEnvelope.seal(WORKSPACE, KEY, combined);
+        byte[] second = SyncEnvelope.seal(WORKSPACE, KEY, combined);
+        require(!java.util.Arrays.equals(first, second) && !new String(first, StandardCharsets.UTF_8).contains(baseline.summary().title()), "sealed data uses fresh randomness");
+        require(SyncEnvelope.open(WORKSPACE, KEY, first).sameRevision(combined), "authenticated round trip");
+        reject(() -> SyncEnvelope.open(WORKSPACE, SyncEnvelope.newRecoveryKey(), first));
+        reject(() -> SyncEnvelope.open(ITEM, KEY, first));
+        reject(() -> SyncEnvelope.open(WORKSPACE, KEY, new byte[SyncEnvelope.MAX_BYTES + 1]));
+        reject(() -> SyncEnvelope.open(WORKSPACE, KEY, java.util.Arrays.copyOf(first, first.length - 8)));
+        first[first.length - 1] ^= 0x40;
+        reject(() -> SyncEnvelope.open(WORKSPACE, KEY, first));
+
+        var newRepo = new MemoryRepository(null);
+        require(SyncExchange.exchange(WORKSPACE, KEY, initial, newRepo).sameRevision(initial) && newRepo.writes == 1,
+                "first device creates the state only when the file is absent");
+        var repo = new MemoryRepository(initial);
+        repo.beforePut = android;
+        var result = SyncExchange.exchange(WORKSPACE, KEY, windows, repo);
+        require(result.sameRevision(combined) && repo.writes == 2, "CAS loss pulls competing changes and retries");
+        require(SyncExchange.exchange(WORKSPACE, KEY, combined, repo).sameRevision(combined) && repo.writes == 2, "no write for unchanged remote");
+        reject(() -> SyncExchange.exchange(ITEM, KEY, combined, repo));
+        require(repo.writes == 2, "foreign workspace fails before writing");
+        repo.offline = true;
+        reject(() -> SyncExchange.exchange(WORKSPACE, KEY, windows, repo));
+        require(repo.writes == 2, "offline read does not get mistaken for a missing file");
+        repo.offline = false;
+        require(SyncExchange.exchange(WORKSPACE, KEY, windows, repo).sameRevision(combined), "reconnect does not lose edits");
+    }
+
+    private static SyncState initial() throws Exception {
+        var item = new SyncState.Item(new SyncState.Summary(Intake.Kind.HOMEWORK, "合成样例作业", CAPTURED),
+                new SyncState.Deadline(null, LocalDate.of(2026, 11, 29), false), new SyncState.Completion(SyncState.Status.OPEN, null), null);
+        var itemRules = ItemRules.response("{\"rules\":[{\"kind\":\"HOMEWORK\",\"title\":\"{course}：{title}\"}]}");
+        return SyncState.empty().edit(WINDOWS, Map.of(ITEM, item), Set.of(), new SyncRules(rule(), itemRules));
+    }
+
+    private static Intake.Rule rule() {
+        var base = new Intake.Rule(EnumSet.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.IMPORT),
+                EnumSet.of(Intake.Kind.EVENT, Intake.Kind.REFERENCE), 36, false, List.of("校园"), Map.of(),
+                Map.of(Intake.Source.QQ, List.of("样例课程群")));
+        var snapshot = new InstructionPlan.Snapshot(base, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var selected = InstructionPlan.local("汇入国科大在线作业", snapshot).prepare().rule();
+        return selected.withWebScopes(Map.of(PRIVATE_FEED, new Intake.Scope(java.util.EnumSet.of(Intake.Kind.SCHEDULE), List.of())));
+    }
+
+    private static SyncState complete(SyncState state) {
+        var item = state.items().get(ITEM);
+        return state.edit(ANDROID, Map.of(ITEM, new SyncState.Item(item.summary(), item.deadline(),
+                new SyncState.Completion(SyncState.Status.DONE, CAPTURED + 5_000), item.reminderMinutes())), Set.of(), null);
+    }
+
+    private static final class MemoryRepository implements SyncExchange.Repository {
+        private byte[] payload;
+        private int revision, writes;
+        private SyncState beforePut;
+        private boolean offline;
+
+        private MemoryRepository(SyncState initial) throws IOException {
+            payload = initial == null ? null : SyncEnvelope.seal(WORKSPACE, KEY, initial);
+        }
+
+        @Override public SyncExchange.Head read() throws IOException {
+            if (offline) throw new IOException("fixture unavailable");
+            return payload == null ? null : new SyncExchange.Head(Integer.toString(revision), payload);
+        }
+
+        @Override public boolean put(String expected, byte[] bytes) throws IOException {
+            writes++;
+            if (beforePut != null) {
+                payload = SyncEnvelope.seal(WORKSPACE, KEY, beforePut);
+                beforePut = null;
+                revision++;
+            }
+            if (!java.util.Objects.equals(payload == null ? null : Integer.toString(revision), expected)) return false;
+            payload = bytes;
+            revision++;
+            return true;
+        }
+    }
+
+    private interface Attempt { void run() throws Exception; }
+
+    private static void reject(Attempt attempt) throws Exception {
+        try { attempt.run(); }
+        catch (IOException expected) { return; }
+        throw new AssertionError("expected safe rejection");
+    }
+
+    private static void require(boolean valid, String reason) {
+        if (!valid) throw new AssertionError(reason);
+    }
+}

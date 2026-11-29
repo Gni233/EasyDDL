@@ -1,0 +1,75 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** The settings shared between devices. Addresses, pending connections and login state stay local. */
+public record SyncRules(Intake.Rule intake, ItemRules items) {
+    public SyncRules {
+        intake = withLocalWeb(intake, Map.of(), Set.of(), Map.of());
+        java.util.Objects.requireNonNull(items);
+    }
+
+    public Intake.Rule restoreIntake(Intake.Rule local) {
+        return withLocalWeb(intake, local.webScopes(), local.verifiedWebsites(), local.websiteNames());
+    }
+
+    private static Intake.Rule withLocalWeb(Intake.Rule portable, Map<String, Intake.Scope> web,
+                                           Set<String> verified, Map<String, PublicWebSuggestions.WebsiteName> names) {
+        return new Intake.Rule(portable.sources(), portable.kinds(), portable.reminderHours(), portable.notifyChanges(),
+                portable.keywords(), portable.scopes(), portable.chatGroups(), web, verified, portable.currentQqCourses(),
+                portable.excludedKeywords(), portable.topicKeywords(), portable.chatAdditions(), names, portable.courseProviders());
+    }
+
+    static JSONObject encodeIntake(Intake.Rule rule) throws org.json.JSONException {
+        return new JSONObject().put("sources", names(rule.sources())).put("kinds", names(rule.kinds()))
+                .put("reminderHours", rule.reminderHours()).put("notifyChanges", rule.notifyChanges())
+                .put("keywords", new JSONArray(rule.keywords())).put("exclude", new JSONArray(rule.excludedKeywords()))
+                .put("topics", new JSONArray(rule.topicKeywords())).put("qqCurrentTerm", rule.currentQqCourses())
+                .put("scopes", ModelRules.encodeScopes(rule)).put("chatGroups", ModelRules.encodeGroups(rule))
+                .put("chatAdditions", ModelRules.encodeChatAdditions(rule)).put("courseProviders", names(rule.courseProviders()));
+    }
+
+    static Intake.Rule decodeIntake(JSONObject data) throws org.json.JSONException {
+        int hours = data.getInt("reminderHours");
+        if (hours < 0 || hours > ReminderSchedule.MAX_MINUTES / 60) throw new IllegalArgumentException("Invalid reminder");
+        return new Intake.Rule(readNames(Intake.Source.class, data.getJSONArray("sources")),
+                readNames(Intake.Kind.class, data.getJSONArray("kinds")), hours, data.getBoolean("notifyChanges"),
+                words(data.getJSONArray("keywords")), ModelRules.decodeScopes(data.getString("scopes")),
+                ModelRules.decodeGroups(data.getString("chatGroups")), Map.of(), Set.of(), data.getBoolean("qqCurrentTerm"),
+                words(data.getJSONArray("exclude")), words(data.getJSONArray("topics")),
+                ModelRules.decodeChatAdditions(data.getString("chatAdditions")), Map.of(),
+                readNames(CourseLinks.Provider.class, data.getJSONArray("courseProviders")));
+    }
+
+    private static JSONArray names(Set<? extends Enum<?>> values) {
+        var result = new JSONArray();
+        values.stream().map(Enum::name).sorted().forEach(result::put);
+        return result;
+    }
+
+    private static <E extends Enum<E>> EnumSet<E> readNames(Class<E> type, JSONArray values) throws org.json.JSONException {
+        var result = EnumSet.noneOf(type);
+        for (int index = 0; index < values.length(); index++) {
+            if (!result.add(Enum.valueOf(type, values.getString(index)))) throw new IllegalArgumentException("Duplicate setting");
+        }
+        return result;
+    }
+
+    private static List<String> words(JSONArray values) throws org.json.JSONException {
+        if (values.length() > 8) throw new IllegalArgumentException("Too many keywords");
+        var result = new ArrayList<String>();
+        for (int index = 0; index < values.length(); index++) {
+            String word = values.getString(index);
+            if (word.isBlank() || word.length() > 40) throw new IllegalArgumentException("Invalid keyword");
+            result.add(word);
+        }
+        return List.copyOf(result);
+    }
+}

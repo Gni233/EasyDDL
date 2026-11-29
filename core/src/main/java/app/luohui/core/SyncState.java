@@ -1,0 +1,248 @@
+package app.luohui.core;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+
+/** The portable item fields and their independent clocks. Local database IDs are mapped by each device. */
+public final class SyncState {
+    private static final int FORMAT = 1;
+    private static final int MAX_ITEMS = 15_000;
+    private static final long MAX_CLOCK = 9_000_000_000_000_000L;
+
+    public record Summary(Intake.Kind kind, String title, long collectedAt) {
+        public Summary {
+            Objects.requireNonNull(kind);
+            if (title.isBlank() || title.length() > 500 || collectedAt <= 0) throw new IllegalArgumentException("Invalid item summary");
+        }
+    }
+
+    public record Deadline(Long time, LocalDate day, boolean approximate) {
+        public Deadline {
+            if (time != null && (time <= 0 || day != null) || approximate && time == null) {
+                throw new IllegalArgumentException("Invalid deadline");
+            }
+        }
+    }
+
+    public enum Status { OPEN, DONE, SUBMITTED, CANCELLED, SOURCE_MISSING }
+
+    public record Completion(Status status, Long time) {
+        public Completion {
+            Objects.requireNonNull(status);
+            if (time != null && (time <= 0 || status == Status.OPEN)) throw new IllegalArgumentException("Invalid completion");
+        }
+    }
+
+    public record Item(Summary summary, Deadline deadline, Completion completion, Integer reminderMinutes) {
+        public Item {
+            Objects.requireNonNull(summary);
+            Objects.requireNonNull(deadline);
+            Objects.requireNonNull(completion);
+            if (reminderMinutes != null && (reminderMinutes < 0 || reminderMinutes > ReminderSchedule.MAX_MINUTES)) {
+                throw new IllegalArgumentException("Invalid item reminder");
+            }
+        }
+    }
+
+    private record Stamp(long count, UUID device) implements Comparable<Stamp> {
+        private Stamp {
+            if (count <= 0 || count > MAX_CLOCK) throw new IllegalArgumentException("Invalid sync revision");
+            Objects.requireNonNull(device);
+        }
+        @Override public int compareTo(Stamp other) {
+            int order = Long.compare(count, other.count);
+            return order != 0 ? order : device.compareTo(other.device);
+        }
+    }
+
+    private record Field<T>(Stamp revision, T value) {
+        static <T> Field<T> edit(Field<T> previous, T value, Stamp revision) {
+            return previous != null && Objects.equals(previous.value, value) ? previous : new Field<>(revision, value);
+        }
+
+        static <T> Field<T> merge(Field<T> left, Field<T> right) {
+            if (left == null) return right;
+            if (right == null) return left;
+            int order = left.revision.compareTo(right.revision);
+            if (order == 0 && !Objects.equals(left.value, right.value)) {
+                throw new IllegalArgumentException("同一设备的同步版本冲突。");
+            }
+            return order >= 0 ? left : right;
+        }
+    }
+
+    private record Row(Field<Summary> summary, Field<Deadline> deadline, Field<Completion> completion,
+                       Field<Integer> reminder, Stamp deleted) {
+        static Row deleted(Stamp revision) { return new Row(null, null, null, null, revision); }
+
+        Item value() { return new Item(summary.value, deadline.value, completion.value, reminder.value); }
+
+        static Row edit(Row row, Item item, Stamp revision) {
+            if (row == null) return new Row(new Field<>(revision, item.summary), new Field<>(revision, item.deadline),
+                    new Field<>(revision, item.completion), new Field<>(revision, item.reminderMinutes), null);
+            if (row.deleted != null) throw new IllegalArgumentException("已删除的事项需要新的标识才能重新加入。");
+            return new Row(Field.edit(row.summary, item.summary, revision), Field.edit(row.deadline, item.deadline, revision),
+                    Field.edit(row.completion, item.completion, revision), Field.edit(row.reminder, item.reminderMinutes, revision), null);
+        }
+
+        static Row merge(Row left, Row right) {
+            if (left.deleted != null) {
+                return right.deleted == null || left.deleted.compareTo(right.deleted) >= 0 ? left : right;
+            }
+            if (right.deleted != null) return right;
+            return new Row(Field.merge(left.summary, right.summary), Field.merge(left.deadline, right.deadline),
+                    Field.merge(left.completion, right.completion), Field.merge(left.reminder, right.reminder), null);
+        }
+    }
+
+    private final long clock;
+    private final Map<UUID, Row> rows;
+    private final Field<Intake.Rule> intake;
+    private final Field<ItemRules> itemRules;
+
+    private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules) {
+        if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
+        this.clock = clock;
+        this.rows = Map.copyOf(rows);
+        this.intake = intake;
+        this.itemRules = itemRules;
+    }
+
+    public static SyncState empty() { return new SyncState(0, Map.of(), null, null); }
+
+    public Map<UUID, Item> items() {
+        var result = new LinkedHashMap<UUID, Item>();
+        rows.forEach((id, row) -> { if (row.deleted == null) result.put(id, row.value()); });
+        return Map.copyOf(result);
+    }
+
+    public boolean isDeleted(UUID id) {
+        var row = rows.get(id);
+        return row != null && row.deleted != null;
+    }
+
+    public SyncRules rules() {
+        return intake == null ? null : new SyncRules(intake.value, itemRules.value);
+    }
+
+    /** Record local edits and explicit removals. An absent ID in changes does not imply deletion. */
+    public SyncState edit(UUID device, Map<UUID, Item> changes, Set<UUID> removals, SyncRules rules) {
+        if (changes.keySet().stream().anyMatch(removals::contains)) throw new IllegalArgumentException("Conflicting item change");
+        var revision = new Stamp(clock + 1, device);
+        var next = new LinkedHashMap<>(rows);
+        changes.forEach((id, item) -> next.put(id, Row.edit(next.get(id), item, revision)));
+        for (var id : removals) {
+            var row = next.get(id);
+            if (row != null && row.deleted == null) next.put(id, Row.deleted(revision));
+        }
+        var collection = rules == null ? intake : Field.edit(intake, rules.intake(), revision);
+        var processing = rules == null ? itemRules : Field.edit(itemRules, rules.items(), revision);
+        if (next.equals(rows) && collection == intake && processing == itemRules) return this;
+        return new SyncState(revision.count, next, collection, processing);
+    }
+
+    public SyncState merge(SyncState other) {
+        var combined = new LinkedHashMap<>(rows);
+        other.rows.forEach((id, row) -> combined.merge(id, row, Row::merge));
+        return new SyncState(Math.max(clock, other.clock), combined,
+                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules));
+    }
+
+    boolean sameRevision(SyncState other) {
+        return clock == other.clock && rows.equals(other.rows) && Objects.equals(intake, other.intake)
+                && Objects.equals(itemRules, other.itemRules);
+    }
+
+    JSONObject encode() throws Exception {
+        var entries = new JSONArray();
+        for (var entry : new TreeMap<>(rows).entrySet()) {
+            var row = entry.getValue();
+            var data = new JSONObject().put("id", entry.getKey().toString());
+            if (row.deleted != null) data.put("deleted", encodeStamp(row.deleted));
+            else {
+                var summary = row.summary.value;
+                var date = row.deadline.value;
+                var status = row.completion.value;
+                data.put("summary", encodeField(row.summary, new JSONArray().put(summary.kind.name()).put(summary.title).put(summary.collectedAt)));
+                data.put("deadline", encodeField(row.deadline, new JSONArray().put(nullable(date.time))
+                        .put(nullable(date.day == null ? null : date.day.toString())).put(date.approximate)));
+                data.put("completion", encodeField(row.completion, new JSONArray().put(status.status.name()).put(nullable(status.time))));
+                data.put("reminder", encodeField(row.reminder, nullable(row.reminder.value)));
+            }
+            entries.put(data);
+        }
+        var data = new JSONObject().put("format", FORMAT).put("clock", clock).put("items", entries);
+        if (intake != null) {
+            data.put("intake", encodeField(intake, SyncRules.encodeIntake(intake.value)));
+            data.put("rules", encodeField(itemRules, itemRules.value.json()));
+        }
+        return data;
+    }
+
+    static SyncState decode(JSONObject data) throws Exception {
+        if (data.getInt("format") != FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
+        long clock = data.getLong("clock");
+        var rows = new LinkedHashMap<UUID, Row>();
+        var entries = data.getJSONArray("items");
+        if (entries.length() > MAX_ITEMS) throw new IllegalArgumentException("同步事项数量超出范围。");
+        for (int index = 0; index < entries.length(); index++) {
+            var row = entries.getJSONObject(index);
+            var id = UUID.fromString(row.getString("id"));
+            var value = row.has("deleted") ? Row.deleted(readStamp(row.getJSONArray("deleted"), clock))
+                    : new Row(readField(row, "summary", clock, array -> {
+                        var fields = array.getJSONArray(2);
+                        return new Summary(Intake.Kind.valueOf(fields.getString(0)), fields.getString(1), fields.getLong(2));
+                    }), readField(row, "deadline", clock, array -> {
+                        var fields = array.getJSONArray(2);
+                        return new Deadline(longOrNull(fields, 0), fields.isNull(1) ? null : LocalDate.parse(fields.getString(1)), fields.getBoolean(2));
+                    }), readField(row, "completion", clock, array -> {
+                        var fields = array.getJSONArray(2);
+                        return new Completion(Status.valueOf(fields.getString(0)), longOrNull(fields, 1));
+                    }), readField(row, "reminder", clock, array -> {
+                        Integer minutes = array.isNull(2) ? null : array.getInt(2);
+                        if (minutes != null && (minutes < 0 || minutes > ReminderSchedule.MAX_MINUTES)) {
+                            throw new IllegalArgumentException("Invalid item reminder");
+                        }
+                        return minutes;
+                    }), null);
+            if (rows.putIfAbsent(id, value) != null) throw new IllegalArgumentException("Duplicate item ID");
+        }
+        if (data.has("intake") != data.has("rules")) throw new IllegalArgumentException("Incomplete sync settings");
+        return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,
+                array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null, data.has("rules") ? readField(data, "rules", clock,
+                array -> ItemRules.response(array.getJSONObject(2).toString())) : null);
+    }
+
+    private interface ReadValue<T> { T read(JSONArray field) throws Exception; }
+
+    private static <T> Field<T> readField(JSONObject data, String key, long clock, ReadValue<T> value) throws Exception {
+        var field = data.getJSONArray(key);
+        if (field.length() != 3) throw new IllegalArgumentException("Invalid field");
+        return new Field<>(readStamp(field, clock), value.read(field));
+    }
+
+    private static Stamp readStamp(JSONArray data, long clock) throws JSONException {
+        long count = data.getLong(0);
+        if (count > clock) throw new IllegalArgumentException("Revision exceeds sync clock");
+        return new Stamp(count, UUID.fromString(data.getString(1)));
+    }
+
+    private static JSONArray encodeStamp(Stamp stamp) {
+        return new JSONArray().put(stamp.count).put(stamp.device.toString());
+    }
+
+    private static JSONArray encodeField(Field<?> field, Object value) { return encodeStamp(field.revision).put(value); }
+    private static Object nullable(Object value) { return value == null ? JSONObject.NULL : value; }
+    private static Long longOrNull(JSONArray values, int index) throws JSONException {
+        return values.isNull(index) ? null : values.getLong(index);
+    }
+}
