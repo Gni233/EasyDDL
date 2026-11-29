@@ -810,7 +810,7 @@ public final class Intake {
         return List.copyOf(links.values());
     }
 
-    private static String itemTitle(String text) {
+    static String itemTitle(String text) {
         String plain = URL.matcher(text).replaceAll("").replaceFirst("^\\s*【[^】]+】\\s*", "").trim();
         String first = plain.split("[\\r\\n，,。；;]", 2)[0].trim();
         if (first.isEmpty()) first = "分享的链接";

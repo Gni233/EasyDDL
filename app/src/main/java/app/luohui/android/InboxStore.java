@@ -283,11 +283,15 @@ final class InboxStore extends SQLiteOpenHelper {
         var roster = rules.rules().isEmpty() ? null : QqCourseGroups.roster(context);
         var receipts = readReceipts(getReadableDatabase(),
                 "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 GROUP BY entry_id, source");
+        var zone = ZoneId.systemDefault();
         for (var item : all()) {
             if (item.demo()) continue;
+            String action = SyncFields.actionKind(item.kind()) && item.link() != null ? SyncFields.confirmedAction(item.kind(), item.link(),
+                    evidence(item.id()).stream().map(record -> new SyncFields.ActionOriginal(record.body(), record.link(), record.timestamp()))
+                            .collect(java.util.stream.Collectors.toList()), zone) : null;
             result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
                     item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
-                    item.link(), receipts.getOrDefault(item.id(), Map.of())));
+                    item.link(), receipts.getOrDefault(item.id(), Map.of()), action));
         }
         return result;
     }
@@ -913,6 +917,16 @@ final class InboxStore extends SQLiteOpenHelper {
             String topicKey = webTopic && candidate.key() != null ? (demo ? "demo:" : "live:") + candidate.key() : null;
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action, webTopic || topicPreview ? null : feed);
+            if (previous == null && !demo && !candidate.isChange() && SyncFields.actionKind(candidate.kind())) {
+                var workspace = syncWorkspace(database);
+                if (workspace != null) {
+                    String form = GeneralItems.articleSignup(feed);
+                    String restored = LocalSync.restoredAction(workspace, SyncFields.actionKey(candidate.kind(), text,
+                            form == null ? candidate.link() : form, timestamp, zone));
+                    var anchor = restored == null ? null : find(database, "item_key", restored);
+                    if (anchor != null && anchor.kind() == candidate.kind() && anchor.link() == null) previous = anchor;
+                }
+            }
             GeneralItems.Outcome chatOutcome = null;
             if (previous != null && !demo && !web && feed == null && (source == Intake.Source.QQ || source == Intake.Source.WECHAT)
                     && candidate.kind() == Intake.Kind.EVENT) {

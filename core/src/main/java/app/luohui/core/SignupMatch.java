@@ -54,6 +54,16 @@ public final class SignupMatch {
 
     public static boolean inspected(String origin) { return origin.endsWith(AnnouncementDetails.ARTICLE_SUFFIX); }
 
+    static Key linked(String body, String action, long observedAt, ZoneId zone) {
+        String form = GeneralItems.signupKey(action);
+        if (form == null) return null;
+        var links = Intake.signupLinks(body);
+        if (links.size() != 1 || !form.equals(GeneralItems.signupKey(links.get(0)))) return null;
+        String[] lines = HEADLINE_BREAK.split(body.strip(), 2);
+        if (lines.length == 2 && PREFIX.matcher(Intake.normalize(lines[0])).matches()) lines = HEADLINE_BREAK.split(lines[1], 2);
+        return lines.length == 2 ? explicitKey(lines[0], lines[1], observedAt, zone) : null;
+    }
+
     private static Published publication(String body, String articleLink, Long due, long observedAt, ZoneId zone) {
         String[] lines = body.split("\\R", 4);
         if (lines.length < 3 || GeneralItems.linkKey(articleLink) == null || !Objects.equals(lines[1], articleLink)) return null;
@@ -66,6 +76,11 @@ public final class SignupMatch {
 
     private static Key key(String headline, String original, Long expected, long observedAt, ZoneId zone) {
         if (expected == null || expected < observedAt) return null;
+        var proof = explicitKey(headline, original, observedAt, zone);
+        return proof != null && expected == proof.deadline() ? proof : null;
+    }
+
+    private static Key explicitKey(String headline, String original, long observedAt, ZoneId zone) {
         String title = PREFIX.matcher(Intake.normalize(headline)).replaceFirst("");
         if (!GeneralItems.openingNotice(title) || title.indexOf('?') >= 0) return null;
         title = SUFFIX.matcher(title).replaceFirst("").strip();
@@ -73,6 +88,6 @@ public final class SignupMatch {
         if (title.length() > 120 || GENERIC.matcher(title).matches() || name.codePointCount(0, name.length()) < 5) return null;
         List<String> lines = Arrays.asList(original.split("\\R+"));
         Long deadline = AnnouncementDetails.exactSignupCutoff(lines, observedAt, zone);
-        return expected.equals(deadline) ? new Key(title, deadline) : null;
+        return deadline == null || deadline < observedAt ? null : new Key(title, deadline);
     }
 }

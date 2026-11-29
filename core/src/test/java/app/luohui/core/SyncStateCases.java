@@ -99,6 +99,55 @@ public final class SyncStateCases {
         verifyAgendaDefaults();
         verifySourceReceipts();
         verifyFutureVersion();
+        verifyActionIdentity();
+    }
+
+    private static void verifyActionIdentity() throws Exception {
+        var event = Intake.Kind.EVENT;
+        var reference = Intake.Kind.REFERENCE;
+        var zone = ZoneOffset.UTC;
+        long sent = LocalDate.of(2026, 11, 25).atStartOfDay(zone).toInstant().toEpochMilli();
+        String form = "https://forms.example.test/signup/workshop2026";
+        String opening = "城市观测工作坊报名\n报名截止 2026-11-27 18:00\n报名入口 ";
+        String first = SyncFields.actionKey(event, opening + form, form, sent, zone);
+        String tracked = form + "?utm_source=web";
+        String article = "城市观测工作坊报名\nhttps://campus.example.test/announcements/303\n报名入口 " + tracked
+                + "\n报名截止 2026-11-27 18:00";
+        require(first != null && first.equals(SyncFields.actionKey(event, article, tracked, sent, zone)), "same signup from chat and web has the same identity");
+        require(!first.equals(SyncFields.actionKey(event, (opening + form).replace("11-27", "11-28"), form, sent, zone))
+                && !first.equals(SyncFields.actionKey(event, (opening + form).replace("城市观测", "天文摄影"), form, sent, zone)),
+                "a reused form keeps different dates and activities separate");
+        require(SyncFields.actionKey(event, (opening + form).replace("2026-11-27", "明天"), form, sent, zone) == null
+                && SyncFields.actionKey(event, opening + form + "\n报名入口 https://forms.example.test/signup/312", form, sent, zone) == null,
+                "relative date or multiple form targets do not confirm an identity");
+        require(!LocalSync.restoredAction(WORKSPACE, first).equals(LocalSync.restoredAction(ITEM, first)), "identity varies between workspaces");
+        String file = "https://campus.example.test/notes/optics.pdf";
+        String routine = "光学实验数据处理讲义\n下载资料 " + file;
+        String doc = SyncFields.actionKey(reference, routine, file, sent, zone);
+        require(doc != null && doc.equals(SyncFields.actionKey(reference, "【资料】" + routine, file + "?utm_source=chat", sent, zone))
+                && SyncFields.actionKey(reference, routine, "https://campus.example.test/download", sent, zone) == null,
+                "direct documents survive harmless tracking differences and generic pages are excluded");
+
+        var initial = initial().items().get(ITEM);
+        var summary = new SyncState.Summary(event, "城市观测工作坊报名", CAPTURED);
+        var done = new SyncState.Completion(SyncState.Status.DONE, CAPTURED + 500);
+        var completed = new SyncState.Item(summary, initial.deadline(), done, null, Map.of(ItemRules.Source.QQ, sent));
+        var fresh = new SyncState.Item(summary, initial.deadline(), initial.completion(), null, Map.of(ItemRules.Source.WEB, sent));
+        var rules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var memory = InstructionMemory.empty();
+        var desktop = LocalSync.open(null, WORKSPACE).observe(Map.of(1L, new LocalSync.NativeItem(completed, null, first)), id -> id, rules, memory);
+        var phone = LocalSync.open(null, WORKSPACE).observe(Map.of(2L, new LocalSync.NativeItem(initial, null)), id -> id, rules, memory)
+                .observe(Map.of(2L, new LocalSync.NativeItem(initial, null), 3L, new LocalSync.NativeItem(fresh, null, first)), id -> id, rules, memory);
+        var request = desktop.locations().keySet().iterator().next();
+        var combined = desktop.state().merge(phone.state());
+        var merged = combined.items().get(request);
+        require(combined.items().size() == 2 && phone.locations().get(request) == 3L && merged.completion().equals(done)
+                && merged.receipts().keySet().equals(Set.of(ItemRules.Source.QQ, ItemRules.Source.WEB)),
+                "late first capture preserves a completed item and combines source metadata");
+        var reopened = combined.edit(ANDROID, Map.of(request, fresh), Set.of(), null);
+        require(reopened.merge(desktop.state()).items().get(request).completion().status() == SyncState.Status.OPEN,
+                "a later explicit reopening can still update the synchronized item");
+        require(!combined.encode().toString().contains(form), "portable state does not contain action URLs");
     }
 
     private static void verifyFutureVersion() throws Exception {

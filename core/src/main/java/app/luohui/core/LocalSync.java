@@ -16,7 +16,9 @@ import java.util.function.LongUnaryOperator;
 /** Persists the mapping and the local projection alongside the native inbox transaction. */
 public final class LocalSync {
     private static final String RESTORED = "live:sync:";
-    public record NativeItem(SyncState.Item item, String assignmentKey) {}
+    public record NativeItem(SyncState.Item item, String assignmentKey, String actionKey) {
+        public NativeItem(SyncState.Item item, String assignmentKey) { this(item, assignmentKey, null); }
+    }
     private record Link(UUID id, SyncState.Item baseline) {}
     private record PendingDefaults(UUID receipt, Map<Intake.Kind, AgendaQuery> baseline) {}
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
@@ -148,6 +150,16 @@ public final class LocalSync {
                 : UUID.nameUUIDFromBytes((workspace + "\nassignment\n" + assignmentKey).getBytes(StandardCharsets.UTF_8));
     }
 
+    public static String restoredAction(UUID workspace, String actionKey) {
+        var id = actionId(workspace, actionKey);
+        return id == null ? null : restoredIdentity(id);
+    }
+
+    private static UUID actionId(UUID workspace, String actionKey) {
+        return workspace == null || actionKey == null ? null
+                : UUID.nameUUIDFromBytes((workspace + "\naction\n" + actionKey).getBytes(StandardCharsets.UTF_8));
+    }
+
     public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
                              InstructionMemory memory) {
         var retained = new LinkedHashMap<Long, Link>();
@@ -179,9 +191,9 @@ public final class LocalSync {
             var old = retained.get(entry.getKey());
             var actual = entry.getValue().item;
             if (old == null) {
-                String key = entry.getValue().assignmentKey;
-                UUID id = key == null ? UUID.randomUUID() : assignmentId(workspace, key);
-                if (used.contains(id) || removed.contains(id) || state.isDeleted(id)) id = UUID.randomUUID();
+                var item = entry.getValue();
+                UUID id = item.assignmentKey == null ? actionId(workspace, item.actionKey) : assignmentId(workspace, item.assignmentKey);
+                if (id == null || used.contains(id) || removed.contains(id) || state.isDeleted(id)) id = UUID.randomUUID();
                 used.add(id);
                 edited.put(id, actual);
                 retained.put(entry.getKey(), new Link(id, actual));

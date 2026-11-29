@@ -1,20 +1,55 @@
 package app.luohui.core;
 
+import java.net.URI;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Converts the data owned by sync without using the source fields to reconstruct local evidence. */
 public final class SyncFields {
+    private static final Pattern DOCUMENT = Pattern.compile("(?i).+\\.(?:pdf|docx?|pptx?|xlsx?|od[stp]|zip|rar|7z|epub|txt|md|csv)");
+
     public record Applied(Long due, DeadlineEdit.Saved correction, GeneralItems.State general, boolean done,
                           Long completedAt, boolean submitted) {}
+    public record ActionOriginal(String body, String link, long observedAt) {}
 
     private SyncFields() {}
+
+    public static boolean actionKind(Intake.Kind kind) { return kind == Intake.Kind.EVENT || kind == Intake.Kind.REFERENCE; }
+
+    public static String actionKey(Intake.Kind kind, String body, String link, long observedAt, ZoneId zone) {
+        if (!actionKind(kind) || observedAt <= 0 || body.length() > 12_000) return null;
+        String address = GeneralItems.linkKey(link);
+        if (address == null) return null;
+        if (kind == Intake.Kind.EVENT) {
+            var occurrence = SignupMatch.linked(body, link, observedAt, zone);
+            return occurrence == null ? null : kind.name() + "\n" + address + "\n" + occurrence.title() + "\n" + occurrence.deadline();
+        }
+        if (!DOCUMENT.matcher(URI.create(address).getRawPath()).matches()) return null;
+        String title = Intake.normalize(Intake.itemTitle(body));
+        if (title.endsWith("…") || title.codePoints().filter(Character::isLetterOrDigit).count() < 5 || title.equals("分享的链接")) return null;
+        return kind.name() + "\n" + address + "\n" + title;
+    }
+
+    public static String confirmedAction(Intake.Kind kind, String link, Iterable<ActionOriginal> originals, ZoneId zone) {
+        String address = GeneralItems.linkKey(link);
+        if (!actionKind(kind) || address == null) return null;
+        String match = null;
+        for (var original : originals) {
+            if (kind == Intake.Kind.REFERENCE && !address.equals(GeneralItems.linkKey(original.link()))) continue;
+            var key = actionKey(kind, original.body(), link, original.observedAt(), zone);
+            if (key == null) continue;
+            if (match != null && !match.equals(key)) return null;
+            match = key;
+        }
+        return match;
+    }
 
     public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
                                                 HomeworkDates.Date sourceDate, HomeworkDates.Date correction,
                                                 GeneralItems.State state, boolean done, Long completed, boolean submitted,
-                                                Integer reminder, String link, Map<ItemRules.Source, Long> receipts) {
+                                                Integer reminder, String link, Map<ItemRules.Source, Long> receipts, String actionKey) {
         var date = correction == null ? sourceDate : correction;
         var day = date == null ? state.allDay() : date.exactTime() == null && !date.approximate() ? date.day() : null;
         Long time = date == null ? null : date.exactTime();
@@ -32,7 +67,7 @@ public final class SyncFields {
         var value = new SyncState.Item(new SyncState.Summary(kind, titleForSync, Math.max(1, received)), deadline,
                 new SyncState.Completion(status, status == SyncState.Status.OPEN || completed == null || completed <= 0 ? null : completed),
                 reminder, receipts);
-        return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null);
+        return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null, actionKey);
     }
 
     public static Applied apply(LocalSync.Change change, Long due, DeadlineEdit.Saved correction, GeneralItems.State general,

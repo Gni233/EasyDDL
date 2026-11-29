@@ -107,6 +107,9 @@ public final class SyncState {
         }
     }
 
+    // Creation alone cannot undo a completion on another device that discovered the same item.
+    private static final Stamp INITIAL_OPEN = new Stamp(1, new UUID(Long.MIN_VALUE, Long.MIN_VALUE));
+
     private record Row(Field<Summary> summary, Field<Deadline> deadline, Field<Completion> completion,
                        Field<Integer> reminder, Map<ItemRules.Source, Long> receipts, Stamp deleted) {
         static Row deleted(Stamp revision) { return new Row(null, null, null, null, Map.of(), revision); }
@@ -115,7 +118,8 @@ public final class SyncState {
 
         static Row edit(Row row, Item item, Stamp revision) {
             if (row == null) return new Row(new Field<>(revision, item.summary), new Field<>(revision, item.deadline),
-                    new Field<>(revision, item.completion), new Field<>(revision, item.reminderMinutes), item.receipts, null);
+                    new Field<>(item.completion.status == Status.OPEN ? INITIAL_OPEN : revision, item.completion),
+                    new Field<>(revision, item.reminderMinutes), item.receipts, null);
             if (row.deleted != null) throw new IllegalArgumentException("已删除的事项需要新的标识才能重新加入。");
             return new Row(Field.edit(row.summary, item.summary, revision), Field.edit(row.deadline, item.deadline, revision),
                     Field.edit(row.completion, item.completion, revision), Field.edit(row.reminder, item.reminderMinutes, revision),

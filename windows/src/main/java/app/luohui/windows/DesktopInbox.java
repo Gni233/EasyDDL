@@ -335,8 +335,11 @@ final class DesktopInbox {
                     receipts.merge(ItemRules.Source.valueOf(evidence.channel.name()), evidence.time, Math::min);
                 }
             }
+            String action = SyncFields.actionKind(item.kind) && item.link != null ? SyncFields.confirmedAction(item.kind, item.link,
+                    item.evidence.stream().filter(evidence -> !evidence.approximate)
+                            .map(evidence -> new SyncFields.ActionOriginal(evidence.body, evidence.link, evidence.time)).toList(), zone) : null;
             result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.correctedDeadline(),
-                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts));
+                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts, action));
         }
         return result;
     }
@@ -783,6 +786,10 @@ final class DesktopInbox {
         boolean webTopic = candidate.kind() == Kind.OTHER && input.feed != null && candidate.key() != null;
         boolean general = GeneralItems.supported(candidate.kind()) || topicArticle || webTopic;
         String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
+        String signupForm = GeneralItems.articleSignup(input.feed);
+        String restoredAction = syncWorkspace == null || input.sample || candidate.isChange() ? null
+                : LocalSync.restoredAction(syncWorkspace, SyncFields.actionKey(candidate.kind(), body,
+                        signupForm == null ? candidate.link() : signupForm, input.time, zone));
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
@@ -860,9 +867,10 @@ final class DesktopInbox {
             if (general) {
                 boolean sameReference = webTopic || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())
                         : old.general.matches(input.feed);
+                boolean restored = restoredAction != null && restoredAction.equals(old.identity) && syncOnly(old);
                 int strength = sameReference ? 3
                         : sharesAction(old, actionKey) ? 2
-                        : old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
+                        : restored || old.sample && identity != null && identity.equals(old.identity) ? 1 : 0;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
                 else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
             } else if (!old.sample && old.kind == Kind.HOMEWORK) {
