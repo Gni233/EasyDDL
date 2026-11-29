@@ -5,8 +5,8 @@ import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSelection;
-import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedReader;
+import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
@@ -21,6 +21,7 @@ import app.luohui.core.SyncState;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
@@ -255,12 +256,14 @@ final class Preferences {
 
     List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
 
-    void withCurrentWebScope(String source, AnnouncementHistory.Scope expected, Runnable action) {
+    interface WebWrite { void save(List<String> configured) throws IOException, InterruptedException; }
+
+    boolean withCurrentWebScope(FeedRefresh.Target target, WebWrite action) throws IOException, InterruptedException {
         synchronized (WEB_SETTINGS) {
-            var current = rule();
-            if (current.usesWeb(source) && webFeeds().contains(source) && expected.equals(AnnouncementHistory.Scope.forFeed(current, source))) {
-                action.run();
-            }
+            var configured = webFeeds();
+            if (!configured.contains(target.address()) || !target.matches(rule())) return false;
+            action.save(configured);
+            return true;
         }
     }
 

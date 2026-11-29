@@ -5,7 +5,6 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
-import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
@@ -18,6 +17,7 @@ import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.FeedReader;
+import app.luohui.core.FeedRefresh;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
@@ -204,6 +204,7 @@ public final class Workbench {
     private long expandedOriginals = -1;
     private boolean rendering;
     private boolean syncing;
+    private SwingWorker<Void, FeedRefresh.Result<WebFeeds.Loaded>> webRefresh;
     private PendingWebsites.Pending checkingWebsite;
     private boolean modelBusy;
     private Channel runningChat;
@@ -3890,89 +3891,73 @@ public final class Workbench {
     private void refreshFeeds(boolean requested, List<String> feeds) {
         updateWebStatus();
         if (syncing) return;
-        var activeFeeds = inbox.rule().activeWebFeeds(feeds);
+        var rule = inbox.rule();
+        var targets = new LinkedHashMap<String, FeedRefresh.Target>();
+        for (String source : rule.activeWebFeeds(inbox.feeds())) targets.put(source, FeedRefresh.Target.from(rule, source));
+        var activeFeeds = feeds.stream().filter(targets::containsKey).toList();
         if (activeFeeds.isEmpty()) {
             if (requested) status.setText(feeds.isEmpty() ? "还没有添加网页源。" : "当前规则未包含网页来源。");
             return;
         }
-        var scopes = AnnouncementHistory.webScopes(inbox.rule(), activeFeeds);
-        var publicSites = inbox.rule().verifiedWebsites();
-        var websiteNames = inbox.rule().websiteNames();
+        var selectedTargets = activeFeeds.stream().map(targets::get).toList();
+        var followed = new LinkedHashMap<String, AnnouncementHistory.Scope>();
+        for (var target : selectedTargets) {
+            var scope = target.scope();
+            followed.put(target.address(), scope.topicRule() == null ? scope
+                    : scope.withFollowedTopics(inbox.followedTopics(target.address(), scope.topicRule())));
+        }
         syncing = true;
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
-        record Sync(List<DesktopInbox.Input> entries, java.util.Map<String, FeedChecks.Result> checks,
-                    java.util.Map<String, CalendarCoverage> calendars) {}
-        new SwingWorker<Sync, Void>() {
-            @Override protected Sync doInBackground() {
-                ArrayList<DesktopInbox.Input> entries = new ArrayList<>();
-                var checks = new LinkedHashMap<String, FeedChecks.Result>();
-                var calendars = new LinkedHashMap<String, CalendarCoverage>();
+        webRefresh = new SwingWorker<>() {
+            private long added;
+            private int failed;
+
+            @Override protected Void doInBackground() throws Exception {
                 var routes = feedChecks.routes(activeFeeds);
                 var histories = feedChecks.histories(activeFeeds);
                 var articles = feedChecks.articles(activeFeeds);
-                for (String feed : activeFeeds) {
+                FeedRefresh.read(selectedTargets, target -> {
+                    String source = target.address();
+                    return WebFeeds.load(source, routes.get(source), histories.get(source), followed.get(source),
+                            articles.getOrDefault(source, Map.of()), System.currentTimeMillis(), target.verified(), target.name());
+                }, this::publish);
+                return null;
+            }
+
+            @Override protected void process(List<FeedRefresh.Result<WebFeeds.Loaded>> results) {
+                if (!frame.isDisplayable() || isCancelled()) return;
+                for (var result : results) {
+                    var configured = inbox.feeds();
+                    var target = result.target();
+                    if (!configured.contains(target.address()) || !target.matches(inbox.rule())) continue;
                     try {
-                        var scope = scopes.get(feed);
-                        var followed = scope.topicRule() == null ? scope : scope.withFollowedTopics(inbox.followedTopics(feed, scope.topicRule()));
-                        var loaded = WebFeeds.load(feed, routes.get(feed), histories.get(feed), followed,
-                                articles.getOrDefault(feed, java.util.Map.of()), System.currentTimeMillis(), publicSites.contains(feed), websiteNames.get(feed));
-                        entries.addAll(loaded.entries());
-                        if (loaded.calendar() != null) calendars.put(feed, loaded.calendar());
-                        String detail = loaded.calendar() == null ? "" : loaded.calendar().summary(loaded.entries().size());
-                        checks.put(feed, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail));
-                    } catch (InterruptedException cancelled) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    } catch (Exception unavailable) {
-                        checks.put(feed, new FeedChecks.Result("", FeedReader.describeFailure(unavailable)));
+                        if (result.loaded() == null) {
+                            failed++;
+                            feedChecks.record(configured, Map.of(target.address(), new FeedChecks.Result("", result.problem())),
+                                    System.currentTimeMillis());
+                        } else {
+                            added += saveWebFeed(configured, target.address(), result.loaded());
+                        }
+                    } catch (IOException unavailable) {
+                        if (result.loaded() != null) failed++;
                     }
                 }
-                return new Sync(entries, checks, calendars);
+                updateWebStatus();
             }
 
             @Override protected void done() {
+                webRefresh = null;
                 syncing = false;
-                if (!frame.isDisplayable()) return;
+                if (!frame.isDisplayable() || isCancelled()) return;
                 try {
-                    Sync result = get();
-                    apply(() -> {
-                        var configured = inbox.feeds();
-                        var active = inbox.rule().activeWebFeeds(configured);
-                        var live = AnnouncementHistory.webScopes(inbox.rule(), active);
-                        var checked = inbox.rule().verifiedWebsites();
-                        var liveNames = inbox.rule().websiteNames();
-                        var changed = active.stream().filter(site -> !live.get(site).equals(scopes.get(site))
-                                || publicSites.contains(site) != checked.contains(site)
-                                || !java.util.Objects.equals(websiteNames.get(site), liveNames.get(site))).toList();
-                        var settled = new java.util.HashSet<>(active);
-                        settled.removeAll(changed);
-                        var calendars = result.calendars().entrySet().stream().filter(entry -> settled.contains(entry.getKey()))
-                                .map(java.util.Map.Entry::getValue).toList();
-                        var before = calendars.isEmpty() ? List.<Item>of() : inbox.items();
-                        var opened = selected < 0 ? null : inbox.itemRef(selected);
-                        var saved = inbox.capture(result.entries().stream().filter(entry -> settled.contains(entry.webAddress())).toList(), calendars);
-                        var kept = new LinkedHashMap<>(result.checks());
-                        kept.keySet().retainAll(settled);
-                        if (!kept.isEmpty()) feedChecks.record(configured, kept, System.currentTimeMillis());
-                        long added = saved.stream().filter(DesktopInbox.Result::added).count();
-                        if (added > 0 || saved.stream().anyMatch(DesktopInbox.Result::evidenceChanged)
-                                || !calendars.isEmpty() && !before.equals(inbox.items())) {
-                            var current = opened == null ? null : inbox.rememberedItem(opened);
-                            render(current == null ? selected : current.id());
-                        }
-                        long failed = kept.values().stream().filter(check -> !check.problem().isEmpty()).count();
-                        if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
-                                + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
-                        if (inbox.rule().notifyChanges()) {
-                            for (long id : saved.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct().toList()) {
-                                Item item = inbox.item(id);
-                                if (item != null && !item.done()) notice(ItemActions.changeHeading(item.kind(), item.general().status()), item.title());
-                            }
-                        }
-                        reminders();
-                        if (!changed.isEmpty()) refreshFeeds(requested, changed);
-                    });
+                    get();
+                    if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
+                            + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
+                    var current = inbox.rule();
+                    var changed = current.activeWebFeeds(inbox.feeds()).stream()
+                            .filter(source -> !targets.containsKey(source) || !targets.get(source).matches(current)).toList();
+                    if (!changed.isEmpty()) refreshFeeds(requested, changed);
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException failed) {
@@ -3981,7 +3966,32 @@ public final class Workbench {
                     updateWebStatus();
                 }
             }
-        }.execute();
+        };
+        webRefresh.execute();
+    }
+
+    private long saveWebFeed(List<String> configured, String source, WebFeeds.Loaded loaded) throws IOException {
+        var calendar = loaded.calendar();
+        var before = calendar == null ? List.<Item>of() : inbox.items();
+        var opened = selected < 0 ? null : inbox.itemRef(selected);
+        var saved = inbox.capture(loaded.entries(), calendar == null ? List.of() : List.of(calendar));
+        long added = saved.stream().filter(DesktopInbox.Result::added).count();
+        if (added > 0 || saved.stream().anyMatch(DesktopInbox.Result::evidenceChanged)
+                || calendar != null && !before.equals(inbox.items())) {
+            var current = opened == null ? null : inbox.rememberedItem(opened);
+            render(current == null ? selected : current.id());
+        }
+        if (inbox.rule().notifyChanges()) {
+            for (long id : saved.stream().filter(DesktopInbox.Result::changed).map(DesktopInbox.Result::id).distinct().toList()) {
+                Item item = inbox.item(id);
+                if (item != null && !item.done()) notice(ItemActions.changeHeading(item.kind(), item.general().status()), item.title());
+            }
+        }
+        String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
+        var check = new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail);
+        feedChecks.record(configured, Map.of(source, check), System.currentTimeMillis());
+        reminders();
+        return added;
     }
 
     private void openLink(String text) {
@@ -4039,6 +4049,7 @@ public final class Workbench {
 
     private void shutdown() {
         syncTimer.stop();
+        if (webRefresh != null) webRefresh.cancel(true);
         reminderTimer.stop();
         chatTimer.stop();
         homeworkTimer.stop();

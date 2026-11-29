@@ -3,7 +3,7 @@ package app.luohui.android;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedDiscovery;
-import app.luohui.core.FeedReader;
+import app.luohui.core.FeedRefresh;
 import app.luohui.core.Intake;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.PublicWebSuggestions;
@@ -23,9 +23,13 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.util.Log;
 
+import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -38,6 +42,7 @@ public final class WebFeedJob extends JobService {
     private static final String CANDIDATE = "candidate";
     private static final String NEXT_CHECK = "nextCheck";
     private static final Object FEED_WRITES = new Object();
+    private static final Set<String> ACTIVE_FEEDS = new LinkedHashSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService verification = Executors.newSingleThreadExecutor();
@@ -178,64 +183,72 @@ public final class WebFeedJob extends JobService {
     private void refresh(Network network, String requested) throws Exception {
         var preferences = new Preferences(this);
         var rule = preferences.rule();
-        var configured = rule.activeWebFeeds(preferences.webFeeds());
-        var sources = requested == null ? configured : configured.contains(requested)
-                ? Collections.singletonList(requested) : Collections.<String>emptyList();
-        var scopes = AnnouncementHistory.webScopes(rule, sources);
-        var verified = rule.verifiedWebsites();
-        var websiteNames = rule.websiteNames();
-        var connections = connections(network);
-        var publicConnections = PublicWebSuggestions.guarded(connections);
-        var routes = checks(this).routes(sources);
-        var histories = checks(this).histories(sources);
-        var articles = checks(this).articles(sources);
-        var results = new LinkedHashMap<String, FeedChecks.Result>();
-        try (var inbox = new InboxStore(this)) {
-            for (String source : sources) {
-                if (Thread.currentThread().isInterrupted()) return;
-                if (!preferences.rule().usesWeb(source)) continue;
-                var scope = scopes.get(source);
-                try {
-                    var followed = scope.topicRule() == null ? scope : scope.withFollowedTopics(inbox.followedTopics(source, scope.topicRule()));
-                    var loaded = FeedDiscovery.load(source, routes.get(source), histories.get(source), followed,
-                            articles.getOrDefault(source, java.util.Collections.emptyMap()),
-                            System.currentTimeMillis(), websiteNames.get(source), verified.contains(source) ? publicConnections : connections);
-                    synchronized (FEED_WRITES) {
-                        var current = preferences.rule();
-                        if (!current.usesWeb(source) || !scope.equals(AnnouncementHistory.Scope.forFeed(current, source))
-                                || verified.contains(source) != current.verifiedWebsites().contains(source)
-                                || !java.util.Objects.equals(websiteNames.get(source), current.websiteNames().get(source))) continue;
-                        if (!preferences.webFeeds().contains(source)) continue;
-                        boolean captured = true;
-                        for (var entry : loaded.entries()) {
-                            if (Thread.currentThread().isInterrupted()) return;
-                            if (!preferences.rule().usesWeb(source) || !preferences.webFeeds().contains(source)) { captured = false; break; }
-                            inbox.captureFeed(source, entry);
-                        }
-                        if (!captured || Thread.currentThread().isInterrupted()) continue;
-                        var calendar = loaded.calendar();
-                        if (calendar != null) preferences.withCurrentWebScope(source, scope, () -> inbox.reconcileCalendar(calendar));
-                        String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
-                        results.put(source, new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks(), detail));
-                    }
-                } catch (InterruptedException cancelled) {
-                    Thread.currentThread().interrupt();
-                    return;
-                } catch (Exception failure) {
-                    results.put(source, new FeedChecks.Result("", FeedReader.describeFailure(failure)));
-                }
+        var pending = new LinkedHashSet<String>();
+        synchronized (FEED_WRITES) {
+            for (String source : rule.activeWebFeeds(preferences.webFeeds())) {
+                if ((requested == null || requested.equals(source)) && ACTIVE_FEEDS.add(source)) pending.add(source);
             }
         }
-        synchronized (FEED_WRITES) {
-            var latest = preferences.webFeeds();
-            var applied = preferences.rule();
-            var effective = AnnouncementHistory.webScopes(applied, applied.activeWebFeeds(latest));
-            results.keySet().removeIf(source -> !scopes.get(source).equals(effective.get(source))
-                    || verified.contains(source) != applied.verifiedWebsites().contains(source)
-                    || !java.util.Objects.equals(websiteNames.get(source), applied.websiteNames().get(source)));
-            if (Thread.currentThread().isInterrupted() || results.isEmpty()) return;
-            checks(this).record(latest, results, System.currentTimeMillis());
+        if (pending.isEmpty()) return;
+        try (var inbox = new InboxStore(this)) {
+            var sources = List.copyOf(pending);
+            var targets = sources.stream().map(source -> FeedRefresh.Target.from(rule, source)).collect(java.util.stream.Collectors.toList());
+            var followed = new LinkedHashMap<String, AnnouncementHistory.Scope>();
+            for (var target : targets) {
+                var scope = target.scope();
+                followed.put(target.address(), scope.topicRule() == null ? scope
+                        : scope.withFollowedTopics(inbox.followedTopics(target.address(), scope.topicRule())));
+            }
+            var connections = connections(network);
+            var publicConnections = PublicWebSuggestions.guarded(connections);
+            var journal = checks(this);
+            var routes = journal.routes(sources);
+            var histories = journal.histories(sources);
+            var articles = journal.articles(sources);
+            FeedRefresh.read(targets, target -> {
+                String source = target.address();
+                return FeedDiscovery.load(source, routes.get(source), histories.get(source), followed.get(source),
+                        articles.getOrDefault(source, java.util.Collections.emptyMap()), System.currentTimeMillis(),
+                        target.name(), target.verified() ? publicConnections : connections);
+            }, result -> {
+                boolean saved = false;
+                try {
+                    synchronized (FEED_WRITES) {
+                        saved = preferences.withCurrentWebScope(result.target(), configured -> saveFeed(inbox, journal, configured, result));
+                    }
+                } catch (IOException | RuntimeException failure) {
+                    Log.w("Luohui", "Web source write failed: " + failure.getClass().getSimpleName());
+                } finally {
+                    synchronized (FEED_WRITES) {
+                        String source = result.target().address();
+                        pending.remove(source);
+                        ACTIVE_FEEDS.remove(source);
+                    }
+                }
+                if (saved) InboxStore.changed();
+            });
+        } finally {
+            synchronized (FEED_WRITES) { ACTIVE_FEEDS.removeAll(pending); }
         }
-        InboxStore.changed();
+    }
+
+    private static void saveFeed(InboxStore inbox, FeedChecks journal, List<String> configured,
+                                 FeedRefresh.Result<FeedDiscovery.Loaded> result) throws IOException, InterruptedException {
+        String source = result.target().address();
+        var loaded = result.loaded();
+        var check = new FeedChecks.Result("", result.problem());
+        if (loaded != null) {
+            for (var entry : loaded.entries()) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                inbox.captureFeed(source, entry);
+            }
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            var calendar = loaded.calendar();
+            if (calendar != null) inbox.reconcileCalendar(calendar);
+            String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
+            check = new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articleChecks(), detail);
+        }
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        journal.record(configured, Map.of(source, check), System.currentTimeMillis());
     }
 }
