@@ -73,6 +73,14 @@ public final class FeedReader {
     }
 
     public static List<String> mentionedAddresses(String instruction) {
+        return mentionedAddresses(instruction, false);
+    }
+
+    static List<String> literalAddresses(String instruction) {
+        return mentionedAddresses(instruction, true);
+    }
+
+    private static List<String> mentionedAddresses(String instruction, boolean literal) {
         var addresses = new LinkedHashSet<String>();
         for (String clause : instruction.split("[\\r\\n，。；、！？]")) {
             String plain = Intake.normalize(withoutLinks(clause));
@@ -84,7 +92,7 @@ public final class FeedReader {
                 String candidate = links.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
                 try {
                     URI source = address(candidate);
-                    if (explicit || FEED_PATH.matcher(source.getPath()).find() || !nativeSource
+                    if (literal || explicit || FEED_PATH.matcher(source.getPath()).find() || !nativeSource
                             && (plain.isEmpty() || FOLLOW.matcher(plain).find())) addresses.add(source.toString());
                 } catch (IllegalArgumentException invalid) { }
             }

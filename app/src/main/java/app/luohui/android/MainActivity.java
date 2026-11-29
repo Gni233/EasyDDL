@@ -2516,7 +2516,8 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { toast("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
-        var course = IntakeConnections.courseAddition(plan.intakeText());
+        var course = setup != null && (setup.connections().web() || setup.connections().needsCalendarAddress())
+                ? IntakeConnections.Course.NONE : IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
             String preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
@@ -2639,6 +2640,7 @@ public final class MainActivity extends Activity {
 
     private void connectIntakeSources(IntakeConnections plan) {
         LinearLayout actions = dialogContent();
+        var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).create();
         if (plan.notifications() && !listenerGranted()) {
             ui.add(actions, ui.button("授权 QQ、微信等系统通知", true, this::openCaptureSettings), 0);
         }
@@ -2664,8 +2666,11 @@ public final class MainActivity extends Activity {
             if (!preferences.webFeeds().isEmpty()) WebFeedJob.schedule(this, true);
             else if (plan.needsFeedAddress()) ui.add(actions, ui.button("填写网页源地址", false, this::manageFeeds), 6);
         }
-        if (actions.getChildCount() == 0) return;
-        new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).show();
+        if (plan.needsCalendarAddress()) ui.add(actions, ui.button("填写日历地址", false, () -> {
+            dialog.dismiss();
+            composeInstruction(null, null, "汇入日历 ");
+        }), 6);
+        if (actions.getChildCount() != 0) dialog.show();
     }
 
     private void manageFeeds() {

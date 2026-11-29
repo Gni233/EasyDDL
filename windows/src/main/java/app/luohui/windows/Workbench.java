@@ -2471,6 +2471,7 @@ public final class Workbench {
         var sections = new ArrayList<String>();
         var course = IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
+            if (setup.connections().web() || setup.connections().needsCalendarAddress()) course = IntakeConnections.Course.NONE;
             String preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
@@ -2566,6 +2567,10 @@ public final class Workbench {
             if (!inbox.feeds().isEmpty()) refreshFeeds(true);
             else if (plan.needsFeedAddress()) add(form, button("填写网页源地址", false, event -> manageFeeds()), 7);
         }
+        if (plan.needsCalendarAddress()) add(form, button("填写日历地址", false, event -> {
+            connectionsWindow.dispose();
+            composeDraft(null, null, "汇入日历 ");
+        }), 7);
         if (form.getComponentCount() == 0) return;
         connectionsWindow = new JDialog(frame, "接入信息源");
         connectionsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);

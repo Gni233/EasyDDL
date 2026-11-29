@@ -59,7 +59,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + "|(?:^|[，,。；;])\\s*(?:再|并|同时)?自动(?:提交|发送|删除)");
     private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
-    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再)(?:把|将|让|给|查查|看看|查看|关闭|开启|修改)");
+    private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
+            + "|(?:汇入|接入|同步|跟进|添加|收录)\\s*(?=(?:(?:这个|这份|这些|以下|下列)\\s*)?(?:日历|日程|icalendar)))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅)\\s*)?(?:汇入|接入|同步|跟进|添加|收录)");
+    private static final Pattern CALENDAR_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?=(?:日历|日程|icalendar)\\s*[:：]?\\s*⟦)",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
 
@@ -88,7 +93,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
     public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
-    public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null; }
+    public boolean stoppingOnly() { return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null; }
 
     public IntakeConnections.Setup prepare() {
         if (adjustment != null) return adjustment.prepare(before);
@@ -106,7 +111,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String preview = website.website().label() + " · " + website.scope().summary()
                 + (active ? "" : " · 汇入已暂停") + "\n" + website.website().address();
         var connections = new IntakeConnections(existing.notifications(), existing.course(), existing.web() || active, existing.needsFeedAddress(),
-                existing.feedAddresses(), existing.feedPreview().isEmpty() ? preview : existing.feedPreview() + "\n\n" + preview);
+                existing.feedAddresses(), existing.feedPreview().isEmpty() ? preview : existing.feedPreview() + "\n\n" + preview,
+                existing.needsCalendarAddress());
         return new IntakeConnections.Setup(rule, base == null ? before.feeds : base.feeds(), base == null ? before.pending : base.pending(), connections);
     }
 
@@ -120,9 +126,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (setup != null) {
             if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());
             if (group != null) notes.add(group.preview());
-            if (intake != null && CalendarFeed.requested(intakeText)) notes.add("日历汇入 · " + setup.connections().feedAddresses().size() + " 个");
-            else if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
-            else if (intake != null) {
+            if (intake != null && intake.calendar() != null && !intake.calendar().addresses().isEmpty()) {
+                notes.add("日历汇入 · " + intake.calendar().addresses().size() + " 个");
+            }
+            if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
+            else if (intake != null && (intake.calendar() == null || !intakeText.isEmpty())) {
                 var rule = setup.rule();
                 var sources = new ArrayList<String>();
                 for (var source : rule.sources()) {
@@ -171,9 +179,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
         }
-        if (CalendarFeed.requested(text)) {
-            IntakeConnections.calendarAddresses(text);
-            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        var calendar = calendarParts(text);
+        if (calendar != null) {
+            var rest = calendar.other().isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    : local(calendar.other(), before, previous);
+            return rest.withCalendar(original, calendar.request());
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -242,9 +252,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
         }
-        if (CalendarFeed.requested(text)) {
-            IntakeConnections.calendarAddresses(text);
-            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
+        var calendar = calendarParts(text);
+        if (calendar != null) {
+            String restText = itemHint && !calendar.other().isEmpty() ? ITEMS_PREFIX + calendar.other() : calendar.other();
+            var rest = restText.isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    : model(name, restText, before, previous, complete);
+            return rest.withCalendar(original, calendar.request());
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -472,6 +485,54 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return instruction;
     }
 
+    private InstructionPlan withCalendar(String original, CalendarFeed.IntakeRequest request) {
+        if (action != null || memoryProposal != null) {
+            throw new IllegalArgumentException("请单独确认事项操作或记忆，再添加日历汇入。");
+        }
+        var draft = intake == null ? new ModelRules.Draft(before.intake, List.of()) : intake;
+        return new InstructionPlan(before, draft.withCalendar(request), intakeText, items, original, website, group, query, action,
+                adjustment, memoryProposal);
+    }
+
+    private record CalendarParts(String other, CalendarFeed.IntakeRequest request) {}
+
+    private static CalendarParts calendarParts(String text) {
+        String plain = Intake.normalize(FeedReader.withoutLinks(text));
+        if (!plain.contains("日历") && !plain.contains("日程") && !plain.contains("icalendar")) return null;
+        if (CalendarFeed.requested(text)) {
+            return new CalendarParts("", new CalendarFeed.IntakeRequest(IntakeConnections.calendarAddresses(text), false));
+        }
+        boolean collecting = INTAKE_VERB.matcher(plain).find();
+        var parts = split(text, true, collecting);
+        var others = new ArrayList<String>();
+        var calendars = new java.util.LinkedHashSet<String>();
+        boolean found = false, missing = false;
+        for (int i = 0; i < parts.clauses.size(); i++) {
+            String masked = parts.clauses.get(i);
+            var calendarJoin = CALENDAR_JOIN.matcher(masked);
+            if (collecting && calendarJoin.lookingAt()) masked = "汇入" + masked.substring(calendarJoin.end());
+            String clause = parts.restore(masked);
+            if (!CalendarFeed.requested(clause)) {
+                others.add(parts.restore(parts.clauses.get(i)));
+                continue;
+            }
+            found = true;
+            var addresses = new ArrayList<>(FeedReader.literalAddresses(clause));
+            while (i + 1 < parts.clauses.size()) {
+                String next = parts.restore(parts.clauses.get(i + 1));
+                var links = FeedReader.literalAddresses(next);
+                if (links.isEmpty() || !FeedReader.withoutLinks(next).isBlank()) break;
+                addresses.addAll(links);
+                i++;
+            }
+            calendars.addAll(addresses);
+            missing |= addresses.isEmpty();
+        }
+        if (!found) return null;
+        if (others.isEmpty() && calendars.isEmpty()) throw new IllegalArgumentException(CalendarFeed.ADDRESS_REQUIRED);
+        return new CalendarParts(String.join("，", others), new CalendarFeed.IntakeRequest(new ArrayList<>(calendars), missing));
+    }
+
     private record Parts(List<String> clauses, Map<String, String> addresses) {
         String restore(String clause) {
             for (var site : addresses.entrySet()) clause = clause.replace(site.getKey(), site.getValue());
@@ -479,11 +540,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
     }
 
-    private static Parts split(String raw) {
+    private static Parts split(String raw) { return split(raw, false, false); }
+
+    private static Parts split(String raw, boolean literal, boolean calendarJoin) {
         var addresses = new LinkedHashMap<String, String>();
         String marker = "网址引用";
         while (raw.contains("⟦" + marker)) marker = "_" + marker;
-        var sites = new ArrayList<>(FeedReader.mentionedAddresses(raw));
+        var sites = new ArrayList<>(literal ? FeedReader.literalAddresses(raw) : FeedReader.mentionedAddresses(raw));
         sites.sort(java.util.Comparator.comparingInt(String::length).reversed());
         for (var site : sites) {
             String key = "⟦" + marker + (addresses.size() + 1) + "⟧";
@@ -494,6 +557,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var clauses = new ArrayList<String>();
         var nesting = new StringBuilder();
         var joined = JOIN.matcher(raw);
+        var joinedCalendar = CALENDAR_JOIN.matcher(raw);
         int start = 0;
         String openings = "「『“‘【《（(";
         String closings = "」』”’】》）)";
@@ -505,7 +569,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             else if (nesting.length() == 0 && "，,；;。\n".indexOf(ch) >= 0) {
                 add(clauses, raw.substring(start, i));
                 start = i + 1;
-            } else if (nesting.length() == 0 && i > start && joined.region(i, raw.length()).lookingAt()) {
+            } else if (nesting.length() == 0 && i > start && (joined.region(i, raw.length()).lookingAt()
+                    || calendarJoin && joinedCalendar.region(i, raw.length()).lookingAt())) {
                 add(clauses, raw.substring(start, i));
                 start = i;
             }

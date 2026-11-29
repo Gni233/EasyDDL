@@ -13,7 +13,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 public record IntakeConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
-                                List<String> feedAddresses, String feedPreview) {
+                                List<String> feedAddresses, String feedPreview, boolean needsCalendarAddress) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
     public static final String ADD_COURSE = "纳入课程作业";
     private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:(?:也|再|同时)\\s*)?(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
@@ -21,6 +21,11 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
     private static final Pattern COURSE_SCOPE = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:并且?\\s*)?(?:(也|再|同时|只|仅)\\s*)?"
             + "(?:汇入|收录|收集|接入|纳入|加上|加入|保留|收)\\s*(.+作业.*)$");
     public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
+
+    public IntakeConnections(boolean notifications, Course course, boolean web, boolean needsFeedAddress,
+                             List<String> feedAddresses, String feedPreview) {
+        this(notifications, course, web, needsFeedAddress, feedAddresses, feedPreview, false);
+    }
 
     public static Course courseAddition(String text) {
         var match = COURSE_ADDITION.matcher(Intake.normalize(text));
@@ -67,33 +72,50 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
 
     public static Setup prepare(Rule previous, ModelRules.Draft draft, List<String> existing, List<PendingWebsites.Pending> pending,
                                 String instruction) {
+        var calendar = draft.calendar();
+        if (CalendarFeed.requested(instruction)) {
+            var addresses = calendarAddresses(instruction);
+            return addCalendars(new Setup(previous, existing, pending, new IntakeConnections(false, Course.NONE, false, false, List.of(), "")),
+                    new CalendarFeed.IntakeRequest(addresses, false));
+        }
+        var setup = prepareOtherSources(previous, draft, existing, pending, instruction);
+        return calendar == null ? setup : addCalendars(setup, calendar);
+    }
+
+    private static Setup prepareOtherSources(Rule previous, ModelRules.Draft draft, List<String> existing, List<PendingWebsites.Pending> pending,
+                                            String instruction) {
         Course addition = courseAddition(instruction);
         if (addition != Course.NONE) {
             return new Setup(courseScope(previous, previous.withCourseHomework(), instruction), existing, pending,
                     new IntakeConnections(false, addition, false, false, List.of(), ""));
-        }
-        if (CalendarFeed.requested(instruction)) {
-            var addresses = calendarAddresses(instruction);
-            var scopes = new LinkedHashMap<>(previous.webScopes());
-            for (String address : addresses) {
-                var prior = scopes.get(address);
-                if (prior == null || !prior.calendar()) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
-                        prior == null ? List.of() : prior.keywords(), prior == null ? List.of() : prior.excludedKeywords(), List.of(), true));
-            }
-            var rule = previous.withWebScopes(scopes);
-            var feeds = FeedReader.addAddresses(existing, addresses);
-            var preview = addresses.stream().map(address -> "日历 · " + FeedReader.address(address).getHost())
-                    .collect(java.util.stream.Collectors.joining("\n"));
-            return new Setup(rule, feeds, pending, new IntakeConnections(false, Course.NONE, true, false, addresses, preview));
         }
         if (draft.stop() == null) return prepare(previous, draft.rule(), existing, pending, instruction, draft.suggestions());
         var unchanged = new IntakeConnections(false, Course.NONE, false, false, List.of(), "");
         return new Setup(draft.stop().applyTo(previous), existing, pending, unchanged);
     }
 
+    private static Setup addCalendars(Setup setup, CalendarFeed.IntakeRequest calendar) {
+        var addresses = calendar.addresses();
+        var scopes = new LinkedHashMap<>(setup.rule.webScopes());
+        for (String address : addresses) {
+            var prior = scopes.get(address);
+            if (prior == null || !prior.calendar()) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
+                    prior == null ? List.of() : prior.keywords(), prior == null ? List.of() : prior.excludedKeywords(), List.of(), true));
+        }
+        var plan = setup.connections;
+        var preview = new ArrayList<String>();
+        if (!plan.feedPreview().isEmpty()) preview.add(plan.feedPreview());
+        addresses.forEach(address -> preview.add("日历 · " + FeedReader.address(address).getHost()));
+        if (calendar.needsAddress()) preview.add("日历 · 待提供 HTTPS 地址");
+        var connections = new IntakeConnections(plan.notifications(), plan.course(), plan.web() || !addresses.isEmpty(), plan.needsFeedAddress(),
+                List.copyOf(FeedReader.addAddresses(plan.feedAddresses(), addresses)), String.join("\n", preview), calendar.needsAddress());
+        var feeds = FeedReader.addAddresses(setup.feeds, addresses);
+        return new Setup(setup.rule.withWebScopes(scopes), feeds, setup.pending, connections);
+    }
+
     static List<String> calendarAddresses(String instruction) {
         var addresses = FeedReader.mentionedAddresses(instruction);
-        if (addresses.isEmpty()) throw new IllegalArgumentException("请附上日历提供的 HTTPS 地址，例如「汇入日历 https://…/calendar.ics」。");
+        if (addresses.isEmpty()) throw new IllegalArgumentException(CalendarFeed.ADDRESS_REQUIRED);
         return addresses;
     }
 

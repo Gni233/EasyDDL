@@ -79,14 +79,21 @@ public final class ModelRules {
 
     private ModelRules() {}
 
-    public record Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions, ChatGroups.StopTarget stop) {
+    public record Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions, ChatGroups.StopTarget stop,
+                        CalendarFeed.IntakeRequest calendar) {
         public Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions) {
-            this(rule, suggestions, null);
+            this(rule, suggestions, null, null);
+        }
+
+        public Draft(Intake.Rule rule, List<PublicWebSuggestions.Candidate> suggestions, ChatGroups.StopTarget stop) {
+            this(rule, suggestions, stop, null);
         }
 
         public static Draft stopping(Intake.Rule current, ChatGroups.StopTarget target) {
-            return new Draft(target.applyTo(current), List.of(), target);
+            return new Draft(target.applyTo(current), List.of(), target, null);
         }
+
+        Draft withCalendar(CalendarFeed.IntakeRequest request) { return new Draft(rule, suggestions, stop, request); }
     }
 
     public static Draft localDraft(String instruction, Intake.Rule current) {
