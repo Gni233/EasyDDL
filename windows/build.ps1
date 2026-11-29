@@ -5,7 +5,8 @@ param(
     [string] $WindowsSdk = '',
     [string] $SigningThumbprint = '',
     [string] $GitHubAppClientId = $env:LUOHUI_GITHUB_APP_CLIENT_ID,
-    [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG
+    [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG,
+    [string] $BuildRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.22'
+$version = '0.5.23'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -88,7 +89,8 @@ if ((Get-FileHash -LiteralPath $WebView2Package -Algorithm SHA256).Hash -ne $web
 }
 
 $tag = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
-$build = Join-Path $PSScriptRoot ('build/' + $tag)
+if (-not $BuildRoot) { $BuildRoot = Join-Path $PSScriptRoot 'build' }
+$build = Join-Path $BuildRoot $tag
 $classes = Join-Path $build 'classes'
 $inputDir = Join-Path $build 'input'
 $imageDir = Join-Path $build 'image'
