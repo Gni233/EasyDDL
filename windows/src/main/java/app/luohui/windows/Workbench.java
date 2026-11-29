@@ -1387,6 +1387,8 @@ public final class Workbench {
                 boolean remote = config.configured() && choice == 0;
                 if (target == null && AgendaSelection.returnRequest(text)) { returnToAgenda(); return; }
                 if (target == null && scope == null) {
+                    var course = IntakeConnections.courseAddition(text);
+                    if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
                     String savedName = SavedAgendaQuery.saveName(text);
                     if (savedName != null) {
                         var recent = inbox.agendaSelection();
@@ -2357,6 +2359,11 @@ public final class Workbench {
             }
             if (option != 0) return;
         }
+        applyIntakePlan(plan, setup, course);
+    }
+
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course) {
+        boolean stopping = plan.stoppingOnly();
         apply(() -> {
             if (!inbox.applyPlan(plan, setup)) { error("规则设置已变化，请重新生成。"); return; }
             if (setup == null) {
@@ -3095,12 +3102,17 @@ public final class Workbench {
     }
 
     private void openChaoxing() {
-        String[] platforms = {"国科大在线", "学习通", "取消"};
         String prompt = courseHomeworkEnabled() ? "选择课程平台。登录后会自动收录可提交的作业。" : "选择要查看的课程平台。";
+        var provider = chooseCourse(prompt);
+        if (provider != null) launchChaoxing(provider, false);
+    }
+
+    private Provider chooseCourse(String prompt) {
+        var providers = Provider.values();
+        var platforms = new String[]{providers[0].label, providers[1].label, "取消"};
         int choice = JOptionPane.showOptionDialog(frame, prompt, "连接课程平台",
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, platforms, platforms[0]);
-        if (choice < 0 || choice == 2) return;
-        launchChaoxing(choice == 0 ? Provider.UCAS : Provider.CHAOXING, false);
+        return choice < 0 || choice >= providers.length ? null : providers[choice];
     }
 
     private void openCourseWindow() {
@@ -3111,7 +3123,13 @@ public final class Workbench {
     }
 
     private void addCourseHomework(IntakeConnections.Course course) {
-        confirmPlan(InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), inbox.ruleSnapshot()));
+        if (course == IntakeConnections.Course.CHOOSE) {
+            var provider = chooseCourse("选择要持续汇入作业的平台。登录后会自动检查作业。");
+            if (provider == null) return;
+            course = IntakeConnections.Course.valueOf(provider.name());
+        }
+        var plan = InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), inbox.ruleSnapshot());
+        applyIntakePlan(plan, plan.prepare(), course);
     }
 
     private void openAddedCourse(IntakeConnections.Course course) {

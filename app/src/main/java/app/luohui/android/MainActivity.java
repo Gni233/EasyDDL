@@ -1175,7 +1175,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android 0.5.2", 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("轻松汇 · Android 0.5.3", 12, Paper.MUTED, false), 14);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1446,6 +1446,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
+                if (target == null && scope == null && openCourseInstruction(phrase, dialog)) return;
                 var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
@@ -1460,6 +1461,7 @@ public final class MainActivity extends Activity {
                     input.setError("请输入 1 至 " + limit + " 字的要求。");
                     return;
                 }
+                if (target == null && scope == null && openCourseInstruction(instruction, dialog)) return;
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
                     proposal = prepareInstruction(instruction, target, scope, true);
@@ -1503,6 +1505,14 @@ public final class MainActivity extends Activity {
     private static String instructionError(Exception error) {
         return error instanceof IllegalStateException || error instanceof IllegalArgumentException || error instanceof ModelConnection.Failure
                 ? error.getMessage() : "无法理解这次要求，请核对后再试。";
+    }
+
+    private boolean openCourseInstruction(String text, AlertDialog dialog) {
+        var course = IntakeConnections.courseAddition(text);
+        if (course == IntakeConnections.Course.NONE) return false;
+        dialog.dismiss();
+        addCourseHomework(course);
+        return true;
     }
 
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
@@ -2382,28 +2392,7 @@ public final class MainActivity extends Activity {
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         var dialog = new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
-                .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> executor.execute(() -> {
-                    try {
-                        boolean applied = preferences.applyPlan(plan, setup);
-                        main.post(() -> {
-                            if (isDestroyed() || isFinishing()) return;
-                            if (!applied) { toast("规则设置已变化，请重新生成。"); return; }
-                            if (setup == null) {
-                                Reminders.schedule(this);
-                                render(true);
-                                toast("事项规则已应用。");
-                                return;
-                            }
-                            ruleChanged(plan.before().intake(), setup.rule(), plan.changesItems() ? "规则已应用。" : "汇入规则已更新");
-                            if (!stopping) {
-                                if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
-                                else connectIntakeSources(setup.connections());
-                            }
-                        });
-                    } catch (Exception invalid) {
-                        main.post(() -> { if (!isDestroyed() && !isFinishing()) toast("无法保存规则，请重试。"); });
-                    }
-                }));
+                .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> applyIntakePlan(plan, setup, course));
         if (original != null) {
             var match = original.match();
             dialog.setNeutralButton("继续修改", (window, action) ->
@@ -2412,14 +2401,56 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course) {
+        executor.execute(() -> {
+            try {
+                boolean applied = preferences.applyPlan(plan, setup);
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    if (!applied) { toast("规则设置已变化，请重新生成。"); return; }
+                    if (setup == null) {
+                        Reminders.schedule(this);
+                        render(true);
+                        toast("事项规则已应用。");
+                        return;
+                    }
+                    String message = course != IntakeConnections.Course.NONE ? ""
+                            : plan.changesItems() ? "规则已应用。" : "汇入规则已更新";
+                    ruleChanged(plan.before().intake(), setup.rule(), message);
+                    if (!plan.stoppingOnly()) {
+                        if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                        else connectIntakeSources(setup.connections());
+                    }
+                });
+            } catch (Exception invalid) {
+                main.post(() -> { if (!isDestroyed() && !isFinishing()) toast("无法保存规则，请重试。"); });
+            }
+        });
+    }
+
     private void ruleChanged(Intake.Rule previous, Intake.Rule proposal) {
         ruleChanged(previous, proposal, "汇入规则已更新");
     }
 
     private void openCourseCoverage(Provider provider) {
         if (CourseSync.enabled(preferences.rule())) { LinkRouter.connect(this, provider); return; }
-        var course = provider == Provider.UCAS ? IntakeConnections.Course.UCAS : IntakeConnections.Course.CHAOXING;
-        confirmPlan(InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), preferences.ruleSnapshot()));
+        addCourseHomework(IntakeConnections.Course.valueOf(provider.name()));
+    }
+
+    private void addCourseHomework(IntakeConnections.Course course) {
+        if (course == IntakeConnections.Course.CHOOSE) {
+            chooseCourse("选择要汇入作业的平台", provider -> addCourseHomework(IntakeConnections.Course.valueOf(provider.name())));
+            return;
+        }
+        var plan = InstructionPlan.local(IntakeConnections.courseAdditionInstruction(course), preferences.ruleSnapshot());
+        applyIntakePlan(plan, plan.prepare(), course);
+    }
+
+    private void chooseCourse(String heading, java.util.function.Consumer<Provider> selected) {
+        var providers = Provider.values();
+        var labels = java.util.Arrays.stream(providers).map(provider -> provider.label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, index) -> selected.accept(providers[index]))
+                .setNegativeButton("取消", null).show();
     }
 
     private void openAddedCourse(IntakeConnections.Course course) {
@@ -2427,10 +2458,7 @@ public final class MainActivity extends Activity {
         if (course == IntakeConnections.Course.CHOOSE) {
             var known = java.util.Arrays.stream(Provider.values()).filter(courses::hasSession).collect(java.util.stream.Collectors.toList());
             if (known.size() == 1) { LinkRouter.connect(this, known.get(0)); return; }
-            var providers = Provider.values();
-            var labels = java.util.Arrays.stream(providers).map(provider -> provider.label).toArray(String[]::new);
-            new AlertDialog.Builder(this).setTitle("连接课程平台").setItems(labels, (dialog, index) -> LinkRouter.connect(this, providers[index]))
-                    .setNegativeButton("取消", null).show();
+            chooseCourse("连接课程平台", provider -> LinkRouter.connect(this, provider));
             return;
         }
         LinkRouter.connect(this, course == IntakeConnections.Course.UCAS ? Provider.UCAS : Provider.CHAOXING);
@@ -2451,7 +2479,7 @@ public final class MainActivity extends Activity {
         Reminders.schedule(this);
         WebFeedJob.schedule(this, false);
         render(true);
-        toast(message);
+        if (!message.isEmpty()) toast(message);
     }
 
     private void connectIntakeSources(IntakeConnections plan) {
@@ -2474,9 +2502,8 @@ public final class MainActivity extends Activity {
             ui.add(actions, ui.button("打开" + requested.label, false, () -> LinkRouter.connect(this, requested)), 6);
         } else if (plan.course() == IntakeConnections.Course.CHOOSE && !needsQqCatalog
                 && !courses.hasSession(Provider.CHAOXING) && !courses.hasSession(Provider.UCAS)) {
-            ui.add(actions, ui.button("选择课程平台", false, () -> new AlertDialog.Builder(this).setTitle("课程平台")
-                    .setItems(new String[]{"学习通", "国科大在线"}, (dialog, choice) -> LinkRouter.connect(this, Provider.values()[choice]))
-                    .show()), 6);
+            ui.add(actions, ui.button("选择课程平台", false, () ->
+                    chooseCourse("课程平台", provider -> LinkRouter.connect(this, provider))), 6);
         }
         if (plan.web()) {
             if (!preferences.webFeeds().isEmpty()) WebFeedJob.schedule(this, true);

@@ -15,7 +15,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                                 List<String> feedAddresses, String feedPreview) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
     public static final String ADD_COURSE = "纳入课程作业";
-    private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:也|再|同时)\\s*(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
+    private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:(?:也|再|同时)\\s*)?(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
             + "(学习通|超星|国科大在线|ucas|课程平台|课程)\\s*(?:的\\s*)?作业[。！!]?$");
     public record Setup(Rule rule, List<String> feeds, List<PendingWebsites.Pending> pending, IntakeConnections connections) {}
 
