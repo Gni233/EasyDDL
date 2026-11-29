@@ -63,8 +63,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及|顺便|还)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
             + "|汇入|接入|同步|跟进|添加|收录|追加|新增|收(?=\\s*(?:qq|微信|网页|网站)))",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅)\\s*)?(?:汇入|接入|同步|跟进|添加|收录)");
-    private static final Pattern CALENDAR_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?=(?:日历|日程|icalendar)\\s*[:：]?\\s*⟦)",
+    private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅|再|也|还|顺便|同时)\\s*)?"
+            + "(?:汇入|接入|同步|跟进|添加|收录|追加|新增|加上|收(?=\\s*(?:qq|微信|网页|网站)))", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SOURCE_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?="
+            + "(?<chat>(?:qq|微信)\\s*(?:群聊|群)\\s*[「『“\"])"
+            + "|(?:网页|网站|rss|atom)\\s*(?:上的?|的)?\\s*(?:活动报名|会议日程|作业|资料|报名|公告|会议|日程)?\\s*[:：]?\\s*⟦"
+            + "|(?:" + CalendarFeed.SOURCE_NAME + "|日程)\\s*[:：]?\\s*⟦"
+            + "|" + CalendarFeed.SOURCE_NAME + "\\s*(?:[，,；;。！？!?\\r\\n]|$))",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
@@ -572,12 +577,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var calendars = new java.util.LinkedHashSet<String>();
         boolean found = false, missing = false;
         for (int i = 0; i < parts.clauses.size(); i++) {
-            String masked = parts.clauses.get(i);
-            var calendarJoin = CALENDAR_JOIN.matcher(masked);
-            if (collecting && calendarJoin.lookingAt()) masked = "汇入" + masked.substring(calendarJoin.end());
-            String clause = parts.restore(masked);
-            if (!CalendarFeed.requested(clause)) {
-                others.add(parts.restore(parts.clauses.get(i)));
+            String clause = parts.restore(parts.clauses.get(i));
+            if (!CalendarFeed.requested(clause) && !(collecting && CalendarFeed.namedSource(clause))) {
+                others.add(clause);
                 continue;
             }
             found = true;
@@ -604,9 +606,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
     }
 
-    private static Parts split(String raw) { return split(raw, false, false); }
+    private static Parts split(String raw) {
+        return split(raw, false, INTAKE_VERB.matcher(Intake.normalize(FeedReader.withoutLinks(raw))).find());
+    }
 
-    private static Parts split(String raw, boolean literal, boolean calendarJoin) {
+    private static Parts split(String raw, boolean literal, boolean sharedIntake) {
         var addresses = new LinkedHashMap<String, String>();
         String marker = "网址引用";
         while (raw.contains("⟦" + marker)) marker = "_" + marker;
@@ -621,8 +625,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var clauses = new ArrayList<String>();
         var nesting = new StringBuilder();
         var joined = JOIN.matcher(raw);
-        var joinedCalendar = CALENDAR_JOIN.matcher(raw);
+        var joinedSource = SOURCE_JOIN.matcher(raw);
         int start = 0;
+        String prefix = "";
         String openings = "「『“‘【《（(";
         String closings = "」』”’】》）)";
         for (int i = 0; i < raw.length(); i++) {
@@ -631,15 +636,21 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             int next = openings.indexOf(ch);
             if (next >= 0 || ch == '"') nesting.append(ch == '"' ? ch : closings.charAt(next));
             else if (nesting.length() == 0 && "，,；;。\n".indexOf(ch) >= 0) {
-                add(clauses, raw.substring(start, i));
+                add(clauses, prefix + raw.substring(start, i));
                 start = i + 1;
-            } else if (nesting.length() == 0 && i > start && (joined.region(i, raw.length()).lookingAt()
-                    || calendarJoin && joinedCalendar.region(i, raw.length()).lookingAt())) {
-                add(clauses, raw.substring(start, i));
+                prefix = "";
+            } else if (nesting.length() == 0 && i > start && joined.region(i, raw.length()).lookingAt()) {
+                add(clauses, prefix + raw.substring(start, i));
                 start = i;
+                prefix = "";
+            } else if (nesting.length() == 0 && i > start && sharedIntake && joinedSource.region(i, raw.length()).lookingAt()) {
+                add(clauses, prefix + raw.substring(start, i));
+                prefix = joinedSource.group("chat") == null ? "汇入" : "再收 ";
+                start = joinedSource.end();
+                i = start - 1;
             }
         }
-        add(clauses, raw.substring(start));
+        add(clauses, prefix + raw.substring(start));
         if (clauses.isEmpty() || clauses.size() > 24) throw new IllegalArgumentException("请把这次规则要求整理成 1 至 24 小句。");
         return new Parts(clauses, addresses);
     }

@@ -30,8 +30,12 @@ final class CalendarFeed {
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss").withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter DISPLAY = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
     static final String ADDRESS_REQUIRED = "请附上日历提供的 HTTPS 地址，例如「汇入日历 https://…/calendar.ics」。";
+    static final String SOURCE_NAME = "(?:(?:我的|个人|这个|这份|这些|以下|下列)\\s*)?"
+            + "(?:日历(?:里|的|里的)?(?:全部)?(?:日程)?|icalendar(?:日历)?)";
+    private static final String REQUEST_END = "\\s*[。！!：:「」]*$";
     private static final Pattern REQUEST = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:并且|并|也|同时|另外|然后|再|以及)\\s*)?(?:汇入|接入|同步|跟进|添加|收录)\\s*"
-            + "(?:(?:这个|这份|这些|以下|下列)\\s*)?(?:日历(?:里|的|里的)?(?:全部)?(?:日程)?|日程|icalendar(?:日历)?)\\s*[。！!：:「」]*$");
+            + "(?:" + SOURCE_NAME + "|日程)" + REQUEST_END);
+    private static final Pattern SOURCE = Pattern.compile("^" + SOURCE_NAME + REQUEST_END);
     private static final int MAX_OUTPUT = 512;
     private static final int MAX_EXPANSION_DAYS = 60_000;
 
@@ -39,6 +43,10 @@ final class CalendarFeed {
 
     static boolean requested(String instruction) {
         return REQUEST.matcher(Intake.normalize(FeedReader.withoutLinks(instruction))).matches();
+    }
+
+    static boolean namedSource(String instruction) {
+        return SOURCE.matcher(Intake.normalize(FeedReader.withoutLinks(instruction))).matches();
     }
 
     record IntakeRequest(List<String> addresses, boolean needsAddress) {

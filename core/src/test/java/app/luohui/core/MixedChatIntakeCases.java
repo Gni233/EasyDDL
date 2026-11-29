@@ -77,7 +77,54 @@ public final class MixedChatIntakeCases {
         var change = InstructionPlan.local("只汇入网页资料 " + NEW_WEB + "，再收 QQ 群「算法交流」的作业", repeatBase).prepare();
         require(!change.rule().usesSource(WECHAT) && change.rule().chatRoutes(QQ, "算法交流").size() == 1,
                 "explicit replacement still retains the independently asked chat scope");
+        coordinatedSources(before);
         System.out.println("MixedChatIntakeCases passed");
+    }
+
+    private static void coordinatedSources(InstructionPlan.Snapshot before) throws Exception {
+        String instruction = "再收 QQ 群「项目讨论」的会议、微信群「活动通知」的报名以及网页资料 " + NEW_WEB + " 和我的日历 " + CALENDAR;
+        var local = InstructionPlan.local(instruction, before).prepare();
+        require(local.feeds().equals(List.of(OLD_WEB, NEW_WEB, CALENDAR)) && local.rule().calendarFeed(CALENDAR)
+                && local.rule().forWeb(NEW_WEB).kinds().equals(Set.of(REFERENCE))
+                && local.rule().forWeb(OLD_WEB).equals(before.intake().forWeb(OLD_WEB))
+                && local.rule().chatRoutes(QQ, "项目讨论").getFirst().kinds().equals(Set.of(Intake.Kind.SCHEDULE))
+                && local.rule().chatRoutes(WECHAT, "活动通知").getFirst().kinds().equals(Set.of(EVENT)),
+                "coordinated sources use one shared verb with independent scopes");
+        var reverse = InstructionPlan.local("汇入网页资料 " + NEW_WEB + " 和微信群「活动通知」的报名", before).prepare();
+        require(reverse.rule().forWeb(NEW_WEB).kinds().equals(Set.of(REFERENCE))
+                && reverse.rule().chatRoutes(WECHAT, "活动通知").getFirst().kinds().equals(Set.of(EVENT)),
+                "a named group can continue a website command");
+        for (String ending : List.of("和日历", "，我的日历")) {
+            var missing = InstructionPlan.local("再收 QQ 群「项目讨论」的会议" + ending, before).prepare();
+            require(missing.connections().needsCalendarAddress() && missing.rule().chatRoutes(QQ, "项目讨论").size() == 1
+                    && missing.feeds().equals(before.feeds()), "missing calendar address does not block a connected source");
+        }
+        var topic = InstructionPlan.local("再收 QQ 群「日历和网页」的报名和日程", before).prepare();
+        require(!topic.connections().needsCalendarAddress()
+                && topic.rule().chatRoutes(QQ, "日历和网页").getFirst().kinds().equals(Set.of(EVENT, Intake.Kind.SCHEDULE)),
+                "quoted names and an additional item category are not connector requests");
+
+        var calls = new AtomicInteger();
+        var model = InstructionPlan.model("fixture", instruction, before, request -> {
+            String user = request.getJSONArray("messages").getJSONObject(1).getString("content");
+            require(!user.contains("calendar.example.org") && !user.contains("token=fixture"), "only the app receives the calendar address");
+            return switch (calls.getAndIncrement()) {
+                case 0 -> "{\"routes\":[\"INTAKE\",\"INTAKE\",\"INTAKE\"]}";
+                case 1 -> "{\"sources\":[\"IMPORT\"],\"kinds\":[\"REFERENCE\"],\"reminderHours\":24,\"notifyChanges\":true,\"keywords\":[]}";
+                case 2 -> """
+                        {"additions":[{"source":"QQ","groups":["项目讨论"],"kinds":["SCHEDULE"],"keywords":[]},
+                                      {"source":"WECHAT","groups":["活动通知"],"kinds":["EVENT"],"keywords":[]}]}
+                        """;
+                default -> throw new AssertionError("unexpected request");
+            };
+        });
+        require(calls.get() == 3 && model.prepare().feeds().equals(local.feeds()) && model.prepare().rule().equals(local.rule()),
+                "the model and local compilation produce the same separately scoped intake");
+        var privateOnly = InstructionPlan.model("fixture", "接入我的日历 " + CALENDAR, before, request -> {
+            throw new AssertionError("an explicitly requested personal calendar does not require a model");
+        }).prepare();
+        require(privateOnly.rule().calendarFeed(CALENDAR) && privateOnly.feeds().equals(List.of(OLD_WEB, CALENDAR)),
+                "natural possessive wording stays local");
     }
 
     private static void check(IntakeConnections.Setup setup, InstructionPlan.Snapshot before) {
