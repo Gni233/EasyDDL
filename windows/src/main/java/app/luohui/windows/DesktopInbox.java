@@ -33,6 +33,7 @@ import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DuplicateReview;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
@@ -1671,6 +1672,47 @@ final class DesktopInbox {
         });
     }
 
+    DuplicateReview.Results duplicateReview(AgendaSelection.Ref ref, long now) {
+        var item = rememberedItem(ref);
+        if (item == null || item.sample) return null;
+        long since = DuplicateReview.cutoff(item.kind, now, zone);
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        var recent = items.stream().filter(other -> other.id != item.id && other.kind == item.kind && !other.sample
+                        && !other.evidence.isEmpty() && (other.updated >= since || other.due != null && other.due >= since) && visible(other))
+                .sorted(Comparator.comparingLong(Item::updated).reversed().thenComparingLong(Item::id))
+                .limit(DuplicateReview.SEARCH_LIMIT + 1L).toList();
+        var candidates = recent.stream().limit(DuplicateReview.SEARCH_LIMIT)
+                .map(other -> duplicateItem(other, itemRef(other), roster)).toList();
+        return DuplicateReview.find(duplicateItem(item, ref, roster), candidates, recent.size() > DuplicateReview.SEARCH_LIMIT,
+                homeworkPatterns, zone);
+    }
+
+    DuplicateReview.Comparison compareDuplicates(AgendaSelection.Ref first, AgendaSelection.Ref other, long now) {
+        var a = rememberedItem(first);
+        var b = rememberedItem(other);
+        if (a == null || b == null || a.sample || b.sample) return null;
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        return DuplicateReview.compare(duplicateItem(a, first, roster), duplicateItem(b, other, roster), homeworkPatterns, zone);
+    }
+
+    private DuplicateReview.Item duplicateItem(Item item, AgendaSelection.Ref ref, CourseRoster roster) {
+        var originals = new ArrayList<DuplicateReview.Original>();
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        boolean course = item.kind == Kind.HOMEWORK && HomeworkMerge.official(item);
+        for (var source : item.evidence) {
+            if (source.approximate) continue;
+            var platform = ItemRules.Source.valueOf(source.channel.name());
+            sources.add(platform);
+            originals.add(new DuplicateReview.Original(platform, source.origin, source.body, source.link, source.time, source.provenance,
+                    course && source.channel == Channel.CHAOXING,
+                    source.channel == Channel.WEB && NoticeCopies.verifiedPage(item.general, source.origin, source.link)));
+        }
+        var date = sourceDeadline(item, roster);
+        var correction = item.correctedDeadline();
+        var target = new DuplicateReview.Target(ref.at(item.id), item.title, item.kind, correction == null ? date : correction, sources);
+        return new DuplicateReview.Item(target, item.updated, generalItem(item), date, correction, item.submitted, item.reminderOverride, originals);
+    }
+
     AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, long now) {
         var item = rememberedItem(ref);
         if (item == null) return null;
@@ -1743,11 +1785,14 @@ final class DesktopInbox {
     }
 
     AgendaSelection.Ref itemRef(long id) {
-        var item = item(id);
+        return itemRef(item(id));
+    }
+
+    private AgendaSelection.Ref itemRef(Item item) {
         if (item == null || !visible(item)) return null;
-        if (syncOnly(item)) return new AgendaSelection.Ref(id, digest(item.identity));
+        if (syncOnly(item)) return new AgendaSelection.Ref(item.id, digest(item.identity));
         return item.evidence.stream().filter(evidence -> !evidence.approximate).findFirst()
-                .map(evidence -> new AgendaSelection.Ref(id, evidence.key)).orElse(null);
+                .map(evidence -> new AgendaSelection.Ref(item.id, evidence.key)).orElse(null);
     }
 
     DeadlineEdit.Target deadlineTarget(AgendaSelection.Ref ref) {

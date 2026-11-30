@@ -84,14 +84,14 @@ public final class NoticeCopies {
         return conflict ? null : result;
     }
 
-    private static boolean near(Proof first, Proof second, ZoneId zone) {
+    static boolean near(Proof first, Proof second, ZoneId zone) {
         return second != null && first.key().equals(second.key())
                 && second.observedAt() >= first.observedAt() - WINDOW && second.observedAt() <= first.observedAt() + WINDOW
                 && (!first.relative() || Instant.ofEpochMilli(first.observedAt()).atZone(zone).toLocalDate()
                         .equals(Instant.ofEpochMilli(second.observedAt()).atZone(zone).toLocalDate()));
     }
 
-    private static Proof proof(Original original, Long due) {
+    static Proof proof(Original original, Long due) {
         if (original.observedAt() <= 0 || original.body().length() > 11_000) return null;
         String page = null;
         if (original.source() == ItemRules.Source.WEB) {

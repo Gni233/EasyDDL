@@ -50,9 +50,14 @@ public final class ScheduleMatch {
         if (begins == null) return null;
         String address = GeneralItems.linkKey(link);
         if (address == null) return null;
+        String name = reviewTitle(title);
+        return name == null ? null : new Key(name, address, begins);
+    }
+
+    static String reviewTitle(String title) {
         String name = Intake.normalize(title).replaceAll("[^\\p{L}\\p{N}]", "")
                 .replaceFirst("^关于", "").replaceFirst("(?:的通知|通知|安排)$", "");
-        return name.length() < 4 || GENERIC.matcher(name).matches() ? null : new Key(name, address, begins);
+        return name.length() < 4 || GENERIC.matcher(name).matches() ? null : name;
     }
 
     public static boolean original(Key key, String body, String link, long observedAt, ZoneId zone) {

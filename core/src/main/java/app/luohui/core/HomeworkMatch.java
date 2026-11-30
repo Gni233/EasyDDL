@@ -125,7 +125,7 @@ public final class HomeworkMatch {
         return lines.length >= 2 && GeneralItems.linkKey(lines[1]) != null ? lines[1] : null;
     }
 
-    private static boolean exactTitle(Proof left, Proof right) {
+    static boolean exactTitle(Proof left, Proof right) {
         return left.title().equals(right.title()) && distinctTitle(left.title());
     }
 

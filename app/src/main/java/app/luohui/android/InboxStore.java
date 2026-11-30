@@ -29,6 +29,7 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DuplicateReview;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -64,6 +65,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
@@ -2076,6 +2078,59 @@ final class InboxStore extends SQLiteOpenHelper {
             var point = AgendaItemQuery.point(time, closed ? null : item.general().allDay(), item.updated(), zone);
             return new AgendaItemQuery.Target(ref.at(item.id()), item.title(), item.kind(), point);
         });
+    }
+
+    DuplicateReview.Results duplicateReview(AgendaSelection.Ref ref, long now) {
+        var item = rememberedEntry(ref);
+        if (item == null || item.demo()) return null;
+        var zone = ZoneId.systemDefault();
+        String since = Long.toString(DuplicateReview.cutoff(item.kind(), now, zone));
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var recent = query("id <> ? AND kind = ? AND demo = 0 AND (updated >= ? OR due >= ?) "
+                        + "AND EXISTS (SELECT 1 FROM evidence WHERE entry_id = entries.id)",
+                new String[]{Long.toString(item.id()), item.kind().name(), since, since},
+                "updated DESC, id ASC LIMIT " + (DuplicateReview.SEARCH_LIMIT + 1));
+        var candidates = recent.stream().limit(DuplicateReview.SEARCH_LIMIT)
+                .map(other -> duplicateItem(other, null, rules, roster)).filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toList());
+        var first = duplicateItem(item, ref, rules, roster);
+        return first == null || !item.equals(rememberedEntry(ref)) ? null : DuplicateReview.find(first, candidates, recent.size() > DuplicateReview.SEARCH_LIMIT,
+                preferences.homeworkPatterns(), zone);
+    }
+
+    DuplicateReview.Comparison compareDuplicates(AgendaSelection.Ref first, AgendaSelection.Ref other, long now) {
+        var a = rememberedEntry(first);
+        var b = rememberedEntry(other);
+        if (a == null || b == null || a.demo() || b.demo()) return null;
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var left = duplicateItem(a, first, rules, roster);
+        var right = duplicateItem(b, other, rules, roster);
+        if (left == null || right == null || !a.equals(rememberedEntry(first)) || !b.equals(rememberedEntry(other))) return null;
+        return DuplicateReview.compare(left, right, preferences.homeworkPatterns(), ZoneId.systemDefault());
+    }
+
+    private DuplicateReview.Item duplicateItem(Entry item, AgendaSelection.Ref ref, ItemRules rules, CourseRoster roster) {
+        var evidence = evidence(item.id());
+        if (ref == null) {
+            if (evidence.isEmpty()) return null;
+            ref = new AgendaSelection.Ref(item.id(), evidence.get(0).key());
+        }
+        var originals = new ArrayList<DuplicateReview.Original>();
+        var sources = EnumSet.noneOf(ItemRules.Source.class);
+        for (var source : evidence) {
+            var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
+            sources.add(platform);
+            originals.add(new DuplicateReview.Original(platform, source.context(), source.body(), source.link(), source.timestamp(), source.provenance(),
+                    item.kind() == Intake.Kind.HOMEWORK && source.source() == Intake.Source.CHAOXING && courseOriginal(source.body()),
+                    source.web() && NoticeCopies.verifiedPage(item.general(), source.context(), source.link())));
+        }
+        var date = DeadlineBasis.source(item.due(), ZoneId.systemDefault(),
+                () -> observedDeadline(item, rules, roster, () -> evidence).date());
+        var correction = item.correctedDeadline();
+        var target = new DuplicateReview.Target(ref.at(item.id()), item.title(), item.kind(), correction == null ? date : correction, sources);
+        return new DuplicateReview.Item(target, item.updated(), generalItem(item), date, correction, item.submitted(), item.reminderOverride(), originals);
     }
 
     AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, Preferences preferences) {

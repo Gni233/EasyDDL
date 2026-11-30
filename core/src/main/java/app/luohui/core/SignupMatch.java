@@ -82,12 +82,23 @@ public final class SignupMatch {
 
     private static Key explicitKey(String headline, String original, long observedAt, ZoneId zone) {
         String title = PREFIX.matcher(Intake.normalize(headline)).replaceFirst("");
-        if (!GeneralItems.openingNotice(title) || title.indexOf('?') >= 0) return null;
-        title = SUFFIX.matcher(title).replaceFirst("").strip();
-        String name = NON_NAME.matcher(title).replaceAll("");
-        if (title.length() > 120 || GENERIC.matcher(title).matches() || name.codePointCount(0, name.length()) < 5) return null;
+        if (!GeneralItems.openingNotice(title)) return null;
+        title = distinctTitle(title);
+        if (title == null) return null;
         List<String> lines = Arrays.asList(original.split("\\R+"));
         Long deadline = AnnouncementDetails.exactSignupCutoff(lines, observedAt, zone);
         return deadline == null || deadline < observedAt ? null : new Key(title, deadline);
+    }
+
+    static String reviewTitle(String headline) {
+        return distinctTitle(PREFIX.matcher(Intake.normalize(headline)).replaceFirst(""));
+    }
+
+    private static String distinctTitle(String title) {
+        if (title.indexOf('?') >= 0) return null;
+        title = SUFFIX.matcher(title).replaceFirst("").strip();
+        String name = NON_NAME.matcher(title).replaceAll("");
+        if (title.length() > 120 || GENERIC.matcher(title).matches() || name.codePointCount(0, name.length()) < 5) return null;
+        return title;
     }
 }
