@@ -27,6 +27,7 @@ import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
+import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
@@ -1902,34 +1903,42 @@ final class InboxStore extends SQLiteOpenHelper {
         return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
     }
 
-    HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers) {
-        if (item.kind() != Intake.Kind.HOMEWORK || item.due() != null || item.demo()) return null;
-        return homeworkDate(item, markers, evidence(item.id()));
-    }
-
-    private HomeworkDates.Date homeworkDate(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
+    private DeadlineBasis homeworkDeadline(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
         var detail = workDetail(item);
-        return HomeworkDates.resolve(deadlineEvidence(originals), detail == null ? null : detail.overview(),
+        return HomeworkDates.explain(deadlineEvidence(originals), detail == null ? null : detail.overview(),
                 item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
     }
 
     HomeworkDates.Date recoveredDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
-        if (entry.due() != null || entry.demo() || entry.general().status().awaitingDeadline()) return null;
-        if (entry.general().deadlineDay() != null && !entry.general().status().sourceClosed()) return entry.general().dateOnlyDeadline();
+        return entry.due() == null ? observedDeadline(entry, rules, roster, () -> evidence(entry.id())).date() : null;
+    }
+
+    private DeadlineBasis observedDeadline(Entry entry, ItemRules rules, CourseRoster roster, java.util.function.Supplier<List<Evidence>> read) {
+        if (entry.demo() || entry.general().status().awaitingDeadline()) return DeadlineBasis.empty();
+        if (entry.due() == null && entry.general().deadlineDay() != null && !entry.general().status().sourceClosed()) {
+            return DeadlineBasis.stored(entry.general().dateOnlyDeadline());
+        }
         if (entry.kind() != Intake.Kind.HOMEWORK && (!rules.hasDeadlineMarker(entry.kind()) || entry.attention()
-                || entry.general().allDay() != null || entry.general().status().sourceClosed())) return null;
-        var originals = evidence(entry.id());
+                || entry.general().allDay() != null || entry.general().status().sourceClosed())) return DeadlineBasis.empty();
+        var originals = read.get();
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
-        return entry.kind() == Intake.Kind.HOMEWORK ? homeworkDate(entry, markers, originals)
-                : markers.isEmpty() ? null : HomeworkDates.markedDate(deadlineEvidence(originals), ZoneId.systemDefault(), markers);
+        return entry.kind() == Intake.Kind.HOMEWORK ? homeworkDeadline(entry, markers, originals)
+                : HomeworkDates.explainMarked(deadlineEvidence(originals), ZoneId.systemDefault(), markers);
+    }
+
+    DeadlineBasis deadlineBasis(Entry entry, ItemRules rules, CourseRoster roster) {
+        var originals = evidence(entry.id());
+        return DeadlineBasis.explain(entry.correctedDeadline(), entry.due(), ZoneId.systemDefault(),
+                originals.isEmpty() && syncReference(getReadableDatabase(), entry.id()) != null,
+                () -> observedDeadline(entry, rules, roster, () -> originals));
     }
 
     private static List<HomeworkDates.Evidence> deadlineEvidence(List<Evidence> originals) {
         return originals.stream().map(source -> {
             var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
             return new HomeworkDates.Evidence(source.body(), source.timestamp(), platform,
-                    HomeworkTiming.verifiedGroup(platform, source.provenance(), source.timestamp()));
+                    HomeworkTiming.verifiedGroup(platform, source.provenance(), source.timestamp()), source.key());
         })
                 .collect(java.util.stream.Collectors.toList());
     }
@@ -1943,14 +1952,15 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private HomeworkDates.Date sourceDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
-        if (entry.due() != null) return HomeworkDates.fromTime(entry.due(), false, ZoneId.systemDefault());
-        return recoveredDeadline(entry, rules, roster);
+        return DeadlineBasis.source(entry.due(), ZoneId.systemDefault(), () -> recoveredDeadline(entry, rules, roster));
+    }
+
+    private HomeworkDates.Date effectiveDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
+        return DeadlineBasis.effective(entry.correctedDeadline(), () -> sourceDeadline(entry, rules, roster));
     }
 
     private Long exactDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
-        var correction = entry.correctedDeadline();
-        return correction == null ? HomeworkDates.exactTime(entry.due(), entry.due() == null ? sourceDeadline(entry, rules, roster) : null)
-                : correction.exactTime();
+        return HomeworkDates.exactTime(null, effectiveDeadline(entry, rules, roster));
     }
 
     AgendaReminder.Target reminderTarget(AgendaSelection.Ref ref, long now) {
@@ -2062,8 +2072,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var item = rememberedEntry(database, ref);
             if (item == null) return null;
             boolean closed = item.general().status().sourceClosed();
-            var correction = item.correctedDeadline();
-            var time = closed ? null : correction == null ? sourceDeadline(item, rules, roster) : correction;
+            var time = closed ? null : effectiveDeadline(item, rules, roster);
             var point = AgendaItemQuery.point(time, closed ? null : item.general().allDay(), item.updated(), zone);
             return new AgendaItemQuery.Target(ref.at(item.id()), item.title(), item.kind(), point);
         });
@@ -2077,7 +2086,7 @@ final class InboxStore extends SQLiteOpenHelper {
         if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general().status().sourceClosed()) {
             var rules = preferences.itemRules();
             var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
-            time = sourceDeadline(item, rules, roster);
+            time = deadlineBasis(item, rules, roster).date();
         }
         var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? evidence(item.id()).stream()
                 .map(source -> new AgendaItemQuery.Origin(source.web() ? ItemRules.Source.WEB

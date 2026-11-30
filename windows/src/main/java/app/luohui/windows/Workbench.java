@@ -53,6 +53,7 @@ import app.luohui.core.PastedMessages;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
@@ -868,23 +869,26 @@ public final class Workbench {
     }
 
     private Long exactDate(Item item) {
-        var correction = item.correctedDeadline();
-        return correction == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : correction.exactTime();
+        return HomeworkDates.exactTime(null, currentDate(item));
+    }
+
+    private HomeworkDates.Date currentDate(Item item) {
+        return DeadlineBasis.effective(item.correctedDeadline(), () -> DeadlineBasis.source(item.due(), zone, () -> recoveredDate(item)));
     }
 
     private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
 
     private Timeline.Point point(Item item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
-        var date = recoveredDate(item);
+        var date = currentDate(item);
         if (date == null && item.general().status().awaitingDeadline()) return Timeline.pendingDeadline(item.updated(), zone);
-        return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
+        return date == null ? Timeline.point(null, item.updated(), zone) : date.point(zone);
     }
 
     private Long axisOrder(Item item) {
         if (item.general().allDay() != null) return item.general().allDay().atStartOfDay(zone).toInstant().toEpochMilli();
-        var date = recoveredDate(item);
-        return date == null ? item.due() : Long.valueOf(date.order(zone));
+        var date = currentDate(item);
+        return date == null ? null : date.order(zone);
     }
 
     private ItemRules.Facts itemFacts(Item item, CourseRoster roster) {

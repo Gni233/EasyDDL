@@ -31,6 +31,7 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkTiming;
+import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
@@ -399,7 +400,7 @@ final class DesktopInbox {
         var roster = rules.rules().isEmpty() ? null : CourseRoster.read(directory(), System.currentTimeMillis());
         for (var item : values) {
             if (item.sample || !visible(item) && !tracked.contains(item.id)) continue;
-            var date = item.due != null ? HomeworkDates.fromTime(item.due, false, zone) : recoveredDeadline(item, rules, roster);
+            var date = DeadlineBasis.source(item.due, zone, () -> recoveredDeadline(item, rules, roster));
             var receipts = new java.util.EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
             for (var evidence : item.evidence) {
                 if (!evidence.approximate && evidence.time > 0 && evidence.channel != Channel.APP) {
@@ -488,27 +489,38 @@ final class DesktopInbox {
                 .map(Item::id).limit(2).toList();
     }
 
-    HomeworkDates.Date homeworkDate(Item item, List<ItemRules.DeadlineMarker> markers) {
-        if (item.kind != Kind.HOMEWORK || item.due != null || item.sample) return null;
-        return HomeworkDates.resolve(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview,
+    private DeadlineBasis homeworkDeadline(Item item, List<ItemRules.DeadlineMarker> markers) {
+        return HomeworkDates.explain(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview,
                 item.updated, zone, markers, homeworkPatterns.timing());
     }
 
     HomeworkDates.Date recoveredDeadline(Item item, ItemRules rules, CourseRoster roster) {
-        if (item.due != null || item.sample || item.general.status().awaitingDeadline()) return null;
-        if (item.general.deadlineDay() != null && !item.general.status().sourceClosed()) return item.general.dateOnlyDeadline();
+        return item.due == null ? observedDeadline(item, rules, roster).date() : null;
+    }
+
+    private DeadlineBasis observedDeadline(Item item, ItemRules rules, CourseRoster roster) {
+        if (item.sample || item.general.status().awaitingDeadline()) return DeadlineBasis.empty();
+        if (item.due == null && item.general.deadlineDay() != null && !item.general.status().sourceClosed()) {
+            return DeadlineBasis.stored(item.general.dateOnlyDeadline());
+        }
         if (item.kind != Kind.HOMEWORK && (!rules.hasDeadlineMarker(item.kind) || item.attention
-                || item.general.allDay() != null || item.general.status().sourceClosed())) return null;
+                || item.general.allDay() != null || item.general.status().sourceClosed())) return DeadlineBasis.empty();
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : rules.deadlineMarkers(itemFacts(item, roster, null));
-        return item.kind == Kind.HOMEWORK ? homeworkDate(item, markers)
-                : markers.isEmpty() ? null : HomeworkDates.markedDate(deadlineEvidence(item), zone, markers);
+        return item.kind == Kind.HOMEWORK ? homeworkDeadline(item, markers)
+                : HomeworkDates.explainMarked(deadlineEvidence(item), zone, markers);
+    }
+
+    DeadlineBasis deadlineBasis(Item item, CourseRoster roster) {
+        return DeadlineBasis.explain(item.correctedDeadline(), item.due, zone, syncOnly(item),
+                () -> observedDeadline(item, itemRules, roster));
     }
 
     private static List<HomeworkDates.Evidence> deadlineEvidence(Item item) {
         return item.evidence.stream().filter(source -> !source.approximate).map(source -> {
             var platform = ItemRules.Source.valueOf(source.channel.name());
-            return new HomeworkDates.Evidence(source.body, source.time, platform, HomeworkTiming.verifiedGroup(platform, source.provenance, source.time));
+            return new HomeworkDates.Evidence(source.body, source.time, platform,
+                    HomeworkTiming.verifiedGroup(platform, source.provenance, source.time), source.key);
         }).toList();
     }
 
@@ -528,13 +540,15 @@ final class DesktopInbox {
     }
 
     private HomeworkDates.Date sourceDeadline(Item item, CourseRoster roster) {
-        if (item.due != null) return HomeworkDates.fromTime(item.due, false, zone);
-        return recoveredDeadline(item, itemRules, roster);
+        return DeadlineBasis.source(item.due, zone, () -> recoveredDeadline(item, itemRules, roster));
+    }
+
+    private HomeworkDates.Date effectiveDeadline(Item item, CourseRoster roster) {
+        return DeadlineBasis.effective(item.correctedDeadline(), () -> sourceDeadline(item, roster));
     }
 
     private Long exactDeadline(Item item, CourseRoster roster) {
-        var correction = item.correctedDeadline();
-        return correction == null ? HomeworkDates.exactTime(item.due, item.due == null ? sourceDeadline(item, roster) : null) : correction.exactTime();
+        return HomeworkDates.exactTime(null, effectiveDeadline(item, roster));
     }
 
     ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
@@ -890,7 +904,8 @@ final class DesktopInbox {
                 boolean amended = decision == null ? result.changed : old != null && !decision.conflict()
                         && revisedSince(old, decision) && announced.add(target);
                 if (amended && old != null && old.kind == Kind.HOMEWORK && !old.sample) {
-                    var prior = AgendaActivity.Moment.known(old.due, old.due == null && !old.attention ? homeworkDate(old, List.of()) : null);
+                    var prior = AgendaActivity.Moment.known(old.due, old.due == null && !old.attention
+                            ? homeworkDeadline(old, List.of()).date() : null);
                     var current = decision == null
                             ? working.stream().filter(item -> item.id == target).findFirst()
                                     .map(item -> AgendaActivity.Moment.known(item.due, null)).orElse(null)
@@ -1650,8 +1665,7 @@ final class DesktopInbox {
             var item = rememberedItem(ref);
             if (item == null) return null;
             boolean closed = item.general.status().sourceClosed();
-            var correction = item.correctedDeadline();
-            var time = closed ? null : correction == null ? sourceDeadline(item, roster) : correction;
+            var time = closed ? null : effectiveDeadline(item, roster);
             var point = AgendaItemQuery.point(time, closed ? null : item.general.allDay(), item.updated, zone);
             return new AgendaItemQuery.Target(ref.at(item.id), item.title, item.kind, point);
         });
@@ -1664,7 +1678,7 @@ final class DesktopInbox {
         HomeworkDates.Date time = correction;
         if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general.status().sourceClosed()) {
             var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
-            time = sourceDeadline(item, roster);
+            time = deadlineBasis(item, roster).date();
         }
         var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? item.evidence.reversed().stream()
                 .filter(source -> !source.approximate)

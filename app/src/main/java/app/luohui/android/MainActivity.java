@@ -48,6 +48,7 @@ import app.luohui.core.ApplicationIntake;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
+import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
@@ -813,8 +814,12 @@ public final class MainActivity extends Activity {
     }
 
     private Long exactDate(InboxStore.Entry item) {
-        var correction = item.correctedDeadline();
-        return correction == null ? HomeworkDates.exactTime(item.due(), recoveredDate(item)) : correction.exactTime();
+        return HomeworkDates.exactTime(null, currentDate(item));
+    }
+
+    private HomeworkDates.Date currentDate(InboxStore.Entry item) {
+        return DeadlineBasis.effective(item.correctedDeadline(),
+                () -> DeadlineBasis.source(item.due(), ZoneId.systemDefault(), () -> recoveredDate(item)));
     }
 
     private static boolean dateUnconfirmed(InboxStore.Entry item) { return item.attention() && item.correctedDeadline() == null; }
@@ -822,15 +827,15 @@ public final class MainActivity extends Activity {
     private Timeline.Point point(InboxStore.Entry item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
         var zone = ZoneId.systemDefault();
-        var date = recoveredDate(item);
+        var date = currentDate(item);
         if (date == null && item.general().status().awaitingDeadline()) return Timeline.pendingDeadline(item.updated(), zone);
-        return date == null ? Timeline.point(item.due(), item.updated(), zone) : date.point(zone);
+        return date == null ? Timeline.point(null, item.updated(), zone) : date.point(zone);
     }
 
     private Long axisOrder(InboxStore.Entry item) {
         if (item.general().allDay() != null) return item.general().allDay().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        var date = recoveredDate(item);
-        return date == null ? item.due() : Long.valueOf(date.order(ZoneId.systemDefault()));
+        var date = currentDate(item);
+        return date == null ? null : date.order(ZoneId.systemDefault());
     }
 
     private ItemRules.Facts itemFacts(InboxStore.Entry item, CourseRoster roster) {

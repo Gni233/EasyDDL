@@ -47,16 +47,17 @@ public final class HomeworkDates {
 
     private HomeworkDates() {}
 
-    public record Evidence(String body, long observedAt, ItemRules.Source source, String group) {
+    public record Evidence(String body, long observedAt, ItemRules.Source source, String group, String key) {
+        public Evidence(String body, long observedAt, ItemRules.Source source, String group) { this(body, observedAt, source, group, null); }
         public Evidence(String body, long observedAt, ItemRules.Source source) { this(body, observedAt, source, ""); }
     }
     private record MarkerField(ItemRules.Source source, Pattern syntax) {}
 
-    public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source) {
+    public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source, String evidenceKey) {
         public Long exactTime() { return date == null ? null : date.exactTime(); }
     }
 
-    private record Formal(Date date, long transitioned, long observedAt, boolean conflict) {}
+    private record Formal(Date date, long transitioned, long observedAt, boolean conflict, Evidence original) {}
     private record Notice(Date date, boolean unresolved) {}
 
     public record Date(LocalDate day, Long time, boolean approximate) {
@@ -100,7 +101,7 @@ public final class HomeworkDates {
         if (!established || originals.isEmpty()) return null;
         long latest = Long.MIN_VALUE;
         Date target = null;
-        ItemRules.Source publisher = null;
+        Evidence publisher = null;
         boolean conflict = false;
         for (var source : originals.values()) {
             if (source.observedAt() < latest) continue;
@@ -109,21 +110,22 @@ public final class HomeworkDates {
             if (source.observedAt() > latest) {
                 latest = source.observedAt();
                 target = next;
-                publisher = source.source();
+                publisher = source;
                 conflict = false;
             } else if (!compatible(target, next)) conflict = true;
-            else if (target.time() == null && next.time() != null || Objects.equals(target, next) && source.source().compareTo(publisher) < 0) {
+            else if (target.time() == null && next.time() != null || Objects.equals(target, next) && source.source().compareTo(publisher.source()) < 0) {
                 target = next;
-                publisher = source.source();
+                publisher = source;
             }
         }
         if (target == null) return null;
         var course = formal(evidence, zone);
         if (course != null && !course.conflict() && (conflict || course.transitioned() >= latest)) {
-            return new RevisionDecision(course.date(), false, false, course.transitioned(), ItemRules.Source.CHAOXING);
+            return new RevisionDecision(course.date(), false, false, course.transitioned(), ItemRules.Source.CHAOXING, course.original().key());
         }
         return conflict || course != null && course.conflict() && course.observedAt() >= latest
-                ? new RevisionDecision(null, false, true, 0, publisher) : new RevisionDecision(target, true, false, latest, publisher);
+                ? new RevisionDecision(null, false, true, 0, publisher.source(), null)
+                : new RevisionDecision(target, true, false, latest, publisher.source(), publisher.key());
     }
 
     public static boolean reobservedCourseChange(Collection<Evidence> previous, String body, long at, ZoneId zone) {
@@ -143,9 +145,9 @@ public final class HomeworkDates {
             if (date == null) continue;
             long at = source.observedAt();
             if (current != null && !newFormalValue(current.date(), date)) {
-                current = new Formal(current.date(), current.transitioned(), at, current.conflict() && at == current.observedAt());
+                current = new Formal(current.date(), current.transitioned(), at, current.conflict() && at == current.observedAt(), current.original());
             } else {
-                current = new Formal(date, at, at, current != null && at == current.observedAt());
+                current = new Formal(date, at, at, current != null && at == current.observedAt(), source);
             }
         }
         return current;
@@ -177,16 +179,23 @@ public final class HomeworkDates {
 
     public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
                                Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
+        return explain(evidence, overview, updated, zone, markers, learned).date();
+    }
+
+    public static DeadlineBasis explain(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
+                                        Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
         var revision = revisionDecision(evidence, zone);
-        if (revision != null) return revision.date();
+        if (revision != null) return revision.conflict() ? DeadlineBasis.conflict()
+                : new DeadlineBasis(revision.date(), List.of(new DeadlineBasis.Proof(
+                        revision.revised() ? DeadlineBasis.Kind.REVISION : DeadlineBasis.Kind.COURSE_LIST, revision.source(), revision.evidenceKey())));
         Date fromDetail = labeled(overview, updated, zone);
-        Date platform = null;
-        Date relative = null;
+        DeadlineBasis platform = null;
+        DeadlineBasis relative = null;
         long lastPlatform = Long.MIN_VALUE;
         long lastRelative = Long.MIN_VALUE;
-        Date notice = null;
+        DeadlineBasis notice = null;
         boolean conflict = false;
-        Date learnedNotice = null;
+        DeadlineBasis learnedNotice = null;
         boolean learnedConflict = false;
         for (var source : evidence) {
             if (source.source == ItemRules.Source.CHAOXING) {
@@ -195,12 +204,12 @@ public final class HomeworkDates {
                 if (start < 0) continue;
                 var date = read(LIST, text.substring(start), source.observedAt(), zone);
                 if (date != null && source.observedAt() >= lastPlatform) {
-                    platform = date;
+                    platform = DeadlineBasis.observed(date, DeadlineBasis.Kind.COURSE_LIST, source);
                     lastPlatform = source.observedAt();
                 }
                 Date clock = countdown(text, source.observedAt(), zone);
                 if (clock != null && source.observedAt() >= lastRelative) {
-                    relative = clock;
+                    relative = DeadlineBasis.observed(clock, DeadlineBasis.Kind.COUNTDOWN, source);
                     lastRelative = source.observedAt();
                 }
             } else if (!HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()
@@ -208,29 +217,37 @@ public final class HomeworkDates {
                 var reading = noticeDate(source, zone, markers, !learned.isEmpty());
                 var date = reading.date();
                 if (date != null) {
-                    if (notice == null) notice = date;
-                    else if (!compatible(notice, date)) conflict = true;
-                    else if (notice.time == null) notice = date;
+                    if (notice == null || notice.date().time == null && compatible(notice.date(), date)) {
+                        notice = DeadlineBasis.observed(date, DeadlineBasis.Kind.NOTICE, source);
+                    } else if (!compatible(notice.date(), date)) conflict = true;
                 }
                 if (reading.unresolved()) learnedConflict = true;
                 for (var learnedDate : HomeworkTiming.dates(source, zone, learned)) {
-                    if (learnedNotice == null) learnedNotice = learnedDate;
-                    else if (!compatible(learnedNotice, learnedDate)) learnedConflict = true;
-                    else if (learnedNotice.time() == null) learnedNotice = learnedDate;
+                    if (learnedNotice == null || learnedNotice.date().time() == null && compatible(learnedNotice.date(), learnedDate)) {
+                        learnedNotice = DeadlineBasis.observed(learnedDate, DeadlineBasis.Kind.LEARNED_NOTICE, source);
+                    } else if (!compatible(learnedNotice.date(), learnedDate)) learnedConflict = true;
                 }
             }
         }
         if (!conflict && !learnedConflict && learnedNotice != null
-                && (notice == null || notice.time() == null && compatible(notice, learnedNotice))) notice = learnedNotice;
-        if (platform == null || fromDetail != null && fromDetail.time != null) platform = fromDetail;
-        if (platform != null && platform.time != null) return platform;
-        Date dateBasis = platform == null ? relative : platform;
+                && (notice == null || notice.date().time() == null && compatible(notice.date(), learnedNotice.date()))) notice = learnedNotice;
+        if (fromDetail != null && (platform == null || fromDetail.time != null)) {
+            platform = new DeadlineBasis(fromDetail, List.of(new DeadlineBasis.Proof(DeadlineBasis.Kind.COURSE_DETAIL,
+                    ItemRules.Source.CHAOXING, null)));
+        }
+        if (platform != null && platform.date().time != null) return platform;
+        var dateBasis = platform == null ? relative : platform;
         if (dateBasis != null) {
-            if (!conflict && notice != null && notice.time != null && dateBasis.day.equals(notice.day)) return notice;
-            if (relative != null && dateBasis.day.equals(relative.day)) return relative;
+            if (!conflict && notice != null && notice.date().time != null && dateBasis.date().day.equals(notice.date().day)) {
+                return new DeadlineBasis(notice.date(), List.of(dateBasis.proofs().get(0), notice.proofs().get(0)));
+            }
+            if (relative != null && dateBasis.date().day.equals(relative.date().day)) {
+                return platform == null ? relative : new DeadlineBasis(relative.date(), List.of(platform.proofs().get(0), relative.proofs().get(0)));
+            }
             return dateBasis;
         }
-        return conflict ? null : notice;
+        if (conflict) return DeadlineBasis.conflict();
+        return notice == null ? DeadlineBasis.empty() : notice;
     }
 
     private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {
@@ -255,7 +272,11 @@ public final class HomeworkDates {
     }
 
     public static Date markedDate(Collection<Evidence> originals, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers) {
-        if (markers.isEmpty()) return null;
+        return explainMarked(originals, zone, markers).date();
+    }
+
+    public static DeadlineBasis explainMarked(Collection<Evidence> originals, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers) {
+        if (markers.isEmpty()) return DeadlineBasis.empty();
         var fields = new ArrayList<MarkerField>();
         for (var marker : markers) {
             String label = Intake.normalize(marker.text()).replaceFirst("\\s*:$", "");
@@ -263,7 +284,7 @@ public final class HomeworkDates {
             fields.add(new MarkerField(marker.source(), Pattern.compile("^(?:[-*•·]\\s*)?" + Pattern.quote(label)
                     + "\\s*(?:[:=]|为|是|至|到)?\\s*(.+?)(?:以前|之前|前)?$")));
         }
-        Date result = null;
+        DeadlineBasis result = null;
         for (var original : originals) {
             var body = Intake.normalize(Intake.withoutLinks(original.body()));
             if (GeneralItems.question(body) || HomeworkPatterns.question(body)) continue;
@@ -273,11 +294,11 @@ public final class HomeworkDates {
                 if (!match.matches()) continue;
                 var date = timingValue(match.group(1).strip(), original.observedAt(), zone);
                 if (date == null) continue;
-                if (result != null && !compatible(result, date)) return null;
-                if (result == null || result.time() == null) result = date;
+                if (result != null && !compatible(result.date(), date)) return DeadlineBasis.conflict();
+                if (result == null || result.date().time() == null) result = DeadlineBasis.observed(date, DeadlineBasis.Kind.RULE, original);
             }
         }
-        return result;
+        return result == null ? DeadlineBasis.empty() : result;
     }
 
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {
