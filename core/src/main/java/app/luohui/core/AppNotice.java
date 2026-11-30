@@ -15,20 +15,46 @@ import java.util.regex.Pattern;
 
 /** Confirmed notification filters for one installed application. */
 public final class AppNotice {
-    private static final String VERB = "(?:汇入|接入|收集)";
-    private static final Pattern REQUEST = Pattern.compile("^\\s*(?:请\\s*)?(?:再)?" + VERB
-            + "\\s*(应用\\s*)?(?:[「『“\"]([^」』”\"]{1,120})[」』”\"]|([^，,；;、。\\r\\n]{1,120}?))\\s*(?:里面的|里的|的)\\s*(.+)$", Pattern.DOTALL);
-    private static final Pattern SEPARATOR = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\""
-            + "|\\s*(?:[，,；;、。\\r\\n]+\\s*(?:(?:以及|还有|另外)\\s*)?|以及|还有|和)\\s*");
-    private static final Pattern NEW_REQUEST = Pattern.compile("^(?:也|再)?" + VERB);
+    private static final String VERB = "(?:汇入|接入|收集|收录|收)";
+    private static final Pattern COMMAND = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:再|也|同时)\\s*)?" + VERB + "\\s*(.+)$", Pattern.DOTALL);
+    private static final Pattern REQUEST = Pattern.compile("^(应用\\s*)?(?:[「『“\"]([^」』”\"]{1,120})[」』”\"]|([^，,；;、。\\r\\n]{1,120}?))\\s*(?:里面的|里的|的)\\s*(.+)$", Pattern.DOTALL);
+    private static final Pattern STANDARD_CLAUSE = Pattern.compile("^(?:(?:本|这|当前)学期\\s*(?:的\\s*)?)?(?:qq|微信|学习通|超星|国科大在线|课程平台|网页|网站)\\s*(?:的\\s*)?(?:作业|课程群|报名|资料|日程|会议|通知).*$|^(?:我的)?日历(?:\\s+.*|[。！!]?)$", Pattern.DOTALL);
+    private static final Pattern SEPARATOR = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|https://[^\\s,，。;；、！？]+"
+            + "|\\s*(?:[，,；;、。\\r\\n]+\\s*(?:(?:以及|还有|另外|并且|然后)\\s*)?|以及|还有|和|并且|并(?=\\s*" + VERB + "))\\s*");
+    private static final Pattern NEW_REQUEST = Pattern.compile("^(?:也|再|同时)?" + VERB);
     private static final Pattern FILTER_CLAUSE = Pattern.compile("^(?:只|仅|都|要|去掉|过滤|排除|不要|不收|忽略|去重|筛选|其中|包含|关键词|标题|备注|来自|带有|有|把|给|按|除了|比如|例如|但)");
     private static final Pattern TOPIC = Pattern.compile("^([\\p{IsHan}A-Za-z0-9_-]{2,24}?)(?:通知|提醒)$");
     public static final String NEEDED_SCOPE = "请说明要收录的类别或主题，例如「报名通知」或「审批通知」。";
-    public static final String MIXED_SOURCES = "请分别确认应用通知和 QQ、微信等专用汇入来源。";
 
     private AppNotice() {}
 
-    public record Request(String name, String filters, boolean explicit) {}
+    public record Request(String name, String filters, boolean explicit, String clause) {
+        public boolean dedicated() {
+            if (explicit) return false;
+            return (builtIn(name) && !name.equals("轻松汇")) || name.matches("网页|网站|日历|我的日历|课程平台")
+                    || ChatGroups.startsWithGroup(clause) || STANDARD_CLAUSE.matcher(Intake.normalize(clause)).matches();
+        }
+    }
+
+    public record Settings(Map<String, Binding> bindings, Map<String, String> names) {
+        public Settings {
+            bindings = Map.copyOf(bindings);
+            names = Map.copyOf(names);
+        }
+
+        public static Settings read(String saved, String names) throws Exception {
+            var active = decode(saved);
+            return new Settings(active, AppNotice.names(names, active));
+        }
+
+        public Settings change(List<Change> changes) {
+            var active = apply(bindings, changes);
+            if (active == null) return null;
+            var history = new LinkedHashMap<>(names);
+            for (var change : changes) if (change.after() != null) history.put(change.identity(), change.after().label());
+            return new Settings(active, history);
+        }
+    }
 
     public record Change(Binding before, Binding after) {
         public Change {
@@ -56,8 +82,31 @@ public final class AppNotice {
         public Change confirm(Intake.Scope scope) { return new Change(before, new Binding(identity, label, scope)); }
     }
 
+    public record Combined(InstructionPlan plan, List<Change> apps) {}
+
+    public static Combined localCombined(String instruction, InstructionPlan.Snapshot before, List<Draft> drafts) {
+        try { return new Combined(dedicatedPlan(instruction, before, null), preview(drafts, null)); }
+        catch (RuntimeException invalid) { throw invalid; }
+        catch (Exception invalid) { throw new IllegalArgumentException("无法生成汇入预览。", invalid); }
+    }
+
     @FunctionalInterface public interface ScopeModel {
         Intake.Scope scope(Draft draft) throws Exception;
+    }
+
+    @FunctionalInterface public interface DedicatedModel {
+        InstructionPlan plan(String instruction) throws Exception;
+    }
+
+    public static InstructionPlan dedicatedPlan(String instruction, InstructionPlan.Snapshot before, DedicatedModel model) throws Exception {
+        InstructionPlan plan;
+        try { plan = InstructionPlan.local(instruction, before); }
+        catch (IllegalArgumentException unresolved) {
+            if (model == null) throw unresolved;
+            plan = model.plan(instruction);
+        }
+        if (plan.prepare(true) == null || plan.stoppingOnly()) throw new IllegalArgumentException("请明确这次要接入的来源和范围。");
+        return plan;
     }
 
     public static List<Change> preview(List<Draft> drafts, ScopeModel model) throws Exception {
@@ -71,7 +120,11 @@ public final class AppNotice {
     }
 
     public static String previewSummary(List<Change> changes) {
-        if (changes.size() == 1) return changes.get(0).summary();
+        return previewSummary(changes, false);
+    }
+
+    public static String previewSummary(List<Change> changes, boolean includeApplicationName) {
+        if (changes.size() == 1 && !includeApplicationName) return changes.get(0).summary();
         return changes.stream().map(change -> change.after().label() + "\n" + change.summary())
                 .collect(java.util.stream.Collectors.joining("\n\n"));
     }
@@ -116,21 +169,29 @@ public final class AppNotice {
     }
 
     public static Request request(String spoken) {
-        var match = REQUEST.matcher(spoken.strip());
-        if (!match.matches()) return null;
+        var command = COMMAND.matcher(spoken.strip());
+        return command.matches() ? sourceClause(command.group(1).strip()) : null;
+    }
+
+    private static Request sourceClause(String text) {
+        var match = REQUEST.matcher(text);
+        if (!match.matches()) {
+            if (ChatGroups.startsWithGroup(text) || STANDARD_CLAUSE.matcher(Intake.normalize(text)).matches()) return new Request("", "", false, text);
+            return null;
+        }
         String name = (match.group(2) == null ? match.group(3) : match.group(2)).strip();
-        return new Request(name, match.group(4).strip(), match.group(1) != null);
+        return new Request(name, match.group(4).strip(), match.group(1) != null, text);
     }
 
     public static List<Request> requests(String spoken) {
         String text = spoken.strip();
         Request whole = request(text);
-        if (whole == null) return List.of();
+        if (!COMMAND.matcher(text).matches()) return List.of();
         var result = new ArrayList<Request>();
         var separators = SEPARATOR.matcher(text);
         int start = 0;
         while (separators.find()) {
-            if ("「『“\"".indexOf(separators.group().charAt(0)) >= 0) continue;
+            if ("「『“\"".indexOf(separators.group().charAt(0)) >= 0 || separators.group().startsWith("https://")) continue;
             int next = separators.end();
             var previous = clause(text.substring(start, separators.start()), start == 0);
             var following = clause(text.substring(next), false);
@@ -138,7 +199,7 @@ public final class AppNotice {
             result.add(previous);
             start = next;
         }
-        if (start == 0) return List.of(whole);
+        if (start == 0) return whole == null ? List.of() : List.of(whole);
         result.add(clause(text.substring(start), false));
         return List.copyOf(result);
     }
@@ -146,9 +207,25 @@ public final class AppNotice {
     private static Request clause(String phrase, boolean first) {
         String text = phrase.strip();
         if (first) return request(text);
-        if (NEW_REQUEST.matcher(text).find()) return request(text.replaceFirst("^也", ""));
+        if (NEW_REQUEST.matcher(text).find()) return request(text);
         if (FILTER_CLAUSE.matcher(text).find()) return null;
-        return request("汇入" + text);
+        return sourceClause(text);
+    }
+
+    public static String dedicatedInstruction(List<Request> requests) {
+        var parts = new ArrayList<String>();
+        for (var request : requests) {
+            if (!request.dedicated()) continue;
+            var clause = request.clause();
+            var alias = switch (Intake.normalize(request.name())) {
+                case "tim" -> "QQ";
+                case "wechat", "weixin" -> "微信";
+                default -> "";
+            };
+            if (!alias.isEmpty()) clause = alias + "的" + request.filters();
+            parts.add((ChatGroups.startsWithGroup(clause) ? "再收 " : "汇入 ") + clause);
+        }
+        return String.join("，", parts);
     }
 
     public static boolean builtIn(String name) {

@@ -187,6 +187,15 @@ final class DesktopInbox {
     private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
     private Map<Long, Set<String>> syncActionRefs = Map.of();
     private UUID syncWorkspace;
+    private record AppSettings(String bindings, String names, AppNotice.Settings decoded) {
+        AppSettings(String bindings, String names) { this(bindings, names, decode(bindings, names)); }
+
+        private static AppNotice.Settings decode(String bindings, String names) {
+            try { return AppNotice.Settings.read(bindings, names); }
+            catch (Exception invalid) { return null; }
+        }
+    }
+    private AppSettings applicationSettings;
 
     DesktopInbox(Path path, ZoneId zone) throws IOException {
         this.path = path;
@@ -199,6 +208,7 @@ final class DesktopInbox {
         try {
             if (Files.size(displayRules) <= 16_000) itemRules = ItemRules.stored(Files.readString(displayRules));
         } catch (IOException ignored) {}
+        applicationSettings = new AppSettings(legacyApplicationFile("application-notifications.json"), legacyApplicationFile("application-notice-names.json"));
         if (Files.exists(path)) {
             read();
             var working = new ArrayList<>(items);
@@ -611,12 +621,44 @@ final class DesktopInbox {
     }
 
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws IOException {
+        return applyPlan(plan, preview, List.of());
+    }
+
+    boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview, List<AppNotice.Change> applications) throws IOException {
         if (!ruleSnapshot().equals(plan.before())) return false;
+        var appSettings = applications.isEmpty() ? applicationSettings : changedApplications(applications);
+        if (appSettings == null) return false;
         var processing = plan.items() == null ? itemRules : plan.items();
         var memory = plan.remember(preview).retainObservations(instructionMemory);
-        if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
-        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection,
-                recentlyOpened, discussion, Map.of(), Map.of(), 0, plan.calendarAddressPendingAfter(), plan.pendingWebAddressesAfter());
+        commit(items, preview == null ? rule : preview.rule(), preview == null ? feeds : preview.feeds(),
+                preview == null ? pendingWebsites : preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection,
+                recentlyOpened, discussion, Map.of(), Map.of(), 0, preview == null ? calendarAddressPending : plan.calendarAddressPendingAfter(),
+                preview == null ? pendingWebAddresses : plan.pendingWebAddressesAfter(), appSettings);
+        return true;
+    }
+
+    private String legacyApplicationFile(String name) {
+        try { return Files.readString(directory().resolve(name)); }
+        catch (IOException absent) { return ""; }
+    }
+
+    AppNotice.Settings appNotices() throws IOException {
+        if (applicationSettings.decoded() == null) throw new IOException("无法读取应用通知范围。");
+        return applicationSettings.decoded();
+    }
+
+    private AppSettings changedApplications(List<AppNotice.Change> changes) throws IOException {
+        try {
+            var next = appNotices().change(changes);
+            return next == null ? null : new AppSettings(AppNotice.encode(next.bindings()), new org.json.JSONObject(next.names()).toString(), next);
+        } catch (Exception invalid) { throw new IOException("无法保存应用通知范围。", invalid); }
+    }
+
+    boolean changeAppNotices(List<AppNotice.Change> changes) throws IOException {
+        var next = changedApplications(changes);
+        if (next == null) return false;
+        commit(items, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda, agendaSelection,
+                recentlyOpened, discussion, Map.of(), Map.of(), 0, calendarAddressPending, pendingWebAddresses, next);
         return true;
     }
 
@@ -1755,6 +1797,8 @@ final class DesktopInbox {
         }
         try {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
+            if (values.containsKey("application.bindings")) applicationSettings = new AppSettings(values.getProperty("application.bindings"),
+                    values.getProperty("application.names", ""));
             syncJournal = values.getProperty("sync.journal", "");
             syncWorkspace = LocalSync.savedWorkspace(syncJournal);
             if (syncWorkspace != null) {
@@ -1945,12 +1989,23 @@ final class DesktopInbox {
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
                         Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
                         boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses) throws IOException {
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed,
+                transfers, events, reviewedThrough, awaitingCalendarAddress, awaitingWebAddresses, applicationSettings);
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
+                        long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
+                        AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
+                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
+                        boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses, AppSettings appSettings) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
         var observed = updateObservations(updated, transfers, updateHistory, !events.isEmpty(), reviewedThrough);
         Properties values = new Properties();
         values.setProperty("format", "1");
+        values.setProperty("application.bindings", appSettings.bindings());
+        values.setProperty("application.names", appSettings.names());
         put(values, "next", newNextId);
         if (!syncJournal.isEmpty()) put(values, "sync.journal", syncJournal);
         if (observed.sequence > 0) put(values, "updates.sequence", observed.sequence);
@@ -2009,6 +2064,7 @@ final class DesktopInbox {
             Files.deleteIfExists(temporary);
         }
         items = List.copyOf(updated);
+        applicationSettings = appSettings;
         rule = newRule;
         feeds = List.copyOf(newFeeds);
         pendingWebsites = List.copyOf(waiting);

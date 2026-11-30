@@ -236,7 +236,7 @@ public final class Workbench {
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
-        this.applicationNotices = new WindowsApplicationNotices(inbox.directory());
+        this.applicationNotices = new WindowsApplicationNotices(inbox);
         this.courseSync = new CourseSync(inbox.directory());
         this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
         this.deviceSync = new DesktopSync(inbox, () -> {
@@ -2637,12 +2637,17 @@ public final class Workbench {
     }
 
     private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
+        confirmPlan(plan, sample, List.of());
+    }
+
+    private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample, List<AppNotice.Change> apps) {
         if (!inbox.ruleSnapshot().equals(plan.before())) { error("规则设置已变化，请重新生成。"); return; }
         IntakeConnections.Setup setup;
-        try { setup = plan.prepare(); }
+        try { setup = plan.prepare(!apps.isEmpty()); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { status.setText("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
+        if (!apps.isEmpty()) sections.add(AppNotice.previewSummary(apps, true));
         var course = IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
             if (setup.connections().web() || setup.connections().needsCalendarAddress()) course = IntakeConnections.Course.NONE;
@@ -2691,13 +2696,18 @@ public final class Workbench {
             }
             if (option != 0) return;
         }
-        applyIntakePlan(plan, setup, course);
+        applyIntakePlan(plan, setup, course, apps);
     }
 
     private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course) {
+        applyIntakePlan(plan, setup, course, List.of());
+    }
+
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course, List<AppNotice.Change> apps) {
         boolean stopping = plan.stoppingOnly();
         apply(() -> {
-            if (!inbox.applyPlan(plan, setup)) { error("规则设置已变化，请重新生成。"); return; }
+            if (!inbox.applyPlan(plan, setup, apps)) { error("汇入范围已变化，请重新核对。"); return; }
+            if (!apps.isEmpty()) restartApplicationNotifications();
             if (setup == null) {
                 render(selected);
                 status.setText("事项规则已应用。");
@@ -2707,7 +2717,7 @@ public final class Workbench {
             ruleSaved(plan.before().intake(), setup.rule(), stopping, stopping ? null : () -> {
                 var qq = chatSettings.get(Channel.QQ);
                 if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-                if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                if (apps.isEmpty() && course != IntakeConnections.Course.NONE) openAddedCourse(course);
                 else connectIntakeSources(setup.connections(), plan.before().intake(), plan.awaitsWebAddress());
             });
             if (plan.changesItems()) status.setText("规则已应用。");
@@ -2951,12 +2961,13 @@ public final class Workbench {
 
     private boolean openApplicationInstruction(String text, boolean remote, DesktopModel.Configuration config, Runnable retry) {
         var requests = AppNotice.requests(text);
-        if (requests.isEmpty() || requests.stream().allMatch(request -> AppNotice.builtIn(request.name()))) return false;
-        boolean explicit = requests.stream().anyMatch(AppNotice.Request::explicit);
+        var applicationRequests = requests.stream().filter(request -> !request.dedicated()).toList();
+        if (applicationRequests.isEmpty()) return false;
+        boolean explicit = applicationRequests.stream().anyMatch(AppNotice.Request::explicit);
         var matches = new ArrayList<List<WindowsApplicationNotices.App>>();
         try {
             var catalog = WindowsApplicationNotices.catalog();
-            for (var request : requests) matches.add(WindowsApplicationNotices.matching(catalog, request.name()));
+            for (var request : applicationRequests) matches.add(WindowsApplicationNotices.matching(catalog, request.name()));
         }
         catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
@@ -2966,12 +2977,11 @@ public final class Workbench {
             throw new IllegalArgumentException("暂时无法读取开始菜单里的应用。");
         }
         if (!explicit && matches.stream().allMatch(List::isEmpty)) return false;
-        if (requests.stream().anyMatch(request -> AppNotice.builtIn(request.name()))) throw new IllegalArgumentException(AppNotice.MIXED_SOURCES);
         var drafts = new ArrayList<AppNotice.Draft>();
         var identities = new java.util.HashSet<String>();
         var bindings = applicationNotices.bindings();
-        for (int index = 0; index < requests.size(); index++) {
-            var request = requests.get(index);
+        for (int index = 0; index < applicationRequests.size(); index++) {
+            var request = applicationRequests.get(index);
             var apps = matches.get(index);
             if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
             if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用应用标识指定。" + apps.stream()
@@ -2979,6 +2989,21 @@ public final class Workbench {
             var app = apps.getFirst();
             if (!identities.add(app.identity())) throw new IllegalArgumentException("请把「" + app.name() + "」的条件写在同一段。");
             drafts.add(new AppNotice.Draft(app.identity(), app.name(), request.filters(), bindings.get(app.identity())));
+        }
+        String dedicated = AppNotice.dedicatedInstruction(requests);
+        if (!dedicated.isEmpty()) {
+            var snapshot = inbox.ruleSnapshot();
+            if (remote) {
+                startModelDraft(() -> {
+                    var plan = AppNotice.dedicatedPlan(dedicated, snapshot, instruction -> model.instructionPlan(config, instruction, snapshot, null));
+                    var changes = AppNotice.preview(drafts, draft -> model.appNoticeScope(config, draft.requirement(), draft.currentScope(), snapshot.memory()));
+                    return new AppNotice.Combined(plan, changes);
+                }, combined -> confirmPlan(combined.plan(), null, combined.apps()), retry);
+            } else {
+                var combined = AppNotice.localCombined(dedicated, snapshot, drafts);
+                confirmPlan(combined.plan(), null, combined.apps());
+            }
+            return true;
         }
         var changes = new ArrayList<AppNotice.Change>();
         for (var draft : drafts) {
@@ -3003,10 +3028,14 @@ public final class Workbench {
         if (!ask(title, AppNotice.previewSummary(changes), "开始汇入")) return;
         try {
             if (!applicationNotices.change(changes)) { error("应用范围已变化，请重新核对。"); return; }
-            boolean connected = notificationAllowed && notifications.running();
-            notifications.stop();
-            startNotifications(!connected);
+            restartApplicationNotifications();
         } catch (Exception unavailable) { error("无法保存应用通知范围。"); }
+    }
+
+    private void restartApplicationNotifications() {
+        boolean connected = notificationAllowed && notifications.running();
+        notifications.stop();
+        startNotifications(!connected);
     }
 
     private void addApplicationNoticeSettings(JPanel setup) {

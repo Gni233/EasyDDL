@@ -251,9 +251,15 @@ final class Preferences {
     }
 
     boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview) throws Exception {
+        return applyPlan(plan, preview, List.of());
+    }
+
+    boolean applyPlan(InstructionPlan plan, IntakeConnections.Setup preview, List<AppNotice.Change> changes) throws Exception {
         synchronized (WEB_SETTINGS) {
             if (!ruleSnapshot().equals(plan.before())) return false;
-            var editor = preview == null ? store.edit() : ruleEditor(preview.rule(), preview.connections().notifications(), preview.feeds(), preview.pending());
+            var editor = preview == null ? store.edit() : ruleEditor(preview.rule(), preview.connections().notifications() || !changes.isEmpty(),
+                    preview.feeds(), preview.pending());
+            if (!changes.isEmpty() && !stageAppNotices(editor, changes)) return false;
             if (preview != null) editor.putBoolean("calendarAddressPending", plan.calendarAddressPendingAfter())
                     .putString("pendingWebAddress", PendingWebAddress.encode(plan.pendingWebAddressesAfter()));
             if (plan.items() != null) editor.putString("itemRules", plan.items().json().toString());
@@ -381,17 +387,20 @@ final class Preferences {
 
     boolean changeAppNotices(List<AppNotice.Change> changes) throws Exception {
         synchronized (WEB_SETTINGS) {
-            var bindings = AppNotice.decode(store.getString("appNotices", ""));
-            var updated = AppNotice.apply(bindings, changes);
-            if (updated == null) return false;
-            var names = new java.util.LinkedHashMap<>(AppNotice.names(store.getString("appNoticeNames", ""), bindings));
-            for (var change : changes) if (change.after() != null) names.put(change.identity(), change.after().label());
-            if (!store.edit().putString("appNotices", AppNotice.encode(updated))
-                    .putString("appNoticeNames", new JSONObject(names).toString()).commit()) {
+            var editor = store.edit();
+            if (!stageAppNotices(editor, changes)) return false;
+            if (!editor.commit()) {
                 throw new IllegalStateException("无法保存应用通知范围。");
             }
             return true;
         }
+    }
+
+    private boolean stageAppNotices(SharedPreferences.Editor editor, List<AppNotice.Change> changes) throws Exception {
+        var next = AppNotice.Settings.read(store.getString("appNotices", ""), store.getString("appNoticeNames", "")).change(changes);
+        if (next == null) return false;
+        editor.putString("appNotices", AppNotice.encode(next.bindings())).putString("appNoticeNames", new JSONObject(next.names()).toString());
+        return true;
     }
 
     boolean withAppNotice(AppNotice.Binding binding, Runnable effect) {

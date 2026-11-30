@@ -199,8 +199,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public IntakeConnections.Setup prepare() {
+        return prepare(false);
+    }
+
+    public IntakeConnections.Setup prepare(boolean retainOtherSources) {
         if (adjustment != null) return adjustment.prepare(before);
-        var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
+        var draft = intake;
+        if (retainOtherSources && draft != null && draft.stop() == null) {
+            var retained = draft.rule().preserveUnmentionedSources(before.intake, intakeText, !draft.suggestions().isEmpty());
+            draft = new ModelRules.Draft(retained, draft.suggestions(), null, draft.calendar(), draft.webAddress());
+        }
+        var base = draft == null ? null : IntakeConnections.prepare(before.intake, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
         if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();

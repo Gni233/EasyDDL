@@ -30,26 +30,22 @@ final class WindowsApplicationNotices {
             """;
     record App(String identity, String name) {}
 
-    private final Path file;
-    private final Path namesFile;
     private final Path queryLinksFile;
-    private Map<String, AppNotice.Binding> bindings;
+    private final DesktopInbox inbox;
 
-    WindowsApplicationNotices(Path directory) {
-        file = directory.resolve("application-notifications.json");
-        namesFile = directory.resolve("application-notice-names.json");
-        queryLinksFile = directory.resolve("application-query-links.json");
-        try { bindings = read(); }
-        catch (Exception unreadable) { bindings = Map.of(); }
+    WindowsApplicationNotices(DesktopInbox inbox) {
+        this.inbox = inbox;
+        queryLinksFile = inbox.directory().resolve("application-query-links.json");
     }
 
-    Map<String, AppNotice.Binding> bindings() { return bindings; }
+    Map<String, AppNotice.Binding> bindings() {
+        try { return inbox.appNotices().bindings(); }
+        catch (Exception unreadable) { return Map.of(); }
+    }
 
     Map<String, String> knownNames() {
-        String remembered = "";
-        try { if (Files.exists(namesFile)) remembered = Files.readString(namesFile); }
-        catch (IOException unavailable) { }
-        return AppNotice.names(remembered, bindings);
+        try { return inbox.appNotices().names(); }
+        catch (Exception unreadable) { return Map.of(); }
     }
 
     Map<String, String> queryLinks() {
@@ -69,15 +65,7 @@ final class WindowsApplicationNotices {
     }
 
     boolean change(List<AppNotice.Change> changes) throws Exception {
-        if (!read().equals(bindings)) throw new IOException("本机应用通知设置已变化，请重开轻松汇后再试。");
-        var updated = AppNotice.apply(bindings, changes);
-        if (updated == null) return false;
-        var names = new LinkedHashMap<>(knownNames());
-        for (var change : changes) if (change.after() != null) names.put(change.identity(), change.after().label());
-        write(namesFile, new JSONObject(names).toString());
-        write(file, AppNotice.encode(updated));
-        bindings = Map.copyOf(updated);
-        return true;
+        return inbox.changeAppNotices(changes);
     }
 
     private static void write(Path target, String contents) throws IOException {
@@ -87,10 +75,6 @@ final class WindowsApplicationNotices {
             try { Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING); }
         } finally { Files.deleteIfExists(temporary); }
-    }
-
-    private Map<String, AppNotice.Binding> read() throws Exception {
-        return Files.notExists(file) ? Map.of() : AppNotice.decode(Files.readString(file));
     }
 
     static List<App> matching(String requested) throws Exception {

@@ -1552,17 +1552,17 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> applicationInstruction(String phrase, boolean remote) {
         var requests = AppNotice.requests(phrase);
-        if (requests.isEmpty() || requests.stream().allMatch(request -> AppNotice.builtIn(request.name()))) return null;
+        var applicationRequests = requests.stream().filter(request -> !request.dedicated()).collect(java.util.stream.Collectors.toList());
+        if (applicationRequests.isEmpty()) return null;
         var catalog = InstalledNotificationApps.catalog(this);
         var matches = new ArrayList<List<InstalledNotificationApps.App>>();
-        for (var request : requests) matches.add(InstalledNotificationApps.matching(catalog, request.name()));
-        if (requests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return null;
-        if (requests.stream().anyMatch(request -> AppNotice.builtIn(request.name()))) throw new IllegalArgumentException(AppNotice.MIXED_SOURCES);
+        for (var request : applicationRequests) matches.add(InstalledNotificationApps.matching(catalog, request.name()));
+        if (applicationRequests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return null;
         var drafts = new ArrayList<AppNotice.Draft>();
         var identities = new java.util.HashSet<String>();
         var bindings = preferences.appNotices();
-        for (int index = 0; index < requests.size(); index++) {
-            var request = requests.get(index);
+        for (int index = 0; index < applicationRequests.size(); index++) {
+            var request = applicationRequests.get(index);
             var apps = matches.get(index);
             if (apps.isEmpty()) throw new IllegalArgumentException("找不到已安装的应用「" + request.name() + "」。");
             if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用包名指定。" + apps.stream()
@@ -1570,6 +1570,15 @@ public final class MainActivity extends Activity {
             var app = apps.get(0);
             if (!identities.add(app.packageName())) throw new IllegalArgumentException("请把「" + app.label() + "」的条件写在同一段。");
             drafts.add(new AppNotice.Draft(app.packageName(), app.label(), request.filters(), bindings.get(app.packageName())));
+        }
+        String dedicated = AppNotice.dedicatedInstruction(requests);
+        if (!dedicated.isEmpty()) {
+            var snapshot = preferences.ruleSnapshot();
+            return () -> {
+                var plan = AppNotice.dedicatedPlan(dedicated, snapshot, remote ? instruction -> model.instructionPlan(instruction, snapshot, null) : null);
+                var changes = AppNotice.preview(drafts, remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()) : null);
+                return () -> confirmPlan(plan, null, changes);
+            };
         }
         var memory = remote ? preferences.instructionMemory() : null;
         return () -> {
@@ -2677,12 +2686,17 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
+        confirmPlan(plan, sample, List.of());
+    }
+
+    private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample, List<AppNotice.Change> apps) {
         if (!preferences.ruleSnapshot().equals(plan.before())) { toast("规则设置已变化，请重新生成。"); return; }
         IntakeConnections.Setup setup;
-        try { setup = plan.prepare(); }
+        try { setup = plan.prepare(!apps.isEmpty()); }
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         if (setup == null && !plan.changesItems()) { toast("事项规则已是此设置。"); return; }
         var sections = new ArrayList<String>();
+        if (!apps.isEmpty()) sections.add(AppNotice.previewSummary(apps, true));
         var course = setup != null && (setup.connections().web() || setup.connections().needsCalendarAddress())
                 ? IntakeConnections.Course.NONE : IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
@@ -2716,7 +2730,7 @@ public final class MainActivity extends Activity {
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         var dialog = new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
-                .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> applyIntakePlan(plan, setup, course));
+                .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> applyIntakePlan(plan, setup, course, apps));
         if (original != null) {
             var match = original.match();
             dialog.setNeutralButton("继续修改", (window, action) ->
@@ -2726,12 +2740,16 @@ public final class MainActivity extends Activity {
     }
 
     private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course) {
+        applyIntakePlan(plan, setup, course, List.of());
+    }
+
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course, List<AppNotice.Change> apps) {
         executor.execute(() -> {
             try {
-                boolean applied = preferences.applyPlan(plan, setup);
+                boolean applied = preferences.applyPlan(plan, setup, apps);
                 main.post(() -> {
                     if (isDestroyed() || isFinishing()) return;
-                    if (!applied) { toast("规则设置已变化，请重新生成。"); return; }
+                    if (!applied) { toast("汇入范围已变化，请重新核对。"); return; }
                     if (setup == null) {
                         Reminders.schedule(this);
                         render(true);
@@ -2741,9 +2759,10 @@ public final class MainActivity extends Activity {
                     String message = course != IntakeConnections.Course.NONE ? ""
                             : plan.changesItems() ? "规则已应用。" : "汇入规则已更新";
                     ruleChanged(plan.before().intake(), setup.rule(), message);
+                    if (!apps.isEmpty()) refreshNotificationConnection();
                     if (!plan.stoppingOnly()) {
-                        if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
-                        else connectIntakeSources(setup.connections(), plan.awaitsWebAddress());
+                        if (apps.isEmpty() && course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                        else connectIntakeSources(apps.isEmpty() ? setup.connections() : setup.connections().withNotifications(), plan.awaitsWebAddress());
                     }
                 });
             } catch (Exception invalid) {

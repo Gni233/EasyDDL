@@ -27,6 +27,10 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         this(notifications, course, web, needsFeedAddress, feedAddresses, feedPreview, false);
     }
 
+    public IntakeConnections withNotifications() {
+        return notifications ? this : new IntakeConnections(true, course, web, needsFeedAddress, feedAddresses, feedPreview, needsCalendarAddress);
+    }
+
     public static Course courseAddition(String text) {
         var match = COURSE_ADDITION.matcher(Intake.normalize(text));
         if (!match.matches()) return Course.NONE;
