@@ -1,10 +1,12 @@
 package app.luohui.core;
 
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 /** Interprets a read-only query whose application identity was confirmed on this device. */
 public final class AppAgenda {
@@ -14,6 +16,9 @@ public final class AppAgenda {
     private static final Pattern TOPIC = Pattern.compile("^(.*?(?:" + ASK + ")\\s*" + QUALIFIER + ")\\s*(.+?)\\s*[？?。！!]*$");
     private static final Pattern TRAILING_QUESTION = Pattern.compile("^(.+?)\\s*(" + ASK + ")[？?。！!]*$");
     private static final Pattern SIMPLE_TOPIC = Pattern.compile("[\\p{L}\\p{N}_· -]{1,48}");
+    private static final Pattern LINK_KEY = Pattern.compile("[0-9a-f]{64}");
+    public static final String LINK_APPLICATION = "对应本机应用";
+    public static final String AUTOMATIC_MATCH = "自动匹配同名应用";
     private static final String APPLICATION_GUIDANCE = """
             The device has already selected exactly one application. Leave sources empty.
             Interpret keywords as literal phrases in that application's notification text.
@@ -109,27 +114,75 @@ public final class AppAgenda {
         return query.mapTargets(AgendaSource::applicationIntent);
     }
 
-    public record ResolvedQuery(AgendaQuery query, List<String> missing, List<String> ambiguous) {
+    public record ResolvedQuery(AgendaQuery query, List<String> missing, List<String> ambiguous, List<AgendaSource> intents) {
         public String note() {
             var lines = new java.util.ArrayList<String>(2);
-            if (!missing.isEmpty()) lines.add("待接入应用 · " + String.join("、", missing) + "。在「汇入」确认本机应用后，可重新打开此查询。");
-            if (!ambiguous.isEmpty()) lines.add("本机有同名来源 · " + String.join("、", ambiguous) + "。可用应用标识单独查询。");
+            if (!missing.isEmpty()) lines.add("待核对应用 · " + String.join("、", missing));
+            if (!ambiguous.isEmpty()) lines.add("本机有同名来源 · " + String.join("、", ambiguous));
             return String.join("\n", lines);
         }
     }
 
     public static ResolvedQuery resolve(AgendaQuery query, Map<String, String> names) {
-        if (!query.usesApplicationIntents()) return new ResolvedQuery(query, List.of(), List.of());
+        return resolve(query, names, Map.of());
+    }
+
+    public static ResolvedQuery resolve(AgendaQuery query, Map<String, String> names, Map<String, String> links) {
+        if (!query.usesApplicationIntents()) return new ResolvedQuery(query, List.of(), List.of(), List.of());
         var missing = new LinkedHashSet<String>();
         var ambiguous = new LinkedHashSet<String>();
+        var intents = new LinkedHashMap<String, AgendaSource>();
         var resolved = query.mapTargets(source -> {
             if (!source.isApplicationIntent()) return source;
+            intents.putIfAbsent(source.key(), source);
+            String identity = links.get(source.key());
+            if (identity != null) {
+                String label = names.get(identity);
+                if (label != null) return application(identity, label);
+                missing.add(source.label());
+                return source;
+            }
             var matches = targetsNamed(names, source.label());
             if (matches.size() == 1) return matches.get(0);
             (matches.isEmpty() ? missing : ambiguous).add(source.label());
             return source;
         });
-        return new ResolvedQuery(resolved, List.copyOf(missing), List.copyOf(ambiguous));
+        return new ResolvedQuery(resolved, List.copyOf(missing), List.copyOf(ambiguous), List.copyOf(intents.values()));
+    }
+
+    public record LocalApplication(String identity, String name, boolean active) {
+        public String caption() { return name + " · " + identity + (active ? "" : " · 已停用"); }
+    }
+
+    public static List<LocalApplication> linkChoices(Map<String, String> names, java.util.Set<String> active) {
+        return names.entrySet().stream().map(entry -> new LocalApplication(entry.getKey(), entry.getValue(), active.contains(entry.getKey())))
+                .sorted(java.util.Comparator.comparing(LocalApplication::active).reversed().thenComparing(LocalApplication::name)
+                        .thenComparing(LocalApplication::identity))
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    public static Map<String, String> storedLinks(String raw) {
+        if (raw.isBlank()) return Map.of();
+        try {
+            var object = new JSONObject(raw);
+            var links = new LinkedHashMap<String, String>();
+            for (var keys = object.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                String id = object.optString(key, "");
+                if (LINK_KEY.matcher(key).matches() && AppNotice.validIdentity(id)) links.put(key, id);
+            }
+            return Map.copyOf(links);
+        } catch (org.json.JSONException invalid) { return Map.of(); }
+    }
+
+    public static Map<String, String> changeLink(Map<String, String> before, AgendaSource source, String identity,
+                                                Map<String, String> knownNames) {
+        if (!source.isApplicationIntent() || !identity.isEmpty() && (!AppNotice.validIdentity(identity) || !knownNames.containsKey(identity))) {
+            throw new IllegalArgumentException("请从本机已确认的应用中选择。");
+        }
+        var updated = new LinkedHashMap<>(before);
+        if (identity.isEmpty()) updated.remove(source.key()); else updated.put(source.key(), identity);
+        return Map.copyOf(updated);
     }
 
     private static List<AgendaSource> targetsNamed(Map<String, String> names, String name) {
@@ -139,8 +192,17 @@ public final class AppAgenda {
     }
 
     public static AgendaQuery followUp(String text, Map<String, String> apps, AgendaQuery previous) {
+        return followUp(text, apps, Map.of(), previous);
+    }
+
+    public static AgendaQuery followUp(String text, Map<String, String> apps, Map<String, String> links, AgendaQuery previous) {
         String name = SourceAlias.followUpName(text);
         if (name == null) return null;
+        var resolved = previous == null ? null : resolve(previous, apps, links);
+        if (resolved != null) {
+            var intended = resolved.intents().stream().filter(source -> Intake.normalize(source.label()).equals(name)).findFirst();
+            if (intended.isPresent()) return previous.only(intended.get());
+        }
         AgendaSource source = null;
         for (var entry : apps.entrySet()) {
             if (Intake.normalize(entry.getKey()).equals(name)) {
@@ -154,8 +216,8 @@ public final class AppAgenda {
             source = application(entry.getKey(), entry.getValue());
         }
         if (source == null) return null;
-        if (previous == null) throw new IllegalArgumentException("请先查一次事项，再按应用缩小范围。");
-        return resolve(previous, apps).query().only(source);
+        if (resolved == null) throw new IllegalArgumentException("请先查一次事项，再按应用缩小范围。");
+        return resolved.query().only(source);
     }
 
     public static Request read(String spoken, Map<String, String> names) {

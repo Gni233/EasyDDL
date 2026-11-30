@@ -10,6 +10,7 @@ import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AppAgenda;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaUpdate;
@@ -473,7 +474,7 @@ public final class MainActivity extends Activity {
         var zone = ZoneId.systemDefault();
         var roster = focus == null ? null : CourseChatGroups.roster(this);
         var names = focus != null && focus.query().usesApplicationTargets() ? preferences.appNoticeNames() : Map.<String, String>of();
-        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names).query();
+        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names, preferences.appQueryLinks()).query();
         boolean scoped = focusedQuery != null && focusedQuery.usesTargets();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = focus == null ? Map.<Long, Map<ItemRules.Source, Long>>of() : store.syncedReceipts();
@@ -1648,7 +1649,7 @@ public final class MainActivity extends Activity {
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             var snapshot = preferences.ruleSnapshot();
             var applications = preferences.appNoticeNames();
-            var narrowed = AppAgenda.followUp(text, applications, preferences.recentAgenda());
+            var narrowed = AppAgenda.followUp(text, applications, preferences.appQueryLinks(), preferences.recentAgenda());
             if (narrowed != null) return () -> () -> showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
             var application = AppAgenda.read(text, snapshot, applications);
             if (application != null) return () -> {
@@ -2329,7 +2330,7 @@ public final class MainActivity extends Activity {
         var entries = new LinkedHashMap<Long, ItemActions.Entry>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         var names = query.usesApplicationTargets() ? preferences.appNoticeNames() : Map.<String, String>of();
-        var resolution = AppAgenda.resolve(query, names);
+        var resolution = AppAgenda.resolve(query, names, preferences.appQueryLinks());
         var active = resolution.query();
         var changes = active.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = store.syncedReceipts();
@@ -2367,11 +2368,14 @@ public final class MainActivity extends Activity {
         var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
+        var dialog = builder.create();
+        if (!resolution.intents().isEmpty()) ui.add(pane, ui.button(AppAgenda.LINK_APPLICATION, false,
+                () -> linkAgendaApplication(dialog, resolution.intents(), () -> showAgenda(plan, query, prior))), 6);
         var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(template, ""));
         if (results.isEmpty()) {
             ui.add(pane, ui.text(active.emptyText(facts), 14, Paper.INK, false), 9);
             ui.add(pane, save, 8);
-            builder.show();
+            dialog.show();
             return;
         }
         var rows = new ArrayList<ItemEntryRow>();
@@ -2380,7 +2384,6 @@ public final class MainActivity extends Activity {
             String details = match.caption(indexed.get(found.id()), today, zone);
             rows.add(new ItemEntryRow(found.displayTitle(), details, refs.get(found.id()), entries.get(found.id())));
         }
-        var dialog = builder.create();
         var list = itemEntryList(rows, dialog, true);
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
         if (suggest) {
@@ -2398,6 +2401,45 @@ public final class MainActivity extends Activity {
             }, now);
             list.setSelection(start);
         }
+    }
+
+    private void linkAgendaApplication(AlertDialog owner, List<AgendaSource> intents, Runnable refresh) {
+        if (intents.size() == 1) {
+            chooseAgendaApplication(owner, intents.get(0), refresh);
+            return;
+        }
+        var labels = intents.stream().map(AgendaSource::label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(AppAgenda.LINK_APPLICATION)
+                .setItems(labels, (dialog, index) -> chooseAgendaApplication(owner, intents.get(index), refresh))
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void chooseAgendaApplication(AlertDialog owner, AgendaSource source, Runnable refresh) {
+        var choices = AppAgenda.linkChoices(preferences.appNoticeNames(), preferences.appNotices().keySet());
+        var labels = new ArrayList<String>();
+        labels.add(AppAgenda.AUTOMATIC_MATCH);
+        choices.forEach(app -> labels.add(app.caption()));
+        String previous = preferences.appQueryLinks().get(source.key());
+        int[] selected = {previous == null ? 0 : -1};
+        for (int index = 0; index < choices.size(); index++) if (choices.get(index).identity().equals(previous)) selected[0] = index + 1;
+        var editor = new AlertDialog.Builder(this).setTitle("对应「" + source.label() + "」")
+                .setSingleChoiceItems(labels.toArray(String[]::new), selected[0], (dialog, index) -> selected[0] = index)
+                .setNegativeButton("取消", null).setNeutralButton("去汇入应用", (dialog, which) -> {
+                    owner.dismiss();
+                    composeInstruction(null, null, "汇入「" + source.label() + "」的");
+                }).setPositiveButton("保存", null).show();
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            int index = selected[0];
+            if (index < 0) { toast("请选择本机应用。"); return; }
+            try {
+                preferences.linkQuerySource(source, index == 0 ? "" : choices.get(index - 1).identity());
+                editor.dismiss();
+                owner.dismiss();
+                refresh.run();
+            } catch (IllegalArgumentException | IllegalStateException failure) {
+                toast("无法保存本机应用对应关系。请重新核对来源。");
+            }
+        });
     }
 
     private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,

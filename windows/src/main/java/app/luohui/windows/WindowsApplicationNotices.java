@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import app.luohui.core.AppNotice;
+import app.luohui.core.AppAgenda;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,11 +33,13 @@ final class WindowsApplicationNotices {
 
     private final Path file;
     private final Path namesFile;
+    private final Path queryLinksFile;
     private Map<String, AppNotice.Binding> bindings;
 
     WindowsApplicationNotices(Path directory) {
         file = directory.resolve("application-notifications.json");
         namesFile = directory.resolve("application-notice-names.json");
+        queryLinksFile = directory.resolve("application-query-links.json");
         try { bindings = read(); }
         catch (Exception unreadable) { bindings = Map.of(); }
     }
@@ -47,6 +51,16 @@ final class WindowsApplicationNotices {
         try { if (Files.exists(namesFile)) remembered = Files.readString(namesFile); }
         catch (IOException unavailable) { }
         return AppNotice.names(remembered, bindings);
+    }
+
+    Map<String, String> queryLinks() {
+        try { return Files.exists(queryLinksFile) ? AppAgenda.storedLinks(Files.readString(queryLinksFile)) : Map.of(); }
+        catch (IOException unavailable) { return Map.of(); }
+    }
+
+    void linkQuerySource(AgendaSource source, String identity) throws IOException {
+        var next = AppAgenda.changeLink(queryLinks(), source, identity, knownNames());
+        write(queryLinksFile, new JSONObject(next).toString());
     }
 
     static String key(String id) { return id.toLowerCase(Locale.ROOT); }

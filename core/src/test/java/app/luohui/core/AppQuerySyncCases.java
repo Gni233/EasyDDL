@@ -59,8 +59,10 @@ final class AppQuerySyncCases {
                 "same-name app receipts are left unresolved");
         require(connected.note().isEmpty() && connected.query().find(items, NOW, ZONE).equals(List.of(quiet, homework)),
                 "receiver connects using its confirmed identity and finds both groups");
-        require(AppAgenda.followUp("只看审批样例", Map.of(ANDROID, APP), restored).find(items, NOW, ZONE).equals(List.of(quiet)),
+        var focused = AppAgenda.followUp("只看审批样例", Map.of(ANDROID, APP), restored);
+        require(AppAgenda.resolve(focused, Map.of(ANDROID, APP)).query().find(items, NOW, ZONE).equals(List.of(quiet)),
                 "portable query follow-up narrows to the receiving device");
+        verifyDeviceLinks(restored, items, quiet, homework);
 
         var staged = pristine.applied(incoming, Map.of(), Map.of(), RULES, EMPTY).stageAgendaMemory(receiving);
         var restarted = LocalSync.open(staged.encode(), WORKSPACE).acknowledgeAgendaMemory(staged.agendaReceipt());
@@ -77,6 +79,30 @@ final class AppQuerySyncCases {
             throw new AssertionError("device-specific source leaked into shared format");
         } catch (IllegalArgumentException expected) { }
         System.out.println("PASS encrypted app-query intents, local opt-in, exact receiver, missing and ambiguous sources, local overrides, deletion and restart");
+    }
+
+    private static void verifyDeviceLinks(AgendaQuery query, List<AgendaQuery.Fact> items, AgendaQuery.Fact own, AgendaQuery.Fact homework)
+            throws Exception {
+        var intent = AppAgenda.resolve(query, Map.of()).intents().get(0);
+        var names = Map.of(ANDROID, "移动审批", OTHER, APP);
+        var links = AppAgenda.changeLink(Map.of(), intent, ANDROID, names);
+        var reopened = AppAgenda.storedLinks(new org.json.JSONObject(links).toString());
+        require(reopened.equals(links), "device links survive local serialization");
+        var mapped = AppAgenda.resolve(query, names, reopened);
+        require(mapped.note().isEmpty() && mapped.query().find(items, NOW, ZONE).equals(List.of(own, homework)), "explicit device link overrides same-name default");
+        require(AppAgenda.resolve(query, Map.of(ANDROID, APP, OTHER, APP), reopened).query().find(items, NOW, ZONE)
+                .equals(List.of(own, homework)), "specific choice resolves duplicate approved app names");
+        var focused = AppAgenda.followUp("只看审批样例", names, reopened, query);
+        require(focused.target().equals(intent) && AppAgenda.resolve(focused, names, reopened).query().find(items, NOW, ZONE).equals(List.of(own)),
+                "portable source name follows durable mapping across different local labels");
+        var missing = AppAgenda.resolve(query, Map.of(OTHER, APP), reopened);
+        require(missing.missing().equals(List.of(APP)) && missing.query().find(items, NOW, ZONE).equals(List.of(homework)),
+                "removed device binding must not fall back to a different same-name app");
+        require(AppAgenda.changeLink(reopened, intent, "", names).isEmpty(), "clearing an explicit link restores automatic matching");
+        try {
+            AppAgenda.changeLink(reopened, intent, "fixture.unconfirmed", names);
+            throw new AssertionError("unconfirmed app could be linked");
+        } catch (IllegalArgumentException expected) { }
     }
 
     private static LocalSync observe(LocalSync journal, InstructionMemory memory) {

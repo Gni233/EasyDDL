@@ -2,10 +2,12 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AppNotice;
+import app.luohui.core.AppAgenda;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AgendaSelection;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
@@ -358,6 +360,19 @@ final class Preferences {
 
     Map<String, String> appNoticeNames() {
         return AppNotice.names(store.getString("appNoticeNames", ""), appNotices());
+    }
+
+    Map<String, String> appQueryLinks() {
+        return AppAgenda.storedLinks(store.getString("appQueryLinks", ""));
+    }
+
+    void linkQuerySource(AgendaSource source, String identity) {
+        synchronized (WEB_SETTINGS) {
+            var next = AppAgenda.changeLink(appQueryLinks(), source, identity, appNoticeNames());
+            if (!store.edit().putString("appQueryLinks", new JSONObject(next).toString()).commit()) {
+                throw new IllegalStateException("无法保存本机应用对应关系。");
+            }
+        }
     }
 
     boolean changeAppNotice(AppNotice.Binding before, AppNotice.Binding after) throws Exception {

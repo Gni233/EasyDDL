@@ -26,6 +26,7 @@ import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AppAgenda;
+import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaActivity;
@@ -680,7 +681,7 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var roster = focus == null ? null : CourseRoster.read(inbox.directory(), now);
         var names = focus != null && focus.query().usesApplicationTargets() ? applicationNotices.knownNames() : Map.<String, String>of();
-        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names).query();
+        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names, applicationNotices.queryLinks()).query();
         boolean scoped = focusedQuery != null && focusedQuery.usesTargets();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
@@ -1458,7 +1459,7 @@ public final class Workbench {
                     }
                     var snapshot = inbox.ruleSnapshot();
                     var applications = applicationNotices.knownNames();
-                    var narrowed = AppAgenda.followUp(text, applications, inbox.recentAgenda());
+                    var narrowed = AppAgenda.followUp(text, applications, applicationNotices.queryLinks(), inbox.recentAgenda());
                     if (narrowed != null) {
                         showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
                         return;
@@ -2407,7 +2408,7 @@ public final class Workbench {
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         var names = query.usesApplicationTargets() ? applicationNotices.knownNames() : Map.<String, String>of();
-        var resolution = AppAgenda.resolve(query, names);
+        var resolution = AppAgenda.resolve(query, names, applicationNotices.queryLinks());
         var active = resolution.query();
         boolean scoped = active.usesTargets();
         boolean changes = active.usesActivity();
@@ -2440,6 +2441,10 @@ public final class Workbench {
         }
         String sourceNote = resolution.note();
         if (!sourceNote.isEmpty()) add(body, wrapped(sourceNote, PAPER), 8);
+        if (!resolution.intents().isEmpty()) add(body, button(AppAgenda.LINK_APPLICATION, false, event -> {
+            var owner = SwingUtilities.getWindowAncestor((java.awt.Component) event.getSource());
+            linkAgendaApplication(owner, resolution.intents(), () -> showAgenda(plan, query, prior));
+        }), 6);
         JList<String> matches = new JList<>(results.stream().map(match -> {
             var item = match.fact();
             String caption = match.caption(indexed.get(item.id()), today, zone);
@@ -2495,6 +2500,45 @@ public final class Workbench {
                 leaveAgenda(ref);
                 openAnswerDetails(ref, null);
             }
+        }
+    }
+
+    private void linkAgendaApplication(java.awt.Window owner, List<AgendaSource> intents, Runnable refresh) {
+        AgendaSource source = intents.getFirst();
+        if (intents.size() > 1) {
+            var labels = intents.stream().map(AgendaSource::label).toList();
+            var chosen = JOptionPane.showInputDialog(owner, "选择清单里要对应的来源。", AppAgenda.LINK_APPLICATION,
+                    JOptionPane.PLAIN_MESSAGE, null, labels.toArray(), labels.getFirst());
+            if (chosen == null) return;
+            source = intents.get(labels.indexOf(chosen));
+        }
+        var choices = AppAgenda.linkChoices(applicationNotices.knownNames(), applicationNotices.bindings().keySet());
+        var labels = new ArrayList<String>();
+        labels.add(AppAgenda.AUTOMATIC_MATCH);
+        choices.forEach(app -> labels.add(app.caption()));
+        var selected = new javax.swing.JComboBox<>(labels.toArray(String[]::new));
+        var previous = applicationNotices.queryLinks().get(source.key());
+        if (previous != null) {
+            selected.setSelectedIndex(-1);
+            for (int i = 0; i < choices.size(); i++) if (choices.get(i).identity().equals(previous)) selected.setSelectedIndex(i + 1);
+        }
+        var content = column(PAPER);
+        add(content, label("查询来源 · " + source.label(), 13, INK, false), 8);
+        add(content, selected, 0);
+        int action = JOptionPane.showOptionDialog(owner, content, AppAgenda.LINK_APPLICATION, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"保存", "去汇入应用", "取消"}, "保存");
+        if (action == 1) {
+            owner.dispose();
+            String draft = "汇入「" + source.label() + "」的";
+            SwingUtilities.invokeLater(() -> composeDraft(null, null, draft));
+        } else if (action == 0) {
+            int index = selected.getSelectedIndex();
+            if (index < 0) { error("请选择本机应用。"); return; }
+            try {
+                applicationNotices.linkQuerySource(source, index == 0 ? "" : choices.get(index - 1).identity());
+                owner.dispose();
+                SwingUtilities.invokeLater(refresh);
+            } catch (IOException | IllegalArgumentException failure) { error("无法保存本机应用对应关系。请重新核对来源。"); }
         }
     }
 
