@@ -4,6 +4,8 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -24,6 +26,7 @@ record SourceAlias(String alias, Intake.Source source, String name) {
     private static final String QUERY_REST = "(?:有|还有|还剩|哪些|什么|发生了|今天|昨天|明天|这周|本周|下周|最近|"
             + "未来|过去|待办|待处理|已|还没|未|所有|全部|作业|报名|资料|日程|事项|新收录|刚收录|过期|逾期|截止|"
             + "标题|包含|[？?。！!]|$)";
+    private static final String QUERY_SUFFIX = "(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")";
     private static final String PAIR_LEAD = "(?:(?:请(?:帮我)?|帮我|我想|查一下|查一查|查查|查看|看看|再看|列出|给我看|"
             + "还有哪些|有哪些|还有什么|有什么|有多少|" + AgendaQuery.PERIOD_WORDS + "|"
             + AgendaQuery.STATUS_WORDS + ")\\s*(?:的\\s*)?)*";
@@ -40,8 +43,10 @@ record SourceAlias(String alias, Intake.Source source, String name) {
 
     record Search(AgendaSource target, String filters) {}
     record QueryPart(String filters, ItemRules.Source platform, AgendaSource target) {}
-    private record QueryAlias(SourceAlias alias, Pattern head) {}
-    private record QueryHead(String prefix, int end, int length, ItemRules.Source platform, SourceAlias alias) {}
+    private record QueryAlias(Pattern pattern, SourceAlias alias, AgendaSource application) {}
+    private record QueryHead(String prefix, int end, String name, ItemRules.Source platform, QueryAlias binding, String ambiguity) {
+        boolean application() { return binding != null && binding.application != null; }
+    }
     private record QueryFragment(QueryHead head, String rest) {}
 
     static Search search(String text, InstructionPlan.Snapshot before) {
@@ -67,12 +72,24 @@ record SourceAlias(String alias, Intake.Source source, String name) {
     }
 
     static List<QueryPart> combinedSearch(String text, InstructionPlan.Snapshot before) {
-        if (!AgendaQuery.reads(text) || before.memory().notes().isEmpty()) return List.of();
-        var aliases = bindings(before.memory()).stream()
-                .sorted(java.util.Comparator.comparingInt((SourceAlias alias) -> alias.alias.length()).reversed())
-                .map(alias -> new QueryAlias(alias, pairHead(alias.subject()))).collect(java.util.stream.Collectors.toList());
-        if (aliases.isEmpty()) return List.of();
+        return combinedSearch(text, before, Map.of());
+    }
+
+    static List<QueryPart> combinedSearch(String text, InstructionPlan.Snapshot before, Map<String, String> applications) {
+        boolean withApplications = !applications.isEmpty();
         String input = normalized(text);
+        if (!AgendaQuery.allowsQuery(input) || !withApplications && !AgendaQuery.reads(input)) return List.of();
+        var aliases = new ArrayList<QueryAlias>();
+        for (var alias : bindings(before.memory())) aliases.add(new QueryAlias(pairHead(alias.subject()), alias, null));
+        applications.forEach((identity, label) -> {
+            var target = AppAgenda.application(identity, label);
+            for (String name : List.of(label, identity)) {
+                var pattern = pairHead("(?:应用\\s*)?", subject(normalized(name)),
+                        "(?:(?:里面的|里的|的)\\s*(?=\\S)|" + QUERY_SUFFIX + ")");
+                aliases.add(new QueryAlias(pattern, null, target));
+            }
+        });
+        if (aliases.isEmpty()) return List.of();
         var head = queryHead(input, 0, aliases);
         if (head == null) return List.of();
         var fragments = new ArrayList<QueryFragment>();
@@ -89,7 +106,7 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         }
         if (fragments.isEmpty()) return List.of();
         fragments.add(new QueryFragment(head, input.substring(head.end)));
-        if (fragments.stream().noneMatch(fragment -> fragment.head.alias != null)) return List.of();
+        if (fragments.stream().noneMatch(fragment -> withApplications ? fragment.head.application() : fragment.head.binding != null)) return List.of();
         if (fragments.size() > AgendaQuery.MAX_ALTERNATIVES) {
             throw new IllegalArgumentException("一次可查询最多 " + AgendaQuery.MAX_ALTERNATIVES + " 组来源条件。");
         }
@@ -100,19 +117,20 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         var parts = new ArrayList<QueryPart>();
         for (var fragment : fragments) {
             var start = fragment.head;
+            if (start.ambiguity != null) throw new IllegalArgumentException(start.ambiguity);
             String filters = (start.prefix + " " + fragment.rest).strip();
             if (AgendaQuery.explicitPeriod(filters).isEmpty()) filters = sharedPeriod + " " + filters;
             if (AgendaQuery.explicitStatus(filters).isEmpty()) filters = sharedStatus + " " + filters;
-            var target = start.alias == null ? null : start.alias.target(before);
+            var target = start.binding == null ? null
+                    : start.application() ? start.binding.application : start.binding.alias.target(before);
             parts.add(new QueryPart(filters.strip(), target == null ? start.platform : target.platform(), target));
         }
         return parts;
     }
 
     static AgendaQuery followUp(String text, InstructionPlan.Snapshot before, AgendaQuery previous) {
-        var matched = FOLLOW_UP.matcher(normalized(text));
-        if (!matched.matches() || matched.group(1) == null && matched.group(3) == null) return null;
-        String name = Intake.normalize(InstructionMemory.unquote(matched.group(2).strip()));
+        String name = followUpName(text);
+        if (name == null) return null;
         SourceAlias found = null;
         for (var alias : bindings(before.memory())) {
             if (!Intake.normalize(alias.alias).equals(name)) continue;
@@ -124,25 +142,45 @@ record SourceAlias(String alias, Intake.Source source, String name) {
         return previous.only(found.target(before));
     }
 
+    static String followUpName(String text) {
+        var matched = FOLLOW_UP.matcher(normalized(text));
+        return matched.matches() && (matched.group(1) != null || matched.group(3) != null)
+                ? Intake.normalize(InstructionMemory.unquote(matched.group(2).strip())) : null;
+    }
+
     private static Pattern pairHead(String source) {
-        return Pattern.compile("\\s*(" + PAIR_LEAD + ")(?:来自|从)?\\s*(" + source
-                + ")\\s*(?:这边|那边|里面|里的|里|的)?\\s*(?=" + QUERY_REST + ")", IGNORE_CASE);
+        return pairHead("", source, QUERY_SUFFIX);
+    }
+
+    private static Pattern pairHead(String leadingType, String source, String suffix) {
+        return Pattern.compile("\\s*(" + PAIR_LEAD + ")(?:来自|从)?\\s*" + leadingType + "(" + source
+                + ")\\s*" + suffix, IGNORE_CASE);
     }
 
     private static QueryHead queryHead(String input, int from, List<QueryAlias> aliases) {
         var platform = PLATFORM.matcher(input).region(from, input.length());
-        QueryHead best = platform.lookingAt() ? new QueryHead(platform.group(1), platform.end(), platform.group(2).length(),
-                platform(platform.group(2)), null) : null;
+        QueryHead best = platform.lookingAt() ? new QueryHead(platform.group(1), platform.end(), platform.group(2),
+                platform(platform.group(2)), null, null) : null;
         for (var candidate : aliases) {
-            var alias = candidate.alias;
-            var matched = candidate.head.matcher(input).region(from, input.length());
-            if (!matched.lookingAt() || best != null && matched.group(2).length() < best.length) continue;
-            if (best != null && matched.group(2).length() == best.length && best.alias != null && !best.alias.sameTarget(alias)) {
-                throw ambiguous(alias.alias);
+            var matched = candidate.pattern.matcher(input).region(from, input.length());
+            if (!matched.lookingAt()) continue;
+            String name = matched.group(2);
+            if (best == null || name.length() > best.name.length()) {
+                best = new QueryHead(matched.group(1), matched.end(), name, null, candidate, null);
+            } else if (name.length() == best.name.length() && !sameBinding(best.binding, candidate)) {
+                String conflict = candidate.application == null && best.binding != null && best.binding.application == null
+                        ? ambiguous(candidate.alias.alias).getMessage() : "「" + name + "」指向多个来源，请用完整名称或应用标识指定。";
+                best = candidate.application == null ? new QueryHead(best.prefix, best.end, best.name, best.platform, best.binding, conflict)
+                        : new QueryHead(matched.group(1), matched.end(), name, null, candidate, conflict);
             }
-            best = new QueryHead(matched.group(1), matched.end(), matched.group(2).length(), null, alias);
         }
         return best;
+    }
+
+    private static boolean sameBinding(QueryAlias first, QueryAlias second) {
+        if (first == null) return false;
+        if (first.application != null || second.application != null) return Objects.equals(first.application, second.application);
+        return first.alias.sameTarget(second.alias);
     }
 
     private static ItemRules.Source platform(String text) {

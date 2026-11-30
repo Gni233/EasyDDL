@@ -1646,7 +1646,10 @@ public final class MainActivity extends Activity {
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             var snapshot = preferences.ruleSnapshot();
-            var application = AppAgenda.read(text, preferences.appNoticeNames());
+            var applications = preferences.appNoticeNames();
+            var narrowed = AppAgenda.followUp(text, applications, preferences.recentAgenda());
+            if (narrowed != null) return () -> () -> showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
+            var application = AppAgenda.read(text, snapshot, applications);
             if (application != null) return () -> {
                 AgendaQuery query;
                 try { query = application.local(); }

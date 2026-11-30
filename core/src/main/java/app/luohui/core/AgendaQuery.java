@@ -183,9 +183,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     static boolean reads(String text) {
         String plain = QUOTED.matcher(text).replaceAll(" ");
-        return !MUTATION.matcher(plain).find() && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find()
+        return allowsQuery(plain) && (SEARCH.matcher(plain).find() || QUESTION.matcher(plain).find()
                 || plain.contains("哪些") && TYPES.matcher(plain).find());
     }
+
+    static boolean allowsQuery(String text) { return !MUTATION.matcher(text).find(); }
 
     static AgendaQuery followUp(String text, AgendaQuery previous) {
         var phrase = Intake.normalize(text);
@@ -392,21 +394,34 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     static AgendaQuery namedLocal(List<SourceAlias.QueryPart> parts) {
-        return union(parts.stream().map(part -> bindNamedFilter(local(part.filters()), part)).collect(java.util.stream.Collectors.toList()));
+        return union(parts.stream().map(part -> {
+            var filter = part.platform() == ItemRules.Source.APP ? AppAgenda.local(part.target(), part.filters()) : local(part.filters());
+            return bindNamedFilter(filter, part);
+        }).collect(java.util.stream.Collectors.toList()));
     }
 
     static AgendaQuery namedModel(String model, List<SourceAlias.QueryPart> parts, InstructionPlan.Complete complete) throws Exception {
+        return namedModel(model, parts, LocalDate.now(), complete);
+    }
+
+    static AgendaQuery namedModel(String model, List<SourceAlias.QueryPart> parts, LocalDate today,
+                                 InstructionPlan.Complete complete) throws Exception {
         try { return namedLocal(parts); }
         catch (IllegalArgumentException specific) {
             var sets = new JSONArray();
             for (var part : parts) sets.put(new JSONObject().put("instruction", part.filters()).put("platform", part.platform().name()));
-            var input = new JSONObject().put("sets", sets).put("today", LocalDate.now().toString());
+            var input = new JSONObject().put("sets", sets).put("today", today.toString());
             var guide = GUIDANCE + """
 
                     When given sets, output exactly {"anyOf":[...]} with one complete filter object per input set, in the same order.
                     The app has already bound each set to its source. Use its platform or an empty sources array.
                     The source names were removed. Compile the other clauses, including any qualifier that explicitly applies to all sets.
                     Return {"unsupported":true} if a set mixes querying with another action or cannot be resolved.
+                    """;
+            if (parts.stream().anyMatch(part -> part.platform() == ItemRules.Source.APP)) guide += """
+                    For APP sets only, interpret each keyword as a literal phrase in a notification from that app.
+                    Use RECEIVED and ALL by default for APP sets. Preserve explicit dates for deadlines, activity and completion,
+                    and use OPEN when the user explicitly asks for pending, upcoming or overdue items.
                     """;
             var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", guide))
                     .put(new JSONObject().put("role", "user").put("content", input.toString()));

@@ -1456,7 +1456,13 @@ public final class Workbench {
                         return;
                     }
                     var snapshot = inbox.ruleSnapshot();
-                    var application = AppAgenda.read(text, applicationNotices.knownNames());
+                    var applications = applicationNotices.knownNames();
+                    var narrowed = AppAgenda.followUp(text, applications, inbox.recentAgenda());
+                    if (narrowed != null) {
+                        showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
+                        return;
+                    }
+                    var application = AppAgenda.read(text, snapshot, applications);
                     if (application != null) {
                         AgendaQuery query;
                         try { query = application.local(); }

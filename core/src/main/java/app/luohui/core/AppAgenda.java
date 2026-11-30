@@ -11,6 +11,7 @@ public final class AppAgenda {
     private static final String CONTROLS = AgendaQuery.PERIOD_WORDS + "|" + AgendaQuery.STATUS_WORDS;
     private static final String QUALIFIER = "(?:(?:" + CONTROLS + ")\\s*(?:的\\s*)?)*";
     private static final Pattern TOPIC = Pattern.compile("^(.*?(?:" + ASK + ")\\s*" + QUALIFIER + ")\\s*(.+?)\\s*[？?。！!]*$");
+    private static final Pattern TRAILING_QUESTION = Pattern.compile("^(.+?)\\s*(" + ASK + ")[？?。！!]*$");
     private static final Pattern SIMPLE_TOPIC = Pattern.compile("[\\p{L}\\p{N}_· -]{1,48}");
     private static final String APPLICATION_GUIDANCE = """
             The device has already selected exactly one application. Leave sources empty.
@@ -21,54 +22,98 @@ public final class AppAgenda {
 
     private AppAgenda() {}
 
-    public record Request(AgendaSource source, String filters) {
+    public static final class Request {
+        private final List<SourceAlias.QueryPart> parts;
+
+        private Request(List<SourceAlias.QueryPart> parts) {
+            this.parts = List.copyOf(parts);
+        }
+
+        private Request(AgendaSource source, String filters) {
+            this(List.of(new SourceAlias.QueryPart(filters, source.platform(), source)));
+        }
+
         public AgendaQuery local() {
-            String plain = Intake.normalize(filters);
-            boolean deadline = deadline(plain);
-            if (deadline) plain = plain.replace("截止", "").replace("到期", "");
-            AgendaQuery query;
-            try { query = AgendaQuery.local(plain); }
-            catch (IllegalArgumentException specific) {
-                var literal = TOPIC.matcher(plain);
-                if (!literal.matches()) throw specific;
-                String raw = literal.group(2).strip().replaceFirst("^(?:所有|全部)\\s*", "");
-                String topic = InstructionMemory.unquote(raw);
-                boolean quoted = !raw.equals(topic);
-                if (!quoted) topic = topic.replaceFirst("(?:通知|提醒)$", "").strip();
-                String structural = literal.group(1) + "事项";
-                query = AgendaQuery.local(structural);
-                if (topic.isEmpty() && (raw.isEmpty() || raw.matches("通知|提醒"))) return bind(query);
+            var part = parts.get(0);
+            return parts.size() == 1 ? AppAgenda.local(part.target(), part.filters()) : AgendaQuery.namedLocal(parts);
+        }
+
+        public AgendaQuery model(String model, LocalDate today, InstructionMemory memory, InstructionPlan.Complete complete) throws Exception {
+            if (parts.size() > 1) return AgendaQuery.namedModel(model, parts, today, complete);
+            var part = parts.get(0);
+            var request = AgendaQuery.request(model, part.filters(), today, memory, null, APPLICATION_GUIDANCE);
+            return AgendaQuery.response(complete.run(request)).scoped(part.target());
+        }
+    }
+
+    static AgendaQuery local(AgendaSource source, String filters) {
+        String plain = Intake.normalize(filters);
+        if (deadline(plain)) plain = plain.replace("截止", "").replace("到期", "");
+        var trailing = TRAILING_QUESTION.matcher(plain);
+        if (trailing.matches()) plain = trailing.group(2) + " " + trailing.group(1);
+        AgendaQuery query;
+        try { query = AgendaQuery.local(plain); }
+        catch (IllegalArgumentException specific) {
+            var literal = TOPIC.matcher(AgendaQuery.reads(plain) ? plain : "查一下 " + plain);
+            if (!literal.matches()) throw specific;
+            String raw = literal.group(2).strip().replaceFirst("^(?:所有|全部)\\s*", "");
+            String topic = InstructionMemory.unquote(raw);
+            boolean quoted = !raw.equals(topic);
+            if (!quoted) topic = topic.replaceFirst("(?:通知|提醒)$", "").strip();
+            query = AgendaQuery.local(literal.group(1) + "事项");
+            if (!topic.isEmpty() || !raw.isEmpty() && !raw.matches("通知|提醒")) {
                 if (!quoted && (!SIMPLE_TOPIC.matcher(topic).matches() || topic.matches(".*(?:以及|或者|同时|除了|来自|的|和|"
                         + CONTROLS + ").*"))) throw specific;
                 query = query.withKeyword(topic);
                 if (query == null) throw specific;
             }
-            return bind(query);
         }
+        return bind(source, filters, query);
+    }
 
-        public AgendaQuery model(String model, LocalDate today, InstructionMemory memory, InstructionPlan.Complete complete) throws Exception {
-            var request = AgendaQuery.request(model, filters, today, memory, null, APPLICATION_GUIDANCE);
-            return AgendaQuery.response(complete.run(request)).scoped(source);
+    private static AgendaQuery bind(AgendaSource source, String filters, AgendaQuery query) {
+        var parsed = Intake.normalize(filters);
+        return AgendaQuery.union(query.filtersInOrder().stream().map(filter -> {
+            var basis = filter.dateBy();
+            var status = filter.status();
+            if (deadline(parsed) && basis == AgendaQuery.DateBy.COMPLETED) {
+                basis = AgendaQuery.DateBy.DEADLINE;
+            } else if (basis == AgendaQuery.DateBy.DEADLINE && !deadline(parsed)
+                    && !parsed.matches(".*(?:过期|逾期|明天|下周|未来).*")) {
+                basis = AgendaQuery.DateBy.RECEIVED;
+                if (status == AgendaQuery.Status.OPEN && AgendaQuery.explicitStatus(parsed).isEmpty()) status = AgendaQuery.Status.ALL;
+            }
+            return new AgendaQuery(filter.kinds(), filter.sources(), filter.keywords(), status, filter.period(),
+                    basis, filter.from(), filter.through(), filter.activityTypes(), source);
+        }).collect(java.util.stream.Collectors.toList()));
+    }
+
+    private static boolean deadline(String text) { return text.contains("截止") || text.contains("到期"); }
+
+    public static Request read(String spoken, InstructionPlan.Snapshot before, Map<String, String> names) {
+        if (names.isEmpty()) return null;
+        var parts = SourceAlias.combinedSearch(spoken, before, names);
+        return parts.isEmpty() ? read(spoken, names) : new Request(parts);
+    }
+
+    public static AgendaQuery followUp(String text, Map<String, String> apps, AgendaQuery previous) {
+        String name = SourceAlias.followUpName(text);
+        if (name == null) return null;
+        AgendaSource source = null;
+        for (var entry : apps.entrySet()) {
+            if (Intake.normalize(entry.getKey()).equals(name)) {
+                source = application(entry.getKey(), entry.getValue());
+                break;
+            }
         }
-
-        private AgendaQuery bind(AgendaQuery query) {
-            var parsed = Intake.normalize(filters);
-            return AgendaQuery.union(query.filtersInOrder().stream().map(filter -> {
-                var basis = filter.dateBy();
-                var status = filter.status();
-                if (deadline(parsed) && basis == AgendaQuery.DateBy.COMPLETED) {
-                    basis = AgendaQuery.DateBy.DEADLINE;
-                } else if (basis == AgendaQuery.DateBy.DEADLINE && !deadline(parsed)
-                        && !parsed.matches(".*(?:过期|逾期|明天|下周|未来).*")) {
-                    basis = AgendaQuery.DateBy.RECEIVED;
-                    if (status == AgendaQuery.Status.OPEN && AgendaQuery.explicitStatus(parsed).isEmpty()) status = AgendaQuery.Status.ALL;
-                }
-                return new AgendaQuery(filter.kinds(), filter.sources(), filter.keywords(), status, filter.period(),
-                        basis, filter.from(), filter.through(), filter.activityTypes(), source);
-            }).collect(java.util.stream.Collectors.toList()));
+        if (source == null) for (var entry : apps.entrySet()) {
+            if (!Intake.normalize(entry.getValue()).equals(name)) continue;
+            if (source != null) throw ambiguous();
+            source = application(entry.getKey(), entry.getValue());
         }
-
-        private static boolean deadline(String text) { return text.contains("截止") || text.contains("到期"); }
+        if (source == null) return null;
+        if (previous == null) throw new IllegalArgumentException("请先查一次事项，再按应用缩小范围。");
+        return previous.only(source);
     }
 
     public static Request read(String spoken, Map<String, String> names) {
@@ -84,16 +129,24 @@ public final class AppAgenda {
                 if (filters == null) filters = possessive(input, label);
                 if (filters == null) filters = endingQuestion(input, label);
                 if (filters == null || label.length() < longest) continue;
-                var target = new AgendaSource(ItemRules.Source.APP, AgendaSource.applicationKey(app.getKey()), app.getValue());
+                var target = application(app.getKey(), app.getValue());
                 if (label.length() > longest) {
                     selected = new Request(target, filters);
                     longest = label.length();
                     ambiguous = false;
-                } else if (!selected.source.key().equals(target.key())) ambiguous = true;
+                } else if (!selected.parts.get(0).target().key().equals(target.key())) ambiguous = true;
             }
         }
-        if (ambiguous) throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
+        if (ambiguous) throw ambiguous();
         return selected;
+    }
+
+    static AgendaSource application(String identity, String label) {
+        return new AgendaSource(ItemRules.Source.APP, AgendaSource.applicationKey(identity), label);
+    }
+
+    private static IllegalArgumentException ambiguous() {
+        return new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
     }
 
     private static String possessive(String input, String label) {
