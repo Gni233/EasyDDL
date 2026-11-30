@@ -300,7 +300,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 notes.add("汇入范围 · " + String.join(" / ", sources));
             }
             for (var filter : chatFilters) {
-                notes.add("汇入范围 · " + filter.mention() + " · " + filter.kind().label + " · 排除 " + filter.exclusion());
+                var kinds = filter.kinds().stream().map(kind -> kind.label).toList();
+                notes.add("汇入范围 · " + filter.mention() + " · " + String.join("、", kinds) + " · 排除 " + String.join("、", filter.exclusions()));
                 filteredGroups.addAll(RememberedGroup.identities(setup.rule(), filter));
             }
         }
@@ -317,10 +318,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public String chatFilterPreview(IntakeConnections.Setup setup) {
         var lines = new ArrayList<String>();
         for (var filter : chatFilters) {
-            var scopes = setup.rule().chatRoutes(filter.source(), filter.group()).stream()
-                    .filter(route -> route.kinds().contains(filter.kind()))
-                    .map(route -> new Intake.Scope(java.util.EnumSet.of(filter.kind()), route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary())
-                    .distinct().toList();
+            var scopes = new LinkedHashSet<String>();
+            for (var route : setup.rule().chatRoutes(filter.source(), filter.group())) {
+                var selected = filter.selected(route.kinds());
+                if (!selected.isEmpty()) scopes.add(new Intake.Scope(selected, route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary());
+            }
             lines.add(filter.mention() + "\n" + String.join("\n", scopes));
         }
         return String.join("\n\n", lines);

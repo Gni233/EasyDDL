@@ -65,6 +65,7 @@ public final class ApplicationIntakeCases {
         verifySharedScopes(before);
         verifySharedChatFilter();
         verifyDedicatedSharedScopes();
+        verifySharedLists();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -175,9 +176,11 @@ public final class ApplicationIntakeCases {
         reject(ApplicationIntake.input(url, names), shared("帮我留意钉钉和飞书的采购审批 【链接1】", 1, 2));
     }
 
-    private static String shared(String text, int first, int second) throws Exception {
+    private static String shared(String text, int... sources) throws Exception {
+        var ids = new JSONArray();
+        for (int source : sources) ids.put(source);
         return new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("text", text)
-                .put("sources", new JSONArray().put(first).put(second)))).toString();
+                .put("sources", ids))).toString();
     }
 
     private static void verifySharedChatFilter() throws Exception {
@@ -309,6 +312,76 @@ public final class ApplicationIntakeCases {
             var invalid = ApplicationIntake.input(unsupported, List.of());
             require(invalid.local().isEmpty(), "incompatible or duplicate targets cannot produce a partial local plan");
             reject(invalid, shared(unsupported, 1, 2));
+        }
+    }
+
+    private static void verifySharedLists() throws Exception {
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        var signup = Intake.Kind.EVENT;
+        var reference = Intake.Kind.REFERENCE;
+        var homework = Intake.Kind.HOMEWORK;
+        var kinds = EnumSet.of(signup, reference);
+        var words = List.of("转发", "广告");
+        var original = Intake.interpret("汇入 QQ 的报名和作业，微信的报名和资料，学习通作业", Intake.Rule.defaults())
+                .withChatAdditions(List.of(new ChatGroups.Addition(qq, List.of("校内活动组", "其他群"),
+                        new Intake.Scope(EnumSet.of(signup), List.of("校内"), List.of("撤回")))));
+        var before = new InstructionPlan.Snapshot(original, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        String text = "钉钉、QQ 群『校内活动组』和微信群「校内活动组」的报名、资料都收，排除「转发」和广告";
+        var input = ApplicationIntake.input(text, List.of("钉钉"));
+        var requests = input.local();
+        require(requests.size() == 3 && requests.subList(1, 3).stream().allMatch(request ->
+                        request.chatFilter().kinds().equals(kinds) && request.chatFilter().exclusions().equals(words)),
+                "all named groups receive the full category and exclusion lists");
+        require(input.model("fixture", ignored -> shared(text, 1, 2, 3)).equals(requests),
+                "a grounded model route compiles the same complete lists");
+        reject(input, shared(text.substring(0, text.lastIndexOf('和')), 1, 2, 3));
+        var drafts = List.of(new AppNotice.Draft("office", "钉钉", requests.getFirst().filters(), null));
+        var combined = AppNotice.localCombined(requests, before, drafts);
+        var setup = combined.plan().prepare(true);
+        var app = combined.apps().getFirst().after().scope();
+        require(app.kinds().equals(kinds) && app.excludedKeywords().equals(words), "the application uses both category and exclusion words");
+        var updated = setup.rule();
+        for (var source : List.of(qq, wechat)) for (var kind : kinds) {
+            require(allows(updated, source, "校内活动组", kind, "校内新消息")
+                            && !allows(updated, source, "校内活动组", kind, "校内转发消息")
+                            && !allows(updated, source, "校内活动组", kind, "校内广告消息")
+                            && updated.chatRoutes(source, "校内活动组").stream().filter(route -> route.kinds().contains(kind))
+                                    .allMatch(route -> route.excludedKeywords().containsAll(words)),
+                    "all selected routes use both exclusions, including the group's newly enabled category");
+        }
+        require(allows(updated, qq, "校内活动组", homework, "转发作业")
+                        && allows(updated, qq, "其他群", signup, "校内广告报名")
+                        && updated.chatRoutes(qq, "校内活动组").stream().anyMatch(route -> route.kinds().contains(signup)
+                                && route.keywords().equals(List.of("校内")) && route.excludedKeywords().contains("撤回")),
+                "unselected categories, other groups and existing narrow rules retain their conditions");
+        require(requests.get(1).chatFilter().apply(updated).equals(updated), "reapplying the list does not duplicate routes");
+        String details = combined.plan().chatFilterPreview(setup);
+        require(details.contains("报名") && details.contains("资料") && details.contains("转发") && details.contains("广告"),
+                "the group preview shows effective categories and filter words");
+
+        var termRule = Intake.interpret("汇入QQ本学期课程群的作业和报名，微信的报名", Intake.Rule.defaults());
+        var term = new InstructionPlan.Snapshot(termRule, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var termPreview = AppNotice.localCombined(requests, term, drafts);
+        require(termRule.chatRoutes(qq, "校内活动组").stream().anyMatch(Intake.Rule::currentQqCourses),
+                "the fixture uses automatic semester course verification");
+        try {
+            termPreview.plan().prepare(true);
+            throw new AssertionError("a batch must not discard automatic course verification");
+        } catch (IllegalArgumentException blocked) {
+            require(blocked.getMessage().contains("需要核对本学期课程"), "the entire preview is declined before a narrower route is materialized");
+        }
+
+        String quoted = "QQ 群「校内活动组」和微信群「校内活动组」的报名和资料都收，排除「面试和讲座」以及Ad、ad";
+        var standalone = ApplicationIntake.input(quoted, List.of()).local();
+        require(standalone.stream().allMatch(request -> request.chatFilter().exclusions().equals(List.of("面试和讲座", "Ad"))),
+                "a conjunction inside a quoted phrase stays literal and duplicate words are normalized");
+        String overflow = "QQ 群「校内活动组」和微信群「校内活动组」的报名都收，排除甲、乙、丙、丁、戊、己、庚、辛、壬";
+        try {
+            ApplicationIntake.input(overflow, List.of());
+            throw new AssertionError("a ninth exclusion should not be accepted");
+        } catch (IllegalArgumentException rejected) {
+            require(rejected.getMessage().contains("8 个排除词"), "saved exclusion limits apply to the whole local list");
         }
     }
 

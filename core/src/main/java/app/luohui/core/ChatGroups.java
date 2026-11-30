@@ -35,31 +35,49 @@ public final class ChatGroups {
         }
     }
 
-    record Filter(Source source, String group, Intake.Kind kind, String exclusion) {
+    record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions) {
         Filter {
             group = names(List.of(group)).get(0);
-            if (!supports(source) || exclusion.isBlank()) throw new IllegalArgumentException("请写明群聊与排除词。");
+            kinds = kinds.clone();
+            exclusions = List.copyOf(exclusions);
+            if (!supports(source) || kinds.isEmpty() || exclusions.isEmpty()) {
+                throw new IllegalArgumentException("请写明群聊、类别与排除词。");
+            }
+        }
+
+        @Override public EnumSet<Intake.Kind> kinds() { return kinds.clone(); }
+
+        EnumSet<Intake.Kind> selected(EnumSet<Intake.Kind> available) {
+            var selected = available.clone();
+            selected.retainAll(kinds);
+            return selected;
         }
 
         Intake.Rule apply(Intake.Rule current) {
             var routes = current.chatRoutes(source, group);
-            var selected = routes.stream().filter(route -> route.kinds().contains(kind)).toList();
-            if (selected.isEmpty()) {
-                var scope = new Intake.Scope(EnumSet.of(kind), List.of(), List.of(exclusion));
+            var used = routes.stream().filter(route -> !selected(route.kinds()).isEmpty()).toList();
+            var missing = kinds();
+            for (var route : used) missing.removeAll(route.kinds());
+            if (used.stream().allMatch(this::alreadyExcluded)) {
+                if (missing.isEmpty()) return current;
+                var scope = new Intake.Scope(missing, List.of(), exclusions);
                 return current.appendChat(List.of(new Addition(source, List.of(group), scope)));
             }
-            if (selected.stream().allMatch(this::alreadyExcluded)) return current;
+            if (routes.stream().anyMatch(Intake.Rule::currentQqCourses)) {
+                throw new IllegalArgumentException("「" + group + "」的作业需要核对本学期课程，当前无法同时改写这个群的汇入范围。");
+            }
 
             var replacements = new LinkedHashSet<Intake.Scope>();
-            for (var route : selected) {
+            for (var route : used) {
                 var excluded = localExclusions(current, route);
-                if (!alreadyExcluded(route)) excluded.add(exclusion);
+                for (var word : exclusions) if (!containsWord(route.excludedKeywords(), word)) excluded.add(word);
                 if (excluded.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
-                replacements.add(new Intake.Scope(EnumSet.of(kind), route.keywords(), List.copyOf(excluded), route.topicKeywords()));
+                replacements.add(new Intake.Scope(selected(route.kinds()), route.keywords(), List.copyOf(excluded), route.topicKeywords()));
             }
+            if (!missing.isEmpty()) replacements.add(new Intake.Scope(missing, List.of(), exclusions));
             for (var route : routes) {
                 var remaining = route.kinds();
-                remaining.remove(kind);
+                remaining.removeAll(kinds);
                 if (!remaining.isEmpty()) replacements.add(new Intake.Scope(remaining, route.keywords(),
                         List.copyOf(localExclusions(current, route)), route.topicKeywords()));
             }
@@ -89,8 +107,12 @@ public final class ChatGroups {
         }
 
         private boolean alreadyExcluded(Intake.Rule route) {
-            String word = Intake.normalize(exclusion);
-            return route.excludedKeywords().stream().anyMatch(existing -> Intake.normalize(existing).equals(word));
+            return exclusions.stream().allMatch(word -> containsWord(route.excludedKeywords(), word));
+        }
+
+        private static boolean containsWord(List<String> words, String word) {
+            String normalized = Intake.normalize(word);
+            return words.stream().anyMatch(existing -> Intake.normalize(existing).equals(normalized));
         }
 
         String mention() { return source.label + "群「" + group + "」"; }

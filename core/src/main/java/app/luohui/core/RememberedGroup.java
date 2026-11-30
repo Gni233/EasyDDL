@@ -161,7 +161,7 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
 
     static List<String> identities(Rule rule, ChatGroups.Filter filter) {
         return configured(rule).stream().filter(target -> target.source == filter.source()
-                        && ChatGroups.key(target.group).equals(ChatGroups.key(filter.group())) && target.scope.kinds().contains(filter.kind()))
+                        && ChatGroups.key(target.group).equals(ChatGroups.key(filter.group())) && !filter.selected(target.scope.kinds()).isEmpty())
                 .map(RememberedGroup::identity).distinct().toList();
     }
 
