@@ -21,7 +21,7 @@ import app.luohui.core.SignupMatch;
 import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.HomeworkPatterns;
-import app.luohui.core.HomeworkNoticeParts;
+import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
@@ -599,10 +599,11 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, CourseChatGroups.Observation conversation) {
         var zone = ZoneId.systemDefault();
-        var parts = HomeworkNoticeParts.split(source, origin, body, timestamp, zone);
+        var parts = ChatNoticeParts.split(source, origin, body, timestamp, zone);
         Result result = parts.isEmpty()
                 ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation)
-                : captureHomeworkNotice(source, origin, group, body, timestamp, conversation, zone, parts);
+                : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
+                        parts.stream().map(ChatNoticeParts.Part::body).toList());
         if (conversation != null && result.id() > 0 && preferences.rule().courseGroup(source, group)) CourseSyncJob.schedule(context);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
@@ -611,8 +612,8 @@ final class InboxStore extends SQLiteOpenHelper {
         return result;
     }
 
-    private Result captureHomeworkNotice(Intake.Source source, String origin, String group, String body, long timestamp,
-                                         CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts) {
+    private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
+                                     CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts) {
         var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
         Result delivery = Result.IGNORED;

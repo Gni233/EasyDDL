@@ -835,6 +835,14 @@ public final class Intake {
 
     static String withoutLinks(String text) { return URL.matcher(text).replaceAll(" "); }
 
+    static boolean onlyActionLink(String text, String action) {
+        var matches = URL.matcher(text);
+        while (matches.find()) {
+            if (action == null || !action.equals(GeneralItems.linkKey(httpsLink(matches.group())))) return false;
+        }
+        return true;
+    }
+
     private static String httpsLink(String value) {
         String raw = value.replaceFirst("[）)\\]】}>.,;!?]+$", "");
         try {

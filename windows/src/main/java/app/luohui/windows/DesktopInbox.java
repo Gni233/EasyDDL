@@ -25,7 +25,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkMatch;
-import app.luohui.core.HomeworkNoticeParts;
+import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
@@ -704,7 +704,7 @@ final class DesktopInbox {
         long id = nextId;
         boolean changed = false;
         for (Input input : inputs) {
-            for (Input part : homeworkNoticeInputs(input, working)) {
+            for (Input part : chatNoticeInputs(input, working)) {
                 Result result = merge(working, part, id, transfers, events);
                 fragments.add(part);
                 results.add(result);
@@ -782,13 +782,12 @@ final class DesktopInbox {
         return deliveries;
     }
 
-    private List<Input> homeworkNoticeInputs(Input input, List<Item> working) {
-        if (input.sample || input.key == null || input.chosen != null && input.chosen != Kind.HOMEWORK
-                || !ChatGroups.supports(input.channel.source)) return List.of(input);
+    private List<Input> chatNoticeInputs(Input input, List<Item> working) {
+        if (input.sample || input.key == null || !ChatGroups.supports(input.channel.source)) return List.of(input);
         boolean notification = input.key.startsWith("windows-notification:");
         boolean history = input.chatRoute != null && (input.key.startsWith("qq-history:") || input.key.startsWith("wechat-copy:"));
         if (!notification && !history) return List.of(input);
-        var parts = HomeworkNoticeParts.split(input.channel.source, input.origin, input.body, input.time, zone);
+        var parts = ChatNoticeParts.split(input.channel.source, input.origin, input.body, input.time, zone);
         if (parts.isEmpty()) return List.of(input);
         String original = digest("live:" + input.key);
         if (working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)))) {
@@ -796,9 +795,10 @@ final class DesktopInbox {
         }
         String protocol = input.channel == Channel.QQ ? "qq-history" : "wechat-copy";
         return parts.stream().map(part -> {
-            String key = notification ? input.key + ":homework-part:" + digest(part)
-                    : ChatHistory.evidenceKey(protocol, input.origin, part, input.time);
-            return new Input(input.channel, input.origin, part, input.time, input.chosen, false, key,
+            String prefix = part.kind() == Kind.HOMEWORK ? ":homework-part:" : ":notice-part:";
+            String key = notification ? input.key + prefix + digest(part.body())
+                    : ChatHistory.evidenceKey(protocol, input.origin, part.body(), input.time);
+            return new Input(input.channel, input.origin, part.body(), input.time, history ? part.kind() : null, false, key,
                     input.courseWork, input.feed, input.webAddress, input.chatRoute, input.imported);
         }).toList();
     }

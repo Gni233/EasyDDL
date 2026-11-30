@@ -264,6 +264,11 @@ final class AnnouncementDetails {
 
     private record DeadlineField(HomeworkDates.Date date) {}
 
+    static Long labelledSignupCutoff(String body, long sentAt, ZoneId zone) {
+        var field = labelledDeadline(List.of(Intake.withoutLinks(body).split("\\R")), sentAt, zone, EVENT_CUTOFF, PREVIOUS_EVENT_TIME);
+        return field == null || field.date() == null ? null : field.date().exactTime();
+    }
+
     private static DeadlineField labelledDeadline(List<String> lines, long published, ZoneId zone, Pattern marker, Pattern historical) {
         HomeworkDates.Date result = null;
         boolean labelledNextLine = false;

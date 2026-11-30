@@ -1,0 +1,70 @@
+package app.luohui.core;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+import app.luohui.core.Intake.Kind;
+import app.luohui.core.Intake.Source;
+
+public final class ChatNoticePartsCases {
+    public static final String ROOM = "园区信息群";
+    public static final String FORM = "https://forms.example.edu/apply/135";
+    public static final String MEETING = "https://meeting.tencent.com/dm/meeting183";
+    public static final String MANUAL = "https://docs.example.edu/handbook.pdf";
+    public static final String SIGNUP = "报名：校园开放日\n报名截止：明天 20:00\n报名入口：" + FORM;
+    public static final String SCHEDULE = "会议：课题组周会\n会议时间：后天 14:30\n参会链接：" + MEETING;
+    public static final String REFERENCE = "资料：实验室参观手册\n下载：" + MANUAL;
+    public static final String BODY = "【园区学生会】本周安排如下：\n1. " + SIGNUP + "\n2. " + SCHEDULE + "\n3. " + REFERENCE;
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final LocalDateTime SENT = LocalDateTime.of(2026, 11, 30, 9, 0);
+    private static final long TIME = SENT.atZone(ZONE).toInstant().toEpochMilli();
+
+    public static void main(String[] args) {
+        for (var source : List.of(Source.QQ, Source.WECHAT)) {
+            var parts = ChatNoticeParts.split(source, ROOM, BODY, TIME, ZONE);
+            require(parts.size() == 3, "independent sections are detected");
+            Map<Kind, Intake.Candidate> candidates = parts.stream().collect(Collectors.toMap(ChatNoticeParts.Part::kind,
+                    part -> Intake.parse(source, ROOM, part.body(), TIME, ZONE, null)));
+            check(candidates.get(Kind.EVENT), "校园开放日", FORM, due(1, 20, 0));
+            check(candidates.get(Kind.SCHEDULE), "课题组周会", MEETING, due(2, 14, 30));
+            check(candidates.get(Kind.REFERENCE), "实验室参观手册", MANUAL, null);
+        }
+        require(split(SCHEDULE + "\n会议：高压实验组会\n会议时间：明天 15:00\n参会链接：" + MEETING).size() == 2,
+                "two explicit sessions may use the same reusable meeting room");
+        require(split(SIGNUP + "\n会议：课题组周会\n会议时间：后天 14:30").size() == 2, "a day and time identify a linkless meeting");
+        require(split(SIGNUP + "\n资料：操作流程\n下载：" + MANUAL).get(1).kind() == Kind.REFERENCE,
+                "the explicit resource heading can supply the type");
+        require(split(SIGNUP + "\n" + REFERENCE + "\n备用地址：https://docs.example.edu/other.pdf").isEmpty(),
+                "competing links do not establish a single entry point");
+        require(split(SIGNUP + "\n" + REFERENCE.replace(MANUAL, FORM)).isEmpty(), "one form cannot own two unrelated actions");
+        require(split(SIGNUP + "\n报名截止：后天 20:00\n" + SCHEDULE).isEmpty(), "conflicting cutoffs do not become events");
+        require(split(SIGNUP + "\n" + SCHEDULE + "\n以上各项统一取消").isEmpty(), "shared changes are handled as one notice");
+        require(split(SIGNUP + "\n资料：自带证件").isEmpty(), "prerequisites without an action do not become references");
+        require(split(SIGNUP + "\n资料：" + MANUAL).isEmpty(), "an unnamed download is not an independent reference");
+        require(split(SIGNUP + "\n" + SCHEDULE.replace("后天", "暂定后天")).isEmpty(), "a tentative start is not split");
+        require(split(SIGNUP + "\n" + SCHEDULE.replace("后天", "明天或后天")).isEmpty(), "alternative dates do not resolve to one start");
+        var homework = split("第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00");
+        require(homework.size() == 2 && homework.stream().allMatch(part -> part.kind() == Kind.HOMEWORK), "homework uses the same entry");
+        require(ChatNoticeParts.split(Source.IMPORT, ROOM, BODY, TIME, ZONE).isEmpty(), "ordinary manual text keeps its behavior");
+        System.out.println("PASS mixed notification sections, precise actions, competing evidence and homework compatibility");
+    }
+
+    private static void check(Intake.Candidate candidate, String title, String link, Long due) {
+        require(candidate != null && candidate.title().equals(title) && link.equals(candidate.link()) && Objects.equals(candidate.due(), due),
+                "correct title, link and time for " + title);
+    }
+
+    private static long due(int days, int hour, int minute) {
+        return SENT.plusDays(days).withHour(hour).withMinute(minute).atZone(ZONE).toInstant().toEpochMilli();
+    }
+
+    private static List<ChatNoticeParts.Part> split(String body) { return ChatNoticeParts.split(Source.QQ, ROOM, body, TIME, ZONE); }
+
+    private static void require(boolean check, String problem) {
+        if (!check) throw new AssertionError(problem);
+    }
+}
