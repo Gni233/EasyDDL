@@ -29,6 +29,23 @@ public final class FeedRefresh {
 
     public record Result<T>(Target target, T loaded, String problem, boolean retryable) {}
 
+    public enum State { CHECKED, FAILED, STALE, UNAVAILABLE }
+
+    public record Report(State state, long added) {
+        public static final Report FAILED = new Report(State.FAILED, 0);
+        public static final Report STALE = new Report(State.STALE, 0);
+        public static final Report UNAVAILABLE = new Report(State.UNAVAILABLE, 0);
+
+        public String feedback() {
+            return switch (state) {
+                case CHECKED -> "已检查 · 新增来源 " + added + " 条";
+                case FAILED -> "";
+                case STALE -> "这个来源的汇入范围已更新。";
+                case UNAVAILABLE -> "本次检查未完成，可重试。";
+            };
+        }
+    }
+
     public interface Loader<T> { T read(Target target) throws Exception; }
     public interface Receiver<T> { void accept(Result<T> result) throws InterruptedException; }
 

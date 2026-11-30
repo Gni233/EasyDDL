@@ -107,7 +107,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BooleanSupplier;
 
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
@@ -215,6 +217,9 @@ public final class Workbench {
     private boolean rendering;
     private boolean syncing;
     private SwingWorker<Void, FeedRefresh.Result<WebFeeds.Loaded>> webRefresh;
+    private CompletableFuture<Void> webRun;
+    private Map<FeedRefresh.Target, CompletableFuture<FeedRefresh.Report>> webReports = Map.of();
+    private Runnable namedWebCoverageChanged;
     private PendingWebsites.Pending checkingWebsite;
     private boolean modelBusy;
     private Channel runningChat;
@@ -1632,6 +1637,10 @@ public final class Workbench {
     }
 
     private void showNamedSourceCoverage(SourceCoverage.Named named) {
+        if (named.source() == Source.IMPORT) {
+            showNamedWebCoverage(named);
+            return;
+        }
         var rule = inbox.rule();
         var lines = new ArrayList<String>();
         var feedback = IntakeFeedback.suggestion(inbox.directory(), rule, applicationNotices.bindings(), named, System.currentTimeMillis());
@@ -1662,7 +1671,7 @@ public final class Workbench {
                     feedback = null;
                 }
             }
-        } else if (named.source() == Source.APP) {
+        } else {
             var binding = applicationNotices.bindings().get(named.identity());
             lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
             String name = named.identity().isEmpty() ? named.label() : named.identity();
@@ -1672,12 +1681,6 @@ public final class Workbench {
                 connectionLine = lines.size();
                 lines.add(notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
             }
-        } else {
-            boolean connected = inbox.feeds().contains(named.identity());
-            if (connected) lines.addAll(feedChecks.coverage(List.of(named.identity()), rule, this::date).stream().map(FeedChecks.SourceStatus::text).toList());
-            else lines.add("当前未接入这个网页源。");
-            caption = connected && rule.usesWeb(named.identity()) ? "检查该网页" : "管理网页源";
-            action = connected && rule.usesWeb(named.identity()) ? () -> refreshFeeds(true, List.of(named.identity())) : this::manageFeeds;
         }
         lines.add(SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
         if (connectionLine >= 0) {
@@ -1695,6 +1698,51 @@ public final class Workbench {
         String[] buttons = {caption, "关闭"};
         if (JOptionPane.showOptionDialog(frame, scroll(summary), named.heading() + " · " + SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭") == 0) action.run();
+    }
+
+    private void showNamedWebCoverage(SourceCoverage.Named named) {
+        String address = named.identity();
+        var summary = area("", 5);
+        summary.setEditable(false);
+        var run = new JButton("检查来源");
+        var close = new JButton("关闭");
+        var pane = new JOptionPane(scroll(summary), JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION, null,
+                new Object[]{run, close}, close);
+        var dialog = pane.createDialog(frame, named.heading() + " · " + SourceCoverage.HEADING);
+        var message = new String[1];
+        Runnable update = () -> {
+            var rule = inbox.rule();
+            boolean configured = inbox.feeds().contains(address);
+            String coverage = configured ? feedChecks.coverage(List.of(address), rule, this::date).getFirst().text()
+                    : "当前未接入这个网页源。";
+            summary.setText(coverage + "\n" + SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date)
+                    + (message[0] == null || message[0].isEmpty() ? "" : "\n\n" + message[0]));
+            summary.setCaretPosition(0);
+            run.setText(!configured || !rule.usesWeb(address) ? "管理网页源" : rule.calendarFeed(address) ? "检查该日历" : "检查该网页");
+        };
+        namedWebCoverageChanged = update;
+        close.addActionListener(event -> dialog.dispose());
+        run.addActionListener(event -> {
+            var rule = inbox.rule();
+            if (!inbox.feeds().contains(address) || !rule.usesWeb(address)) {
+                dialog.dispose();
+                manageFeeds();
+                return;
+            }
+            run.setEnabled(false);
+            message[0] = "正在检查来源…";
+            update.run();
+            recheckWebSource(FeedRefresh.Target.from(rule, address), dialog::isShowing).thenAccept(report -> {
+                if (!dialog.isShowing()) return;
+                message[0] = report.feedback();
+                update.run();
+                run.setEnabled(true);
+            });
+        });
+        update.run();
+        dialog.setVisible(true);
+        if (namedWebCoverageChanged == update) namedWebCoverageChanged = null;
+        dialog.dispose();
     }
 
     private void showApplicationRecheck(SourceCoverage.Named named, List<String> lines, int connectionLine,
@@ -4717,6 +4765,7 @@ public final class Workbench {
     }
 
     private void updateWebStatus() {
+        if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         List<String> feeds = inbox.feeds();
         boolean enabled = inbox.rule().sources().contains(Source.IMPORT);
@@ -4838,6 +4887,22 @@ public final class Workbench {
     }
 
     private void refreshFeeds(boolean requested, List<String> feeds) {
+        refreshFeeds(requested, feeds, true);
+    }
+
+    private CompletableFuture<FeedRefresh.Report> recheckWebSource(FeedRefresh.Target target, BooleanSupplier wanted) {
+        if (!wanted.getAsBoolean() || !frame.isDisplayable()) return CompletableFuture.completedFuture(FeedRefresh.Report.UNAVAILABLE);
+        if (!inbox.feeds().contains(target.address()) || !target.matches(inbox.rule())) {
+            return CompletableFuture.completedFuture(FeedRefresh.Report.STALE);
+        }
+        var matching = webReports.get(target);
+        if (matching != null) return matching;
+        if (webRun != null) return webRun.thenCompose(result -> recheckWebSource(target, wanted));
+        refreshFeeds(false, List.of(target.address()), false);
+        return webReports.getOrDefault(target, CompletableFuture.completedFuture(FeedRefresh.Report.UNAVAILABLE));
+    }
+
+    private void refreshFeeds(boolean requested, List<String> feeds, boolean followChanges) {
         updateWebStatus();
         if (syncing) return;
         var rule = inbox.rule();
@@ -4849,6 +4914,8 @@ public final class Workbench {
             return;
         }
         var selectedTargets = activeFeeds.stream().map(targets::get).toList();
+        var reports = new LinkedHashMap<FeedRefresh.Target, CompletableFuture<FeedRefresh.Report>>();
+        for (var target : selectedTargets) reports.put(target, new CompletableFuture<>());
         var followed = new LinkedHashMap<String, AnnouncementHistory.Scope>();
         for (var target : selectedTargets) {
             var scope = target.scope();
@@ -4856,6 +4923,9 @@ public final class Workbench {
                     : scope.withFollowedTopics(inbox.followedTopics(target.address(), scope.topicRule())));
         }
         syncing = true;
+        var finished = new CompletableFuture<Void>();
+        webRun = finished;
+        webReports = reports;
         syncTimer.stop();
         updateWebStatus();
         if (requested) status.setText("正在更新网页源…");
@@ -4881,18 +4951,26 @@ public final class Workbench {
                 for (var result : results) {
                     var configured = inbox.feeds();
                     var target = result.target();
-                    if (!configured.contains(target.address()) || !target.matches(inbox.rule())) continue;
+                    var report = reports.get(target);
+                    if (!configured.contains(target.address()) || !target.matches(inbox.rule())) {
+                        report.complete(FeedRefresh.Report.STALE);
+                        continue;
+                    }
                     try {
                         if (result.loaded() == null) {
                             failed++;
                             feedChecks.record(configured, target, new FeedChecks.Result("", result.problem()), result.retryable(),
                                     System.currentTimeMillis());
+                            report.complete(FeedRefresh.Report.FAILED);
                         } else {
-                            added += saveWebFeed(configured, target, result.loaded());
+                            long count = saveWebFeed(configured, target, result.loaded());
+                            added += count;
+                            report.complete(new FeedRefresh.Report(FeedRefresh.State.CHECKED, count));
                         }
                     } catch (IOException unavailable) {
                         storageUnavailable = true;
                         if (result.loaded() != null) failed++;
+                        report.complete(FeedRefresh.Report.UNAVAILABLE);
                     }
                 }
                 updateWebStatus();
@@ -4901,21 +4979,28 @@ public final class Workbench {
             @Override protected void done() {
                 webRefresh = null;
                 syncing = false;
-                if (!frame.isDisplayable() || isCancelled()) return;
+                webReports = Map.of();
+                webRun = null;
+                List<String> changed = List.of();
                 try {
+                    if (!frame.isDisplayable() || isCancelled()) return;
                     get();
                     if (requested) status.setText("网页汇入 · 收录 " + added + " 条来源"
                             + (failed == 0 ? "" : " · " + failed + " 个源待重试"));
-                    var current = inbox.rule();
-                    var changed = current.activeWebFeeds(inbox.feeds()).stream()
-                            .filter(source -> !targets.containsKey(source) || !targets.get(source).matches(current)).toList();
-                    if (!changed.isEmpty()) refreshFeeds(requested, changed);
+                    if (followChanges) {
+                        var current = inbox.rule();
+                        changed = current.activeWebFeeds(inbox.feeds()).stream()
+                                .filter(source -> !targets.containsKey(source) || !targets.get(source).matches(current)).toList();
+                    }
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException failed) {
                     storageUnavailable = true;
                     if (requested) status.setText("网页源更新失败。");
                 } finally {
+                    reports.values().forEach(report -> report.complete(FeedRefresh.Report.UNAVAILABLE));
+                    finished.complete(null);
+                    if (!changed.isEmpty()) refreshFeeds(requested, changed);
                     updateWebStatus();
                     scheduleWebRefresh(storageUnavailable ? 60_000 : 3500);
                 }

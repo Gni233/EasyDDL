@@ -35,6 +35,7 @@ import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.FeedRefresh;
 import app.luohui.core.PendingWebAddress;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeExamples;
@@ -126,6 +127,7 @@ public final class MainActivity extends Activity {
     private int returnedLookup;
     private boolean resolvingReturned;
     private NamedNotificationCheck namedNotificationCheck;
+    private Runnable namedWebCoverageChanged;
     private boolean resumed;
     private LinearLayout root;
     private ScrollView scroll;
@@ -167,6 +169,7 @@ public final class MainActivity extends Activity {
             if (!settingsOpen && openedId < 0 && timeline != null) renderTimeline();
             else render(true);
             if (namedNotificationCheck != null) namedNotificationCheck.resume();
+            if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
             courseAnswersChanged.run();
             learnHomework();
         }
@@ -1893,6 +1896,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showNamedSourceCoverage(SourceCoverage.Named named, NotificationReplay.NamedRequest restored, boolean waitingForSettings) {
+        if (named.source() == Intake.Source.IMPORT) {
+            showNamedWebCoverage(named);
+            return;
+        }
         var rule = preferences.rule();
         var apps = preferences.appNotices();
         var lines = new ArrayList<String>();
@@ -1915,7 +1922,7 @@ public final class MainActivity extends Activity {
                 caption = namedNotificationAction(named);
                 action = null;
             }
-        } else if (named.source() == Intake.Source.APP) {
+        } else {
             var binding = apps.get(named.identity());
             lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
             String name = named.identity().isEmpty() ? named.label() : named.identity();
@@ -1926,12 +1933,6 @@ public final class MainActivity extends Activity {
             canRecheck = binding != null && (named.kind() == null || binding.scope().kinds().contains(named.kind()));
             caption = canRecheck ? namedNotificationAction(named) : binding == null ? "接入该应用通知" : "调整该应用范围";
             action = () -> composeInstruction(null, null, "汇入应用「" + name + "」的");
-        } else {
-            if (preferences.webFeeds().contains(named.identity())) lines.addAll(WebFeedJob.checks(this)
-                    .coverage(List.of(named.identity()), rule, Reminders::date).stream().map(FeedChecks.SourceStatus::text).toList());
-            else lines.add("当前未接入这个网页源。");
-            caption = "管理网页源";
-            action = this::manageFeeds;
         }
         int retainedLine = lines.size();
         lines.add(SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
@@ -1990,6 +1991,52 @@ public final class MainActivity extends Activity {
             if (namedNotificationCheck == check) namedNotificationCheck = null;
         });
         if (restored != null) check.restore(restored, waitingForSettings);
+    }
+
+    private void showNamedWebCoverage(SourceCoverage.Named named) {
+        String address = named.identity();
+        var body = dialogContent();
+        var details = ui.text("", 14, Paper.INK, false);
+        ui.add(body, details, 0);
+        var result = ui.text("", 13, Paper.MUTED, false);
+        result.setVisibility(View.GONE);
+        result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(body, result, 8);
+        var dialog = new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING)
+                .setView(scrollDialog(body)).setNegativeButton("关闭", null).setPositiveButton("检查来源", null).show();
+        var run = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable update = () -> {
+            var rule = preferences.rule();
+            boolean configured = preferences.webFeeds().contains(address);
+            var coverage = configured ? WebFeedJob.checks(this).coverage(List.of(address), rule, Reminders::date).get(0).text()
+                    : "当前未接入这个网页源。";
+            details.setText(coverage + "\n" + SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
+            run.setText(!configured || !rule.usesWeb(address) ? "管理网页源" : rule.calendarFeed(address) ? "检查该日历" : "检查该网页");
+        };
+        namedWebCoverageChanged = update;
+        dialog.setOnDismissListener(ignored -> {
+            if (namedWebCoverageChanged == update) namedWebCoverageChanged = null;
+        });
+        update.run();
+        run.setOnClickListener(view -> {
+            var rule = preferences.rule();
+            if (!preferences.webFeeds().contains(address) || !rule.usesWeb(address)) {
+                dialog.dismiss();
+                manageFeeds();
+                return;
+            }
+            run.setEnabled(false);
+            result.setVisibility(View.VISIBLE);
+            result.setText("正在检查来源…");
+            WebFeedJob.recheck(this, FeedRefresh.Target.from(rule, address)).thenAccept(report -> main.post(() -> {
+                if (isDestroyed() || !dialog.isShowing()) return;
+                update.run();
+                String feedback = report.feedback();
+                result.setText(feedback);
+                result.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
+                run.setEnabled(true);
+            }));
+        });
     }
 
     private String namedNotificationAction(SourceCoverage.Named named) {

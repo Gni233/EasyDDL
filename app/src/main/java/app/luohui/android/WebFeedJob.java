@@ -25,10 +25,10 @@ import android.util.Log;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -41,7 +41,8 @@ public final class WebFeedJob extends JobService {
     private static final String CANDIDATE = "candidate";
     private static final String NEXT_CHECK = "nextCheck";
     private static final Object FEED_WRITES = new Object();
-    private static final Set<String> ACTIVE_FEEDS = new LinkedHashSet<>();
+    private static final LinkedHashMap<String, Read> ACTIVE_FEEDS = new LinkedHashMap<>();
+    private static final ExecutorService namedChecks = Executors.newSingleThreadExecutor();
     private static volatile boolean automaticRunning;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -49,8 +50,34 @@ public final class WebFeedJob extends JobService {
     private final LinkedHashMap<Integer, Run> running = new LinkedHashMap<>();
 
     private record Run(JobParameters parameters, Future<?> future) {}
+    private record Read(FeedRefresh.Target target, CompletableFuture<FeedRefresh.Report> report) {
+        Read(FeedRefresh.Target target) { this(target, new CompletableFuture<>()); }
+    }
 
     static FeedChecks checks(Context context) { return new FeedChecks(context.getFilesDir().toPath()); }
+
+    static CompletableFuture<FeedRefresh.Report> recheck(Context context, FeedRefresh.Target target) {
+        var app = context.getApplicationContext();
+        var preferences = new Preferences(app);
+        Read read;
+        synchronized (ACTIVE_FEEDS) {
+            if (!preferences.webFeeds().contains(target.address()) || !target.matches(preferences.rule())) {
+                return CompletableFuture.completedFuture(FeedRefresh.Report.STALE);
+            }
+            var running = ACTIVE_FEEDS.get(target.address());
+            if (running != null) return target.equals(running.target()) ? running.report()
+                    : running.report().thenCompose(result -> recheck(app, target));
+            read = new Read(target);
+            ACTIVE_FEEDS.put(target.address(), read);
+        }
+        namedChecks.execute(() -> {
+            try { refresh(app, null, List.of(read)); }
+            catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
+            catch (Exception failure) { Log.w("Luohui", "Web source check failed: " + failure.getClass().getSimpleName()); }
+            finally { new Handler(Looper.getMainLooper()).post(() -> scheduleFeeds(app, false)); }
+        });
+        return read.report();
+    }
 
     static boolean scheduled(Context context) {
         return automaticRunning || context.getSystemService(JobScheduler.class).getPendingJob(AUTOMATIC) != null;
@@ -212,16 +239,38 @@ public final class WebFeedJob extends JobService {
         var configured = preferences.webFeeds();
         var journal = checks(this);
         var active = automatic ? journal.plan(configured, rule, System.currentTimeMillis()).due() : rule.activeWebFeeds(configured);
-        var pending = new LinkedHashSet<String>();
-        synchronized (FEED_WRITES) {
+        var pending = new ArrayList<Read>();
+        synchronized (ACTIVE_FEEDS) {
             for (String source : active) {
-                if ((requested == null || requested.equals(source)) && ACTIVE_FEEDS.add(source)) pending.add(source);
+                if (requested != null && !requested.equals(source) || ACTIVE_FEEDS.containsKey(source)) continue;
+                var read = new Read(FeedRefresh.Target.from(rule, source));
+                pending.add(read);
+                ACTIVE_FEEDS.put(source, read);
             }
         }
-        if (pending.isEmpty()) return;
-        try (var inbox = new InboxStore(this)) {
-            var sources = List.copyOf(pending);
-            var targets = sources.stream().map(source -> FeedRefresh.Target.from(rule, source)).collect(java.util.stream.Collectors.toList());
+        refresh(this, network, pending);
+    }
+
+    private static void refresh(Context context, Network network, List<Read> reads) throws Exception {
+        if (reads.isEmpty()) return;
+        var pending = new LinkedHashMap<String, Read>();
+        for (var read : reads) pending.put(read.target().address(), read);
+        try (var inbox = new InboxStore(context)) {
+            var preferences = new Preferences(context);
+            var configured = preferences.webFeeds();
+            var rule = preferences.rule();
+            var targets = new ArrayList<FeedRefresh.Target>();
+            for (var read : reads) {
+                var target = read.target();
+                if (configured.contains(target.address()) && target.matches(rule)) targets.add(target);
+                else {
+                    pending.remove(target.address());
+                    settle(read, FeedRefresh.Report.STALE);
+                }
+            }
+            if (targets.isEmpty()) return;
+            var journal = checks(context);
+            var sources = List.copyOf(pending.keySet());
             var followed = new LinkedHashMap<String, AnnouncementHistory.Scope>();
             for (var target : targets) {
                 var scope = target.scope();
@@ -239,36 +288,42 @@ public final class WebFeedJob extends JobService {
                         articles.getOrDefault(source, java.util.Collections.emptyMap()), System.currentTimeMillis(),
                         target.name(), target.verified() ? publicConnections : connections);
             }, result -> {
-                boolean saved = false;
+                var report = FeedRefresh.Report.UNAVAILABLE;
                 try {
+                    long[] added = {0};
+                    boolean saved;
                     synchronized (FEED_WRITES) {
-                        saved = preferences.withCurrentWebScope(result.target(), currentFeeds -> saveFeed(inbox, journal, currentFeeds, result));
+                        saved = preferences.withCurrentWebScope(result.target(), currentFeeds -> added[0] = saveFeed(inbox, journal, currentFeeds, result));
                     }
+                    report = !saved ? FeedRefresh.Report.STALE : result.loaded() == null ? FeedRefresh.Report.FAILED
+                            : new FeedRefresh.Report(FeedRefresh.State.CHECKED, added[0]);
+                    if (saved) InboxStore.changed();
                 } catch (IOException | RuntimeException failure) {
                     Log.w("Luohui", "Web source write failed: " + failure.getClass().getSimpleName());
                 } finally {
-                    synchronized (FEED_WRITES) {
-                        String source = result.target().address();
-                        pending.remove(source);
-                        ACTIVE_FEEDS.remove(source);
-                    }
+                    settle(pending.remove(result.target().address()), report);
                 }
-                if (saved) InboxStore.changed();
             });
         } finally {
-            synchronized (FEED_WRITES) { ACTIVE_FEEDS.removeAll(pending); }
+            for (var read : pending.values()) settle(read, FeedRefresh.Report.UNAVAILABLE);
         }
     }
 
-    private static void saveFeed(InboxStore inbox, FeedChecks journal, List<String> configured,
+    private static void settle(Read read, FeedRefresh.Report report) {
+        synchronized (ACTIVE_FEEDS) { ACTIVE_FEEDS.remove(read.target().address(), read); }
+        read.report().complete(report);
+    }
+
+    private static long saveFeed(InboxStore inbox, FeedChecks journal, List<String> configured,
                                  FeedRefresh.Result<FeedDiscovery.Loaded> result) throws IOException, InterruptedException {
         String source = result.target().address();
         var loaded = result.loaded();
         var check = new FeedChecks.Result("", result.problem());
+        long added = 0;
         if (loaded != null) {
             for (var entry : loaded.entries()) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                inbox.captureFeed(source, entry);
+                if (inbox.captureFeed(source, entry).added()) added++;
             }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             var calendar = loaded.calendar();
@@ -278,5 +333,6 @@ public final class WebFeedJob extends JobService {
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         journal.record(configured, result.target(), check, result.retryable(), System.currentTimeMillis());
+        return added;
     }
 }
