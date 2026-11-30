@@ -14,6 +14,7 @@ import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeExamples;
+import app.luohui.core.IntakeFeedback;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.NotificationReplay;
@@ -1418,6 +1419,16 @@ public final class Workbench {
             }
             add(form, options, 0);
             add(form, hint, 4);
+            if (initial.isBlank()) {
+                var feedback = IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
+                if (feedback != null) {
+                    add(form, wrapped(feedback.message(), PAPER), 5);
+                    add(form, button(IntakeFeedback.REVIEW, false, event -> {
+                        SwingUtilities.getWindowAncestor(form).dispose();
+                        SwingUtilities.invokeLater(() -> reviewIntakeFeedback(feedback));
+                    }), 4);
+                }
+            }
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
             if (config.configured()) add(form, label("常见查询和基本规则在本机处理。复杂要求使用模型。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
@@ -3092,6 +3103,17 @@ public final class Workbench {
         } catch (Exception unavailable) { error("无法保存应用通知范围。"); }
     }
 
+    private void reviewIntakeFeedback(IntakeFeedback.Suggestion feedback) {
+        if (feedback.application()) {
+            var change = feedback.applicationChange(applicationNotices.bindings(), inbox.rule());
+            if (change != null) { confirmApplicationNotices(List.of(change)); return; }
+        } else {
+            var plan = feedback.groupPlan(inbox.ruleSnapshot());
+            if (plan != null) { confirmPlan(plan, null); return; }
+        }
+        error("汇入范围已变化，请重新核对。");
+    }
+
     private Object intakeReview(JTextArea summary, IntakeExamples examples) {
         if (!examples.available()) return scroll(summary);
         var panel = new JPanel(new BorderLayout(0, 6));
@@ -3606,6 +3628,7 @@ public final class Workbench {
                             || !updated.plan().currentLearning(current, inbox.homeworkPatterns())
                             || (!manual && !settings.automatic())) return;
                     var results = inbox.capture(scan.messages());
+                    IntakeFeedback.observe(inbox.directory(), scan.feedback(), System.currentTimeMillis());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
                     if (!updated.equals(saved)) {
                         settings.record(next.path(), updated);

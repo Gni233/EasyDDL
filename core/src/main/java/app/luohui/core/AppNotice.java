@@ -168,7 +168,7 @@ public final class AppNotice {
             return result.included() ? result.candidate() : null;
         }
 
-        IntakeProbe.Match probe(String context, String text, long timestamp, ZoneId zone, List<String> exclusions) {
+        public IntakeProbe.Match probe(String context, String text, long timestamp, ZoneId zone, List<String> exclusions) {
             var source = Intake.Source.APP;
             var route = route(exclusions);
             var candidate = Intake.applyTopic(route, source, context, text, timestamp, zone,

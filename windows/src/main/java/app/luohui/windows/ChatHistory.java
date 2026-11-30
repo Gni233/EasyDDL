@@ -164,7 +164,8 @@ final class ChatHistory {
         }
     }
 
-    record Scan(List<Input> messages, int groups, boolean partial, String state, Saved progress) {}
+    record Scan(List<Input> messages, int groups, boolean partial, String state, Saved progress,
+                List<app.luohui.core.IntakeFeedback.Signal> feedback) {}
 
     private ChatHistory() {}
 
@@ -486,8 +487,13 @@ final class ChatHistory {
         partial |= courseScoped ? checksCourseGroups && (confirmed.isEmpty() || !ambiguous.isEmpty()) : confirmed.size() < requests.size();
         partial |= !unclearWechatRooms.isEmpty() || wechatCoverage != null && (wechatCoverage.unread() > 0 || wechatCoverage.unclearRooms() > 0);
         long newest = samePlan ? saved.newest() : 0;
+        var feedback = new ArrayList<app.luohui.core.IntakeFeedback.Signal>();
+        java.util.function.BiConsumer<String, app.luohui.core.IntakeFeedback.Signal> observe = state.equals("DONE") && rule.requireAllKeywords()
+                ? (group, signal) -> {
+                    if (signal != null && allowed.contains(ChatGroups.key(group)) && feedback.size() < 256) feedback.add(signal);
+                } : null;
         for (var fields : received) {
-            Input input = message(fields, channel, rule, requests.isEmpty() ? course : "", zone, homeworkSince, learned);
+            Input input = message(fields, channel, rule, requests.isEmpty() ? course : "", zone, homeworkSince, learned, observe);
             if (input != null && !unclearWechatRooms.contains(ChatGroups.key(input.origin()))
                     && (courseScoped ? input.chosen() != Kind.HOMEWORK || allowed.contains(ChatGroups.key(input.origin()))
                     : requests.isEmpty() || allowed.contains(ChatGroups.key(input.origin())))) {
@@ -525,7 +531,7 @@ final class ChatHistory {
         if (!state.equals("DONE")) wechatCoverage = samePlan ? saved.wechatCoverage() : null;
         var progress = new Saved(plan, lastCheck, Map.copyOf(existing), Set.copyOf(ambiguous), Set.copyOf(missing), newest, covered,
                 pass, nextCheck, state, checkedGroups, lastPartial, wechatCoverage, foregroundOnly && pass != null);
-        return new Scan(List.copyOf(messages), groups, partial, state, progress);
+        return new Scan(List.copyOf(messages), groups, partial, state, progress, List.copyOf(feedback));
     }
 
     static String searchDates(List<Query> terms, String homeworkStart) {
@@ -547,6 +553,11 @@ final class ChatHistory {
 
     static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince,
                          HomeworkPatterns.Rules learned) {
+        return message(fields, channel, rule, course, zone, homeworkSince, learned, null);
+    }
+
+    private static Input message(String[] fields, Channel channel, Rule rule, String course, ZoneId zone, LocalDate homeworkSince,
+                         HomeworkPatterns.Rules learned, java.util.function.BiConsumer<String, app.luohui.core.IntakeFeedback.Signal> observe) {
         try {
             String origin = text(fields[1]).strip();
             String body = text(fields[3]).strip();
@@ -565,6 +576,8 @@ final class ChatHistory {
                 }
             }
             var candidate = check.candidate();
+            if (observe != null) observe.accept(origin, app.luohui.core.IntakeFeedback.chat(rule, channel.source, origin, candidate,
+                    origin, body, check.included(), received));
             if (!check.included() || candidate.kind() == Kind.HOMEWORK && !groupMatchesCourse(channel, origin, course)) return null;
             return new Input(channel, origin, body, received, candidate.kind(), false,
                     evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, received));

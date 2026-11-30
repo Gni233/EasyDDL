@@ -38,6 +38,7 @@ import app.luohui.core.FeedChecks;
 import app.luohui.core.PendingWebAddress;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeExamples;
+import app.luohui.core.IntakeFeedback;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
@@ -1484,6 +1485,16 @@ public final class MainActivity extends Activity {
             }
             ui.add(content, options, 5);
             ui.add(content, hint, 6);
+            if (initial.isBlank()) {
+                var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
+                if (feedback != null) {
+                    ui.add(content, ui.text(feedback.message(), 13, Paper.MUTED, false), 7);
+                    ui.add(content, ui.button(IntakeFeedback.REVIEW, false, () -> {
+                        dialog.dismiss();
+                        reviewIntakeFeedback(feedback);
+                    }), 5);
+                }
+            }
         }
         if (dialog.getWindow() != null) dialog.getWindow().setWindowAnimations(R.style.IntakeDialogMotion);
         dialog.show();
@@ -1646,6 +1657,17 @@ public final class MainActivity extends Activity {
                         enableCapture();
                     } catch (Exception unavailable) { toast(instructionError(unavailable)); }
                 }).show();
+    }
+
+    private void reviewIntakeFeedback(IntakeFeedback.Suggestion feedback) {
+        if (feedback.application()) {
+            var change = feedback.applicationChange(preferences.appNotices(), preferences.rule());
+            if (change != null) { confirmApplicationNotices(List.of(change)); return; }
+        } else {
+            var plan = feedback.groupPlan(preferences.ruleSnapshot());
+            if (plan != null) { confirmPlan(plan); return; }
+        }
+        toast("汇入范围已变化，请重新核对。");
     }
 
     private AlertDialog.Builder intakeReview(String title, String summary, IntakeExamples examples) {

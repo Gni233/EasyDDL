@@ -7,6 +7,7 @@ import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.IntakeFeedback;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
 import app.luohui.core.SyncFields;
@@ -610,7 +611,14 @@ final class InboxStore extends SQLiteOpenHelper {
                 ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation)
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().map(ChatNoticeParts.Part::body).toList());
-        if (conversation != null && result.id() > 0 && preferences.rule().courseGroup(source, group)) CourseSyncJob.schedule(context);
+        var full = preferences.rule();
+        if (parts.isEmpty() && group != null && !group.isBlank()
+                && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
+            var candidate = Intake.parse(source, origin, body, timestamp, zone, null);
+            IntakeFeedback.observe(context.getFilesDir().toPath(), IntakeFeedback.chat(full, source, group, candidate,
+                    origin, body, result.id() > 0, timestamp), System.currentTimeMillis());
+        }
+        if (conversation != null && result.id() > 0 && full.courseGroup(source, group)) CourseSyncJob.schedule(context);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -621,8 +629,12 @@ final class InboxStore extends SQLiteOpenHelper {
     void captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp) {
         String text = trim(app.luohui.core.AppNotice.original(title, body), 12_000);
         String origin = binding.context(title);
-        var candidate = binding.candidate(origin, text, timestamp, ZoneId.systemDefault(), preferences.rule().excludedKeywords());
-        if (candidate == null) return;
+        var rule = preferences.rule();
+        var result = binding.probe(origin, text, timestamp, ZoneId.systemDefault(), rule.excludedKeywords());
+        if (binding.scope().requireAllKeywords()) IntakeFeedback.observe(context.getFilesDir().toPath(),
+                IntakeFeedback.application(binding, rule, result, origin, text, timestamp), System.currentTimeMillis());
+        if (!result.included()) return;
+        var candidate = result.candidate();
         var saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
                 null, null, null, candidate, null, binding.identity());
         if (saved.added()) {

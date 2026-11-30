@@ -5,6 +5,7 @@ import app.luohui.core.ChatSignupChange;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
+import app.luohui.core.IntakeFeedback;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CalendarCoverage;
@@ -761,8 +762,11 @@ final class DesktopInbox {
         if (!binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return Result.skipped();
         String body = limited(AppNotice.original(notice.title(), notice.body()), 12_000);
         String origin = binding.context(notice.title());
-        var candidate = binding.candidate(origin, body, notice.time(), zone, rule.excludedKeywords());
-        if (candidate == null) return Result.skipped();
+        var result = binding.probe(origin, body, notice.time(), zone, rule.excludedKeywords());
+        if (binding.scope().requireAllKeywords()) IntakeFeedback.observe(directory(),
+                IntakeFeedback.application(binding, rule, result, origin, body, notice.time()), System.currentTimeMillis());
+        if (!result.included()) return Result.skipped();
+        var candidate = result.candidate();
         var day = Instant.ofEpochMilli(notice.time()).atZone(zone).toLocalDate();
         String key = applicationDelivery(binding.identity(), day, body);
         return capture(new Input(Channel.APP, origin, body, notice.time(), null, false, key, null, null,
