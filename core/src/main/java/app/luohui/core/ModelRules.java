@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class ModelRules {
@@ -238,10 +239,12 @@ public final class ModelRules {
                 }
             }
         }
+        boolean keepKeywordCondition = words.equals(current.keywords()) && Intake.explicitKeywords(instruction) == null;
         var proposed = new Intake.Rule(sources, kinds, hours, (boolean) change, words,
-                Intake.retainFilters(scopes, current.scopes(), sources, kinds, words))
-                .withFilterWords(exclusions(values, current.excludedKeywords(), instruction, null, null),
-                        topicWords(values, kinds, current.topicKeywords()))
+                Intake.retainFilters(scopes, current.scopes(), sources, kinds, words, keepKeywordCondition),
+                Map.of(), Map.of(), Set.of(), false, exclusions(values, current.excludedKeywords(), instruction, null, null),
+                topicWords(values, kinds, current.topicKeywords()), List.of(), Map.of(), Set.of(),
+                keepKeywordCondition && current.requireAllKeywords())
                 .withChatSelection(current, changes, instruction);
         var web = new LinkedHashMap<Integer, Intake.Scope>();
         if (values.has("webScopes")) {
@@ -400,6 +403,7 @@ public final class ModelRules {
 
     static JSONObject scopeObject(Intake.Scope scope) throws Exception {
         var value = new JSONObject().put("kinds", enumArray(scope.kinds())).put("keywords", new JSONArray(scope.keywords()));
+        if (scope.requireAllKeywords()) value.put("requireAllKeywords", true);
         if (!scope.excludedKeywords().isEmpty()) value.put("excludedKeywords", new JSONArray(scope.excludedKeywords()));
         if (!scope.topicKeywords().isEmpty()) value.put("topicKeywords", new JSONArray(scope.topicKeywords()));
         return value;
@@ -410,6 +414,7 @@ public final class ModelRules {
                 Update the filters of one source, website, or chat group already chosen by the app. Output only one JSON object
                 with kinds (nonempty subset of HOMEWORK, EVENT, REFERENCE, OTHER, SCHEDULE), keywords (up to eight literal inclusion words),
                 optional excludedKeywords and topicKeywords. Keep existing filters unless the current instruction changes them.
+                If the current scope has requireAllKeywords, the app preserves the existing matching mode. Do not output that field.
                 If the user asks for 只收报名, set kinds to ["EVENT"]. If the user asks to remove keyword restrictions, set keywords to [].
                 Topic keywords only apply to OTHER. Do not output addresses, group names, identities, source changes, or reminders.
                 If the request is not a filter change for the already chosen source (for example 关闭整个网页汇入),
@@ -436,7 +441,8 @@ public final class ModelRules {
     static Intake.Scope readScope(JSONObject scope) throws Exception {
         var kinds = enumSet(scope.getJSONArray("kinds"), Intake.Kind.class);
         return new Intake.Scope(kinds, keywords(scope.getJSONArray("keywords")),
-                scope.has("excludedKeywords") ? keywords(scope.getJSONArray("excludedKeywords")) : List.of(), topicWords(scope, kinds, List.of()));
+                scope.has("excludedKeywords") ? keywords(scope.getJSONArray("excludedKeywords")) : List.of(), topicWords(scope, kinds, List.of()),
+                false, scope.has("requireAllKeywords") && scope.getBoolean("requireAllKeywords"));
     }
 
     private static Intake.Scope draftScope(JSONObject scope, Intake.Scope previous, String instruction,
@@ -444,7 +450,8 @@ public final class ModelRules {
         var kinds = enumSet(scope.getJSONArray("kinds"), Intake.Kind.class);
         return new Intake.Scope(kinds, keywords(scope.getJSONArray("keywords")),
                 exclusions(scope, previous == null ? List.of() : previous.excludedKeywords(), instruction, source, target),
-                topicWords(scope, kinds, previous == null ? List.of() : previous.topicKeywords()));
+                topicWords(scope, kinds, previous == null ? List.of() : previous.topicKeywords()), false,
+                previous != null && previous.requireAllKeywords());
     }
 
     private static List<String> topicWords(JSONObject value, EnumSet<Intake.Kind> kinds, List<String> previous) throws Exception {
@@ -523,7 +530,7 @@ public final class ModelRules {
                 var scope = readScope(value);
                 boolean calendar = value.optBoolean("calendar", scope.kinds().equals(EnumSet.of(Intake.Kind.SCHEDULE)));
                 scopes.put(FeedReader.address(key).toString(), new Intake.Scope(scope.kinds(), scope.keywords(), scope.excludedKeywords(),
-                        scope.topicKeywords(), calendar));
+                        scope.topicKeywords(), calendar, scope.requireAllKeywords()));
             }
             return scopes;
         } catch (Exception invalid) { throw new IllegalArgumentException("无法读取网页范围。", invalid); }

@@ -62,7 +62,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
         private static Intake.Scope localScope(Intake.Rule full, Intake.Rule route) {
             var exclusions = route.excludedKeywords().stream().filter(word -> !full.excludedKeywords().contains(word))
                     .collect(java.util.stream.Collectors.toList());
-            return new Intake.Scope(route.kinds(), route.keywords(), exclusions, route.topicKeywords());
+            return new Intake.Scope(route.kinds(), route.keywords(), exclusions, route.topicKeywords(), false, route.requireAllKeywords());
         }
     }
 
@@ -93,12 +93,20 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
     static Intake.Scope localScope(Intake.Rule current, Intake.Scope scope, String requirement) {
         var kinds = scope.kinds();
         var keywords = scope.keywords();
+        boolean all = scope.requireAllKeywords();
         var excluded = new ArrayList<>(scope.excludedKeywords());
         for (String clause : requirement.split("[；;\\n]+")) {
             String plain = PREFIX.matcher(Intake.normalize(clause)).replaceFirst("").replaceFirst("[。！!]+$", "").strip();
             if (plain.isEmpty()) continue;
             if (clearsKeywords(plain)) {
                 keywords = List.of();
+                all = false;
+                continue;
+            }
+            var together = ApplicationIntake.allKeywords(plain);
+            if (together != null) {
+                keywords = together;
+                all = true;
                 continue;
             }
             var category = CATEGORY.matcher(plain);
@@ -111,12 +119,16 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
                 if (category.group(1).equals("只收") || category.group(1).equals("仅收")) kinds = picked;
                 else kinds.addAll(picked);
             } else if (word.matches()) {
-                var next = words(word.group(2));
+                String terms = word.group(2);
+                var next = terms.contains("或") ? ApplicationIntake.anyKeywords(terms) : words(terms);
                 if (word.group(1) != null || plain.startsWith("关键词加上") || plain.startsWith("关键词添加")) {
                     var joined = new ArrayList<>(keywords);
                     joined.addAll(next);
                     keywords = validatedWords(joined);
-                } else keywords = next;
+                } else {
+                    keywords = next;
+                    all = false;
+                }
             } else if (remove.matches()) {
                 var selected = words(remove.group(1)).stream().map(Intake::normalize).collect(java.util.stream.Collectors.toSet());
                 if (current.excludedKeywords().stream().map(Intake::normalize).anyMatch(selected::contains)) {
@@ -129,7 +141,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
             } else if (plain.matches("清空排除词|清除排除词")) excluded.clear();
             else return null;
         }
-        return new Intake.Scope(kinds, keywords, excluded, scope.topicKeywords());
+        return new Intake.Scope(kinds, keywords, excluded, scope.topicKeywords(), scope.calendar(), all);
     }
 
     static boolean clearsKeywords(String clause) {
@@ -192,14 +204,16 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
         var scopes = new EnumMap<Intake.Source, Intake.Scope>(Intake.Source.class);
         scopes.putAll(current.scopes());
         if (!kinds.containsAll(after.kinds()) && !kinds.isEmpty()) for (var source : sources) {
-            if (source != target.source) scopes.putIfAbsent(source, new Intake.Scope(kinds, current.keywords(), List.of(), current.topicKeywords()));
+            if (source != target.source) scopes.putIfAbsent(source, new Intake.Scope(kinds, current.keywords(), List.of(), current.topicKeywords(),
+                    false, current.requireAllKeywords()));
         }
         sources.add(target.source);
         kinds.addAll(after.kinds());
         scopes.put(target.source, after);
         return new Intake.Rule(sources, kinds, current.reminderHours(), current.notifyChanges(), current.keywords(),
                 scopes, current.chatGroups(), current.webScopes(), current.verifiedWebsites(), current.currentQqCourses(),
-                current.excludedKeywords(), current.topicKeywords(), current.chatAdditions(), current.websiteNames(), current.courseProviders());
+                current.excludedKeywords(), current.topicKeywords(), current.chatAdditions(), current.websiteNames(), current.courseProviders(),
+                current.requireAllKeywords());
     }
 
     List<String> websiteMemory() { return target.address.isEmpty() ? List.of() : List.of(RememberedWebsite.id(target.address)); }

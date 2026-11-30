@@ -321,7 +321,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var routes = setup.rule().chatRoutes(filter.source(), filter.group());
             for (var route : routes) {
                 var selected = filter.selected(route.kinds());
-                if (!selected.isEmpty()) scopes.add(new Intake.Scope(selected, route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary());
+                if (!selected.isEmpty()) scopes.add(new Intake.Scope(selected, route.keywords(), route.excludedKeywords(), route.topicKeywords(),
+                        false, route.requireAllKeywords()).summary());
             }
             if (filter.clearsKeywords()) scopes.add("不限关键词");
             if (routes.stream().anyMatch(Intake.Rule::currentQqCourses)) scopes.add("作业按本学期课程核对");

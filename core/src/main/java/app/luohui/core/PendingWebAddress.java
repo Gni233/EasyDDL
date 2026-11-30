@@ -168,6 +168,6 @@ public final class PendingWebAddress {
         sources.add(Intake.Source.IMPORT);
         return new Intake.Rule(sources, rule.kinds(), rule.reminderHours(), rule.notifyChanges(), rule.keywords(), rule.scopes(), rule.chatGroups(),
                 rule.webScopes(), rule.verifiedWebsites(), rule.currentQqCourses(), rule.excludedKeywords(), rule.topicKeywords(),
-                rule.chatAdditions(), rule.websiteNames(), rule.courseProviders());
+                rule.chatAdditions(), rule.websiteNames(), rule.courseProviders(), rule.requireAllKeywords());
     }
 }

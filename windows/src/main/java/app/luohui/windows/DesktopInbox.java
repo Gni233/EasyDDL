@@ -1820,7 +1820,8 @@ final class DesktopInbox {
                     Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
                     Intake.keywords(values.getProperty("rule.topicKeywords", "")), ModelRules.decodeChatAdditions(values.getProperty("rule.chatAdditions", "")),
                     ModelRules.decodeWebsiteNames(values.getProperty("rule.websiteNames", "")),
-                    IntakeConnections.decodeCourseProviders(values.getProperty("rule.courseProviders", "")));
+                    IntakeConnections.decodeCourseProviders(values.getProperty("rule.courseProviders", "")),
+                    Boolean.parseBoolean(values.getProperty("rule.requireAllKeywords", "false")));
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
@@ -2015,6 +2016,7 @@ final class DesktopInbox {
         put(values, "rule.hours", newRule.reminderHours());
         put(values, "rule.change", newRule.notifyChanges());
         put(values, "rule.keywords", String.join("\n", newRule.keywords()));
+        put(values, "rule.requireAllKeywords", newRule.requireAllKeywords());
         put(values, "rule.excludedKeywords", String.join("\n", newRule.excludedKeywords()));
         put(values, "rule.topicKeywords", String.join("\n", newRule.topicKeywords()));
         put(values, "rule.sourceScopes", ModelRules.encodeScopes(newRule));

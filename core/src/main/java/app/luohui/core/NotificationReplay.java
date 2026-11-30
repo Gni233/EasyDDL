@@ -66,6 +66,7 @@ public final class NotificationReplay {
                     .append(String.join("\t", addition.scope().excludedKeywords())).append('\n')
                     .append(String.join("\t", addition.scope().topicKeywords()));
             if (addition.requiresCourseMatch()) text.append("\ncurrent-course");
+            if (addition.scope().requireAllKeywords()) text.append("\nall-keywords");
         }
         text.append('\n').append(String.join("\t", rule.excludedKeywords()));
         return CourseProgress.hash(text.toString());
@@ -76,6 +77,7 @@ public final class NotificationReplay {
                 .append(String.join("\t", rule.keywords())).append('\n').append(String.join("\t", rule.excludedKeywords())).append('\n')
                 .append(String.join("\t", rule.topicKeywords())).append('\n').append(String.join("\t", rule.groups(source))).append('\n')
                 .append(rule.currentQqCourses());
+        if (rule.requireAllKeywords()) text.append("\nall-keywords");
     }
 
     public static Check checked(Path directory, Intake.Rule rule, Intake.Source source) {

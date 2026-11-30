@@ -69,7 +69,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         };
         var scope = rule.forSource(Source.CHAOXING);
         return ADD_COURSE + " · " + platform
-                + (scope.keywords().isEmpty() ? "" : "\n关键词 " + String.join("、", scope.keywords()))
+                + (scope.keywords().isEmpty() ? "" : "\n" + (scope.requireAllKeywords() ? "同时包含 " : "关键词 ") + String.join("、", scope.keywords()))
                 + (scope.excludedKeywords().isEmpty() ? "" : "\n排除 " + String.join("、", scope.excludedKeywords()))
                 + "\n\n确认后进入课程平台，登录后持续汇入符合范围的作业。";
     }
@@ -105,7 +105,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         for (String address : addresses) {
             var prior = scopes.get(address);
             if (prior == null || !prior.calendar()) scopes.put(address, new Intake.Scope(EnumSet.of(Kind.SCHEDULE),
-                    prior == null ? List.of() : prior.keywords(), prior == null ? List.of() : prior.excludedKeywords(), List.of(), true));
+                    prior == null ? List.of() : prior.keywords(), prior == null ? List.of() : prior.excludedKeywords(), List.of(),
+                    true, prior != null && prior.requireAllKeywords()));
         }
         var plan = setup.connections;
         var preview = new ArrayList<String>();
@@ -131,7 +132,8 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         var plan = afterConfirmation(previous, draft, instruction);
         if (!suggestions.isEmpty()) {
             var defaults = previous.forSource(Source.IMPORT);
-            draft = WebIntake.withDefaultFilters(draft, defaults.keywords(), WebIntake.websiteExclusions(previous), defaults.topicKeywords());
+            draft = WebIntake.withDefaultFilters(draft, defaults.keywords(), WebIntake.websiteExclusions(previous),
+                    defaults.topicKeywords(), defaults.requireAllKeywords());
             plan = new IntakeConnections(plan.notifications(), plan.course(), true, false, plan.feedAddresses(), plan.feedPreview());
         }
         var feeds = FeedReader.addAddresses(existing, plan.feedAddresses());
@@ -186,6 +188,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         Rule newCourse = applied.forSource(Source.CHAOXING);
         Rule oldCourse = previous.forSource(Source.CHAOXING);
         boolean courseChanged = !newCourse.kinds().equals(oldCourse.kinds()) || !newCourse.keywords().equals(oldCourse.keywords())
+                || newCourse.requireAllKeywords() != oldCourse.requireAllKeywords()
                 || !newCourse.excludedKeywords().equals(oldCourse.excludedKeywords());
         if (!namedOnly && newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
             if (campusNamed && chaoxingNamed) course = Course.CHOOSE;
@@ -220,7 +223,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         Rule common = previous.forSource(Source.IMPORT);
         if (feedAddresses.isEmpty() && !suggestsSites || common.kinds().isEmpty()) return applied;
         var scopes = new LinkedHashMap<>(applied.webScopes());
-        var fallback = new Intake.Scope(common.kinds(), common.keywords(), List.of(), common.topicKeywords());
+        var fallback = new Intake.Scope(common.kinds(), common.keywords(), List.of(), common.topicKeywords(), false, common.requireAllKeywords());
         for (String address : existing) {
             if (!feedAddresses.contains(address)) scopes.putIfAbsent(address, previous.webScopes().getOrDefault(address, fallback));
         }

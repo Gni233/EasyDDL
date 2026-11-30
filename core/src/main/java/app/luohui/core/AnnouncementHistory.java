@@ -53,7 +53,8 @@ public final class AnnouncementHistory {
             var kinds = web.kinds();
             String exclusions = web.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", web.excludedKeywords());
             String topics = web.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", web.topicKeywords());
-            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + exclusions + topics + (calendar ? "\n日历" : "")),
+            return new Scope(FeedChecks.key(kinds + "\n" + String.join("\n", web.keywords()) + (web.requireAllKeywords() ? "\n同时包含" : "")
+                    + exclusions + topics + (calendar ? "\n日历" : "")),
                     kinds.size() == 1 && kinds.contains(Intake.Kind.HOMEWORK),
                     kinds.contains(Intake.Kind.HOMEWORK), kinds.contains(Intake.Kind.EVENT),
                     topics.isEmpty() || !kinds.contains(Intake.Kind.OTHER) ? null : web,

@@ -57,7 +57,7 @@ final class Preferences {
                     store.getBoolean("currentQqCourses", false), Intake.keywords(store.getString("excludedKeywords", "")),
                     Intake.keywords(store.getString("topicKeywords", "")), ModelRules.decodeChatAdditions(store.getString("chatAdditions", "")),
                     ModelRules.decodeWebsiteNames(store.getString("websiteNames", "")),
-                    IntakeConnections.decodeCourseProviders(store.getString("courseProviders", "")));
+                    IntakeConnections.decodeCourseProviders(store.getString("courseProviders", "")), store.getBoolean("requireAllKeywords", false));
         }
     }
 
@@ -106,6 +106,7 @@ final class Preferences {
         var edit = store.edit().putInt("sources", mask(rule.sources())).putInt("kinds", mask(rule.kinds()))
                 .putInt("reminderHours", rule.reminderHours()).putBoolean("notifyChanges", rule.notifyChanges())
                 .putString("keywords", String.join("\n", rule.keywords()))
+                .putBoolean("requireAllKeywords", rule.requireAllKeywords())
                 .putString("excludedKeywords", String.join("\n", rule.excludedKeywords()))
                 .putString("topicKeywords", String.join("\n", rule.topicKeywords()))
                 .putString("sourceScopes", ModelRules.encodeScopes(rule))

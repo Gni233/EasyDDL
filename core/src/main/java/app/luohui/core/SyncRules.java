@@ -24,16 +24,23 @@ public record SyncRules(Intake.Rule intake, ItemRules items) {
                                            Set<String> verified, Map<String, PublicWebSuggestions.WebsiteName> names) {
         return new Intake.Rule(portable.sources(), portable.kinds(), portable.reminderHours(), portable.notifyChanges(),
                 portable.keywords(), portable.scopes(), portable.chatGroups(), web, verified, portable.currentQqCourses(),
-                portable.excludedKeywords(), portable.topicKeywords(), portable.chatAdditions(), names, portable.courseProviders());
+                portable.excludedKeywords(), portable.topicKeywords(), portable.chatAdditions(), names, portable.courseProviders(), portable.requireAllKeywords());
+    }
+
+    static boolean hasConjunctiveKeywords(Intake.Rule rule) {
+        return rule.requireAllKeywords() || rule.scopes().values().stream().anyMatch(Intake.Scope::requireAllKeywords)
+                || rule.chatAdditions().stream().anyMatch(addition -> addition.scope().requireAllKeywords());
     }
 
     static JSONObject encodeIntake(Intake.Rule rule) throws org.json.JSONException {
-        return new JSONObject().put("sources", names(rule.sources())).put("kinds", names(rule.kinds()))
+        var data = new JSONObject().put("sources", names(rule.sources())).put("kinds", names(rule.kinds()))
                 .put("reminderHours", rule.reminderHours()).put("notifyChanges", rule.notifyChanges())
                 .put("keywords", new JSONArray(rule.keywords())).put("exclude", new JSONArray(rule.excludedKeywords()))
                 .put("topics", new JSONArray(rule.topicKeywords())).put("qqCurrentTerm", rule.currentQqCourses())
                 .put("scopes", ModelRules.encodeScopes(rule)).put("chatGroups", ModelRules.encodeGroups(rule))
                 .put("chatAdditions", ModelRules.encodeChatAdditions(rule)).put("courseProviders", names(rule.courseProviders()));
+        if (rule.requireAllKeywords()) data.put("requireAllKeywords", true);
+        return data;
     }
 
     static Intake.Rule decodeIntake(JSONObject data) throws org.json.JSONException {
@@ -45,7 +52,8 @@ public record SyncRules(Intake.Rule intake, ItemRules items) {
                 ModelRules.decodeGroups(data.getString("chatGroups")), Map.of(), Set.of(), data.getBoolean("qqCurrentTerm"),
                 words(data.getJSONArray("exclude")), words(data.getJSONArray("topics")),
                 ModelRules.decodeChatAdditions(data.getString("chatAdditions")), Map.of(),
-                readNames(CourseLinks.Provider.class, data.getJSONArray("courseProviders")));
+                readNames(CourseLinks.Provider.class, data.getJSONArray("courseProviders")),
+                data.has("requireAllKeywords") && data.getBoolean("requireAllKeywords"));
     }
 
     private static JSONArray names(Set<? extends Enum<?>> values) {

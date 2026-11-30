@@ -45,7 +45,8 @@ public final class ChatGroups {
 
     private record FilteredScope(Intake.Scope scope, boolean requiresCourseMatch) {}
 
-    record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions, List<String> keywords) {
+    record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions, List<String> keywords,
+                  boolean requireAllKeywords) {
         Filter {
             group = names(List.of(group)).get(0);
             kinds = kinds.clone();
@@ -72,7 +73,7 @@ public final class ChatGroups {
             var addedKeywords = keywords == null ? List.<String>of() : keywords;
             if (used.stream().allMatch(this::alreadyMatches)) {
                 if (missing.isEmpty()) return current;
-                var scope = new Intake.Scope(missing, addedKeywords, exclusions);
+                var scope = new Intake.Scope(missing, addedKeywords, exclusions, List.of(), false, requireAllKeywords);
                 return current.appendChat(List.of(new Addition(source, List.of(group), scope)));
             }
             var replacements = new LinkedHashSet<FilteredScope>();
@@ -80,13 +81,15 @@ public final class ChatGroups {
                 var excluded = localExclusions(current, route);
                 for (var word : exclusions) if (!containsWord(route.excludedKeywords(), word)) excluded.add(word);
                 if (excluded.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
-                addScope(replacements, route, selected(route.kinds()), keywords == null ? route.keywords() : keywords, List.copyOf(excluded));
+                addScope(replacements, route, selected(route.kinds()), keywords == null ? route.keywords() : keywords,
+                        List.copyOf(excluded), keywords == null ? route.requireAllKeywords() : requireAllKeywords);
             }
-            if (!missing.isEmpty()) replacements.add(new FilteredScope(new Intake.Scope(missing, addedKeywords, exclusions), false));
+            if (!missing.isEmpty()) replacements.add(new FilteredScope(
+                    new Intake.Scope(missing, addedKeywords, exclusions, List.of(), false, requireAllKeywords), false));
             for (var route : routes) {
                 var remaining = route.kinds();
                 remaining.removeAll(kinds);
-                addScope(replacements, route, remaining, route.keywords(), List.copyOf(localExclusions(current, route)));
+                addScope(replacements, route, remaining, route.keywords(), List.copyOf(localExclusions(current, route)), route.requireAllKeywords());
             }
 
             var additions = new ArrayList<Addition>();
@@ -108,11 +111,11 @@ public final class ChatGroups {
         }
 
         private static void addScope(LinkedHashSet<FilteredScope> scopes, Intake.Rule route,
-                                     EnumSet<Intake.Kind> kinds, List<String> keywords, List<String> excluded) {
+                                     EnumSet<Intake.Kind> kinds, List<String> keywords, List<String> excluded, boolean all) {
             if (route.currentQqCourses() && kinds.remove(Intake.Kind.HOMEWORK)) {
-                scopes.add(new FilteredScope(new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), keywords, excluded), true));
+                scopes.add(new FilteredScope(new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), keywords, excluded, List.of(), false, all), true));
             }
-            if (!kinds.isEmpty()) scopes.add(new FilteredScope(new Intake.Scope(kinds, keywords, excluded, route.topicKeywords()), false));
+            if (!kinds.isEmpty()) scopes.add(new FilteredScope(new Intake.Scope(kinds, keywords, excluded, route.topicKeywords(), false, all), false));
         }
 
         private static LinkedHashSet<String> localExclusions(Intake.Rule current, Intake.Rule route) {
@@ -122,7 +125,7 @@ public final class ChatGroups {
         }
 
         private boolean alreadyMatches(Intake.Rule route) {
-            return (keywords == null || keywords.equals(route.keywords()))
+            return (keywords == null || keywords.equals(route.keywords()) && requireAllKeywords == route.requireAllKeywords())
                     && exclusions.stream().allMatch(word -> containsWord(route.excludedKeywords(), word));
         }
 
@@ -136,7 +139,7 @@ public final class ChatGroups {
         boolean clearsKeywords() { return keywords != null && keywords.isEmpty(); }
 
         String summary() {
-            return new Intake.Scope(kinds, keywords == null ? List.of() : keywords, exclusions).summary()
+            return new Intake.Scope(kinds, keywords == null ? List.of() : keywords, exclusions, List.of(), false, requireAllKeywords).summary()
                     + (clearsKeywords() ? " · 不限关键词" : "");
         }
     }

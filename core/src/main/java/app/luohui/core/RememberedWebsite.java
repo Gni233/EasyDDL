@@ -34,7 +34,8 @@ public record RememberedWebsite(String address, String label, String identity) {
         var scope = rule.webScopes().get(address);
         if (scope != null) return scope;
         var defaults = rule.forSource(Intake.Source.IMPORT);
-        return new Intake.Scope(defaults.kinds().isEmpty() ? rule.kinds() : defaults.kinds(), defaults.keywords(), List.of(), defaults.topicKeywords());
+        return new Intake.Scope(defaults.kinds().isEmpty() ? rule.kinds() : defaults.kinds(), defaults.keywords(), List.of(), defaults.topicKeywords(),
+                false, defaults.requireAllKeywords());
     }
 
     static RememberedWebsite resolve(InstructionPlan.Snapshot before) {

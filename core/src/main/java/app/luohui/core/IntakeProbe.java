@@ -73,7 +73,7 @@ public final class IntakeProbe {
                 case SOURCE -> "这个来源未纳入当前汇入规则";
                 case KIND -> "识别出的事项类型未纳入当前范围";
                 case EXCLUDED_WORD -> "命中排除词「" + word + "」";
-                case REQUIRED_WORD -> "原文和来源名称未命中当前关键词";
+                case REQUIRED_WORD -> word.isEmpty() ? "原文和来源名称未命中当前关键词" : "缺少关键词「" + word + "」";
                 case TOPIC -> "原文未命中当前主题词";
                 case UNRECOGNIZED -> "原文尚未识别为可汇入事项";
                 case GROUP_REQUIRED -> "当前范围需要可核对的群聊名称";

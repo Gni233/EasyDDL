@@ -23,6 +23,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_SAVED_QUERIES = 5;
     private static final int FORMAT_WITH_APPLICATION_QUERIES = 6;
     private static final int FORMAT_WITH_COURSE_MATCHED_CHAT = 7;
+    private static final int FORMAT_WITH_CONJUNCTIVE_KEYWORDS = 8;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -371,6 +372,7 @@ public final class SyncState {
         if (intake != null && intake.value.chatAdditions().stream().anyMatch(ChatGroups.Addition::requiresCourseMatch)) {
             format = FORMAT_WITH_COURSE_MATCHED_CHAT;
         }
+        if (intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) format = FORMAT_WITH_CONJUNCTIVE_KEYWORDS;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -404,7 +406,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_COURSE_MATCHED_CHAT) throw new NewerVersion();
+        if (format > FORMAT_WITH_CONJUNCTIVE_KEYWORDS) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -470,6 +472,9 @@ public final class SyncState {
         var intake = data.has("intake") ? readField(data, "intake", clock, array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null;
         if (format < FORMAT_WITH_COURSE_MATCHED_CHAT && intake != null
                 && intake.value.chatAdditions().stream().anyMatch(ChatGroups.Addition::requiresCourseMatch)) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
+        if (format < FORMAT_WITH_CONJUNCTIVE_KEYWORDS && intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,

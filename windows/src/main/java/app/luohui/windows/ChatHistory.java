@@ -174,6 +174,7 @@ final class ChatHistory {
 
     private static String scopeOf(Rule rule, String course, CourseRoster roster) {
         return "4\n" + rule.kinds() + "\n" + String.join("\n", rule.keywords())
+                + (rule.requireAllKeywords() ? "\n同时包含" : "")
                 + "\n\n" + String.join("\n", rule.chatGroups().values().stream().flatMap(List::stream).toList())
                 + (rule.excludedKeywords().isEmpty() ? "" : "\n排除\n" + String.join("\n", rule.excludedKeywords()))
                 + (rule.topicKeywords().isEmpty() ? "" : "\n主题\n" + String.join("\n", rule.topicKeywords()))

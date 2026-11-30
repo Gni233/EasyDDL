@@ -31,12 +31,15 @@ public final class ApplicationIntake {
     private static final String LIST_JOIN = "(?:以及|和|与|及|、)";
     private static final Pattern EXCLUSION = Pattern.compile("^(?:排除|不收|不要)\\s*(.+)$");
     private static final String KEYWORD_PREFIX = "关键词\\s*(?:改为|设为|设成|是|为|包含|[:：])";
+    private static final String ALL_KEYWORD_PREFIX = "(?:关键词\\s*)?(?:(?:需要|要求|须|必须)\\s*)?同时包含";
     private static final Pattern KEYWORDS = Pattern.compile("^" + KEYWORD_PREFIX + "\\s*(.*)$");
-    private static final Pattern KEYWORD_CLAUSE = Pattern.compile("[，,；;]\\s*" + KEYWORD_PREFIX + "[^，,；;\\r\\n]*");
+    private static final Pattern ALL_KEYWORDS = Pattern.compile("^" + ALL_KEYWORD_PREFIX + "\\s*(.*)$");
+    private static final Pattern KEYWORD_CLAUSE = Pattern.compile("[，,；;]\\s*(?:" + ALL_KEYWORD_PREFIX + "|" + KEYWORD_PREFIX + ")[^，,；;\\r\\n]*");
     private static final String WORD = "\\s*(?:[「『“\"]([^」』”\"、，,\\r\\n]{1,24})[」』”\"]"
             + "|([\\p{L}\\p{N}_ -]{1,24}?))\\s*";
     private static final Pattern EXCLUSION_WORD = Pattern.compile(WORD + "(?:(" + LIST_JOIN + ")|$)");
     private static final Pattern KEYWORD_WORD = Pattern.compile(WORD + "(?:(或者|或|、)|$)");
+    private static final Pattern ALL_KEYWORD_WORD = Pattern.compile(WORD + "(?:(以及|并且|且|和|与|、)|$)");
     private static final Pattern KEYWORD_JOIN = Pattern.compile("和|与|及|且|同时");
     private static final Pattern TOPIC_JOIN = Pattern.compile("\\s*" + LIST_JOIN + "\\s*");
     private static final Pattern TOPIC_NOUN = Pattern.compile("[\\p{L}\\p{N}_ -]{0,24}?(?:审批|公告|提醒|作业|会议|例会|组会|周会|日程|报名|资料|排班|工单|故障|通知)(?:通知|提醒)?");
@@ -50,7 +53,8 @@ public final class ApplicationIntake {
     private record Hint(String name, int start, int end, boolean dedicated) {}
     private record Link(String marker, String address) {}
     // Null keywords leave the condition unspecified. An empty list explicitly clears it.
-    private record LocalScope(String topic, EnumSet<Intake.Kind> kinds, List<String> exclusions, List<String> keywords) {}
+    private record LocalScope(String topic, EnumSet<Intake.Kind> kinds, List<String> exclusions, List<String> keywords,
+                              boolean requireAllKeywords) {}
 
     public static boolean mayRoute(String text) {
         String plain = Intake.normalize(ADDRESS.matcher(text).replaceAll(" "));
@@ -141,19 +145,28 @@ public final class ApplicationIntake {
         var scope = scopedTopic(remainder, stripSourcePhrasing);
         if (scope == null) return null;
         String plain = scope.topic();
+        var keywords = scope.keywords();
         String filter;
         if (scope.kinds().size() > 1) filter = "只收" + String.join("、", scope.kinds().stream().map(kind -> kind.label).toList());
         else if (!scope.kinds().isEmpty()) filter = plain;
         else if (ScheduleMatch.requested(plain)) {
-            if (scope.keywords() != null) throw new IllegalArgumentException("具体会议名称已作为关键词。若要匹配其他关键词，请用日程作为类别。");
-            filter = "只收日程；关键词：" + plain;
+            if (keywords != null && !scope.requireAllKeywords()) throw new IllegalArgumentException("具体会议名称已作为关键词，可用「同时包含」添加其他条件。");
+            if (keywords == null) return "只收日程；关键词：" + plain + exclusionText(scope.exclusions());
+            var combined = new LinkedHashSet<>(List.of(plain));
+            combined.addAll(keywords);
+            keywords = List.copyOf(combined);
+            filter = "只收日程";
         }
         else filter = plain + "通知";
-        if (scope.keywords() != null) {
-            filter += scope.keywords().isEmpty() ? "；不限关键词" : "；关键词是「" + String.join("」、「", scope.keywords()) + "」";
+        if (keywords != null) {
+            String prefix = scope.requireAllKeywords() ? "；同时包含" : "；关键词是";
+            filter += keywords.isEmpty() ? "；不限关键词" : prefix + "「" + String.join("」、「", keywords) + "」";
         }
-        if (!scope.exclusions().isEmpty()) filter += "；添加排除词「" + String.join("」、「", scope.exclusions()) + "」";
-        return filter;
+        return filter + exclusionText(scope.exclusions());
+    }
+
+    private static String exclusionText(List<String> exclusions) {
+        return exclusions.isEmpty() ? "" : "；添加排除词「" + String.join("」、「", exclusions) + "」";
     }
 
     private static LocalScope scopedTopic(String remainder, boolean stripSourcePhrasing) {
@@ -164,16 +177,17 @@ public final class ApplicationIntake {
         String plain = topic.replaceFirst("(?:通知|提醒)$", "");
         if (plain.isEmpty()) return null;
         List<String> keywords = null;
+        boolean all = false;
         List<String> exclusions = List.of();
         for (int index = 1; index < parts.length; index++) {
             String clause = parts[index].strip().replaceFirst("[。！!]+$", "").strip();
             var required = KEYWORDS.matcher(clause);
-            if (required.matches() || ScopeAdjustment.clearsKeywords(clause)) {
+            var together = allKeywords(clause);
+            boolean any = required.matches();
+            if (together != null || any || ScopeAdjustment.clearsKeywords(clause)) {
                 if (keywords != null) throw new IllegalArgumentException("每个范围只设置一次关键词。");
-                keywords = required.matches() ? filterWords(required.group(1), KEYWORD_WORD) : List.of();
-                if (keywords == null || required.matches() && keywords.isEmpty()) {
-                    throw new IllegalArgumentException("请写明关键词，多项用「或」或顿号分隔。");
-                }
+                all = together != null;
+                keywords = all ? together : any ? anyKeywords(required.group(1)) : List.of();
                 continue;
             }
             var excluded = EXCLUSION.matcher(clause);
@@ -181,12 +195,26 @@ public final class ApplicationIntake {
             exclusions = filterWords(excluded.group(1), EXCLUSION_WORD);
             if (exclusions == null) return null;
         }
-        return new LocalScope(plain, kinds, exclusions, keywords);
+        return new LocalScope(plain, kinds, exclusions, keywords, all);
+    }
+
+    static List<String> allKeywords(String clause) {
+        var together = ALL_KEYWORDS.matcher(clause);
+        if (!together.matches()) return null;
+        var words = filterWords(together.group(1), ALL_KEYWORD_WORD);
+        if (words == null || words.isEmpty()) throw new IllegalArgumentException("请写明要同时包含的关键词，多项用「和」或顿号分隔。");
+        return words;
+    }
+
+    static List<String> anyKeywords(String list) {
+        var words = filterWords(list, KEYWORD_WORD);
+        if (words == null || words.isEmpty()) throw new IllegalArgumentException("请写明关键词，多项用「或」或顿号分隔。");
+        return words;
     }
 
     private static List<String> filterWords(String list, Pattern pattern) {
         var matcher = pattern.matcher(list);
-        boolean keywords = pattern == KEYWORD_WORD;
+        boolean keywords = pattern != EXCLUSION_WORD;
         var words = new LinkedHashMap<String, String>();
         int offset = 0;
         while (offset < list.length()) {
@@ -194,8 +222,11 @@ public final class ApplicationIntake {
             boolean quoted = matcher.group(1) != null;
             String word = (quoted ? matcher.group(1) : matcher.group(2)).strip();
             if (word.isBlank() || word.codePoints().anyMatch(Character::isISOControl)) return null;
-            if (keywords && !quoted && KEYWORD_JOIN.matcher(word).find()) {
+            if (pattern == KEYWORD_WORD && !quoted && KEYWORD_JOIN.matcher(word).find()) {
                 throw new IllegalArgumentException("多个关键词可用「或」分隔。若是一个完整词组，请用引号标出。");
+            }
+            if (pattern == ALL_KEYWORD_WORD && !quoted && word.contains("或")) {
+                throw new IllegalArgumentException("「同时包含」的词都要命中。请用「和」连接，或给完整词组加引号。");
             }
             if ((!keywords || !quoted) && OTHER_ACTION.matcher(word).find()) return null;
             words.putIfAbsent(Intake.normalize(word), word);
@@ -353,9 +384,12 @@ public final class ApplicationIntake {
                 return AppNotice.request("汇入 " + source + "的" + topic);
             }
             var group = ChatGroups.NAMED_GROUP.matcher(source);
-            if (!group.matches()) return null;
+            if (!group.matches()) {
+                if (scope.requireAllKeywords()) throw new IllegalArgumentException("请写明应用或 QQ、微信的具体群名，再设置同时包含的关键词。");
+                return null;
+            }
             var platform = hint.name().equalsIgnoreCase("qq") ? Intake.Source.QQ : Intake.Source.WECHAT;
-            var filter = new ChatGroups.Filter(platform, groupName(group), scope.kinds(), scope.exclusions(), scope.keywords());
+            var filter = new ChatGroups.Filter(platform, groupName(group), scope.kinds(), scope.exclusions(), scope.keywords(), scope.requireAllKeywords());
             return new AppNotice.Request(hint.name(), "", false, (source + tail).strip(), filter);
         }
 
@@ -370,7 +404,7 @@ public final class ApplicationIntake {
                     Identify a request to continuously collect new notifications or source items. Return only
                     {"routes":[{"source":1,"text":"a verbatim contiguous part of instruction containing that source mention and its complete scope"}]}.
                     The numbered candidates are user-typed source mentions at zero-based offsets. Use routes in the original order, with no overlap.
-                    Include every intended source and its qualifiers, including required keywords and exclusions. Keep link markers in the relevant entry.
+                    Include every intended source and its qualifiers, including all or any keyword matching and exclusions. Keep link markers in the relevant entry.
                     When the user joins sources with 和, 与, 及, 以及 or 、 and writes one explicitly shared scope after the list,
                     use {"sources":[1,2],"text":"verbatim source list and shared scope"} in one entry. Keep separately specified scopes in separate entries.
                     Where possible start an entry for a connector at the source name or named group. Do not invent, rewrite, or translate any text.

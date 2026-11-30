@@ -62,8 +62,7 @@ public final class SourceCoverage {
         var groups = route.groups(source);
         String name = groups.isEmpty() ? "默认范围" : "群聊「" + String.join("」「", groups) + "」";
         if (route.kinds().isEmpty()) return name + " · 当前未选事项类型";
-        var scope = new Intake.Scope(route.kinds(), route.keywords(), route.excludedKeywords(), route.topicKeywords());
-        return name + " · " + scope.summary() + (route.currentQqCourses() ? " · 作业按本学期课程群匹配" : "");
+        return name + " · " + route.filterScope().summary() + (route.currentQqCourses() ? " · 作业按本学期课程群匹配" : "");
     }
 
     public static List<String> web(boolean calendar, Intake.Rule rule, List<FeedChecks.SourceStatus> sources,

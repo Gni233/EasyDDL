@@ -67,6 +67,7 @@ public final class ApplicationIntakeCases {
         verifyDedicatedSharedScopes();
         verifySharedLists();
         verifySharedKeywords();
+        verifyConjunctiveKeywords();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -487,6 +488,92 @@ public final class ApplicationIntakeCases {
             } catch (IllegalArgumentException rejected) {
                 require(rejected.getMessage().contains("关键词"), "malformed explicit keywords receive feedback");
             }
+        }
+    }
+
+    private static void verifyConjunctiveKeywords() throws Exception {
+        var qq = Intake.Source.QQ;
+        var wx = Intake.Source.WECHAT;
+        var event = Intake.Kind.EVENT;
+        String group = "学校活动";
+        var base = Intake.interpret("汇入QQ本学期课程群的作业和报名，微信的报名，网页的报名", Intake.Rule.defaults());
+        String named = "QQ 群「学校活动」和微信群「学校活动」的报名都收";
+        var initial = new InstructionPlan.Snapshot(base, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var any = ApplicationIntake.input(named + "，关键词是校内或竞赛，排除转发", List.of());
+        var old = AppNotice.localCombined(any.local(), initial, List.of()).plan().prepare().rule();
+        String request = "钉钉、" + named + "，排除广告，同时包含校内和竞赛";
+        var input = ApplicationIntake.input(request, List.of("钉钉"));
+        var routes = input.local();
+        require(routes.size() == 3 && input.model("fixture", ignored -> shared(request, 1, 2, 3)).equals(routes),
+                "both local and model routing preserve the explicit conjunction");
+        reject(input, shared(request.substring(0, request.lastIndexOf('，')), 1, 2, 3));
+        var before = new InstructionPlan.Snapshot(old, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var app = new AppNotice.Draft("office", "钉钉", routes.getFirst().filters(), null);
+        var combined = AppNotice.localCombined(routes, before, List.of(app));
+        var setup = combined.plan().prepare();
+        var rule = setup.rule();
+        require(allows(old, qq, group, event, "校内报名") && allows(old, qq, group, event, "竞赛报名"),
+                "the legacy positive list still matches either word");
+        for (var source : List.of(qq, wx)) {
+            require(allows(rule, source, group, event, "校内竞赛报名") && !allows(rule, source, group, event, "校内报名")
+                            && !allows(rule, source, group, event, "竞赛报名") && !allows(rule, source, group, event, "转发校内竞赛报名")
+                            && !allows(rule, source, group, event, "校内竞赛广告"),
+                    "both terms are required in each named chat and exclusions still win");
+            var filter = rule.chatRoutes(source, group).stream().filter(route -> route.kinds().contains(event)).findFirst().orElseThrow();
+            require(filter.admission(source, event, group, "校内报名", "").word().equals("竞赛")
+                            && !NotificationReplay.scope(rule, source).equals(NotificationReplay.scope(old, source)),
+                    "the missing term is identified and the import cache scope changes");
+        }
+        require(rule.chatRoutes(qq, group).stream().anyMatch(Intake.Rule::currentQqCourses)
+                        && rule.chatRoutes(qq, "别的群").stream().anyMatch(Intake.Rule::currentQqCourses)
+                        && combined.plan().chatFilterPreview(setup).contains("同时包含 校内、竞赛")
+                        && combined.plan().remember(setup).turns().getFirst().applied().contains("同时包含 校内、竞赛"),
+                "the original course verification is kept and applied memory records the conjunction");
+        var saved = rule.withChatAdditions(ModelRules.decodeChatAdditions(ModelRules.encodeChatAdditions(rule)));
+        require(saved.equals(rule), "the group condition persists locally");
+        var office = combined.apps().getFirst().after();
+        var binding = AppNotice.decode(AppNotice.encode(java.util.Map.of("office", office))).get("office");
+        var application = binding.route(List.of()).forSource(Intake.Source.APP);
+        require(binding.equals(office) && application.accepts(Intake.Source.APP, event, "通知", "校内竞赛报名")
+                && !application.accepts(Intake.Source.APP, event, "通知", "竞赛报名"), "the application condition survives a reload");
+        var later = ScopeAdjustment.localScope(rule, binding.scope(), "添加排除词「转发」");
+        var switched = ScopeAdjustment.localScope(rule, later, "关键词改为校内或竞赛");
+        require(later.requireAllKeywords() && !ScopeAdjustment.localScope(rule, later, "不限关键词").requireAllKeywords()
+                        && !switched.requireAllKeywords() && switched.keywords().equals(later.keywords()),
+                "other edits retain the conjunction and users can clear or replace it with either matching term");
+        var website = "https://example.org/events";
+        var web = rule.withWebScopes(java.util.Map.of(website, later));
+        var restored = web.withWebScopes(ModelRules.decodeWebScopes(ModelRules.encodeWebScopes(web))).forWeb(website);
+        require(restored.accepts(Intake.Source.IMPORT, event, "通知", "校内竞赛报名")
+                        && !restored.accepts(Intake.Source.IMPORT, event, "通知", "校内报名"),
+                "the same rule applies to a locally edited website after reload");
+        String meeting = "汇入钉钉的项目例会，同时包含研发和评审";
+        var meetingFilter = ApplicationIntake.input(meeting, List.of("钉钉")).local().getFirst().filters();
+        var meetingScope = new AppNotice.Draft("office", "钉钉", meetingFilter, null).local();
+        require(meetingScope.requireAllKeywords() && meetingScope.keywords().equals(List.of("项目例会", "研发", "评审")),
+                "an explicit meeting name remains one of the required conditions");
+        try {
+            ApplicationIntake.input(named + "，同时包含校内或竞赛", List.of());
+            throw new AssertionError("a disjunction cannot silently become a conjunction");
+        } catch (IllegalArgumentException rejected) {
+            require(rejected.getMessage().contains("同时包含"), "mixed operators produce a direct explanation");
+        }
+
+        var device = java.util.UUID.randomUUID();
+        var workspace = java.util.UUID.randomUUID();
+        String secret = SyncEnvelope.newRecoveryKey();
+        var older = SyncState.empty().edit(device, java.util.Map.of(), Set.of(), new SyncRules(old, ItemRules.empty()));
+        require(older.encode().getInt("format") < 8, "legacy any-word states keep the original format");
+        var state = SyncState.empty().edit(device, java.util.Map.of(), Set.of(), new SyncRules(rule, ItemRules.empty()));
+        require(state.encode().getInt("format") == 8, "portable conjunctions require format eight");
+        var received = SyncEnvelope.open(workspace, secret, SyncEnvelope.seal(workspace, secret, state)).rules().restoreIntake(web);
+        require(received.equals(web) && !allows(received, qq, group, event, "校内报名"),
+                "the receiving device preserves its local webpages and continues enforcing both chat terms");
+        try {
+            SyncState.decode(state.encode().put("format", 7));
+            throw new AssertionError("a payload cannot disguise the new mode as a legacy format");
+        } catch (IllegalArgumentException rejected) {
+            require(rejected.getMessage().contains("数据不匹配"), "mismatched versions are rejected before applying intake");
         }
     }
 

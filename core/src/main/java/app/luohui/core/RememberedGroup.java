@@ -70,7 +70,8 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
             var route = rule.forSource(source);
             if (!route.kinds().isEmpty()) {
                 var local = rule.scopes().get(source);
-                var scope = new Scope(route.kinds(), route.keywords(), local == null ? List.of() : local.excludedKeywords(), route.topicKeywords());
+                var scope = new Scope(route.kinds(), route.keywords(), local == null ? List.of() : local.excludedKeywords(), route.topicKeywords(),
+                        false, route.requireAllKeywords());
                 for (String group : route.groups(source)) if (rule.chatOverride(source, group) == null) {
                     targets.add(new RememberedGroup(source, group, scope, null));
                 }
@@ -122,13 +123,13 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         var kinds = current.kinds();
         if (current.groups(source).size() == 1 && !kinds.containsAll(updated.kinds())) {
             for (var other : current.sources()) if (other != source && !scopes.containsKey(other)) {
-                scopes.put(other, new Scope(kinds, current.keywords(), List.of(), current.topicKeywords()));
+                scopes.put(other, new Scope(kinds, current.keywords(), List.of(), current.topicKeywords(), false, current.requireAllKeywords()));
             }
             kinds.addAll(updated.kinds());
         }
         return new Rule(current.sources(), kinds, current.reminderHours(), current.notifyChanges(), current.keywords(),
                 scopes, groups, current.webScopes(), current.verifiedWebsites(), current.currentQqCourses(), current.excludedKeywords(),
-                current.topicKeywords(), additions, current.websiteNames());
+                current.topicKeywords(), additions, current.websiteNames(), current.courseProviders(), current.requireAllKeywords());
     }
 
     private Rule replaceAddition(Rule current, ArrayList<ChatGroups.Addition> additions, Scope updated) {
@@ -176,6 +177,7 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         return CourseProgress.hash("chat-scope\n" + source + "\n" + ChatGroups.key(group) + "\n" + (addition != null)
                 + "\n" + scope.kinds() + "\n" + String.join("\n", scope.keywords()) + "\t" + String.join("\n", scope.excludedKeywords())
                 + "\t" + String.join("\n", scope.topicKeywords())
+                + (scope.requireAllKeywords() ? "\nall-keywords" : "")
                 + (addition != null && addition.requiresCourseMatch() ? "\ncurrent-course" : ""));
     }
 
