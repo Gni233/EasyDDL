@@ -91,7 +91,7 @@ public final class AppNotice {
     }
 
     public static Combined localCombined(String instruction, InstructionPlan.Snapshot before, List<Draft> drafts) {
-        try { return new Combined(dedicatedPlan(instruction, before, null), preview(drafts, null)); }
+        try { return new Combined(instruction.isEmpty() ? null : dedicatedPlan(instruction, before, null), preview(drafts, null)); }
         catch (RuntimeException invalid) { throw invalid; }
         catch (Exception invalid) { throw new IllegalArgumentException("无法生成汇入预览。", invalid); }
     }
@@ -251,6 +251,11 @@ public final class AppNotice {
 
     public static Intake.Scope localScope(String requirement, Intake.Scope existing) {
         String text = Intake.normalize(requirement).replaceFirst("[。！!]+$", "").strip();
+        int rest = text.indexOf(';');
+        if (rest > 0) {
+            var first = localScope(text.substring(0, rest), existing);
+            return first == null ? null : ScopeAdjustment.localScope(Intake.Rule.defaults(), first, text.substring(rest + 1));
+        }
         if (text.matches("全部通知|所有通知")) {
             return new Intake.Scope(EnumSet.allOf(Intake.Kind.class), List.of(), existing.excludedKeywords());
         }
@@ -266,8 +271,11 @@ public final class AppNotice {
         var edited = ScopeAdjustment.localScope(Intake.Rule.defaults(), existing, text);
         if (edited != null) return edited;
         var topic = TOPIC.matcher(text);
-        if (!topic.matches() || text.matches(".*(?:的|来自|只收|仅收|不要|以及|或者|转发|发给|发送|回复|删除|替我|提交|授权|登录|屏蔽|排除).*")) return null;
-        return new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of(), existing.excludedKeywords(), List.of(topic.group(1)));
+        if (topic.matches() && !text.matches(".*(?:的|来自|只收|仅收|不要|以及|或者|转发|发给|发送|回复|删除|替我|提交|授权|登录|屏蔽|排除).*")) {
+            return new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of(), existing.excludedKeywords(), List.of(topic.group(1)));
+        }
+        String local = ApplicationIntake.localFilter(text);
+        return local == null || Intake.normalize(local).equals(text) ? null : localScope(local, existing);
     }
 
     public static Intake.Scope modelScope(String model, String requirement, Intake.Scope existing, InstructionMemory memory,

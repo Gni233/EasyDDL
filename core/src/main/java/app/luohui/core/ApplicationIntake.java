@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Grounds a model-assisted notification request in the source names actually typed on this device. */
@@ -19,7 +20,18 @@ public final class ApplicationIntake {
     private static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
     private static final Pattern ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern BETWEEN_ROUTES = Pattern.compile("(?:[\\s，,、。；;！!？?]|也|再|和|与|以及|还有|另外|同时|并且?|又|请|帮我|我想|我希望|我需要|希望|想要|需要)*");
+    private static final Pattern LOCAL_SEPARATOR = Pattern.compile("[，,、；;\\r\\n]|(?:和|以及|还有|同时|并且)\\s*$");
+    private static final Pattern LOCAL_LEAD = Pattern.compile("(?:\\s|请|帮我|我想|我希望|以后|今后|后续|持续|一直|再|也|一起|汇入|接入|留意|留心|跟进|关注|收录|收集|盯着|从|把|另外|同时)*");
+    private static final Pattern LOCAL_HEAD = Pattern.compile("^\\s*(?:(?:里面|里|上|中)?\\s*(?:的|有(?=新)|发了|发的|发布了|发布的|发来|收到))?\\s*"
+            + "(?:新的|新(?=作业|报名|资料|会议|日程))?\\s*");
+    private static final Pattern LOCAL_TAIL = Pattern.compile("\\s*(?:(?:(?:也(?:都)?|就|都)\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|跟进|收录))|我也想跟进)?[。！!\\s]*$");
+    private static final Pattern EXCLUSION = Pattern.compile("^(?:排除|不收|不要)\\s*(?:「([^」]{1,24})」|([\\p{L}\\p{N}_ -]{1,24}))$");
+    private static final Pattern TOPIC_NOUN = Pattern.compile("[\\p{L}\\p{N}_ -]{0,24}?(?:审批|公告|提醒|作业|会议|例会|组会|周会|日程|报名|资料|排班|工单|故障|通知)(?:通知|提醒)?");
+    private static final Pattern OTHER_ACTION = Pattern.compile("不要|不收|不汇入|不含|别收|停止|取消|暂停|排除|忽略|过滤|除了|没有|都要|所有|不同|回复|提交|删除|转发给|推送给|提醒我|只看|仅看|全部"
+            + "|收进|汇入|跟进|关注|留意|留心|帮我|希望|如果|需要|通过后|来自|并且|以及|或者|只收|仅收|关键词|(?:会议|审批|作业|资料|报名)[和及与]");
+    private static final Set<String> DEDICATED_TOPICS = Set.of("作业", "会议", "日程", "报名", "资料");
     private static final String INVALID = "请重新说明要跟进的来源和各自的范围。";
+    public static final String LOCAL_HELP = "请写明每个应用及要收录的主题，例如「汇入钉钉的审批通知」。复杂条件可以交给模型理解。";
 
     private ApplicationIntake() {}
 
@@ -84,6 +96,38 @@ public final class ApplicationIntake {
         return character < 128 && (Character.isLetterOrDigit(character) || "_./!-".indexOf(character) >= 0);
     }
 
+    private static String localTopic(String tail) {
+        String topic = LOCAL_HEAD.matcher(tail.strip()).replaceFirst("");
+        topic = LOCAL_TAIL.matcher(topic).replaceFirst("").strip();
+        return validTopic(topic) ? topic : "";
+    }
+
+    static String localFilter(String remainder) {
+        return localFilter(remainder, false);
+    }
+
+    private static boolean validTopic(String topic) {
+        return TOPIC_NOUN.matcher(topic).matches() && !OTHER_ACTION.matcher(topic).find();
+    }
+
+    private static String localFilter(String remainder, boolean stripSourcePhrasing) {
+        String[] parts = remainder.split("[，,；;]", -1);
+        if (parts.length > 2) return null;
+        String topic = stripSourcePhrasing ? localTopic(parts[0]) : parts[0].strip();
+        if (!validTopic(topic)) return null;
+        String plain = topic.replaceFirst("(?:通知|提醒)$", "");
+        String filter;
+        if (DEDICATED_TOPICS.contains(plain) || plain.equals("活动报名")) filter = plain;
+        else if (ScheduleMatch.requested(plain)) filter = "只收日程；关键词：" + plain;
+        else if (plain.isEmpty()) return null;
+        else filter = plain + "通知";
+        if (parts.length == 1) return filter;
+        var exclusion = EXCLUSION.matcher(parts[1].strip().replaceFirst("[。！!]+$", ""));
+        if (!exclusion.matches()) return null;
+        var word = exclusion.group(1) == null ? exclusion.group(2).strip() : exclusion.group(1);
+        return word.isBlank() || OTHER_ACTION.matcher(word).find() ? null : filter + "；添加排除词「" + word + "」";
+    }
+
     public static final class Input {
         private final String text;
         private final List<Hint> hints;
@@ -101,6 +145,45 @@ public final class ApplicationIntake {
             String dedicated = Intake.normalize(AppNotice.dedicatedInstruction(parsed));
             return hints.stream().anyMatch(hint -> hint.dedicated() ? !dedicated.contains(Intake.normalize(hint.name()))
                     : !apps.contains(Intake.normalize(hint.name())));
+        }
+
+        public List<AppNotice.Request> local() {
+            if (!links.isEmpty()) return List.of();
+            var requests = new ArrayList<AppNotice.Request>();
+            var names = new LinkedHashSet<String>();
+            int start = 0;
+            for (int index = 0; index < hints.size(); index++) {
+                var hint = hints.get(index);
+                if (!names.add(Intake.normalize(hint.name())) || !LOCAL_LEAD.matcher(text.substring(start, hint.start())).matches()) return List.of();
+                int end = text.length();
+                int next = end;
+                if (index + 1 < hints.size()) {
+                    var separators = LOCAL_SEPARATOR.matcher(text.substring(hint.end(), hints.get(index + 1).start()));
+                    while (separators.find()) {
+                        end = hint.end() + separators.start();
+                        next = hint.end() + separators.end();
+                    }
+                    if (end == text.length()) return List.of();
+                }
+                var request = localRequest(hint, end);
+                if (request == null) return List.of();
+                requests.add(request);
+                start = next;
+            }
+            return List.copyOf(requests);
+        }
+
+        private AppNotice.Request localRequest(Hint hint, int end) {
+            String fragment = text.substring(hint.start(), end).strip();
+            if (!hint.dedicated()) {
+                var filter = localFilter(text.substring(hint.end(), end), true);
+                return filter == null ? null : new AppNotice.Request(hint.name(), filter, true, fragment);
+            }
+            var group = NAMED_GROUP.matcher(fragment);
+            int scope = group.lookingAt() ? group.end() : hint.name().length();
+            var topic = localTopic(fragment.substring(scope)).replaceFirst("(?:通知|提醒)$", "");
+            if (!DEDICATED_TOPICS.contains(topic)) return null;
+            return AppNotice.request("汇入 " + fragment.substring(0, scope) + "的" + topic);
         }
 
         public List<AppNotice.Request> model(String name, InstructionPlan.Complete complete) throws Exception {

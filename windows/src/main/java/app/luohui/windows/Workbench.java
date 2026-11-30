@@ -2963,7 +2963,7 @@ public final class Workbench {
     private boolean openApplicationInstruction(String text, boolean remote, DesktopModel.Configuration config, Runnable retry) {
         var requests = AppNotice.requests(text);
         var applicationRequests = requests.stream().filter(request -> !request.dedicated()).toList();
-        boolean flexible = remote && ApplicationIntake.mayRoute(text);
+        boolean flexible = ApplicationIntake.mayRoute(text);
         if (applicationRequests.isEmpty() && !flexible) return false;
         boolean explicit = applicationRequests.stream().anyMatch(AppNotice.Request::explicit);
         List<WindowsApplicationNotices.App> catalog;
@@ -2982,6 +2982,13 @@ public final class Workbench {
             var input = ApplicationIntake.input(text, names);
             if (input != null && input.needsRouting(requests)) {
                 var snapshot = inbox.ruleSnapshot();
+                var local = input.local();
+                if (!local.isEmpty()) {
+                    presentApplicationDraft(AppNotice.localCombined(AppNotice.dedicatedInstruction(local), snapshot,
+                            applicationDrafts(local, catalog, bindings)));
+                    return true;
+                }
+                if (!remote) throw new IllegalArgumentException(ApplicationIntake.LOCAL_HELP);
                 var previous = inbox.recentAgenda();
                 startModelDraft(() -> {
                     var routed = model.applicationIntake(config, input);

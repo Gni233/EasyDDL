@@ -1553,7 +1553,7 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> applicationInstruction(String phrase, boolean remote) {
         var requests = AppNotice.requests(phrase);
-        boolean flexible = remote && ApplicationIntake.mayRoute(phrase);
+        boolean flexible = ApplicationIntake.mayRoute(phrase);
         if (requests.stream().allMatch(AppNotice.Request::dedicated) && !flexible) return null;
         var catalog = InstalledNotificationApps.catalog(this);
         var bindings = preferences.appNotices();
@@ -1563,6 +1563,15 @@ public final class MainActivity extends Activity {
             var input = ApplicationIntake.input(phrase, names);
             if (input != null && input.needsRouting(requests)) {
                 var snapshot = preferences.ruleSnapshot();
+                var local = input.local();
+                if (!local.isEmpty()) {
+                    var drafts = applicationDrafts(local, catalog, bindings);
+                    return () -> {
+                        var combined = AppNotice.localCombined(AppNotice.dedicatedInstruction(local), snapshot, drafts);
+                        return () -> presentApplicationDraft(combined);
+                    };
+                }
+                if (!remote) throw new IllegalArgumentException(ApplicationIntake.LOCAL_HELP);
                 var previous = preferences.recentAgenda();
                 return () -> {
                     var routed = model.applicationIntake(input);
