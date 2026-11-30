@@ -112,6 +112,14 @@ final class ModelClient {
         return ScopeAdjustment.model(settings.model(), before, target, text, request -> complete(settings, request.toString()));
     }
 
+    app.luohui.core.Intake.Scope appNoticeScope(String requirement, app.luohui.core.Intake.Scope existing,
+                                              app.luohui.core.InstructionMemory memory) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return app.luohui.core.AppNotice.modelScope(settings.model(), requirement, existing, memory,
+                request -> complete(settings, request.toString()));
+    }
+
     DeadlineEdit deadline(String instruction, long now, ZoneId zone) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");

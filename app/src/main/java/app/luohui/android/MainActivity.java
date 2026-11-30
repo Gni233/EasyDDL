@@ -39,6 +39,7 @@ import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
+import app.luohui.core.AppNotice;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
@@ -1183,6 +1184,7 @@ public final class MainActivity extends Activity {
         ui.add(rules, ruleActions, 7);
         if (!rule.chatAdditions().isEmpty()) ui.add(rules, ui.button("停止一条群聊汇入", false, this::stopChatRule), 5);
         ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
+        applicationNoticeSettings(body);
         ui.add(body, rules, 10);
 
         if (!itemRules.rules().isEmpty()) {
@@ -1447,8 +1449,8 @@ public final class MainActivity extends Activity {
             options.addView(itemHint);
             var previous = preferences.recentlyDiscussed();
             var discussed = discussedItem(previous);
-            String idleHint = !modelConfigured ? "本地支持常见查询、汇入及「学科：作业」标题规则。" :
-                    "常见查询和基本规则在本机处理。复杂要求使用模型。";
+            String idleHint = !modelConfigured ? "可查本周作业，也可说「汇入钉钉的审批通知」。" :
+                    "可直接说「汇入钉钉的审批通知」。复杂范围由模型协助理解。";
             var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
                     12, Paper.MUTED, false);
             var resume = discussed == null ? null : ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, view -> {
@@ -1484,6 +1486,7 @@ public final class MainActivity extends Activity {
             try {
                 String phrase = input.getText().toString();
                 if (target == null && scope == null && openCourseInstruction(phrase, dialog)) return;
+                if (target == null && scope == null && openApplicationInstruction(phrase, dialog, input, false)) return;
                 var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
@@ -1499,6 +1502,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 if (target == null && scope == null && openCourseInstruction(instruction, dialog)) return;
+                if (target == null && scope == null && openApplicationInstruction(instruction, dialog, input, true)) return;
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
                     proposal = prepareInstruction(instruction, target, scope, true);
@@ -1542,6 +1546,82 @@ public final class MainActivity extends Activity {
     private static String instructionError(Exception error) {
         return error instanceof IllegalStateException || error instanceof IllegalArgumentException || error instanceof ModelConnection.Failure
                 ? error.getMessage() : "无法理解这次要求，请核对后再试。";
+    }
+
+    private boolean openApplicationInstruction(String phrase, AlertDialog composer, EditText input, boolean remote) {
+        var request = AppNotice.request(phrase);
+        if (request == null) return false;
+        try {
+            var apps = InstalledNotificationApps.matching(this, request.name());
+            if (apps.isEmpty() && !request.explicit()) return false;
+            if (apps.isEmpty()) throw new IllegalArgumentException("找不到已安装的应用「" + request.name() + "」。");
+            if (apps.size() > 1) throw new IllegalArgumentException("找到同名应用，请用包名指定。" + apps.stream()
+                    .map(InstalledNotificationApps.App::packageName).collect(java.util.stream.Collectors.joining("、")));
+            var app = apps.get(0);
+            var current = preferences.appNotices().get(app.packageName());
+            var filters = current == null ? new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of()) : current.scope();
+            var local = AppNotice.localScope(request.filters(), filters);
+            if (local != null) {
+                composer.dismiss();
+                confirmApplicationNotice(app, current, local);
+                return true;
+            }
+            if (!remote) throw new IllegalArgumentException("请说明要收录的类别或主题，例如「报名通知」或「审批通知」。");
+            var action = composer.getButton(AlertDialog.BUTTON_POSITIVE);
+            var memory = preferences.instructionMemory();
+            action.setEnabled(false);
+            action.setText("正在理解");
+            executor.execute(() -> {
+                try {
+                    var proposed = model.appNoticeScope(request.filters(), filters, memory);
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || !composer.isShowing()) return;
+                        composer.dismiss();
+                        confirmApplicationNotice(app, current, proposed);
+                    });
+                } catch (Exception unavailable) {
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || !composer.isShowing()) return;
+                        action.setEnabled(true);
+                        action.setText("继续");
+                        input.setError(instructionError(unavailable));
+                    });
+                }
+            });
+        } catch (IllegalArgumentException unavailable) { input.setError(unavailable.getMessage()); }
+        return true;
+    }
+
+    private void confirmApplicationNotice(InstalledNotificationApps.App app, AppNotice.Binding current, Intake.Scope filters) {
+        var draft = new AppNotice.Binding(app.packageName(), app.label(), filters);
+        String summary = current == null ? filters.summary() : "目前 · " + current.scope().summary() + "\n拟用 · " + filters.summary();
+        new AlertDialog.Builder(this).setTitle("汇入「" + app.label() + "」通知").setMessage(summary)
+                .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
+                    try {
+                        if (!preferences.changeAppNotice(current, draft)) { toast("应用范围已变化，请重新核对。"); return; }
+                        enableCapture();
+                    } catch (Exception unavailable) { toast(instructionError(unavailable)); }
+                }).show();
+    }
+
+    private void applicationNoticeSettings(LinearLayout body) {
+        var bindings = preferences.appNotices().values();
+        if (bindings.isEmpty()) return;
+        var card = ui.panel(Paper.SURFACE);
+        ui.add(card, ui.text("应用通知", 17, Paper.MAROON, true), 0);
+        for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label))
+                .collect(java.util.stream.Collectors.toList())) {
+            ui.add(card, ui.text(binding.label() + " · " + binding.scope().summary(), 13, Paper.MUTED, false), 6);
+            ui.add(card, ui.button("停止汇入「" + binding.label() + "」", false, () -> new AlertDialog.Builder(this)
+                    .setTitle("停止汇入「" + binding.label() + "」").setNegativeButton("取消", null)
+                    .setPositiveButton("停止汇入", (dialog, which) -> {
+                        try {
+                            if (!preferences.changeAppNotice(binding, null)) toast("应用范围已变化，请重新核对。");
+                            render(true);
+                        } catch (Exception unavailable) { toast(instructionError(unavailable)); }
+                    }).show()), 3);
+        }
+        ui.add(body, card, 10);
     }
 
     private boolean openCourseInstruction(String text, AlertDialog dialog) {
@@ -2835,7 +2915,8 @@ public final class MainActivity extends Activity {
         if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，会统一收录范围。各来源的排除词继续生效。", 12, Paper.MUTED, false), 0);
         ui.add(content, ui.text("自动采集来源", 13, Paper.MAROON, true), 0);
         List<CheckBox> sourceChecks = new ArrayList<>();
-        for (Intake.Source source : Intake.Source.values()) {
+        var standardSources = List.copyOf(Intake.Source.standard());
+        for (Intake.Source source : standardSources) {
             CheckBox check = check(sourceName(source), current.sources().contains(source));
             sourceChecks.add(check);
             ui.add(content, check, 1);
@@ -2874,7 +2955,7 @@ public final class MainActivity extends Activity {
             }
             EnumSet<Intake.Source> sources = EnumSet.noneOf(Intake.Source.class);
             EnumSet<Intake.Kind> kinds = EnumSet.noneOf(Intake.Kind.class);
-            for (int i = 0; i < sourceChecks.size(); i++) if (sourceChecks.get(i).isChecked()) sources.add(Intake.Source.values()[i]);
+            for (int i = 0; i < sourceChecks.size(); i++) if (sourceChecks.get(i).isChecked()) sources.add(standardSources.get(i));
             for (int i = 0; i < kindChecks.size(); i++) if (kindChecks.get(i).isChecked()) kinds.add(KINDS[i]);
             if (kinds.isEmpty()) {
                 toast("请至少选择一个收录类型。");

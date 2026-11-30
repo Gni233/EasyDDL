@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AppNotice;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.NotificationReplay;
 
@@ -42,7 +43,7 @@ public final class NotificationCapture extends NotificationListenerService {
         synchronized (CONNECTION) {
             if (writer.isShutdown()) return;
             connected = this;
-            enqueue(() -> captureActive(NotificationReplay.SOURCES));
+            enqueue(this::captureAllActive);
         }
         InboxStore.changed();
     }
@@ -55,7 +56,8 @@ public final class NotificationCapture extends NotificationListenerService {
     static boolean isConnected() { return connected != null; }
 
     static void refreshActive() {
-        refreshActive(NotificationReplay.SOURCES);
+        var listener = connected;
+        if (listener != null) listener.enqueue(listener::captureAllActive);
     }
 
     static void refreshActive(List<Intake.Source> sources) {
@@ -189,15 +191,51 @@ public final class NotificationCapture extends NotificationListenerService {
         }
     }
 
+    private void captureAllActive() {
+        captureActive(NotificationReplay.SOURCES);
+        var preferences = new Preferences(this);
+        if (connected != this || !preferences.capturing() || preferences.appNotices().isEmpty()) return;
+        try {
+            replayAppNotices(this, getActiveNotifications(), () -> connected == this);
+        } catch (RuntimeException unavailable) {
+            Log.w("Luohui", "Could not recheck application notifications.");
+        }
+    }
+
+    static void replayAppNotices(Context context, StatusBarNotification[] active, BooleanSupplier attached) {
+        var preferences = new Preferences(context);
+        if (active == null || !attached.getAsBoolean() || !preferences.capturing()) return;
+        var approved = preferences.appNotices();
+        var byApp = new java.util.LinkedHashMap<AppNotice.Binding, Set<Payload>>();
+        for (var posted : active) {
+            if (source(posted) != null || !android.os.Process.myUserHandle().equals(posted.getUser())) continue;
+            var binding = approved.get(posted.getPackageName());
+            if (binding != null) byApp.computeIfAbsent(binding, ignored -> new LinkedHashSet<>())
+                    .addAll(payloads(posted, Intake.Source.APP, null));
+        }
+        byApp.forEach((binding, retained) -> {
+            var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed())
+                    .limit(NotificationReplay.MAX_MESSAGES_PER_SOURCE).sorted(Comparator.comparingLong(Payload::at))
+                    .collect(java.util.stream.Collectors.toList());
+            saveAppNotices(context, preferences, binding, recent, attached);
+        });
+    }
+
     @Override public void onNotificationPosted(StatusBarNotification posted, RankingMap ranking) {
         enqueue(() -> capturePosted(this, posted, ranking, () -> connected == this));
     }
 
     static void capturePosted(Context context, StatusBarNotification posted, RankingMap ranking, BooleanSupplier attached) {
         var source = source(posted);
-        if (source == null || !attached.getAsBoolean()) return;
+        if (!attached.getAsBoolean()) return;
         var preferences = new Preferences(context);
         if (!preferences.capturing()) return;
+        if (source == null) {
+            if (!android.os.Process.myUserHandle().equals(posted.getUser())) return;
+            var binding = preferences.appNotices().get(posted.getPackageName());
+            if (binding != null) saveAppNotices(context, preferences, binding, payloads(posted, Intake.Source.APP, null), attached);
+            return;
+        }
         var conversation = chatConversation(posted, ranking);
         if (conversation != null) CourseChatGroups.observe(context, source, Collections.singletonList(conversation));
         var scope = NotificationReplay.scope(preferences.rule(), source);
@@ -216,8 +254,27 @@ public final class NotificationCapture extends NotificationListenerService {
         }
     }
 
+    private static void saveAppNotices(Context context, Preferences preferences, AppNotice.Binding binding, List<Payload> messages,
+                                       BooleanSupplier attached) {
+        if (messages.isEmpty()) return;
+        try (var store = new InboxStore(context)) {
+            for (var payload : messages) {
+                if (!attached.getAsBoolean()) return;
+                boolean current = preferences.withAppNotice(binding, () -> {
+                    try { store.captureAppNotification(binding, payload.origin, payload.text, payload.at); }
+                    catch (RuntimeException error) { Log.w("Luohui", "Could not save an application notification."); }
+                });
+                if (!current) return;
+            }
+        }
+    }
+
     private static Intake.Source source(StatusBarNotification posted) {
-        return switch (posted.getPackageName()) {
+        return builtInSource(posted.getPackageName());
+    }
+
+    static Intake.Source builtInSource(String packageName) {
+        return switch (packageName) {
             case "com.tencent.mobileqq", "com.tencent.tim" -> Intake.Source.QQ;
             case "com.tencent.mm" -> Intake.Source.WECHAT;
             case "com.chaoxing.mobile" -> Intake.Source.CHAOXING;

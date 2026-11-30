@@ -198,6 +198,7 @@ public final class ModelRules {
         var targets = PublicSources.requested(instruction, current.websiteNames());
         boolean namedOnly = PublicSources.onlyRemembered(instruction, targets, current.websiteNames());
         EnumSet<Intake.Source> sources = enumSet(values.getJSONArray("sources"), Intake.Source.class);
+        if (sources.contains(Intake.Source.APP)) throw new IllegalArgumentException("请在汇入要求中指定应用名称。");
         EnumSet<Intake.Kind> kinds = enumSet(values.getJSONArray("kinds"), Intake.Kind.class);
         Object offset = values.get("reminderHours");
         Object change = values.get("notifyChanges");
@@ -484,6 +485,7 @@ public final class ModelRules {
                 case WECHAT -> clause.contains("微信");
                 case CHAOXING -> clause.contains("学习通") || clause.contains("超星") || clause.contains("国科大在线");
                 case IMPORT -> web && websites.isEmpty();
+                case APP -> clause.contains(Intake.Source.APP.label);
             };
             if (named) return true;
         }

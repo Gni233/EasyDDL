@@ -39,13 +39,15 @@ public final class Intake {
     }
 
     public enum Source {
-        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), IMPORT("手动导入");
+        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), IMPORT("手动导入"), APP("应用通知");
 
         public final String label;
 
         Source(String label) {
             this.label = label;
         }
+
+        public static EnumSet<Source> standard() { return EnumSet.of(QQ, WECHAT, CHAOXING, IMPORT); }
 
     }
 
@@ -492,7 +494,7 @@ public final class Intake {
         }
 
         public static Rule defaults() {
-            return new Rule(EnumSet.allOf(Source.class), EnumSet.allOf(Kind.class), 24, true, Collections.emptyList());
+            return new Rule(Source.standard(), EnumSet.allOf(Kind.class), 24, true, Collections.emptyList());
         }
 
         public boolean accepts(Source source, Kind kind, String context, String body) {
@@ -633,7 +635,7 @@ public final class Intake {
         boolean clearInheritedWords = clearKeywords && !webOnlyWords || namedWeb && sources.equals(EnumSet.of(Source.IMPORT));
         List<String> words = clearInheritedWords ? Collections.emptyList() : current.keywords;
         if (hasKeywords && !webOnlyWords) words = explicitWords;
-        EnumSet<Source> selected = allSources ? EnumSet.allOf(Source.class) : sources.isEmpty() ? current.sources : sources;
+        EnumSet<Source> selected = allSources ? Source.standard() : sources.isEmpty() ? current.sources : sources;
         Map<Source, Scope> scopes = Collections.emptyMap();
         if (!allSources && !allKinds && sources.size() > 1) scopes = clauseScopes(phrase, sources, kinds, words,
                 !hasKeywords || webOnlyWords, current.websiteNames());

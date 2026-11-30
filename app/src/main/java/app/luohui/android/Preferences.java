@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AppNotice;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaQuery;
@@ -41,7 +42,9 @@ final class Preferences {
 
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
-            return new Intake.Rule(fromMask(Intake.Source.class, store.getInt("sources", -1)),
+            var sources = fromMask(Intake.Source.class, store.getInt("sources", -1));
+            sources.retainAll(Intake.Source.standard());
+            return new Intake.Rule(sources,
                     fromMask(Intake.Kind.class, store.getInt("kinds", -1)), reminderHours(),
                     store.getBoolean("notifyChanges", true), Intake.keywords(store.getString("keywords", "")),
                     ModelRules.decodeScopes(store.getString("sourceScopes", "")), ModelRules.decodeGroups(store.getString("chatGroups", "")),
@@ -341,6 +344,32 @@ final class Preferences {
     boolean withNotificationScope(Intake.Source source, String scope, Runnable effect) {
         synchronized (WEB_SETTINGS) {
             if (!capturing() || !scope.equals(app.luohui.core.NotificationReplay.scope(rule(), source))) return false;
+            effect.run();
+            return true;
+        }
+    }
+
+    java.util.Map<String, AppNotice.Binding> appNotices() {
+        try { return AppNotice.decode(store.getString("appNotices", "")); }
+        catch (Exception invalid) { return java.util.Map.of(); }
+    }
+
+    boolean changeAppNotice(AppNotice.Binding before, AppNotice.Binding after) throws Exception {
+        synchronized (WEB_SETTINGS) {
+            String id = after == null ? before.packageName() : after.packageName();
+            var bindings = new java.util.LinkedHashMap<>(AppNotice.decode(store.getString("appNotices", "")));
+            if (!java.util.Objects.equals(bindings.get(id), before)) return false;
+            if (after == null) bindings.remove(id); else bindings.put(id, after);
+            if (!store.edit().putString("appNotices", AppNotice.encode(bindings)).commit()) {
+                throw new IllegalStateException("无法保存应用通知范围。");
+            }
+            return true;
+        }
+    }
+
+    boolean withAppNotice(AppNotice.Binding binding, Runnable effect) {
+        synchronized (WEB_SETTINGS) {
+            if (!capturing() || !binding.equals(appNotices().get(binding.packageName()))) return false;
             effect.run();
             return true;
         }

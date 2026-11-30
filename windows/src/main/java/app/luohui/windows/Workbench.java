@@ -4008,7 +4008,7 @@ public final class Workbench {
         JPanel panel = column(PAPER);
         JPanel sources = row(PAPER, FlowLayout.LEFT);
         LinkedHashMap<Source, JCheckBox> sourceOptions = new LinkedHashMap<>();
-        for (Source source : Source.values()) {
+        for (Source source : Source.standard()) {
             JCheckBox option = new JCheckBox(source == Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
             sourceOptions.put(source, option);
             sources.add(option);

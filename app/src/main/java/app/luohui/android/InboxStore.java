@@ -332,7 +332,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var result = new HashMap<Long, LocalSync.NativeItem>();
         var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         var receipts = readReceipts(getReadableDatabase(),
-                "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 GROUP BY entry_id, source");
+                "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 AND source != 'APP' GROUP BY entry_id, source");
         var zone = ZoneId.systemDefault();
         for (var item : all()) {
             if (item.demo()) continue;
@@ -618,6 +618,20 @@ final class InboxStore extends SQLiteOpenHelper {
         return result;
     }
 
+    void captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp) {
+        String text = title.isBlank() || title.equals(body) ? body : title + "\n" + body;
+        text = trim(text, 12_000);
+        String origin = title.isBlank() ? binding.label() : binding.label() + " · " + title;
+        var candidate = binding.candidate(origin, text, timestamp, ZoneId.systemDefault(), preferences.rule().excludedKeywords());
+        if (candidate == null) return;
+        var saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
+                null, null, null, candidate, null, binding.packageName());
+        if (saved.added()) {
+            preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
+            changed();
+        }
+    }
+
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
                                      CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts) {
         var database = getWritableDatabase();
@@ -704,6 +718,13 @@ final class InboxStore extends SQLiteOpenHelper {
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit) {
+        return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
+                conversation, imported, afterCommit, "");
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
+                           CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -751,7 +772,8 @@ final class InboxStore extends SQLiteOpenHelper {
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String period = platform ? "" : date + '\n';
         String keyText = platform ? HomeworkDates.deduplicationText(text) : text;
-        String fingerprint = web ? digest(scope + "web:" + feedKey) : messageFingerprint(scope, source, sender, period, keyText);
+        String delivery = appPackage.isEmpty() ? sender : appPackage;
+        String fingerprint = web ? digest(scope + "web:" + feedKey) : messageFingerprint(scope, source, delivery, period, keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
         String homeworkConversation = liveHomework && !web && !sourceKey.isEmpty() && conversation != null

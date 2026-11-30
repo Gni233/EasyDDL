@@ -54,7 +54,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public static ItemRules empty() { return new ItemRules(Collections.emptyList()); }
 
     public enum Source {
-        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), WEB("网页"), IMPORT("手动导入");
+        QQ("QQ"), WECHAT("微信"), CHAOXING("学习通"), WEB("网页"), IMPORT("手动导入"), APP("应用通知");
 
         public final String label;
         Source(String label) { this.label = label; }
@@ -222,7 +222,9 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             }
             if (!marker.isEmpty()) validateMarker(kind, timing, marker);
             if (title.isEmpty() && priority == null && marker.isEmpty() && reminder == null) throw new IllegalArgumentException("规则缺少可执行动作。");
-            var rule = new Rule(kind, value(Source.class, text(row, "source", 12)),
+            var source = value(Source.class, text(row, "source", 12));
+            if (source == Source.APP) throw new IllegalArgumentException("请在指定应用的汇入范围里设置通知过滤。");
+            var rule = new Rule(kind, source,
                     text(row, "contains", 40), timing, title, priority, marker, reminder);
             rules.remove(rule);
             rules.add(rule);
