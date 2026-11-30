@@ -70,6 +70,15 @@ public record SavedAgendaQuery(String name, AgendaQuery query) {
 
     JSONObject json() throws Exception { return new JSONObject().put("name", name).put("query", query.json()); }
 
+    static SavedAgendaQuery readPortable(String key, JSONObject encoded) throws Exception {
+        var query = AgendaQuery.stored(encoded.getJSONObject("query").toString());
+        var name = encoded.getString("name");
+        if (query == null || query.usesTargets() || !key(name).equals(key)) {
+            throw new IllegalArgumentException("同步的常用查询范围无效。");
+        }
+        return new SavedAgendaQuery(name, query);
+    }
+
     static List<SavedAgendaQuery> stored(JSONArray array) {
         var result = new ArrayList<SavedAgendaQuery>();
         if (array != null) for (int i = 0; i < Math.min(array.length(), LIMIT); i++) {

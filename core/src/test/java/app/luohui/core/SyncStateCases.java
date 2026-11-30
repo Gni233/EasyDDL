@@ -187,6 +187,10 @@ public final class SyncStateCases {
         require(combined.sameRevision(offline.merge(migrated))
                 && combined.sameRevision(SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, combined))),
                 "aliases converge and survive encryption");
+        var query = new SavedAgendaQuery("近期报名", new AgendaQuery(Set.of(Intake.Kind.EVENT), Set.of(ItemRules.Source.QQ),
+                List.of(), AgendaQuery.Status.ALL, AgendaQuery.Period.THIS_WEEK, AgendaQuery.DateBy.DEADLINE, null, null));
+        var withQuery = combined.edit(WINDOWS, Map.of(), Set.of(), null, Map.of(), Map.of(SavedAgendaQuery.key(query.name()), query));
+        require(withQuery.sameRevision(SyncState.decode(withQuery.encode())), "saved queries coexist with aliases and source receipts");
         var applied = prepared.journal().applied(combined, layout.locations(), nativeItems, rule, memory);
         require(LocalSync.open(applied.encode(), WORKSPACE).actionReferenceAliases().equals(Map.of(1L, Set.of(first, second))),
                 "reopened journal retains references to both retired IDs");
@@ -208,7 +212,7 @@ public final class SyncStateCases {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Base64.getUrlDecoder().decode(KEY), "AES"), new GCMParameterSpec(128, nonce));
         cipher.updateAAD(header);
-        byte[] encoded = cipher.doFinal("{\"format\":5,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = cipher.doFinal("{\"format\":6,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
         var repo = new MemoryRepository(null);
         repo.payload = ByteBuffer.allocate(header.length + nonce.length + encoded.length).put(header).put(nonce).put(encoded).array();
         try {
@@ -299,13 +303,13 @@ public final class SyncStateCases {
                 "a source-specific query stays on its own device and takes precedence there");
 
         var current = restored.restoreMemory(localMemory);
-        var staged = android.applied(restored, Map.of(), Map.of(), nativeRules, localMemory).stageAgendaDefaults(current);
+        var staged = android.applied(restored, Map.of(), Map.of(), nativeRules, localMemory).stageAgendaMemory(current);
         var journal = LocalSync.open(staged.encode(), WORKSPACE);
         require(!staged.agendaReceipt().isBlank() && current.notes().equals(localMemory.notes()), "restoring preserves local notes");
-        require(journal.acknowledgeAgendaDefaults("older-receipt").observe(Map.of(), id -> id, nativeRules, localMemory)
+        require(journal.acknowledgeAgendaMemory("older-receipt").observe(Map.of(), id -> id, nativeRules, localMemory)
                 .state().sameRevision(restored), "interrupted preference write does not roll back the remote default");
         var cancelled = current.withAgendaDefault(Intake.Kind.HOMEWORK, null);
-        var removed = journal.acknowledgeAgendaDefaults(staged.agendaReceipt()).observe(Map.of(), id -> id, nativeRules, cancelled).state();
+        var removed = journal.acknowledgeAgendaMemory(staged.agendaReceipt()).observe(Map.of(), id -> id, nativeRules, cancelled).state();
         var roundTrip = SyncState.decode(removed.encode()).merge(combined);
         require(roundTrip.restoreMemory(current).agendaDefaults().equals(Map.of(Intake.Kind.EVENT, events)),
                 "clearing a restored default immediately after apply reaches other devices");

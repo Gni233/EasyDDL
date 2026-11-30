@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.LongUnaryOperator;
 
@@ -21,7 +22,13 @@ public final class LocalSync {
         public NativeItem(SyncState.Item item, String assignmentKey) { this(item, assignmentKey, null); }
     }
     private record Link(UUID id, SyncState.Item baseline) {}
-    private record PendingDefaults(UUID receipt, Map<Intake.Kind, AgendaQuery> baseline) {}
+    private record AgendaMemory(Map<Intake.Kind, AgendaQuery> defaults, Map<String, SavedAgendaQuery> queries) {
+        AgendaMemory {
+            defaults = Map.copyOf(defaults);
+            queries = Map.copyOf(queries);
+        }
+    }
+    private record PendingAgenda(UUID receipt, AgendaMemory baseline) {}
     public record Prepared(LocalSync journal, SyncState outgoing) {}
     public record ActionLayout(Map<UUID, Long> locations, Map<Long, Long> transfers, Set<UUID> changed) {}
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
@@ -35,23 +42,23 @@ public final class LocalSync {
     private final SyncState state;
     private final Map<Long, Link> links;
     private final SyncRules nativeRules;
-    private final Map<Intake.Kind, AgendaQuery> nativeAgendaDefaults;
-    private final PendingDefaults pendingDefaults;
+    private final AgendaMemory nativeAgenda;
+    private final PendingAgenda pendingAgenda;
 
     private LocalSync(UUID workspace, UUID device, SyncState state, Map<Long, Link> links, SyncRules nativeRules,
-                      Map<Intake.Kind, AgendaQuery> nativeAgendaDefaults, PendingDefaults pendingDefaults) {
+                      AgendaMemory nativeAgenda, PendingAgenda pendingAgenda) {
         this.workspace = workspace;
         this.device = device;
         this.state = state;
         this.links = Map.copyOf(links);
         this.nativeRules = nativeRules;
-        this.nativeAgendaDefaults = Map.copyOf(nativeAgendaDefaults);
-        this.pendingDefaults = pendingDefaults;
+        this.nativeAgenda = nativeAgenda;
+        this.pendingAgenda = pendingAgenda;
     }
 
     public static LocalSync open(String stored, UUID workspace) throws Exception {
         if (stored == null || stored.isEmpty()) {
-            return new LocalSync(workspace, UUID.randomUUID(), SyncState.empty(), Map.of(), null, Map.of(), null);
+            return new LocalSync(workspace, UUID.randomUUID(), SyncState.empty(), Map.of(), null, new AgendaMemory(Map.of(), Map.of()), null);
         }
         var object = new JSONObject(stored);
         if (!workspace.toString().equals(object.getString("workspace"))) throw new IllegalArgumentException("本机已绑定另一个同步工作区。");
@@ -70,9 +77,11 @@ public final class LocalSync {
         SyncRules baseline = object.has("intake") ? new SyncRules(SyncRules.decodeIntake(object.getJSONObject("intake")),
                 ItemRules.response(object.getJSONObject("rules").toString())) : null;
         var pending = object.optJSONObject("pendingAgendaDefaults");
+        var nativeAgenda = new AgendaMemory(readDefaults(object.optJSONObject("nativeAgendaDefaults")),
+                readQueries(object.optJSONObject("nativeSavedQueries")));
         return new LocalSync(workspace, UUID.fromString(object.getString("device")), state, links, baseline,
-                readDefaults(object.optJSONObject("nativeAgendaDefaults")), pending == null ? null : new PendingDefaults(
-                UUID.fromString(pending.getString("receipt")), readDefaults(pending.getJSONObject("baseline"))));
+                nativeAgenda, pending == null ? null : new PendingAgenda(UUID.fromString(pending.getString("receipt")),
+                new AgendaMemory(readDefaults(pending.getJSONObject("baseline")), readQueries(pending.optJSONObject("queries")))));
     }
 
     public String encode() throws Exception {
@@ -84,9 +93,14 @@ public final class LocalSync {
         var object = new JSONObject().put("workspace", workspace.toString()).put("device", device.toString())
                 .put("state", state.encode()).put("links", entries);
         if (nativeRules != null) object.put("intake", SyncRules.encodeIntake(nativeRules.intake())).put("rules", nativeRules.items().json());
-        if (!nativeAgendaDefaults.isEmpty()) object.put("nativeAgendaDefaults", encodeDefaults(nativeAgendaDefaults));
-        if (pendingDefaults != null) object.put("pendingAgendaDefaults", new JSONObject()
-                .put("receipt", pendingDefaults.receipt.toString()).put("baseline", encodeDefaults(pendingDefaults.baseline)));
+        if (!nativeAgenda.defaults.isEmpty()) object.put("nativeAgendaDefaults", encodeDefaults(nativeAgenda.defaults));
+        if (!nativeAgenda.queries.isEmpty()) object.put("nativeSavedQueries", encodeQueries(nativeAgenda.queries));
+        if (pendingAgenda != null) {
+            var encoded = new JSONObject().put("receipt", pendingAgenda.receipt.toString())
+                    .put("baseline", encodeDefaults(pendingAgenda.baseline.defaults));
+            if (!pendingAgenda.baseline.queries.isEmpty()) encoded.put("queries", encodeQueries(pendingAgenda.baseline.queries));
+            object.put("pendingAgendaDefaults", encoded);
+        }
         return object.toString();
     }
 
@@ -107,27 +121,47 @@ public final class LocalSync {
         return result;
     }
 
-    private static Map<Intake.Kind, AgendaQuery> portableDefaults(InstructionMemory memory) {
-        var result = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
-        memory.agendaDefaults().forEach((kind, query) -> {
-            if (!query.usesTargets()) result.put(kind, query);
-        });
+    private static JSONObject encodeQueries(Map<String, SavedAgendaQuery> queries) throws Exception {
+        var result = new JSONObject();
+        for (var entry : new TreeMap<>(queries).entrySet()) result.put(entry.getKey(), entry.getValue().json());
         return result;
     }
 
-    /** For separate item and settings stores, stage the settings baseline until the settings write commits. */
-    public LocalSync stageAgendaDefaults(InstructionMemory nextMemory) {
-        var next = portableDefaults(nextMemory);
-        if (nativeAgendaDefaults.equals(next)) return this;
-        return new LocalSync(workspace, device, state, links, nativeRules, nativeAgendaDefaults,
-                new PendingDefaults(UUID.randomUUID(), next));
+    private static Map<String, SavedAgendaQuery> readQueries(JSONObject encoded) throws Exception {
+        if (encoded == null) return Map.of();
+        if (encoded.length() > SavedAgendaQuery.LIMIT) throw new IllegalArgumentException("本机常用查询基准超出范围。");
+        var result = new LinkedHashMap<String, SavedAgendaQuery>();
+        for (var keys = encoded.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            result.put(key, SavedAgendaQuery.readPortable(key, encoded.getJSONObject(key)));
+        }
+        return result;
     }
 
-    public String agendaReceipt() { return pendingDefaults == null ? "" : pendingDefaults.receipt.toString(); }
+    private static AgendaMemory portableAgenda(InstructionMemory memory) {
+        var defaults = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        memory.agendaDefaults().forEach((kind, query) -> {
+            if (!query.usesTargets()) defaults.put(kind, query);
+        });
+        var queries = new LinkedHashMap<String, SavedAgendaQuery>();
+        for (var query : memory.savedQueries()) {
+            if (!query.query().usesTargets()) queries.put(SavedAgendaQuery.key(query.name()), query);
+        }
+        return new AgendaMemory(defaults, queries);
+    }
 
-    public LocalSync acknowledgeAgendaDefaults(String receipt) {
-        if (pendingDefaults == null || !agendaReceipt().equals(receipt)) return this;
-        return new LocalSync(workspace, device, state, links, nativeRules, pendingDefaults.baseline, null);
+    /** For separate item and settings stores, stage the settings baseline until the settings write commits. */
+    public LocalSync stageAgendaMemory(InstructionMemory nextMemory) {
+        var next = portableAgenda(nextMemory);
+        if (nativeAgenda.equals(next)) return this;
+        return new LocalSync(workspace, device, state, links, nativeRules, nativeAgenda, new PendingAgenda(UUID.randomUUID(), next));
+    }
+
+    public String agendaReceipt() { return pendingAgenda == null ? "" : pendingAgenda.receipt.toString(); }
+
+    public LocalSync acknowledgeAgendaMemory(String receipt) {
+        if (pendingAgenda == null || !agendaReceipt().equals(receipt)) return this;
+        return new LocalSync(workspace, device, state, links, nativeRules, pendingAgenda.baseline, null);
     }
 
     public SyncState state() { return state; }
@@ -231,13 +265,21 @@ public final class LocalSync {
         var desired = untouchedDefaults ? null : nativeRules == null || knownRules == null ? rules : new SyncRules(
                 rules.intake().equals(nativeRules.intake()) ? knownRules.intake() : rules.intake(),
                 rules.items().equals(nativeRules.items()) ? knownRules.items() : rules.items());
-        var defaults = portableDefaults(memory);
-        var changes = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
+        var agenda = portableAgenda(memory);
+        var defaultChanges = new EnumMap<Intake.Kind, AgendaQuery>(Intake.Kind.class);
         for (var kind : Intake.Kind.values()) {
-            var query = defaults.get(kind);
-            if (!Objects.equals(nativeAgendaDefaults.get(kind), query)) changes.put(kind, query);
+            var query = agenda.defaults.get(kind);
+            if (!Objects.equals(nativeAgenda.defaults.get(kind), query)) defaultChanges.put(kind, query);
         }
-        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, changes), retained, rules, defaults, null);
+        var queryChanges = new LinkedHashMap<String, SavedAgendaQuery>();
+        nativeAgenda.queries.forEach((key, previous) -> {
+            if (memory.savedQuery(key) == null) queryChanges.put(key, null);
+        });
+        agenda.queries.forEach((key, query) -> {
+            if (!query.equals(nativeAgenda.queries.get(key))) queryChanges.put(key, query);
+        });
+        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, defaultChanges, queryChanges),
+                retained, rules, agenda, null);
     }
 
     public Map<UUID, Long> locations() {
@@ -292,6 +334,6 @@ public final class LocalSync {
                 throw new IllegalArgumentException("两条同步事项指向同一条本机事项。");
             }
         }
-        return new LocalSync(workspace, device, merged, retained, rules, portableDefaults(memory), null);
+        return new LocalSync(workspace, device, merged, retained, rules, portableAgenda(memory), null);
     }
 }

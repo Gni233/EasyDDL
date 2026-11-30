@@ -272,7 +272,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (attachRestored(database, workspace, dismissed)) {
                     journal = journal.observe(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules, memory);
                 }
-                savedJournal = journal.stageAgendaDefaults(journal.state().restoreMemory(memory));
+                savedJournal = journal.stageAgendaMemory(journal.state().restoreMemory(memory));
                 saveSync(database, savedJournal);
                 database.setTransactionSuccessful();
             } finally { database.endTransaction(); }
@@ -299,7 +299,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private LocalSync.Prepared observeSync(SQLiteDatabase database, UUID workspace, List<Long> dismissed) throws Exception {
         var local = LocalSync.open(readSyncField(database, "stored"), workspace)
-                .acknowledgeAgendaDefaults(preferences.syncAgendaReceipt());
+                .acknowledgeAgendaMemory(preferences.syncAgendaReceipt());
         attachRestored(database, workspace, dismissed);
         var rules = new SyncRules(preferences.rule(), preferences.itemRules());
         return local.prepare(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules,
