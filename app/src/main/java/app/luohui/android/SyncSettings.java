@@ -50,7 +50,8 @@ final class SyncSettings {
                 switch (state.status().phase()) {
                     case SIGN_IN -> primary.addView(ui.button("连接 GitHub", true, sync::connect));
                     case FINISH_SETUP -> {
-                        primary.addView(ui.button("重试连接", true, sync::finishSetup));
+                        String action = state.status().repositoryCheckPending() ? "继续连接" : "重试连接";
+                        primary.addView(ui.button(action, true, sync::finishSetup));
                         ui.marginButton(primary, ui.button("管理 GitHub 仓库授权", false, () -> browser(activity, sync.installPage())));
                     }
                     case RECOVERY_KEY -> primary.addView(ui.button("输入恢复密钥", true, () -> enterKey(activity, ui, sync)));
@@ -60,7 +61,7 @@ final class SyncSettings {
                     }
                 }
                 ui.add(card, primary, 8);
-                if (repositoryAccessRequired) {
+                if (repositoryAccessRequired && state.status().phase() != GitHubSyncSession.Phase.FINISH_SETUP) {
                     var access = ui.row();
                     access.addView(ui.button("管理 GitHub 仓库授权", true, () -> browser(activity, sync.installPage())));
                     ui.add(card, access, 4);

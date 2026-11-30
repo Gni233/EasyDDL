@@ -83,6 +83,7 @@ final class DesktopSync {
         if (available()) request("正在读取同步设置…", session::status, checked -> {
             timer.setInitialDelay(5_000);
             timer.start();
+            if (checked.repositoryCheckPending()) finishSetup();
         });
     }
 
@@ -181,7 +182,7 @@ final class DesktopSync {
                 switch (status.phase()) {
                     case SIGN_IN -> action("连接 GitHub", true, this::connect);
                     case FINISH_SETUP -> {
-                        action("重试连接", true, this::finishSetup);
+                        action(status.repositoryCheckPending() ? "继续连接" : "重试连接", true, this::finishSetup);
                         action("管理 GitHub 仓库授权", false, () -> openGitHub(app.installPage()));
                     }
                     case RECOVERY_KEY -> action("输入恢复密钥", true, this::enterRecoveryKey);
@@ -190,7 +191,7 @@ final class DesktopSync {
                         else action(status.repositoryAccessRequired() ? "重试同步" : "立即同步", false, this::sync);
                     }
                 }
-                if (status.repositoryAccessRequired()) {
+                if (status.repositoryAccessRequired() && status.phase() != GitHubSyncSession.Phase.FINISH_SETUP) {
                     action("管理 GitHub 仓库授权", true, () -> openGitHub(app.installPage()));
                 }
                 if (status.hasRecoveryKey() && !keyRejected) action("恢复密钥", false, this::showRecoveryKey);

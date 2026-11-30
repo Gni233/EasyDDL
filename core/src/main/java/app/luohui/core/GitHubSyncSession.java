@@ -12,7 +12,8 @@ import java.util.function.LongSupplier;
 /** Owns the durable authorization, repository binding, and first-device or recovery flow. */
 public final class GitHubSyncSession {
     public enum Phase { SIGN_IN, FINISH_SETUP, RECOVERY_KEY, CONNECTED }
-    public record Status(Phase phase, long lastSuccess, boolean hasRecoveryKey, boolean repositoryAccessRequired) {}
+    public record Status(Phase phase, long lastSuccess, boolean hasRecoveryKey, boolean repositoryAccessRequired,
+                         boolean repositoryCheckPending) {}
 
     public interface Vault {
         String read() throws IOException;
@@ -25,7 +26,11 @@ public final class GitHubSyncSession {
     }
 
     private record Saved(GitHubAuthorization.Token token, GitHubSync.Binding binding, String key, long lastSuccess,
-                         boolean repositoryAccessRequired) {}
+                         boolean repositoryAccessRequired, boolean repositoryCheckPending) {
+        Saved withToken(GitHubAuthorization.Token credential) {
+            return new Saved(credential, binding, key, lastSuccess, repositoryAccessRequired, repositoryCheckPending);
+        }
+    }
 
     private final GitHubAuthorization.App app;
     private final GitHubAuthorization authorization;
@@ -56,7 +61,7 @@ public final class GitHubSyncSession {
     public synchronized Status authorize(GitHubAuthorization.Token credential) throws IOException {
         var saved = read();
         remote.apply(credential.access()).checkAccount(saved.binding);
-        var authorized = new Saved(credential, saved.binding, saved.key, saved.lastSuccess, saved.repositoryAccessRequired);
+        var authorized = saved.withToken(credential);
         write(authorized);
         return status(authorized);
     }
@@ -66,9 +71,14 @@ public final class GitHubSyncSession {
         try {
             var github = remote.apply(saved.token.access());
             var binding = github.connect(saved.binding);
+            if (saved.binding == null) {
+                saved = new Saved(saved.token, binding, null, saved.lastSuccess, false, true);
+                write(saved);
+            }
             var key = saved.key;
-            if (key == null && !github.hasState(binding)) key = SyncEnvelope.newRecoveryKey();
-            var ready = new Saved(saved.token, binding, key, saved.lastSuccess, saved.key != null && saved.repositoryAccessRequired);
+            if (saved.repositoryCheckPending && !github.hasState(binding)) key = SyncEnvelope.newRecoveryKey();
+            var ready = new Saved(saved.token, binding, key, saved.lastSuccess,
+                    !saved.repositoryCheckPending && saved.repositoryAccessRequired, false);
             write(ready);
             return status(ready);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
@@ -77,11 +87,11 @@ public final class GitHubSyncSession {
 
     public synchronized Status restoreKey(String recoveryKey) throws IOException {
         var saved = current();
-        if (saved.binding == null) throw new IOException("请先完成 GitHub 仓库连接。");
+        if (saved.binding == null || saved.repositoryCheckPending) throw new IOException("请先完成 GitHub 仓库连接。");
         String key = recoveryKey.strip();
         try {
             remote.apply(saved.token.access()).verifyRecoveryKey(saved.binding, key);
-            var ready = new Saved(saved.token, saved.binding, key, saved.lastSuccess, false);
+            var ready = new Saved(saved.token, saved.binding, key, saved.lastSuccess, false, false);
             write(ready);
             return status(ready);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
@@ -98,7 +108,7 @@ public final class GitHubSyncSession {
             var synced = remote.apply(saved.token.access()).exchangeBound(saved.binding, saved.key, local);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             inbox.apply(workspace, synced.state());
-            var checked = new Saved(saved.token, synced.binding(), saved.key, now.getAsLong(), false);
+            var checked = new Saved(saved.token, synced.binding(), saved.key, now.getAsLong(), false, false);
             write(checked);
             return status(checked);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
@@ -113,7 +123,7 @@ public final class GitHubSyncSession {
 
     public synchronized Status disconnect() throws IOException {
         var saved = read();
-        var disconnected = new Saved(null, saved.binding, saved.key, saved.lastSuccess, saved.repositoryAccessRequired);
+        var disconnected = saved.withToken(null);
         write(disconnected);
         return status(disconnected);
     }
@@ -123,35 +133,35 @@ public final class GitHubSyncSession {
         if (saved.token == null) throw new GitHubSync.SignInRequired();
         if (saved.token.expiresAt() - now.getAsLong() > 120_000) return saved;
         try {
-            var renewed = new Saved(authorization.refresh(saved.token), saved.binding, saved.key, saved.lastSuccess,
-                    saved.repositoryAccessRequired);
+            var renewed = saved.withToken(authorization.refresh(saved.token));
             write(renewed);
             return renewed;
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
     }
 
     private GitHubSync.SignInRequired signInAgain(Saved saved) throws IOException {
-        write(new Saved(null, saved.binding, saved.key, saved.lastSuccess, saved.repositoryAccessRequired));
+        write(saved.withToken(null));
         return new GitHubSync.SignInRequired();
     }
 
     private GitHubSync.RepositoryAccessRequired rememberRepositoryAccess(Saved saved, GitHubSync.RepositoryAccessRequired unavailable)
             throws IOException {
         if (saved.binding != null && !saved.repositoryAccessRequired) {
-            write(new Saved(saved.token, saved.binding, saved.key, saved.lastSuccess, true));
+            write(new Saved(saved.token, saved.binding, saved.key, saved.lastSuccess, true, saved.repositoryCheckPending));
         }
         return unavailable;
     }
 
     private static Status status(Saved saved) {
-        Phase phase = saved.token == null ? Phase.SIGN_IN : saved.binding == null ? Phase.FINISH_SETUP
+        Phase phase = saved.token == null ? Phase.SIGN_IN : saved.binding == null || saved.repositoryCheckPending ? Phase.FINISH_SETUP
                 : saved.key == null ? Phase.RECOVERY_KEY : Phase.CONNECTED;
-        return new Status(phase, saved.lastSuccess, saved.key != null, saved.token != null && saved.repositoryAccessRequired);
+        return new Status(phase, saved.lastSuccess, saved.key != null, saved.token != null && saved.repositoryAccessRequired,
+                saved.token != null && saved.repositoryCheckPending);
     }
 
     private Saved read() throws IOException {
         String text = vault.read();
-        if (text == null || text.isEmpty()) return new Saved(null, null, null, 0, false);
+        if (text == null || text.isEmpty()) return new Saved(null, null, null, 0, false, false);
         try {
             var data = new JSONObject(text);
             if (data.getInt("version") != 1) throw new IllegalArgumentException();
@@ -162,8 +172,10 @@ public final class GitHubSyncSession {
             var token = auth == null || !app.clientId().equals(auth.getString("client")) ? null
                     : new GitHubAuthorization.Token(auth.getString("access"), auth.getString("refresh"),
                         auth.getLong("expires"), auth.getLong("refreshExpires"));
-            return new Saved(token, binding, data.has("key") ? data.getString("key") : null, data.getLong("lastSuccess"),
-                    binding != null && data.optBoolean("repositoryAccessRequired"));
+            String key = data.has("key") ? data.getString("key") : null;
+            return new Saved(token, binding, key, data.getLong("lastSuccess"),
+                    binding != null && data.optBoolean("repositoryAccessRequired"),
+                    binding != null && key == null && data.optBoolean("repositoryCheckPending"));
         } catch (JSONException | IllegalArgumentException invalid) {
             throw new IOException("无法读取本机的同步设置。");
         }
@@ -180,6 +192,7 @@ public final class GitHubSyncSession {
                     .put("refresh", token.refresh()).put("expires", token.expiresAt()).put("refreshExpires", token.refreshExpiresAt()));
             if (saved.key != null) data.put("key", saved.key);
             if (saved.repositoryAccessRequired) data.put("repositoryAccessRequired", true);
+            if (saved.repositoryCheckPending) data.put("repositoryCheckPending", true);
             vault.write(data.toString());
         } catch (JSONException invalid) { throw new IOException("无法保存本机的同步设置。"); }
     }

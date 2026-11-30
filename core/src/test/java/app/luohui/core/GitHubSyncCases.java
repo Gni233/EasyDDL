@@ -183,8 +183,8 @@ public final class GitHubSyncCases {
         winner.authorize(token);
         pending.authorize(token);
         raceApi.rootDenied = true;
-        reject(winner::finishSetup);
-        require(winner.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP && raceApi.writes == 0,
+        require(accessDenied(winner::finishSetup) && winner.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP
+                        && winner.status().repositoryCheckPending() && winner.status().repositoryAccessRequired() && raceApi.writes == 0,
                 "a repository access failure remains a recoverable setup state");
         raceApi.rootDenied = false;
         winner.finishSetup();
@@ -211,6 +211,57 @@ public final class GitHubSyncCases {
                 "disconnect stops further sync while preserving the recovery key and original account binding");
 
         verifyRepositoryAccessRecovery(app, credentials, token, initial);
+        verifyInterruptedSetup(app, credentials, token, initial);
+    }
+
+    private static void verifyInterruptedSetup(GitHubAuthorization.App app, GitHubAuthorization credentials,
+                                               GitHubAuthorization.Token token, SyncState initial) throws Exception {
+        var api = new FakeApi();
+        var repo = new GitHubSync(api);
+        var vault = new MemoryVault();
+        var first = new GitHubSyncSession(app, credentials, vault, ignored -> repo, () -> FIRST);
+        first.authorize(token);
+        api.stateReadUnavailable = true;
+        reject(first::finishSetup);
+        var checkpoint = new JSONObject(vault.value).getJSONObject("repository");
+        require(api.creates == 1 && api.writes == 0 && checkpoint.getLong("id") == api.id
+                        && checkpoint.getString("workspace").equals(api.workspace.toString()),
+                "repository creation is recorded before the first content request can fail");
+
+        var resumed = new GitHubSyncSession(app, credentials, vault, ignored -> repo, () -> FIRST);
+        require(resumed.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP && resumed.status().repositoryCheckPending()
+                        && !resumed.status().hasRecoveryKey(), "reopening an interrupted probe continues setup without asking for a recovery key");
+        reject(() -> resumed.restoreKey(KEY));
+        resumed.disconnect();
+        api.userId++;
+        reject(() -> resumed.authorize(token));
+        api.userId--;
+        resumed.authorize(token);
+        api.name = "renamed-during-setup";
+        api.metadataHidden = true;
+        require(accessDenied(resumed::finishSetup) && api.creates == 1 && api.writes == 0,
+                "retrying after a rename and temporary loss of access cannot provision a second private repository");
+
+        api.metadataHidden = api.stateReadUnavailable = false;
+        api.replacedDefault = true;
+        var other = new GitHubSyncSession(app, credentials, new MemoryVault(), ignored -> repo, () -> FIRST);
+        other.authorize(token);
+        other.finishSetup();
+        other.sync(new MemoryInbox(initial));
+        var decided = resumed.finishSetup();
+        require(decided.phase() == GitHubSyncSession.Phase.RECOVERY_KEY && !decided.repositoryCheckPending()
+                        && !decided.repositoryAccessRequired() && api.creates == 1 && api.writes == 1,
+                "a resumed device recognizes the encrypted state added on another device and waits for its key");
+        var encrypted = api.encrypted;
+        api.encrypted = null;
+        require(resumed.finishSetup().phase() == GitHubSyncSession.Phase.RECOVERY_KEY,
+                "retrying setup for a known encrypted workspace cannot generate a different key if its file disappears");
+        api.encrypted = encrypted;
+        resumed.restoreKey(other.recoveryKey());
+        var restored = new MemoryInbox(SyncState.empty());
+        resumed.sync(restored);
+        require(restored.state.sameRevision(initial) && api.creates == 1 && api.writes == 1,
+                "the original key restores from the same repository after an interrupted initial probe");
     }
 
     private static void verifyRepositoryAccessRecovery(GitHubAuthorization.App app, GitHubAuthorization credentials,
@@ -283,7 +334,7 @@ public final class GitHubSyncCases {
         int creates, writes, metadataReads, blobReads, listLaterReads;
         boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
         boolean replacedDefault, renameOnLaterPage, listLaterDenied, repeatPage, extraMarked;
-        boolean metadataHidden;
+        boolean metadataHidden, stateReadUnavailable;
         String writeError;
         byte[] encrypted, competition;
 
@@ -341,6 +392,7 @@ public final class GitHubSyncCases {
                 return json(200, new JSONObject().put("entries", entries));
             }
             if (path.equals(base + "/contents/" + FILE) && method.equals("GET")) {
+                if (stateReadUnavailable) return status(503);
                 if (encrypted == null || missingFile) return status(404);
                 return json(200, new JSONObject().put("path", FILE).put("type", "file").put("size", encrypted.length)
                         .put("sha", hash(encrypted)).put("encoding", raw ? "none" : "base64")

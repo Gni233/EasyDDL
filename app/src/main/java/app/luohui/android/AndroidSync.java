@@ -83,8 +83,13 @@ final class AndroidSync {
     void unsubscribe(Runnable observer) { observers.remove(observer); }
 
     void restore() {
-        if (status == null) run("正在读取同步设置…", false, false, session::status, ignored -> {}, null);
+        if (status == null) run("正在读取同步设置…", false, false, session::status, this::continueSetup, null);
+        else if (status.repositoryCheckPending()) finishSetup();
         else GitHubSyncJob.reconcile(context, enabled());
+    }
+
+    private void continueSetup(GitHubSyncSession.Status checked) {
+        if (checked.repositoryCheckPending()) finishSetup();
     }
 
     void connect() {
