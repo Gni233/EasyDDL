@@ -23,6 +23,7 @@ public final class ChatGroups {
             + "^\\s*(?:请\\s*)?(?:(?:并且|并|同时)\\s*)?(?:追加|新增|加上)");
     private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");
     private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
+    static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
 
     public record Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive) {
         public Addition(Source source, List<String> groups, Intake.Scope scope) { this(source, groups, scope, false); }
@@ -146,6 +147,17 @@ public final class ChatGroups {
 
     static boolean startsWithGroup(String instruction) {
         return GROUP.matcher(Intake.normalize(instruction)).lookingAt();
+    }
+
+    static String withoutGroupNames(String instruction) {
+        var groups = NAMED_GROUP.matcher(instruction);
+        var text = new StringBuilder(instruction.length());
+        int start = 0;
+        while (groups.find()) {
+            text.append(instruction, start, groups.start(1)).append(' ');
+            start = groups.end(1);
+        }
+        return text.append(instruction, start, instruction.length()).toString();
     }
 
     static boolean stopping(String instruction) {

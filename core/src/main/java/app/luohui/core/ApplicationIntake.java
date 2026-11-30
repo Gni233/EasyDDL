@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -16,7 +17,6 @@ public final class ApplicationIntake {
             + "|^(?:(?:请|帮我)\\s*)?(?:查看|看看|列出|打开|(?:停止|暂停|取消|不再)\\s*(?:自动)?(?:汇入|收录|收集|跟进|关注))");
     private static final Pattern CONNECTOR = Pattern.compile("(?<![a-z0-9_./-])(?:qq|tim|wechat|weixin)(?![a-z0-9_./-])|微信(?!读书|支付)|国科大在线|超星学习通|学习通|超星|课程平台|日历|网页|网站",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
     private static final Pattern ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern BETWEEN_ROUTES = Pattern.compile("(?:[\\s，,、。；;！!？?]|也|再|和|与|以及|还有|另外|同时|并且?|又|请|帮我|我想|我希望|我需要|希望|想要|需要)*");
     private static final Pattern LOCAL_SEPARATOR = Pattern.compile("[，,、；;\\r\\n]|(?:和|与|及|以及|还有|同时|并且)\\s*$");
@@ -28,11 +28,12 @@ public final class ApplicationIntake {
     private static final Pattern SHARED_SCOPE = Pattern.compile("^\\s*(?:(?:里面|里|上|中)?的|都(?:只收|有|要|收集|收录|汇入|收进来))"
             + "|都\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录|收)[。！!\\s]*$");
     private static final Pattern EXCLUSION = Pattern.compile("^(?:排除|不收|不要)\\s*(?:「([^」]{1,24})」|([\\p{L}\\p{N}_ -]{1,24}))$");
+    private static final Pattern TOPIC_JOIN = Pattern.compile("\\s*(?:以及|和|与|及|、)\\s*");
     private static final Pattern TOPIC_NOUN = Pattern.compile("[\\p{L}\\p{N}_ -]{0,24}?(?:审批|公告|提醒|作业|会议|例会|组会|周会|日程|报名|资料|排班|工单|故障|通知)(?:通知|提醒)?");
     private static final Pattern OTHER_ACTION = Pattern.compile("不要|不收|不汇入|不含|别收|停止|取消|暂停|排除|忽略|过滤|除了|没有|都要|所有|不同|回复|提交|删除|转发给|推送给|提醒我|只看|仅看|全部"
             + "|收进|收集|收录|收下|收一下|汇入|跟进|关注|留意|留心|帮我|希望|如果|需要|通过后|来自|并且|以及|或者|只收|仅收|关键词|(?:会议|审批|作业|资料|报名)[和及与]");
     private static final String INVALID = "请重新说明要跟进的来源和各自的范围。";
-    public static final String LOCAL_HELP = "请写明应用和要收录的主题，例如「汇入钉钉和飞书的审批通知」。复杂条件可以交给模型理解。";
+    public static final String LOCAL_HELP = "请写明来源和主题，例如「QQ 和微信的资料都收」或「汇入钉钉和飞书的审批通知」。";
 
     private ApplicationIntake() {}
 
@@ -60,7 +61,7 @@ public final class ApplicationIntake {
         }
         String text = masked.append(instruction, cursor, instruction.length()).toString();
         var groups = new ArrayList<java.util.regex.MatchResult>();
-        var namedGroups = NAMED_GROUP.matcher(text);
+        var namedGroups = ChatGroups.NAMED_GROUP.matcher(text);
         while (namedGroups.find()) groups.add(namedGroups.toMatchResult());
         var apps = new ArrayList<Hint>();
         var uniqueNames = new LinkedHashSet<String>();
@@ -72,7 +73,6 @@ public final class ApplicationIntake {
                 apps.add(new Hint(matches.group(), matches.start(), matches.end(), false));
             }
         }
-        if (apps.isEmpty()) return null;
         apps.sort(Comparator.comparingInt(Hint::start).thenComparing(Comparator.comparingInt(Hint::end).reversed()));
         var hints = new ArrayList<Hint>();
         for (var app : apps) if (hints.isEmpty() || hints.get(hints.size() - 1).end() <= app.start()) hints.add(app);
@@ -82,7 +82,15 @@ public final class ApplicationIntake {
             if (!insideGroup(groups, hint.start()) && hints.stream().noneMatch(app -> app.start() < hint.end() && hint.start() < app.end())) hints.add(hint);
         }
         hints.sort(Comparator.comparingInt(Hint::start));
-        return new Input(text, List.copyOf(hints), List.copyOf(links));
+        var input = new Input(text, List.copyOf(hints), List.copyOf(links));
+        if (!apps.isEmpty()) return input;
+        var local = input.local();
+        String shared = input.sharedConnectorTail();
+        if (!shared.isEmpty()) {
+            var scope = scopedTopic(shared, true);
+            if (!local.isEmpty() || !categories(shared).isEmpty() || scope != null && category(scope.topic()) != null) return input;
+        }
+        return local.stream().anyMatch(request -> request.chatFilter() != null) ? input : null;
     }
 
     private static boolean insideGroup(List<java.util.regex.MatchResult> groups, int at) {
@@ -99,9 +107,13 @@ public final class ApplicationIntake {
     }
 
     private static String localTopic(String tail) {
-        String topic = LOCAL_HEAD.matcher(tail.strip()).replaceFirst("");
-        topic = LOCAL_TAIL.matcher(topic).replaceFirst("").strip();
+        String topic = trimTopic(tail);
         return validTopic(topic) ? topic : "";
+    }
+
+    private static String trimTopic(String tail) {
+        String topic = LOCAL_HEAD.matcher(tail.strip()).replaceFirst("");
+        return LOCAL_TAIL.matcher(topic).replaceFirst("").strip();
     }
 
     static String localFilter(String remainder) {
@@ -117,7 +129,7 @@ public final class ApplicationIntake {
         if (scope == null) return null;
         String plain = scope.topic();
         String filter;
-        if (plain.matches("作业|会议|日程|报名|活动报名|资料")) filter = plain;
+        if (category(plain) != null) filter = plain;
         else if (ScheduleMatch.requested(plain)) filter = "只收日程；关键词：" + plain;
         else filter = plain + "通知";
         return scope.exclusion().isEmpty() ? filter : filter + "；添加排除词「" + scope.exclusion() + "」";
@@ -135,6 +147,34 @@ public final class ApplicationIntake {
         if (!exclusion.matches()) return null;
         var word = exclusion.group(1) == null ? exclusion.group(2).strip() : exclusion.group(1);
         return word.isBlank() || OTHER_ACTION.matcher(word).find() ? null : new LocalTopic(plain, word);
+    }
+
+    private static Intake.Kind category(String topic) {
+        return switch (topic.replaceFirst("(?:通知|提醒)$", "")) {
+            case "作业" -> Intake.Kind.HOMEWORK;
+            case "会议", "日程" -> Intake.Kind.SCHEDULE;
+            case "报名", "活动报名" -> Intake.Kind.EVENT;
+            case "资料" -> Intake.Kind.REFERENCE;
+            default -> null;
+        };
+    }
+
+    private static boolean supportsCategories(Hint hint, EnumSet<Intake.Kind> categories) {
+        return switch (Intake.normalize(hint.name())) {
+            case "日历" -> categories.equals(EnumSet.of(Intake.Kind.SCHEDULE));
+            case "国科大在线", "超星学习通", "学习通", "超星", "课程平台" -> categories.equals(EnumSet.of(Intake.Kind.HOMEWORK));
+            default -> true;
+        };
+    }
+
+    private static EnumSet<Intake.Kind> categories(String tail) {
+        var kinds = EnumSet.noneOf(Intake.Kind.class);
+        for (var part : TOPIC_JOIN.split(trimTopic(tail), -1)) {
+            var kind = category(part);
+            if (kind == null) return EnumSet.noneOf(Intake.Kind.class);
+            kinds.add(kind);
+        }
+        return kinds;
     }
 
     public static final class Input {
@@ -157,6 +197,16 @@ public final class ApplicationIntake {
             String dedicated = Intake.normalize(AppNotice.dedicatedInstruction(parsed));
             return hints.stream().anyMatch(hint -> hint.dedicated() ? !dedicated.contains(Intake.normalize(hint.name()))
                     : !apps.contains(Intake.normalize(hint.name()))) || local().stream().anyMatch(request -> request.chatFilter() != null);
+        }
+
+        private String sharedConnectorTail() {
+            for (int index = 1; index < hints.size(); index++) {
+                var last = hints.get(index);
+                if (!joined(hints.get(index - 1), last) || index + 1 < hints.size() && joined(last, hints.get(index + 1))) continue;
+                String tail = text.substring(sourceEnd(last));
+                if (sharedScope(tail)) return tail;
+            }
+            return "";
         }
 
         public List<AppNotice.Request> local() {
@@ -200,7 +250,7 @@ public final class ApplicationIntake {
         private int sourceEnd(Hint hint) {
             if (quoted(hint)) return hint.end() + 1;
             if (!hint.dedicated()) return hint.end();
-            var group = NAMED_GROUP.matcher(text).region(hint.start(), text.length());
+            var group = ChatGroups.NAMED_GROUP.matcher(text).region(hint.start(), text.length());
             return group.lookingAt() ? group.end() : hint.end();
         }
 
@@ -213,7 +263,16 @@ public final class ApplicationIntake {
         private String sourceText(Hint hint) { return text.substring(sourceStart(hint), sourceEnd(hint)); }
 
         private String sourceKey(Hint hint) {
-            return Intake.normalize(hint.dedicated() && !quoted(hint) ? sourceText(hint) : hint.name());
+            var group = ChatGroups.NAMED_GROUP.matcher(sourceText(hint));
+            if (hint.dedicated() && group.matches()) {
+                return Intake.normalize(hint.name()) + "\n" + ChatGroups.key(groupName(group));
+            }
+            return Intake.normalize(hint.name());
+        }
+
+        private static String groupName(java.util.regex.Matcher group) {
+            String name = group.group(1);
+            return name.substring(1, name.length() - 1);
         }
 
         private boolean joined(Hint left, Hint right) {
@@ -231,21 +290,18 @@ public final class ApplicationIntake {
                 return filter == null ? null : new AppNotice.Request(hint.name(), filter, true, (source + tail).strip());
             }
             var scope = scopedTopic(tail, true);
-            if (scope == null) return null;
-            var kind = switch (scope.topic()) {
-                case "作业" -> Intake.Kind.HOMEWORK;
-                case "会议", "日程" -> Intake.Kind.SCHEDULE;
-                case "报名", "活动报名" -> Intake.Kind.EVENT;
-                case "资料" -> Intake.Kind.REFERENCE;
-                default -> null;
-            };
+            if (scope == null || scope.exclusion().isEmpty()) {
+                var categories = categories(tail);
+                if (categories.isEmpty() || !supportsCategories(hint, categories)) return null;
+                String topic = Intake.normalize(hint.name()).equals("日历") ? "日程" : trimTopic(tail);
+                return AppNotice.request("汇入 " + source + "的" + topic);
+            }
+            var kind = category(scope.topic());
             if (kind == null) return null;
-            if (scope.exclusion().isEmpty()) return AppNotice.request("汇入 " + source + "的" + scope.topic());
-            var group = NAMED_GROUP.matcher(source);
+            var group = ChatGroups.NAMED_GROUP.matcher(source);
             if (!group.matches() || scope.exclusion().matches("(?s).*[、\\r\\n].*")) return null;
             var platform = hint.name().equalsIgnoreCase("qq") ? Intake.Source.QQ : Intake.Source.WECHAT;
-            String name = group.group(1);
-            var filter = new ChatGroups.Filter(platform, name.substring(1, name.length() - 1), kind, scope.exclusion());
+            var filter = new ChatGroups.Filter(platform, groupName(group), kind, scope.exclusion());
             return new AppNotice.Request(hint.name(), "", false, (source + tail).strip(), filter);
         }
 
@@ -276,7 +332,10 @@ public final class ApplicationIntake {
         private List<AppNotice.Request> validate(JSONObject value) throws Exception {
             var routes = value.optJSONArray("routes");
             if (value.length() != 1 || routes == null || routes.length() > hints.size()) throw invalid();
-            if (routes.length() == 0) return List.of();
+            if (routes.length() == 0) {
+                if (hints.stream().allMatch(Hint::dedicated)) throw invalid();
+                return List.of();
+            }
             var requests = new ArrayList<AppNotice.Request>();
             var covered = new LinkedHashSet<Hint>();
             int offset = 0;
@@ -307,8 +366,7 @@ public final class ApplicationIntake {
                     requests.add(new AppNotice.Request(hint.name(), requirement.strip(), true, fragment));
                 }
             }
-            if (covered.size() != hints.size() || requests.stream().allMatch(AppNotice.Request::dedicated)
-                    || !BETWEEN_ROUTES.matcher(text.substring(offset)).matches()) throw invalid();
+            if (covered.size() != hints.size() || !BETWEEN_ROUTES.matcher(text.substring(offset)).matches()) throw invalid();
             return List.copyOf(requests);
         }
 

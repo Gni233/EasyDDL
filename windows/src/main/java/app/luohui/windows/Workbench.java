@@ -2969,6 +2969,14 @@ public final class Workbench {
         var applicationRequests = requests.stream().filter(request -> !request.dedicated()).toList();
         boolean flexible = ApplicationIntake.mayRoute(text);
         if (applicationRequests.isEmpty() && !flexible) return false;
+        var connectorInput = flexible ? ApplicationIntake.input(text, List.of()) : null;
+        if (connectorInput != null) {
+            var local = connectorInput.local();
+            if (!local.isEmpty()) {
+                presentApplicationDraft(AppNotice.localCombined(local, inbox.ruleSnapshot(), List.of()));
+                return true;
+            }
+        }
         boolean explicit = applicationRequests.stream().anyMatch(AppNotice.Request::explicit);
         List<WindowsApplicationNotices.App> catalog;
         try { catalog = WindowsApplicationNotices.installed(WindowsApplicationNotices.catalog()); }
@@ -2976,6 +2984,7 @@ public final class Workbench {
             Thread.currentThread().interrupt();
             return true;
         } catch (Exception unavailable) {
+            if (connectorInput != null) throw new IllegalArgumentException(ApplicationIntake.LOCAL_HELP);
             if (!explicit) return false;
             throw new IllegalArgumentException("暂时无法读取开始菜单里的应用。");
         }

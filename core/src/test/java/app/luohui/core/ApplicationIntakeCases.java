@@ -64,6 +64,7 @@ public final class ApplicationIntakeCases {
         require(AppNotice.dedicatedInstruction(addressPlan).contains(calendar), "a validated connector restores its own local address");
         verifySharedScopes(before);
         verifySharedChatFilter();
+        verifyDedicatedSharedScopes();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -237,6 +238,78 @@ public final class ApplicationIntakeCases {
 
     private static boolean allows(Intake.Rule rule, Intake.Source source, String group, Intake.Kind kind, String body) {
         return rule.chatRoutes(source, group).stream().anyMatch(route -> route.accepts(source, kind, group, body));
+    }
+
+    private static void verifyDedicatedSharedScopes() throws Exception {
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        var event = Intake.Kind.EVENT;
+        var reference = Intake.Kind.REFERENCE;
+        var current = Intake.interpret("汇入 QQ 的报名和作业，微信的报名，学习通作业", Intake.Rule.defaults());
+        var before = new InstructionPlan.Snapshot(current, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        String phrase = "QQ 群『校内活动组』和微信群「校内活动组」的报名都收，排除转发";
+        var joined = ApplicationIntake.input(phrase, List.of());
+        require(joined != null && joined.needsRouting(AppNotice.requests(phrase)), "a shared connector scope requires no installed application");
+        var requests = joined.local();
+        require(requests.size() == 2 && requests.stream().allMatch(AppNotice.Request::dedicated)
+                        && requests.get(0).chatFilter().source() == qq && requests.get(1).chatFilter().source() == wechat,
+                "same-title groups are independently matched by platform");
+        var preview = AppNotice.localCombined(requests, before, List.of());
+        var setup = preview.plan().prepare();
+        String labels = preview.plan().chatFilterPreview(setup);
+        require(preview.apps().isEmpty() && labels.contains("QQ群「校内活动组」") && labels.contains("微信群「校内活动组」")
+                        && labels.contains("转发"),
+                "both connectors are shown in a single review");
+        for (var source : List.of(qq, wechat)) {
+            require(allows(setup.rule(), source, "校内活动组", event, "报名开始")
+                            && !allows(setup.rule(), source, "校内活动组", event, "转发报名")
+                            && allows(setup.rule(), source, "其他活动组", event, "转发报名"),
+                    "the exclusion only affects the named group on its own platform");
+        }
+        require(allows(setup.rule(), qq, "校内活动组", Intake.Kind.HOMEWORK, "转发作业")
+                        && setup.rule().forSource(Intake.Source.CHAOXING).equals(current.forSource(Intake.Source.CHAOXING))
+                        && setup.connections().course() == IntakeConnections.Course.NONE,
+                "previous homework collection and unrelated course source survive the update");
+        require(preview.plan().remember(setup).turns().getLast().chatIds().size() == 2,
+                "confirmed history distinguishes both group targets");
+        require(joined.model("fixture", ignored -> shared(phrase, 1, 2)).equals(requests), "the model may ground a connector-only route");
+        reject(joined, "{\"routes\":[]}");
+        reject(joined, shared(phrase.substring(0, phrase.indexOf('，')), 1, 2));
+
+        var ordinary = ApplicationIntake.input("汇入QQ和微信的报名和资料", List.of()).local();
+        var ordinarySetup = AppNotice.localCombined(ordinary, before, List.of()).plan().prepare();
+        require(ordinarySetup.rule().forSource(qq).kinds().equals(Set.of(event, reference))
+                        && ordinarySetup.rule().forSource(wechat).kinds().equals(Set.of(event, reference))
+                        && ordinarySetup.rule().forSource(Intake.Source.CHAOXING).equals(current.forSource(Intake.Source.CHAOXING)),
+                "two positive categories go to both connectors while preserving the course collection");
+        String misleadingTitles = "汇入 QQ 群「课程作业」和微信群『讲座报名』的资料";
+        var titles = AppNotice.localCombined(ApplicationIntake.input(misleadingTitles, List.of()).local(), before, List.of())
+                .plan().prepare().rule().chatAdditions();
+        require(titles.size() == 2 && titles.stream().allMatch(addition -> addition.scope().kinds().equals(Set.of(reference))),
+                "words inside group names never become requested categories");
+        var calendar = ApplicationIntake.input("汇入 QQ 和日历的会议", List.of()).local();
+        var calendarSetup = AppNotice.localCombined(calendar, before, List.of()).plan().prepare();
+        require(calendarSetup.rule().forSource(qq).kinds().equals(Set.of(Intake.Kind.SCHEDULE))
+                        && calendarSetup.connections().needsCalendarAddress(),
+                "a shared schedule uses the proper calendar connection request");
+
+        String singled = "汇入 QQ 群「校内活动组」的报名，排除转发";
+        require(ApplicationIntake.input(singled, List.of()).local().getFirst().chatFilter() != null,
+                "an explicitly named group can use the same local exclusion without a second source");
+        require(ApplicationIntake.input("汇入QQ作业，微信的报名", List.of()) == null,
+                "independent connector clauses keep the established instruction path");
+        String reminder = "汇入QQ和微信的报名，截止前一天提醒";
+        require(ApplicationIntake.input(reminder, List.of()) == null
+                        && InstructionPlan.local(reminder, before).prepare().rule().reminderHours() == 24,
+                "shared phrasing with a separate reminder retains the established reminder parser");
+        require(ApplicationIntake.input("汇入QQ和微信的设备维护通知", List.of()) == null,
+                "the existing model compiler can still interpret a custom topic");
+        for (String unsupported : List.of("汇入 QQ 和日历的报名", "汇入 QQ 和学习通的资料",
+                "QQ 群「校内活动组」和 QQ 群『校内活动组』的报名都收，排除转发")) {
+            var invalid = ApplicationIntake.input(unsupported, List.of());
+            require(invalid.local().isEmpty(), "incompatible or duplicate targets cannot produce a partial local plan");
+            reject(invalid, shared(unsupported, 1, 2));
+        }
     }
 
     private static String response(String... parts) throws Exception {

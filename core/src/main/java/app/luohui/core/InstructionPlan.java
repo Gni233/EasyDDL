@@ -129,6 +129,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 adjustment, memoryProposal, filters);
     }
 
+    InstructionPlan retainOtherSources() {
+        if (intake == null || intake.stop() != null) return this;
+        return new InstructionPlan(before, retainedIntake(), intakeText, items, requirement, website, group, query, action,
+                adjustment, memoryProposal, chatFilters);
+    }
+
+    private ModelRules.Draft retainedIntake() {
+        var rule = intake.rule().preserveUnmentionedSources(before.intake, intakeText, !intake.suggestions().isEmpty());
+        return new ModelRules.Draft(rule, intake.suggestions(), null, intake.calendar(), intake.webAddress());
+    }
+
     static InstructionPlan adjustScope(Snapshot before, ScopeAdjustment adjustment, String instruction) {
         return new InstructionPlan(before, null, "", null, instruction, null, null, null, null, adjustment, null);
     }
@@ -223,11 +234,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public IntakeConnections.Setup prepare(boolean retainOtherSources) {
         if (adjustment != null) return adjustment.prepare(before);
-        var draft = intake;
-        if (retainOtherSources && draft != null && draft.stop() == null) {
-            var retained = draft.rule().preserveUnmentionedSources(before.intake, intakeText, !draft.suggestions().isEmpty());
-            draft = new ModelRules.Draft(retained, draft.suggestions(), null, draft.calendar(), draft.webAddress());
-        }
+        var draft = retainOtherSources && intake != null && intake.stop() == null ? retainedIntake() : intake;
         var base = draft == null ? null : IntakeConnections.prepare(before.intake, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
         if (!chatFilters.isEmpty()) {

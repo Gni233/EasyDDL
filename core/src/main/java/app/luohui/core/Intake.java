@@ -662,7 +662,7 @@ public final class Intake {
     }
 
     static ChatGroups.Addition localChatAddition(String instruction) {
-        var text = normalize(FeedReader.withoutLinks(instruction));
+        var text = normalize(FeedReader.withoutLinks(ChatGroups.withoutGroupNames(instruction)));
         var groups = ChatGroups.localChanges(instruction);
         var types = literalKinds(text);
         if (groups.size() != 1 || types.isEmpty() || EXCLUSION.matcher(text).find()) {

@@ -1555,6 +1555,17 @@ public final class MainActivity extends Activity {
         var requests = AppNotice.requests(phrase);
         boolean flexible = ApplicationIntake.mayRoute(phrase);
         if (requests.stream().allMatch(AppNotice.Request::dedicated) && !flexible) return null;
+        var connectorInput = flexible ? ApplicationIntake.input(phrase, List.of()) : null;
+        if (connectorInput != null) {
+            var local = connectorInput.local();
+            if (!local.isEmpty()) {
+                var snapshot = preferences.ruleSnapshot();
+                return () -> {
+                    var combined = AppNotice.localCombined(local, snapshot, List.of());
+                    return () -> presentApplicationDraft(combined);
+                };
+            }
+        }
         var catalog = InstalledNotificationApps.catalog(this);
         var bindings = preferences.appNotices();
         if (flexible) {

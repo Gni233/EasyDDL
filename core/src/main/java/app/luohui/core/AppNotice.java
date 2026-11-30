@@ -98,6 +98,7 @@ public final class AppNotice {
             if (plan == null) plan = new InstructionPlan(before, null, "", null);
             plan = plan.withChatFilters(groups, String.join("，", requests.stream().map(Request::clause).toList()));
         }
+        if (plan != null && drafts.isEmpty()) plan = plan.retainOtherSources();
         return new Combined(plan, preview(drafts, scopeModel));
     }
 
