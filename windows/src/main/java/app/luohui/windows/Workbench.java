@@ -1636,6 +1636,7 @@ public final class Workbench {
         var feedback = IntakeFeedback.suggestion(inbox.directory(), rule, applicationNotices.bindings(), named, System.currentTimeMillis());
         String caption;
         Runnable action;
+        AppNotice.Binding recheck = null;
         if (named.chat()) {
             var chat = Channel.valueOf(named.source().name());
             var routes = SourceCoverage.namedChatRoutes(rule, named);
@@ -1672,6 +1673,7 @@ public final class Workbench {
             } else {
                 caption = binding == null ? "接入该应用通知" : "调整该应用范围";
                 action = () -> composeDraft(null, null, "汇入应用「" + name + "」的");
+                if (binding != null && (named.kind() == null || binding.scope().kinds().contains(named.kind()))) recheck = binding;
             }
         } else {
             boolean connected = inbox.feeds().contains(named.identity());
@@ -1681,6 +1683,10 @@ public final class Workbench {
             action = connected && rule.usesWeb(named.identity()) ? () -> refreshFeeds(true, List.of(named.identity())) : this::manageFeeds;
         }
         lines.add(SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+        if (recheck != null) {
+            showApplicationRecheck(named, recheck, lines, feedback, action);
+            return;
+        }
         if (feedback != null) {
             var suggestion = feedback;
             lines.add(suggestion.message());
@@ -1692,6 +1698,68 @@ public final class Workbench {
         String[] buttons = {caption, "关闭"};
         if (JOptionPane.showOptionDialog(frame, scroll(summary), named.heading() + " · " + SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭") == 0) action.run();
+    }
+
+    private void showApplicationRecheck(SourceCoverage.Named named, AppNotice.Binding binding, List<String> lines,
+                                         IntakeFeedback.Suggestion feedback, Runnable adjust) {
+        int retainedLine = lines.size() - 1;
+        if (feedback != null) lines.add(feedback.message());
+        var summary = area(String.join("\n", lines), Math.max(5, lines.size() + 2));
+        summary.setEditable(false);
+        var run = new JButton("补查该应用通知");
+        var close = new JButton("关闭");
+        var review = new JButton(feedback == null ? "调整范围" : IntakeFeedback.REVIEW);
+        Object[] options = {run, review, close};
+        var pane = new JOptionPane(scroll(summary), JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, close);
+        var dialog = pane.createDialog(frame, named.heading() + " · " + SourceCoverage.HEADING);
+        close.addActionListener(event -> dialog.dispose());
+        review.addActionListener(event -> {
+            dialog.dispose();
+            if (feedback == null) adjust.run();
+            else reviewIntakeFeedback(feedback);
+        });
+        run.addActionListener(event -> {
+            run.setEnabled(false);
+            summary.setText(String.join("\n", lines) + "\n\n正在补查系统留存通知…");
+            int attempt = notificationAttempt;
+            var exclusions = inbox.rule().excludedKeywords();
+            new SwingWorker<WindowsNotifications.AppSnapshot, Void>() {
+                @Override protected WindowsNotifications.AppSnapshot doInBackground() throws Exception {
+                    return WindowsNotifications.snapshotApplication(binding.identity());
+                }
+
+                @Override protected void done() {
+                    if (!frame.isDisplayable()) return;
+                    String result = "本次补查未完成。可重新查看通知连接和汇入范围。";
+                    try {
+                        var snapshot = get();
+                        if (attempt == notificationAttempt && notificationAllowed && notifications.running()
+                                && binding.equals(applicationNotices.bindings().get(binding.identity()))
+                                && exclusions.equals(inbox.rule().excludedKeywords()) && snapshot.available()) {
+                            var count = inbox.replayApplication(binding, snapshot.messages(), named.kind());
+                            var outcome = snapshot.partial() ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
+                            result = new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, count).describe(Workbench.this::date);
+                            if (count.added() > 0) {
+                                render(selected);
+                                reminders();
+                            }
+                        }
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException | IOException unavailable) {
+                        System.err.println("Could not recheck a named application.");
+                    }
+                    if (dialog.isShowing()) {
+                        lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), Workbench.this::date));
+                        summary.setText(String.join("\n", lines) + "\n\n" + result);
+                        summary.setCaretPosition(0);
+                        run.setEnabled(true);
+                    }
+                }
+            }.execute();
+        });
+        dialog.setVisible(true);
+        dialog.dispose();
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {

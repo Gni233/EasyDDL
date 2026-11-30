@@ -20,6 +20,7 @@ import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.AppNotice;
+import app.luohui.core.NotificationReplay;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
@@ -768,18 +769,32 @@ final class DesktopInbox {
     }
 
     Result captureApplication(AppNotice.Binding binding, WindowsNotifications.AppToast notice) throws IOException {
-        if (!binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return Result.skipped();
+        var input = applicationInput(binding, notice, null);
+        return input == null ? Result.skipped() : capture(input);
+    }
+
+    NotificationReplay.Count replayApplication(AppNotice.Binding binding, List<WindowsNotifications.AppToast> messages,
+                                                Intake.Kind requiredKind) throws IOException {
+        var inputs = messages.stream().sorted(java.util.Comparator.comparingLong(WindowsNotifications.AppToast::time))
+                .map(message -> applicationInput(binding, message, requiredKind)).filter(java.util.Objects::nonNull).toList();
+        int added = (int) capture(inputs).stream().filter(Result::added).count();
+        return new NotificationReplay.Count(messages.size(), added);
+    }
+
+    private Input applicationInput(AppNotice.Binding binding, WindowsNotifications.AppToast notice, Intake.Kind requiredKind) {
+        if (!binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return null;
         String body = limited(AppNotice.original(notice.title(), notice.body()), 12_000);
         String origin = binding.context(notice.title());
         var result = binding.probe(origin, body, notice.time(), zone, rule.excludedKeywords());
+        var candidate = result.candidate();
+        if (requiredKind != null && (candidate == null || candidate.kind() != requiredKind)) return null;
         if (binding.scope().requireAllKeywords()) IntakeFeedback.observe(directory(),
                 IntakeFeedback.application(binding, rule, result, origin, body, notice.time()), System.currentTimeMillis());
-        if (!result.included()) return Result.skipped();
-        var candidate = result.candidate();
+        if (!result.included()) return null;
         var day = Instant.ofEpochMilli(notice.time()).atZone(zone).toLocalDate();
         String key = applicationDelivery(binding.identity(), day, body);
-        return capture(new Input(Channel.APP, origin, body, notice.time(), null, false, key, null, null,
-                null, binding.route(rule.excludedKeywords()), candidate, AgendaSource.applicationKey(binding.identity())));
+        return new Input(Channel.APP, origin, body, notice.time(), null, false, key, null, null,
+                null, binding.route(rule.excludedKeywords()), candidate, AgendaSource.applicationKey(binding.identity()));
     }
 
     private static String applicationDelivery(String identity, LocalDate day, String body) {

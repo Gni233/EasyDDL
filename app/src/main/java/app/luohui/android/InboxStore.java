@@ -605,18 +605,27 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, CourseChatGroups.Observation conversation) {
+        return captureNotification(source, origin, group, body, timestamp, conversation, null);
+    }
+
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp,
+                               CourseChatGroups.Observation conversation, Intake.Kind requiredKind) {
         var zone = ZoneId.systemDefault();
         var parts = ChatNoticeParts.split(source, origin, body, timestamp, zone);
         Result result = parts.isEmpty()
-                ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation)
+                ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null,
+                        conversation, null, null, "", requiredKind)
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
-                        parts.stream().map(ChatNoticeParts.Part::body).toList());
+                        parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
+                                .map(ChatNoticeParts.Part::body).toList(), requiredKind);
         var full = preferences.rule();
         if (parts.isEmpty() && group != null && !group.isBlank()
                 && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
             var candidate = Intake.parse(source, origin, body, timestamp, zone, null);
-            IntakeFeedback.observe(context.getFilesDir().toPath(), IntakeFeedback.chat(full, source, group, candidate,
-                    origin, body, result.id() > 0, timestamp), System.currentTimeMillis());
+            if (requiredKind == null || candidate != null && candidate.kind() == requiredKind) {
+                IntakeFeedback.observe(context.getFilesDir().toPath(), IntakeFeedback.chat(full, source, group, candidate,
+                        origin, body, result.id() > 0, timestamp), System.currentTimeMillis());
+            }
         }
         if (conversation != null && result.id() > 0 && full.courseGroup(source, group)) CourseSyncJob.schedule(context);
         if (result.added()) {
@@ -627,24 +636,31 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp) {
+        captureAppNotification(binding, title, body, timestamp, null);
+    }
+
+    Result captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp, Intake.Kind requiredKind) {
         String text = trim(app.luohui.core.AppNotice.original(title, body), 12_000);
         String origin = binding.context(title);
         var rule = preferences.rule();
         var result = binding.probe(origin, text, timestamp, ZoneId.systemDefault(), rule.excludedKeywords());
+        var candidate = result.candidate();
+        if (requiredKind != null && (candidate == null || candidate.kind() != requiredKind)) return Result.IGNORED;
         if (binding.scope().requireAllKeywords()) IntakeFeedback.observe(context.getFilesDir().toPath(),
                 IntakeFeedback.application(binding, rule, result, origin, text, timestamp), System.currentTimeMillis());
-        if (!result.included()) return;
-        var candidate = result.candidate();
+        if (!result.included()) return Result.IGNORED;
         var saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
                 null, null, null, candidate, null, binding.identity());
         if (saved.added()) {
             preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
             changed();
         }
+        return saved;
     }
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
-                                     CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts) {
+                                     CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts, Intake.Kind requiredKind) {
+        if (parts.isEmpty()) return Result.IGNORED;
         var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
         Result delivery = Result.IGNORED;
@@ -653,10 +669,13 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             // A replay of an older, unsplit notice follows its original evidence key.
-            if (hasOriginal(database, original)) parts = List.of(body);
+            if (hasOriginal(database, original)) {
+                if (requiredKind != null) return Result.IGNORED;
+                parts = List.of(body);
+            }
             for (String part : parts) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, afterCommit);
+                        conversation, null, afterCommit, "", requiredKind);
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
             }
@@ -749,6 +768,14 @@ final class InboxStore extends SQLiteOpenHelper {
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage) {
+        return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
+                conversation, imported, afterCommit, appPackage, null);
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
+                           CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage,
+                           Intake.Kind requiredKind) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -769,7 +796,7 @@ final class InboxStore extends SQLiteOpenHelper {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
         if (notificationGroup != null && ChatGroups.supports(source)) {
-            var selected = notificationRoute(rule, source, notificationGroup, sender, text, timestamp, zone, conversation, candidate);
+            var selected = notificationRoute(rule, source, notificationGroup, sender, text, timestamp, zone, conversation, candidate, requiredKind);
             if (selected == null) return Result.IGNORED;
             rule = selected.rule();
             candidate = selected.candidate();
@@ -956,12 +983,13 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private NotificationRoute notificationRoute(Intake.Rule full, Intake.Source source, String group, String sender, String body,
                                                 long timestamp, ZoneId zone, CourseChatGroups.Observation conversation,
-                                                Intake.Candidate recognized) {
+                                                Intake.Candidate recognized, Intake.Kind requiredKind) {
         NotificationRoute related = null;
         for (var route : IntakeProbe.notification(full, source, group, sender, body, timestamp, zone, recognized,
                 ignored -> conversation != null && CourseChatGroups.verified(context, conversation))) {
             var match = route.match();
             var candidate = match.candidate();
+            if (requiredKind != null && (candidate == null || candidate.kind() != requiredKind)) continue;
             if (match.included()) return new NotificationRoute(route.rule(), candidate);
             if (related == null && candidate != null && route.rule().kinds().contains(candidate.kind())
                     && match.cause() != IntakeProbe.Cause.COURSE_GROUP && GeneralItems.supported(candidate.kind())) {

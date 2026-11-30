@@ -2,8 +2,10 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AppNotice;
+import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.NotificationReplay;
+import app.luohui.core.SourceCoverage;
 
 import android.app.Notification;
 import android.content.Context;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -80,6 +83,93 @@ public final class NotificationCapture extends NotificationListenerService {
             try { listener.replay(Map.of(source, scope), NotificationReplay.MAX_MESSAGES_PER_SOURCE); }
             finally { finished.run(); }
         });
+    }
+
+    static boolean recheckNamed(SourceCoverage.Named named, Consumer<NotificationReplay.Check> finished) {
+        var listener = connected;
+        if (listener == null) return false;
+        var preferences = new Preferences(listener);
+        var rule = preferences.rule();
+        var binding = preferences.appNotices().get(named.identity());
+        return listener.enqueue(() -> {
+            NotificationReplay.Check result = null;
+            try {
+                RankingMap ranking = null;
+                var active = listener.getActiveNotifications();
+                if (named.chat() && active != null) {
+                    try { ranking = listener.getCurrentRanking(); }
+                    catch (RuntimeException unavailable) { /* Verified shortcut IDs can still be used. */ }
+                }
+                result = replayNamed(listener, named, rule, binding, active, ranking, () -> connected == listener);
+            } catch (RuntimeException unavailable) {
+                Log.w("Luohui", "Could not recheck a named notification source.");
+            } finally { finished.accept(result); }
+        });
+    }
+
+    static NotificationReplay.Check replayNamed(Context context, SourceCoverage.Named named, Intake.Rule expected,
+                                                  AppNotice.Binding binding, StatusBarNotification[] active,
+                                                  RankingMap ranking, BooleanSupplier attached) {
+        var preferences = new Preferences(context);
+        var source = named.source();
+        String scope = NotificationReplay.scope(expected, source);
+        BooleanSupplier current = () -> attached.getAsBoolean() && preferences.capturing()
+                && (named.chat() ? scope.equals(NotificationReplay.scope(preferences.rule(), source))
+                        : binding.equals(preferences.appNotices().get(binding.identity()))
+                                && expected.excludedKeywords().equals(preferences.rule().excludedKeywords()));
+        if (active == null || named.key().isEmpty()
+                || (named.chat() ? SourceCoverage.namedChatRoutes(expected, named).isEmpty()
+                        : source != Intake.Source.APP || binding == null || !binding.identity().equals(named.identity())
+                                || named.kind() != null && !binding.scope().kinds().contains(named.kind()))
+                || !current.getAsBoolean()) return null;
+
+        var retained = new LinkedHashSet<Payload>();
+        String group = named.chat() ? ChatGroups.key(named.identity()) : "";
+        for (var posted : active) {
+            if (!android.os.Process.myUserHandle().equals(posted.getUser())) continue;
+            var actual = source(posted);
+            if (named.chat() && actual == source) {
+                var conversation = chatConversation(posted, ranking);
+                for (var payload : payloads(posted, source, conversation)) {
+                    if (group.equals(ChatGroups.key(payload.group))) retained.add(payload);
+                }
+            } else if (source == Intake.Source.APP && actual == null && named.identity().equals(posted.getPackageName())) {
+                retained.addAll(payloads(posted, source, null));
+            }
+        }
+        int limit = NotificationReplay.MAX_MESSAGES_PER_SOURCE;
+        var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed()).limit(limit)
+                .sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
+        int[] count = new int[2];
+        boolean[] partial = {retained.size() > limit};
+        try (var store = new InboxStore(context)) {
+            for (var payload : recent) {
+                if (!current.getAsBoolean()) { partial[0] = true; break; }
+                Runnable save = () -> {
+                    if (!attached.getAsBoolean() || !named.chat() && !expected.excludedKeywords().equals(preferences.rule().excludedKeywords())) {
+                        partial[0] = true;
+                        return;
+                    }
+                    count[0]++;
+                    try {
+                        InboxStore.Result result;
+                        if (named.chat()) {
+                            if (payload.conversation != null) CourseChatGroups.observe(context, source, List.of(payload.conversation));
+                            result = store.captureNotification(source, payload.origin, payload.group, payload.text, payload.at,
+                                    payload.conversation, named.kind());
+                        } else {
+                            result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind());
+                        }
+                        if (result.added()) count[1]++;
+                    } catch (RuntimeException unavailable) { partial[0] = true; }
+                };
+                boolean applied = named.chat() ? preferences.withNotificationScope(source, scope, save) : preferences.withAppNotice(binding, save);
+                if (!applied) { partial[0] = true; break; }
+            }
+        }
+        if (count[0] == 0 && !current.getAsBoolean()) return null;
+        var outcome = partial[0] ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
+        return new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1]));
     }
 
     private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit) {

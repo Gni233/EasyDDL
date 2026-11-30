@@ -37,6 +37,11 @@ internal static class LuohuiBridge
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask", args.Length == 4 ? ReadWatchedApps() : null);
             if (args.Length == 2 && args[0] == "notification-snapshot")
                 return Snapshot(args[1]);
+            if (args.Length == 1 && args[0] == "notification-app-snapshot")
+            {
+                var apps = ReadWatchedApps();
+                return apps.Count == 1 ? Snapshot(new HashSet<string>(StringComparer.Ordinal) { "APP" }, apps) : 2;
+            }
             if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
                 return ChatClientLaunch.Open(args[1]);
             if (args.Length >= 5 && args.Length <= 8 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
@@ -72,7 +77,7 @@ internal static class LuohuiBridge
         }
         catch (Exception error)
         {
-            if (args.Length > 0 && (args[0] == "watch" || args[0] == "notification-snapshot"))
+            if (args.Length > 0 && (args[0] == "watch" || args[0] == "notification-snapshot" || args[0] == "notification-app-snapshot"))
                 Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
             if (args.Length > 0 && args[0] == "chaoxing") Console.WriteLine("CHAO_ERROR");
             if (args.Length > 0 && args[0] == "assignment") Console.WriteLine("WORK_ERROR");
@@ -206,12 +211,17 @@ internal static class LuohuiBridge
         var sources = new HashSet<string>(requested.Split(','), StringComparer.Ordinal);
         if (sources.Any(source => source != "QQ" && source != "WECHAT" && source != "CHAOXING"))
             return 2;
+        return Snapshot(sources, null);
+    }
+
+    private static int Snapshot(HashSet<string> sources, HashSet<string> apps)
+    {
         if (!HasPackage())
         {
             Status("NEEDS_PACKAGE", "");
             return 0;
         }
-        return RunQuiet(() => ReadSnapshot(sources));
+        return RunQuiet(() => ReadSnapshot(sources, apps));
     }
 
     private static int RunQuiet(Func<Task<int>> operation)
@@ -236,7 +246,7 @@ internal static class LuohuiBridge
         }
     }
 
-    private static async Task<int> ReadSnapshot(HashSet<string> sources)
+    private static async Task<int> ReadSnapshot(HashSet<string> sources, HashSet<string> apps)
     {
         const int maxPerSource = 100;
         var listener = UserNotificationListener.Current;
@@ -252,7 +262,7 @@ internal static class LuohuiBridge
         var partial = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in notifications.OrderByDescending(item => item.CreationTime))
         {
-            var toast = ReadToast(item, sources);
+            var toast = ReadToast(item, sources, apps);
             if (toast == null || partial.Contains(toast.Source)) continue;
             var deliveries = emitted[toast.Source];
             if (!deliveries.Add(Tuple.Create(toast.Key, toast.Title))) continue;
@@ -323,6 +333,7 @@ internal static class LuohuiBridge
         try
         {
             appId = item.AppInfo.AppUserModelId ?? "";
+            if (apps != null && allowed != null && allowed.Contains("APP") && !apps.Contains(appId)) return null;
             name = item.AppInfo.DisplayInfo.DisplayName ?? "";
         }
         catch (COMException) { return null; }

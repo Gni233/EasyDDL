@@ -26,6 +26,14 @@ final class WindowsNotifications {
     record Snapshot(List<Input> messages, Set<Intake.Source> partial, boolean available) {
         static final Snapshot UNAVAILABLE = new Snapshot(List.of(), Set.of(), false);
     }
+    record AppSnapshot(List<AppToast> messages, boolean partial, boolean available) {
+        static final AppSnapshot UNAVAILABLE = new AppSnapshot(List.of(), false, false);
+    }
+
+    @FunctionalInterface
+    private interface SnapshotReader<T> {
+        T read(BufferedReader reader) throws IOException;
+    }
 
     private Process process;
 
@@ -59,18 +67,50 @@ final class WindowsNotifications {
     static Snapshot snapshot(Set<Intake.Source> sources) throws IOException, InterruptedException {
         if (sources.isEmpty()) return Snapshot.UNAVAILABLE;
         String request = sources.stream().map(Enum::name).collect(java.util.stream.Collectors.joining(","));
-        Process current = WindowsBridge.start("notification-snapshot", request);
+        return readSnapshot(WindowsBridge.start("notification-snapshot", request), "", reader -> readSnapshot(reader, sources), Snapshot.UNAVAILABLE);
+    }
+
+    static AppSnapshot snapshotApplication(String identity) throws IOException, InterruptedException {
+        if (!AppNotice.validIdentity(identity)) return AppSnapshot.UNAVAILABLE;
+        String encoded = Base64.getEncoder().encodeToString(identity.getBytes(StandardCharsets.UTF_8));
+        return readSnapshot(WindowsBridge.start("notification-app-snapshot"), encoded + "\n",
+                reader -> readApplicationSnapshot(reader, WindowsApplicationNotices.key(identity)), AppSnapshot.UNAVAILABLE);
+    }
+
+    private static <T> T readSnapshot(Process current, String request, SnapshotReader<T> decode, T unavailable)
+            throws IOException, InterruptedException {
         current.onExit().orTimeout(15, TimeUnit.SECONDS).exceptionally(failed -> {
             if (current.isAlive()) current.destroyForcibly();
             return null;
         });
-        current.getOutputStream().close();
         try (var readers = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
-            var decoded = readSnapshot(readers, sources);
-            return current.waitFor() == 0 ? decoded : Snapshot.UNAVAILABLE;
+            try (var input = new OutputStreamWriter(current.getOutputStream(), StandardCharsets.UTF_8)) { input.write(request); }
+            var decoded = decode.read(readers);
+            return current.waitFor() == 0 ? decoded : unavailable;
         } finally {
             if (current.isAlive()) current.destroyForcibly();
         }
+    }
+
+    static AppSnapshot readApplicationSnapshot(BufferedReader reader, String identity) throws IOException {
+        var messages = new LinkedHashSet<AppToast>();
+        boolean allowed = false;
+        boolean done = false;
+        boolean partial = false;
+        for (String line; (line = reader.readLine()) != null; ) {
+            if (done) return AppSnapshot.UNAVAILABLE;
+            if (line.equals("STATE\tALLOWED\t") && !allowed) allowed = true;
+            else if (allowed && (line.equals("STATE\tDONE\t") || line.equals("STATE\tDONE\tAPP"))) {
+                done = true;
+                partial |= line.endsWith("APP");
+            } else if (allowed && line.startsWith("APPTOAST\t")) {
+                var toast = decodeAppToast(line);
+                if (toast == null || !identity.equals(WindowsApplicationNotices.key(toast.identity()))) partial = true;
+                else if (messages.size() < NotificationReplay.MAX_MESSAGES_PER_SOURCE) messages.add(toast);
+                else if (!messages.contains(toast)) partial = true;
+            } else return AppSnapshot.UNAVAILABLE;
+        }
+        return done ? new AppSnapshot(List.copyOf(messages), partial, true) : AppSnapshot.UNAVAILABLE;
     }
 
     static Snapshot readSnapshot(BufferedReader reader, Set<Intake.Source> sources) throws IOException {

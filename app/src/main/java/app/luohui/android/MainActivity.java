@@ -1872,6 +1872,7 @@ public final class MainActivity extends Activity {
         String caption;
         Runnable action;
         boolean needsCapture = false;
+        boolean canRecheck = false;
         if (named.chat()) {
             var routes = SourceCoverage.namedChatRoutes(rule, named);
             lines.add(SourceCoverage.namedChatRange(routes, named));
@@ -1881,9 +1882,9 @@ public final class MainActivity extends Activity {
             } else {
                 lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
                 needsCapture = !connected;
-                caption = IntakeProbe.ACTION;
-                var probe = new IntakeProbe.Request(IntakeProbe.Source.valueOf(named.source().name()), named.identity(), "");
-                action = () -> editIntakeProbe(probe, null);
+                canRecheck = connected;
+                caption = "补查该群通知";
+                action = null;
             }
         } else if (named.source() == Intake.Source.APP) {
             var binding = apps.get(named.identity());
@@ -1891,7 +1892,8 @@ public final class MainActivity extends Activity {
             String name = named.identity().isEmpty() ? named.label() : named.identity();
             if (binding != null) lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
             needsCapture = binding != null && !connected;
-            caption = binding == null ? "接入该应用通知" : "调整该应用范围";
+            canRecheck = binding != null && connected && (named.kind() == null || binding.scope().kinds().contains(named.kind()));
+            caption = canRecheck ? "补查该应用通知" : binding == null ? "接入该应用通知" : "调整该应用范围";
             action = () -> composeInstruction(null, null, "汇入应用「" + name + "」的");
         } else {
             if (preferences.webFeeds().contains(named.identity())) lines.addAll(WebFeedJob.checks(this)
@@ -1900,21 +1902,55 @@ public final class MainActivity extends Activity {
             caption = "管理网页源";
             action = this::manageFeeds;
         }
+        int retainedLine = lines.size();
         lines.add(SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
         var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), rule, apps, named, System.currentTimeMillis());
         if (needsCapture) {
             caption = !granted ? "授权采集" : !preferences.capturing() ? "开启采集" : "重新接入通知";
             action = this::enableCapture;
-        } else if (feedback != null) {
+        }
+        if (!needsCapture && feedback != null) {
             lines.add(feedback.message());
-            caption = IntakeFeedback.REVIEW;
-            action = () -> reviewIntakeFeedback(feedback);
+            if (!canRecheck) {
+                caption = IntakeFeedback.REVIEW;
+                action = () -> reviewIntakeFeedback(feedback);
+            }
         }
         var body = dialogContent();
-        ui.add(body, ui.text(String.join("\n", lines), 14, Paper.INK, false), 0);
-        var selected = action;
-        new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING).setView(scrollDialog(body))
-                .setPositiveButton(caption, (dialog, which) -> selected.run()).setNegativeButton("关闭", null).show();
+        var details = ui.text(String.join("\n", lines), 14, Paper.INK, false);
+        ui.add(body, details, 0);
+        var builder = new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING).setView(scrollDialog(body))
+                .setNegativeButton("关闭", null);
+        if (!canRecheck) {
+            var selected = action;
+            builder.setPositiveButton(caption, (dialog, which) -> selected.run()).show();
+            return;
+        }
+        if (feedback != null) builder.setNeutralButton(IntakeFeedback.REVIEW, (dialog, which) -> reviewIntakeFeedback(feedback));
+        else if (named.chat()) builder.setNeutralButton(IntakeProbe.ACTION, (dialog, which) ->
+                editIntakeProbe(new IntakeProbe.Request(IntakeProbe.Source.valueOf(named.source().name()), named.identity(), ""), null));
+        else {
+            var adjust = action;
+            builder.setNeutralButton("调整范围", (dialog, which) -> adjust.run());
+        }
+        var dialog = builder.setPositiveButton(caption, null).show();
+        var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        var result = ui.text("", 13, Paper.MUTED, false);
+        result.setVisibility(View.GONE);
+        ui.add(body, result, 8);
+        button.setOnClickListener(view -> {
+            button.setEnabled(false);
+            result.setVisibility(View.VISIBLE);
+            result.setText("正在补查系统留存通知…");
+            var finished = (java.util.function.Consumer<NotificationReplay.Check>) check -> main.post(() -> {
+                if (isDestroyed() || !dialog.isShowing()) return;
+                lines.set(retainedLine, SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
+                details.setText(String.join("\n", lines));
+                result.setText(check == null ? "本次补查未完成。可重新查看通知连接和汇入范围。" : check.describe(Reminders::date));
+                button.setEnabled(true);
+            });
+            if (!listenerGranted() || !NotificationCapture.recheckNamed(named, finished)) finished.accept(null);
+        });
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {
