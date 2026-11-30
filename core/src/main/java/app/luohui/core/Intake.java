@@ -520,8 +520,10 @@ public final class Intake {
             String excluded = matchingWord(excludedKeywords, incoming);
             if (excluded == null && scope != null) excluded = matchingWord(scope.excludedKeywords, incoming);
             if (excluded != null) return new Admission(Exclusion.EXCLUDED_WORD, excluded);
-            if (topic) return matchesAny(topics(scope), normalize(URL.matcher(body).replaceAll(" "))) ? Admission.INCLUDED
-                    : new Admission(Exclusion.TOPIC, "");
+            if (topic) {
+                if (!matchesAny(topics(scope), normalize(URL.matcher(body).replaceAll(" ")))) return new Admission(Exclusion.TOPIC, "");
+                if (source != Source.APP) return Admission.INCLUDED;
+            }
             return words.isEmpty() || matchesAny(words, incoming + "\n" + normalize(relatedTitle)) ? Admission.INCLUDED
                     : new Admission(Exclusion.REQUIRED_WORD, "");
         }

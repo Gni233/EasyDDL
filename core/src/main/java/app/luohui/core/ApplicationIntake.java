@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 
 /** Grounds a model-assisted notification request in the source names actually typed on this device. */
 public final class ApplicationIntake {
-    private static final Pattern INTENT = Pattern.compile("汇入|接入|收集|收录|跟进|留意|留心|关注|盯着|收进|收下|收起来|以后.*通知|有新.*就");
+    private static final Pattern INTENT = Pattern.compile("汇入|接入|收集|收录|跟进|留意|留心|关注|盯着|收进|收下|收起来|收一下|以后.*通知|有新.*就");
     private static final Pattern EXISTING_ACTION = Pattern.compile("有哪些|还有哪些|还有什么|有多少|有没有|是否|之前.{0,8}收了|^事项规则"
             + "|^(?:(?:请|帮我)\\s*)?(?:查看|看看|列出|打开|(?:停止|暂停|取消|不再)\\s*(?:自动)?(?:汇入|收录|收集|跟进|关注))");
     private static final Pattern CONNECTOR = Pattern.compile("(?<![a-z0-9_./-])(?:qq|tim|wechat|weixin)(?![a-z0-9_./-])|微信(?!读书|支付)|国科大在线|超星学习通|学习通|超星|课程平台|日历|网页|网站",
@@ -20,18 +20,21 @@ public final class ApplicationIntake {
     private static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
     private static final Pattern ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern BETWEEN_ROUTES = Pattern.compile("(?:[\\s，,、。；;！!？?]|也|再|和|与|以及|还有|另外|同时|并且?|又|请|帮我|我想|我希望|我需要|希望|想要|需要)*");
-    private static final Pattern LOCAL_SEPARATOR = Pattern.compile("[，,、；;\\r\\n]|(?:和|以及|还有|同时|并且)\\s*$");
-    private static final Pattern LOCAL_LEAD = Pattern.compile("(?:\\s|请|帮我|我想|我希望|以后|今后|后续|持续|一直|再|也|一起|汇入|接入|留意|留心|跟进|关注|收录|收集|盯着|从|把|另外|同时)*");
-    private static final Pattern LOCAL_HEAD = Pattern.compile("^\\s*(?:(?:里面|里|上|中)?\\s*(?:的|有(?=新)|发了|发的|发布了|发布的|发来|收到))?\\s*"
+    private static final Pattern LOCAL_SEPARATOR = Pattern.compile("[，,、；;\\r\\n]|(?:和|与|及|以及|还有|同时|并且)\\s*$");
+    private static final Pattern LOCAL_LEAD = Pattern.compile("(?:\\s|请|帮我|我想|我希望|以后|今后|后续|持续|一直|再|也|一起|汇入|接入|留意|留心|跟进|关注|收录|收集|收一下|盯着|从|把|另外|同时)*");
+    private static final Pattern LOCAL_HEAD = Pattern.compile("^\\s*(?:都\\s*(?=有新))?(?:(?:里面|里|上|中)?\\s*(?:的|有(?=新)|发了|发的|发布了|发布的|发来|收到))?\\s*"
             + "(?:新的|新(?=作业|报名|资料|会议|日程))?\\s*");
-    private static final Pattern LOCAL_TAIL = Pattern.compile("\\s*(?:(?:(?:也(?:都)?|就|都)\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|跟进|收录))|我也想跟进)?[。！!\\s]*$");
+    private static final Pattern LOCAL_TAIL = Pattern.compile("\\s*(?:(?:(?:也(?:都)?|就|都)\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录))|我也想跟进)?[。！!\\s]*$");
+    private static final Pattern SHARED_JOIN = Pattern.compile("\\s*(?:和|与|及|以及|、)\\s*");
+    private static final Pattern SHARED_SCOPE = Pattern.compile("^\\s*(?:(?:里面|里|上|中)?的|都(?:只收|有|要|收集|收录|汇入|收进来))"
+            + "|都\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录)[。！!\\s]*$");
     private static final Pattern EXCLUSION = Pattern.compile("^(?:排除|不收|不要)\\s*(?:「([^」]{1,24})」|([\\p{L}\\p{N}_ -]{1,24}))$");
     private static final Pattern TOPIC_NOUN = Pattern.compile("[\\p{L}\\p{N}_ -]{0,24}?(?:审批|公告|提醒|作业|会议|例会|组会|周会|日程|报名|资料|排班|工单|故障|通知)(?:通知|提醒)?");
     private static final Pattern OTHER_ACTION = Pattern.compile("不要|不收|不汇入|不含|别收|停止|取消|暂停|排除|忽略|过滤|除了|没有|都要|所有|不同|回复|提交|删除|转发给|推送给|提醒我|只看|仅看|全部"
-            + "|收进|汇入|跟进|关注|留意|留心|帮我|希望|如果|需要|通过后|来自|并且|以及|或者|只收|仅收|关键词|(?:会议|审批|作业|资料|报名)[和及与]");
+            + "|收进|收集|收录|收下|收一下|汇入|跟进|关注|留意|留心|帮我|希望|如果|需要|通过后|来自|并且|以及|或者|只收|仅收|关键词|(?:会议|审批|作业|资料|报名)[和及与]");
     private static final Set<String> DEDICATED_TOPICS = Set.of("作业", "会议", "日程", "报名", "资料");
     private static final String INVALID = "请重新说明要跟进的来源和各自的范围。";
-    public static final String LOCAL_HELP = "请写明每个应用及要收录的主题，例如「汇入钉钉的审批通知」。复杂条件可以交给模型理解。";
+    public static final String LOCAL_HELP = "请写明应用和要收录的主题，例如「汇入钉钉和飞书的审批通知」。复杂条件可以交给模型理解。";
 
     private ApplicationIntake() {}
 
@@ -140,6 +143,9 @@ public final class ApplicationIntake {
         }
 
         public boolean needsRouting(List<AppNotice.Request> parsed) {
+            for (int index = 1; index < hints.size(); index++) {
+                if (joined(hints.get(index - 1), hints.get(index))) return true;
+            }
             var apps = new LinkedHashSet<String>();
             for (var part : parsed) if (!part.dedicated()) apps.add(Intake.normalize(part.name()));
             String dedicated = Intake.normalize(AppNotice.dedicatedInstruction(parsed));
@@ -152,38 +158,75 @@ public final class ApplicationIntake {
             var requests = new ArrayList<AppNotice.Request>();
             var names = new LinkedHashSet<String>();
             int start = 0;
-            for (int index = 0; index < hints.size(); index++) {
-                var hint = hints.get(index);
-                if (!names.add(Intake.normalize(hint.name())) || !LOCAL_LEAD.matcher(text.substring(start, hint.start())).matches()) return List.of();
+            for (int index = 0; index < hints.size(); ) {
+                if (!LOCAL_LEAD.matcher(text.substring(start, sourceStart(hints.get(index)))).matches()) return List.of();
+                int last = index;
+                while (last + 1 < hints.size() && joined(hints.get(last), hints.get(last + 1))) last++;
+                int scope = sourceEnd(hints.get(last));
                 int end = text.length();
                 int next = end;
-                if (index + 1 < hints.size()) {
-                    var separators = LOCAL_SEPARATOR.matcher(text.substring(hint.end(), hints.get(index + 1).start()));
+                if (last + 1 < hints.size()) {
+                    int following = sourceStart(hints.get(last + 1));
+                    if (scope > following) return List.of();
+                    var separators = LOCAL_SEPARATOR.matcher(text.substring(scope, following));
                     while (separators.find()) {
-                        end = hint.end() + separators.start();
-                        next = hint.end() + separators.end();
+                        end = scope + separators.start();
+                        next = scope + separators.end();
                     }
                     if (end == text.length()) return List.of();
                 }
-                var request = localRequest(hint, end);
-                if (request == null) return List.of();
-                requests.add(request);
+                String tail = text.substring(scope, end);
+                if (last > index && !sharedScope(tail)) return List.of();
+                for (; index <= last; index++) {
+                    var hint = hints.get(index);
+                    if (!names.add(sourceKey(hint))) return List.of();
+                    var request = localRequest(hint, tail);
+                    if (request == null) return List.of();
+                    requests.add(request);
+                }
                 start = next;
             }
             return List.copyOf(requests);
         }
 
-        private AppNotice.Request localRequest(Hint hint, int end) {
-            String fragment = text.substring(hint.start(), end).strip();
+        private int sourceStart(Hint hint) { return quoted(hint) ? hint.start() - 1 : hint.start(); }
+
+        private int sourceEnd(Hint hint) {
+            if (quoted(hint)) return hint.end() + 1;
+            if (!hint.dedicated()) return hint.end();
+            var group = NAMED_GROUP.matcher(text).region(hint.start(), text.length());
+            return group.lookingAt() ? group.end() : hint.end();
+        }
+
+        private boolean quoted(Hint hint) {
+            if (hint.start() == 0 || hint.end() == text.length()) return false;
+            int quote = "「『“\"".indexOf(text.charAt(hint.start() - 1));
+            return quote >= 0 && text.charAt(hint.end()) == "」』”\"".charAt(quote);
+        }
+
+        private String sourceText(Hint hint) { return text.substring(sourceStart(hint), sourceEnd(hint)); }
+
+        private String sourceKey(Hint hint) {
+            return Intake.normalize(hint.dedicated() && !quoted(hint) ? sourceText(hint) : hint.name());
+        }
+
+        private boolean joined(Hint left, Hint right) {
+            int from = sourceEnd(left);
+            int to = sourceStart(right);
+            return from <= to && SHARED_JOIN.matcher(text.substring(from, to)).matches();
+        }
+
+        private boolean sharedScope(String tail) { return SHARED_SCOPE.matcher(tail.split("[，,；;]", 2)[0]).find(); }
+
+        private AppNotice.Request localRequest(Hint hint, String tail) {
+            String source = sourceText(hint);
             if (!hint.dedicated()) {
-                var filter = localFilter(text.substring(hint.end(), end), true);
-                return filter == null ? null : new AppNotice.Request(hint.name(), filter, true, fragment);
+                var filter = localFilter(tail, true);
+                return filter == null ? null : new AppNotice.Request(hint.name(), filter, true, (source + tail).strip());
             }
-            var group = NAMED_GROUP.matcher(fragment);
-            int scope = group.lookingAt() ? group.end() : hint.name().length();
-            var topic = localTopic(fragment.substring(scope)).replaceFirst("(?:通知|提醒)$", "");
+            var topic = localTopic(tail).replaceFirst("(?:通知|提醒)$", "");
             if (!DEDICATED_TOPICS.contains(topic)) return null;
-            return AppNotice.request("汇入 " + fragment.substring(0, scope) + "的" + topic);
+            return AppNotice.request("汇入 " + source + "的" + topic);
         }
 
         public List<AppNotice.Request> model(String name, InstructionPlan.Complete complete) throws Exception {
@@ -197,7 +240,9 @@ public final class ApplicationIntake {
                     Identify a request to continuously collect new notifications or source items. Return only
                     {"routes":[{"source":1,"text":"a verbatim contiguous part of instruction containing that source mention and its complete scope"}]}.
                     The numbered candidates are user-typed source mentions at zero-based offsets. Use routes in the original order, with no overlap.
-                    Include every intended source and its qualifiers, including exclusions. Each entry is for one source. Keep link markers in the relevant entry.
+                    Include every intended source and its qualifiers, including exclusions. Keep link markers in the relevant entry.
+                    When the user joins sources with 和, 与, 及, 以及 or 、 and writes one explicitly shared scope after the list,
+                    use {"sources":[1,2],"text":"verbatim source list and shared scope"} in one entry. Keep separately specified scopes in separate entries.
                     Where possible start an entry for a connector at the source name or named group. Do not invent, rewrite, or translate any text.
                     Return {"routes":[]} for lookups, single-item reminders, actions on an external service, or if this is not a request to start ongoing intake.
                     The response only describes a preview. It cannot connect or edit a source.
@@ -217,20 +262,22 @@ public final class ApplicationIntake {
             int offset = 0;
             for (int index = 0; index < routes.length(); index++) {
                 var route = routes.optJSONObject(index);
-                if (route == null || route.length() != 2 || !(route.opt("source") instanceof Number number)
-                        || number.doubleValue() != number.intValue() || !(route.opt("text") instanceof String fragment) || fragment.isBlank()) throw invalid();
-                int selected = number.intValue() - 1;
-                if (selected < 0 || selected >= hints.size()) throw invalid();
-                var hint = hints.get(selected);
+                if (route == null || route.length() != 2 || !(route.opt("text") instanceof String fragment) || fragment.isBlank()) throw invalid();
+                var selected = routeSources(route);
+                var hint = selected.get(0);
+                int position = hints.indexOf(hint);
+                if (position > 0 && joined(hints.get(position - 1), hint)) throw invalid();
+                boolean shared = selected.size() > 1;
                 int start = text.indexOf(fragment, offset);
                 int end = start + fragment.length();
                 if (start < 0 || start > hint.start() || hint.end() > end || !BETWEEN_ROUTES.matcher(text.substring(offset, start)).matches()) throw invalid();
                 for (var part : hints) if (start < part.end() && part.start() < end) {
-                    if (part.dedicated() != hint.dedicated() || !part.name().equalsIgnoreCase(hint.name())) throw invalid();
+                    if (shared ? !selected.contains(part) : part.dedicated() != hint.dedicated() || !part.name().equalsIgnoreCase(hint.name())) throw invalid();
                     covered.add(part);
                 }
                 offset = end;
-                if (hint.dedicated()) requests.add(dedicated(fragment, hint, start));
+                if (shared) requests.addAll(sharedRequests(selected, start, end));
+                else if (hint.dedicated()) requests.add(dedicated(fragment, hint, start));
                 else {
                     String requirement = fragment;
                     for (var link : links) requirement = requirement.replace(link.marker(), " ");
@@ -243,6 +290,42 @@ public final class ApplicationIntake {
             if (covered.size() != hints.size() || requests.stream().allMatch(AppNotice.Request::dedicated)
                     || !BETWEEN_ROUTES.matcher(text.substring(offset)).matches()) throw invalid();
             return List.copyOf(requests);
+        }
+
+        private List<Hint> routeSources(JSONObject route) {
+            if (route.has("source")) return List.of(routeSource(route.opt("source")));
+            var sources = route.optJSONArray("sources");
+            if (sources == null || sources.length() < 2 || sources.length() > hints.size()) throw invalid();
+            var selected = new ArrayList<Hint>();
+            var names = new LinkedHashSet<String>();
+            for (int index = 0; index < sources.length(); index++) {
+                var next = routeSource(sources.opt(index));
+                if (!names.add(sourceKey(next)) || !selected.isEmpty() && !joined(selected.get(selected.size() - 1), next)) throw invalid();
+                selected.add(next);
+            }
+            return selected;
+        }
+
+        private Hint routeSource(Object value) {
+            if (!(value instanceof Number number) || number.doubleValue() != number.intValue()
+                    || number.intValue() < 1 || number.intValue() > hints.size()) throw invalid();
+            return hints.get(number.intValue() - 1);
+        }
+
+        private List<AppNotice.Request> sharedRequests(List<Hint> selected, int start, int end) {
+            int first = sourceStart(selected.get(0));
+            int scope = sourceEnd(selected.get(selected.size() - 1));
+            if (start > first || scope >= end || !LOCAL_LEAD.matcher(text.substring(start, first)).matches()) throw invalid();
+            String tail = text.substring(scope, end);
+            if (!sharedScope(tail) || links.stream().anyMatch(link -> tail.contains(link.marker()))) throw invalid();
+            var requests = new ArrayList<AppNotice.Request>();
+            for (var hint : selected) {
+                var local = localRequest(hint, tail);
+                if (local != null) requests.add(local);
+                else if (hint.dedicated()) throw invalid();
+                else requests.add(new AppNotice.Request(hint.name(), tail.strip(), true, (sourceText(hint) + tail).strip()));
+            }
+            return requests;
         }
 
         private AppNotice.Request dedicated(String fragment, Hint hint, int start) {

@@ -62,7 +62,8 @@ public final class ApplicationIntakeCases {
             return response("帮我留意钉钉的采购审批", "日历 【链接1】");
         });
         require(AppNotice.dedicatedInstruction(addressPlan).contains(calendar), "a validated connector restores its own local address");
-        System.out.println("PASS routed application spans, source and qualifier coverage, local identity, link masking and merged intake preview");
+        verifySharedScopes(before);
+        System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
     private static void verifyLocal(ApplicationIntake.Input input) {
@@ -92,6 +93,89 @@ public final class ApplicationIntakeCases {
             var unresolved = ApplicationIntake.input(uncertain, List.of("钉钉", "飞书"));
             require(unresolved != null && unresolved.local().isEmpty(), "unclear constraints cannot produce a partial local intake");
         }
+    }
+
+    private static void verifySharedScopes(InstructionPlan.Snapshot before) throws Exception {
+        var names = List.of("钉钉", "飞书", "企业微信");
+        String simple = "钉钉和飞书的审批都帮我收一下";
+        var simpleInput = ApplicationIntake.input(simple, names);
+        require(simpleInput.needsRouting(AppNotice.requests(simple)) && simpleInput.local().size() == 2
+                        && simpleInput.local().stream().allMatch(request -> request.filters().equals("审批通知")),
+                "one trailing scope applies to both exact application names");
+
+        String quoted = "帮我留意「钉钉」、飞书以及「企业微信」的采购审批，排除转发，QQ 的新作业也都收进来";
+        var local = ApplicationIntake.input(quoted, names).local();
+        require(local.stream().map(AppNotice.Request::name).toList().equals(List.of("钉钉", "飞书", "企业微信", "QQ"))
+                        && local.get(3).dedicated() && !local.get(2).dedicated(),
+                "quoted names and a separate connector retain their identities");
+        var current = new AppNotice.Binding("first", "钉钉",
+                new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of(), List.of("提醒测试")));
+        var appDrafts = List.of(new AppNotice.Draft("first", "钉钉", local.get(0).filters(), current),
+                new AppNotice.Draft("second", "飞书", local.get(1).filters(), null),
+                new AppNotice.Draft("third", "企业微信", local.get(2).filters(), null));
+        var preview = AppNotice.localCombined(AppNotice.dedicatedInstruction(local), before, appDrafts);
+        require(preview.apps().stream().allMatch(change -> change.after().scope().topicKeywords().equals(List.of("采购审批"))
+                        && change.after().scope().excludedKeywords().contains("转发"))
+                        && preview.apps().get(0).after().scope().excludedKeywords().contains("提醒测试")
+                        && preview.apps().get(1).after().scope().excludedKeywords().equals(List.of("转发"))
+                        && preview.plan().prepare(true).rule().forSource(Intake.Source.QQ).kinds().equals(Set.of(Intake.Kind.HOMEWORK)),
+                "all named applications receive the common subject and exclusion while retaining their individual existing rules");
+
+        var namedGroup = ApplicationIntake.input("帮我留意钉钉和 QQ 群「活动组」的报名", names).local();
+        require(namedGroup.size() == 2 && namedGroup.get(0).filters().equals("报名")
+                        && AppNotice.dedicatedInstruction(namedGroup).contains("QQ 群「活动组」的报名"),
+                "the shared topic also reaches a compatible named chat group");
+        var separate = ApplicationIntake.input("帮我留意钉钉的审批与飞书的项目例会", names).local();
+        require(separate.size() == 2 && separate.get(0).filters().equals("审批通知")
+                        && separate.get(1).filters().endsWith("项目例会"),
+                "individual scopes still stay with their source");
+        for (String uncertain : List.of("帮我留意钉钉，飞书的审批", "帮我留意钉钉和飞书有新的项目会议就收进来",
+                "帮我留意钉钉和火鸟和飞书的审批", "帮我留意钉钉和飞书的审批和资料",
+                "帮我留意钉钉和 QQ 群「活动组」的采购审批", "帮我留意 \"钉钉\"飞书\"的审批")) {
+            require(ApplicationIntake.input(uncertain, names).local().isEmpty(), "an unexplained or incompatible scope cannot be partly saved");
+        }
+
+        String phrase = "帮我留意钉钉和飞书的需要负责人确认的采购审批，排除转发";
+        var complex = ApplicationIntake.input(phrase, names);
+        require(complex.local().isEmpty(), "the local parser leaves a complex condition intact for the model");
+        var routed = complex.model("fixture", request -> {
+            require(request.getJSONArray("messages").getJSONObject(0).getString("content").contains("\"sources\":[1,2]"),
+                    "the model receives the contract for a shared scope");
+            return shared(phrase, 1, 2);
+        });
+        var complexDrafts = List.of(new AppNotice.Draft("first", "钉钉", routed.get(0).filters(), current),
+                new AppNotice.Draft("second", "飞书", routed.get(1).filters(), null));
+        var combined = AppNotice.combined(routed, complexDrafts, before, null, draft -> {
+            require(draft.requirement().equals("的需要负责人确认的采购审批，排除转发")
+                            && draft.currentScope().excludedKeywords().contains("提醒测试") == draft.identity().equals("first"),
+                    "each application receives the full shared wording and its own existing scope");
+            return new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of("负责人确认"), List.of("转发"), List.of("采购审批"));
+        });
+        require(combined.apps().size() == 2 && combined.apps().get(0).after().scope().keywords().equals(List.of("负责人确认"))
+                        && combined.apps().get(0).after().scope().equals(combined.apps().get(1).after().scope()),
+                "the model can compile the common qualifiers for both sources");
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        var timestamp = java.time.Instant.parse("2026-06-01T04:00:00Z").toEpochMilli();
+        for (var change : combined.apps()) {
+            var binding = change.after();
+            require(binding.candidate(binding.label(), "采购审批需负责人确认，明天 16:00 截止。", timestamp, zone, List.of()) != null
+                            && binding.candidate(binding.label(), "采购审批明天 16:00 截止。", timestamp, zone, List.of()) == null
+                            && binding.candidate(binding.label(), "负责人确认会议安排，明天 16:00 截止。", timestamp, zone, List.of()) == null
+                            && binding.candidate(binding.label(), "转发采购审批，负责人确认。", timestamp, zone, List.of()) == null,
+                    "the confirmed application scope requires both positive filters and still honors exclusions");
+        }
+        reject(complex, shared(phrase, 2, 1));
+        reject(complex, shared(phrase.substring(0, phrase.indexOf('，')), 1, 2));
+        reject(complex, response("帮我留意钉钉", "飞书的需要负责人确认的采购审批，排除转发"));
+        String unrelated = "帮我留意钉钉的采购审批和飞书的项目例会";
+        reject(ApplicationIntake.input(unrelated, names), shared(unrelated, 1, 2));
+        String url = "帮我留意钉钉和飞书的采购审批 https://example.org/private";
+        reject(ApplicationIntake.input(url, names), shared("帮我留意钉钉和飞书的采购审批 【链接1】", 1, 2));
+    }
+
+    private static String shared(String text, int first, int second) throws Exception {
+        return new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("text", text)
+                .put("sources", new JSONArray().put(first).put(second)))).toString();
     }
 
     private static String response(String... parts) throws Exception {
