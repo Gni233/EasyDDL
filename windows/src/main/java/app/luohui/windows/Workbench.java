@@ -1769,7 +1769,14 @@ public final class Workbench {
     }
 
     private void showIntakeProbe(IntakeProbe.Sample sample) {
-        var result = probe(sample);
+        showIntakeProbe(sample, probe(sample));
+    }
+
+    private void showIntakeProbe(IntakeProbe.Sample sample, IntakeProbe.Report result) {
+        if (!result.sections().isEmpty()) {
+            showProbeSections(sample, result.sections());
+            return;
+        }
         boolean found = result.storedIds().size() == 1;
         boolean missing = result.storedIds().isEmpty();
         var buttons = new ArrayList<>(List.of("关闭", "补充信息"));
@@ -1785,8 +1792,33 @@ public final class Workbench {
         } else if (choice == 2 && missing) SwingUtilities.invokeLater(() -> editProbeScope(sample, result.match(), null, -1));
     }
 
+    private void showProbeSections(IntakeProbe.Sample sample, List<IntakeProbe.Section> sections) {
+        var list = new JList<>(sections.stream().map(IntakeProbe.Section::row).toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        list.setCellRenderer(renderer);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setSelectedIndex(0);
+        var pane = scroll(list);
+        pane.setPreferredSize(new Dimension(560, Math.min(300, Math.max(80, sections.size() * 27))));
+        var buttons = new String[]{"关闭", "补充信息", "查看核对详情"};
+        int choice = JOptionPane.showOptionDialog(frame, pane, IntakeProbe.RESULT, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, buttons, buttons[0]);
+        if (choice == 1) SwingUtilities.invokeLater(() -> editIntakeProbe(new IntakeProbe.Request(sample.source(),
+                sample.origin(), sample.body()), sample.sent()));
+        if (choice == 2 && list.getSelectedIndex() >= 0) {
+            var section = sections.get(list.getSelectedIndex());
+            SwingUtilities.invokeLater(() -> showIntakeProbe(section.sample(), section.report()));
+        }
+    }
+
     private IntakeProbe.Report probe(IntakeProbe.Sample sample) {
-        return probe(sample, inbox.rule(), inbox.feeds(), inbox.homeworkPatterns(), System.currentTimeMillis(), inbox.findOriginal(sample));
+        var rule = inbox.rule();
+        var feeds = inbox.feeds();
+        var patterns = inbox.homeworkPatterns();
+        long now = System.currentTimeMillis();
+        return IntakeProbe.inspect(sample, now, zone,
+                section -> probe(section, rule, feeds, patterns, now, inbox.findOriginal(section)));
     }
 
     private IntakeProbe.Report probe(IntakeProbe.Sample sample, Rule rule, List<String> feeds, HomeworkPatterns.Rules patterns,

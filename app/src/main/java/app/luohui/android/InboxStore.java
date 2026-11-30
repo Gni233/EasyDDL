@@ -915,8 +915,11 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     IntakeProbe.Report probe(IntakeProbe.Sample sample, Preferences preferences, long now, ZoneId zone) {
+        var rule = preferences.rule();
+        var feeds = preferences.webFeeds();
         var patterns = preferences.homeworkPatterns();
-        return probe(sample, preferences.rule(), preferences.webFeeds(), patterns, now, zone, findOriginal(sample, zone));
+        return IntakeProbe.inspect(sample, now, zone,
+                section -> probe(section, rule, feeds, patterns, now, zone, findOriginal(section, zone)));
     }
 
     IntakeProbe.Report probe(IntakeProbe.Sample sample, Intake.Rule rule, List<String> feeds, HomeworkPatterns.Rules patterns,

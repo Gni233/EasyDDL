@@ -1825,6 +1825,16 @@ public final class MainActivity extends Activity {
     }
 
     private void showIntakeProbe(IntakeProbe.Sample sample, IntakeProbe.Report report) {
+        if (!report.sections().isEmpty()) {
+            var sections = report.sections();
+            var rows = sections.stream().map(IntakeProbe.Section::row).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle(IntakeProbe.RESULT).setItems(rows, (window, index) -> {
+                var section = sections.get(index);
+                showIntakeProbe(section.sample(), section.report());
+            }).setNegativeButton("关闭", null).setNeutralButton("补充信息", (window, action) ->
+                    editIntakeProbe(new IntakeProbe.Request(sample.source(), sample.origin(), sample.body()), sample.sent())).show();
+            return;
+        }
         var message = dialogContent();
         var text = ui.text(report.text(), 14, Paper.INK, false);
         text.setTextIsSelectable(true);

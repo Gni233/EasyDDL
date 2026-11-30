@@ -5,8 +5,10 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.EnumSet;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class IntakeProbe {
     public static final String HEADING = "核对原文";
@@ -87,13 +89,30 @@ public final class IntakeProbe {
     public record Route(Intake.Rule rule, Match match) {}
     public record Notice(Intake.Candidate candidate, boolean learned) {}
 
-    public record Report(Match match, List<Long> storedIds, List<String> notes) {
-        public Report { storedIds = List.copyOf(storedIds); notes = List.copyOf(notes); }
+    public record Section(Sample sample, Intake.Kind kind, String title, Report report) {
+        public String row() {
+            String status = report.storedIds().size() == 1 ? "已收录"
+                    : report.storedIds().isEmpty() ? report.match().explanation() : "找到多处相同原文";
+            return kind.label + " · " + title + "  ·  " + status;
+        }
+    }
+
+    public record Report(Match match, List<Long> storedIds, List<String> notes, List<Section> sections) {
+        public Report(Match match, List<Long> storedIds, List<String> notes) {
+            this(match, storedIds, notes, List.of());
+        }
+
+        public Report {
+            storedIds = List.copyOf(storedIds);
+            notes = List.copyOf(notes);
+            sections = List.copyOf(sections);
+        }
 
         public String text() {
+            if (!sections.isEmpty()) return sections.stream().map(Section::row).collect(Collectors.joining("\n"));
             var lines = new java.util.ArrayList<String>();
             if (storedIds.size() == 1) lines.add("已在一个事项的来源原文中找到，可能已与其他来源归并。");
-            else if (storedIds.size() > 1) lines.add("多个事项保留了这段原文。可填写准确的来源名称再核对。");
+            else if (storedIds.size() > 1) lines.add("多个事项保留了这段原文。可补充准确的来源名称或发送日期再核对。");
             else {
                 lines.add(match.explanation());
                 if (match.candidate() != null) lines.add("识别为" + match.candidate().kind().label + " · " + match.candidate().title());
@@ -104,6 +123,20 @@ public final class IntakeProbe {
     }
 
     private IntakeProbe() {}
+
+    public static Report inspect(Sample sample, long now, ZoneId zone, Function<Sample, Report> check) {
+        Report whole = check.apply(sample);
+        if (!sample.source().chat() || !whole.storedIds().isEmpty()) return whole;
+        long time = sample.time(now, zone);
+        var parts = ChatNoticeParts.split(sample.source().intake, sample.origin(), sample.body(), time, zone);
+        if (parts.isEmpty()) return whole;
+        var sections = parts.stream().map(part -> {
+            var section = new Sample(sample.source(), sample.origin(), part.body(), sample.sent());
+            var candidate = Intake.parse(section.source().intake, section.origin(), section.body(), time, zone, null);
+            return new Section(section, part.kind(), candidate.title(), check.apply(section));
+        }).toList();
+        return new Report(null, List.of(), List.of(), sections);
+    }
 
     public static Request read(String raw) {
         var split = BODY.matcher(raw);
