@@ -8,7 +8,7 @@ public record AgendaSource(ItemRules.Source platform, String key, String label) 
     private static final Pattern KEY = Pattern.compile("[0-9a-f]{64}");
 
     public AgendaSource {
-        if (platform != ItemRules.Source.QQ && platform != ItemRules.Source.WECHAT && platform != ItemRules.Source.WEB
+        if (platform != ItemRules.Source.QQ && platform != ItemRules.Source.WECHAT && platform != ItemRules.Source.WEB && platform != ItemRules.Source.APP
                 || !KEY.matcher(key).matches() || label.isBlank() || label.length() > 260
                 || label.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("查询来源无效。");
     }
@@ -25,6 +25,10 @@ public record AgendaSource(ItemRules.Source platform, String key, String label) 
 
     public static String websiteKey(String address) {
         return address == null || address.isBlank() ? "" : RememberedWebsite.id(address);
+    }
+
+    public static String applicationKey(String identity) {
+        return identity.isEmpty() ? "" : CourseProgress.hash("agenda-application\n" + identity);
     }
 
     public static Map<String, Long> receipts(String saved, long originalTime) {

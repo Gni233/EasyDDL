@@ -9,11 +9,11 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AppAgenda;
 import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaActivity;
-import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -97,6 +97,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -472,6 +473,7 @@ public final class MainActivity extends Activity {
         var zone = ZoneId.systemDefault();
         var roster = focus == null ? null : CourseChatGroups.roster(this);
         boolean scoped = focus != null && focus.query().usesTargets();
+        var apps = focus != null && focus.query().usesApplicationTargets() ? preferences.appNoticeNames().keySet() : Set.<String>of();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = focus == null ? Map.<Long, Map<ItemRules.Source, Long>>of() : store.syncedReceipts();
         var updates = new ArrayList<AgendaUpdate.Row>();
@@ -482,7 +484,7 @@ public final class MainActivity extends Activity {
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
             var originals = focus != null || item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
             boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, originals,
-                    scoped, List.of(), receipts.getOrDefault(item.id(), Map.of())), event, now, zone);
+                    scoped, apps, List.of(), receipts.getOrDefault(item.id(), Map.of())), event, now, zone);
             updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item, originals)));
         }
         if (updates.isEmpty()) return;
@@ -1644,6 +1646,17 @@ public final class MainActivity extends Activity {
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
             var snapshot = preferences.ruleSnapshot();
+            var application = AppAgenda.read(text, preferences.appNoticeNames());
+            if (application != null) return () -> {
+                AgendaQuery query;
+                try { query = application.local(); }
+                catch (IllegalArgumentException specific) {
+                    if (!remote) throw specific;
+                    query = model.applicationQuery(application, LocalDate.now(), snapshot.memory());
+                }
+                var plan = InstructionPlan.queryOnly(snapshot, query, text);
+                return () -> showAgenda(plan);
+            };
             var defaultEdit = AgendaDefaults.readEdit(text);
             if (defaultEdit != null) return () -> {
                 var plan = AgendaDefaults.propose(defaultEdit, snapshot, query -> remote
@@ -2314,6 +2327,7 @@ public final class MainActivity extends Activity {
         var changes = query.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = store.syncedReceipts();
         boolean scoped = query.usesTargets();
+        var apps = query.usesApplicationTargets() ? preferences.appNoticeNames().keySet() : Set.<String>of();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
@@ -2326,7 +2340,7 @@ public final class MainActivity extends Activity {
                 var ref = store.itemRef(item.id());
                 if (ref != null) refs.put(item.id(), ref);
             }
-            facts.add(agendaFact(item, point, roster, originals, scoped, changes.getOrDefault(item.id(), List.of()),
+            facts.add(agendaFact(item, point, roster, originals, scoped, apps, changes.getOrDefault(item.id(), List.of()),
                     receipts.getOrDefault(item.id(), Map.of())));
         }
         var results = query.results(facts, now, zone);
@@ -2379,12 +2393,13 @@ public final class MainActivity extends Activity {
     }
 
     private AgendaQuery.Fact agendaFact(InboxStore.Entry item, Timeline.Point point, CourseRoster roster, List<InboxStore.Evidence> originals,
-                                        boolean scoped, List<AgendaActivity> changes, Map<ItemRules.Source, Long> syncedReceipts) {
+                                        boolean scoped, Set<String> apps, List<AgendaActivity> changes, Map<ItemRules.Source, Long> syncedReceipts) {
         var origins = new ArrayList<AgendaQuery.Origin>();
         for (var record : originals) {
             var source = record.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(record.source().name());
             origins.add(new AgendaQuery.Origin(source, record.context(), record.timestamp(),
-                    scoped ? AgendaSource.receipts(record.provenance(), record.timestamp()) : java.util.Map.of()));
+                    scoped ? store.agendaReceipts(record, apps) : Map.of(),
+                    source == ItemRules.Source.APP ? record.body() : ""));
         }
         return new AgendaQuery.Fact(item.id(), store.itemFacts(item, roster, point.deadline() ? point.day() : null, originals),
                 title(item), origins, item.general().allDay() == null ? exactDate(item) : null,

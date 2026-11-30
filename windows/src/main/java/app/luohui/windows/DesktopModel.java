@@ -5,6 +5,7 @@ import java.time.ZoneId;
 
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AppAgenda;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -153,6 +154,11 @@ final class DesktopModel {
     Intake.Scope appNoticeScope(Configuration config, String text, Intake.Scope existing,
                                  app.luohui.core.InstructionMemory memory) throws Exception {
         return app.luohui.core.AppNotice.modelScope(config.model(), text, existing, memory, request -> complete(config, request));
+    }
+
+    AgendaQuery applicationQuery(Configuration config, AppAgenda.Request query, java.time.LocalDate today,
+                                 app.luohui.core.InstructionMemory memory) throws Exception {
+        return query.model(config.model(), today, memory, request -> complete(config, request));
     }
 
     DeadlineEdit deadline(Configuration config, String text, long now, ZoneId zone) throws Exception {

@@ -25,11 +25,11 @@ import app.luohui.core.SavedAgendaQuery;
 import app.luohui.core.SavedQueryEdit;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AppAgenda;
 import app.luohui.core.AgendaDefaults;
 import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.AgendaUpdate;
-import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -680,13 +680,14 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         var roster = focus == null ? null : CourseRoster.read(inbox.directory(), now);
         boolean scoped = focus != null && focus.query().usesTargets();
+        var apps = focus != null && focus.query().usesApplicationTargets() ? applicationNotices.knownNames().keySet() : Set.<String>of();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
             var item = inbox.item(mark.itemId());
             if (item == null) continue;
             var ref = inbox.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
-            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, List.of()),
+            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, apps, List.of()),
                     event, now, zone);
             updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item)));
         }
@@ -1455,6 +1456,20 @@ public final class Workbench {
                         return;
                     }
                     var snapshot = inbox.ruleSnapshot();
+                    var application = AppAgenda.read(text, applicationNotices.knownNames());
+                    if (application != null) {
+                        AgendaQuery query;
+                        try { query = application.local(); }
+                        catch (IllegalArgumentException specific) {
+                            if (!remote) throw specific;
+                            startModelDraft(() -> model.applicationQuery(config, application, LocalDate.now(zone), snapshot.memory()),
+                                    result -> showAgenda(InstructionPlan.queryOnly(snapshot, result, text)),
+                                    () -> composeDraft(target, scope, text));
+                            return;
+                        }
+                        showAgenda(InstructionPlan.queryOnly(snapshot, query, text));
+                        return;
+                    }
                     var defaultEdit = AgendaDefaults.readEdit(text);
                     if (defaultEdit != null) {
                         if (remote) startModelDraft(() -> AgendaDefaults.propose(defaultEdit, snapshot,
@@ -2381,6 +2396,7 @@ public final class Workbench {
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
         boolean scoped = query.usesTargets();
+        var apps = query.usesApplicationTargets() ? applicationNotices.knownNames().keySet() : Set.<String>of();
         boolean changes = query.usesActivity();
         for (Item item : inbox.items()) {
             var point = point(item);
@@ -2390,7 +2406,7 @@ public final class Workbench {
                 var ref = inbox.itemRef(item.id());
                 if (ref != null) refs.put(item.id(), ref);
             }
-            facts.add(agendaFact(item, point, roster, scoped, changes ? inbox.activity(item.id()) : List.of()));
+            facts.add(agendaFact(item, point, roster, scoped, apps, changes ? inbox.activity(item.id()) : List.of()));
         }
         var results = query.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
@@ -2467,10 +2483,12 @@ public final class Workbench {
         }
     }
 
-    private AgendaQuery.Fact agendaFact(Item item, Timeline.Point point, CourseRoster roster, boolean scoped, List<AgendaActivity> changes) {
+    private AgendaQuery.Fact agendaFact(Item item, Timeline.Point point, CourseRoster roster, boolean scoped,
+                                        Set<String> apps, List<AgendaActivity> changes) {
         var origins = item.evidence().stream().filter(source -> !source.approximate())
                 .map(source -> new AgendaQuery.Origin(ItemRules.Source.valueOf(source.channel().name()), source.origin(), source.time(),
-                        scoped ? AgendaSource.receipts(source.provenance(), source.time()) : java.util.Map.of())).toList();
+                        scoped ? inbox.agendaReceipts(source, apps) : Map.of(),
+                        source.channel() == Channel.APP ? source.body() : "")).toList();
         return new AgendaQuery.Fact(item.id(), inbox.itemFacts(item, roster, point.deadline() ? point.day() : null),
                 title(item), origins, item.general().allDay() == null ? exactDate(item) : null,
                 item.completedAt(), item.done(), item.submitted(),

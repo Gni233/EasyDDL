@@ -105,7 +105,12 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule intakeRoute, Intake.Candidate imported) {
+                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule intakeRoute, Intake.Candidate imported,
+                 String applicationSource) {
+        Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
+              CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule intakeRoute, Intake.Candidate imported) {
+            this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, intakeRoute, imported, "");
+        }
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
               CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
             this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, null, null);
@@ -122,7 +127,7 @@ final class DesktopInbox {
         }
 
         Input withChatRoute(Rule route) {
-            return new Input(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, route, imported);
+            return new Input(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, route, imported, applicationSource);
         }
 
         static Input pasted(Channel channel, PastedMessages.Prepared prepared, PastedMessages.Message message) {
@@ -708,10 +713,28 @@ final class DesktopInbox {
         String origin = binding.context(notice.title());
         var candidate = binding.candidate(origin, body, notice.time(), zone, rule.excludedKeywords());
         if (candidate == null) return Result.skipped();
-        String day = Instant.ofEpochMilli(notice.time()).atZone(zone).toLocalDate().toString();
-        String key = "windows-application:" + digest(binding.identity() + '\n' + day + '\n' + body);
+        var day = Instant.ofEpochMilli(notice.time()).atZone(zone).toLocalDate();
+        String key = applicationDelivery(binding.identity(), day, body);
         return capture(new Input(Channel.APP, origin, body, notice.time(), null, false, key, null, null,
-                null, binding.route(rule.excludedKeywords()), candidate));
+                null, binding.route(rule.excludedKeywords()), candidate, AgendaSource.applicationKey(binding.identity())));
+    }
+
+    private static String applicationDelivery(String identity, LocalDate day, String body) {
+        return "windows-application:" + digest(identity + '\n' + day + '\n' + body);
+    }
+
+    Map<String, Long> agendaReceipts(Evidence evidence, Set<String> knownApps) {
+        var receipts = AgendaSource.receipts(evidence.provenance(), evidence.time());
+        if (evidence.channel() != Channel.APP || !receipts.isEmpty() || knownApps.isEmpty()) return receipts;
+        var day = Instant.ofEpochMilli(evidence.time()).atZone(zone).toLocalDate();
+        for (var identity : knownApps) {
+            for (int offset = -2; offset <= 2; offset++) {
+                if (evidence.key().equals(digest("live:" + applicationDelivery(identity, day.plusDays(offset), evidence.body())))) {
+                    return Map.of(AgendaSource.applicationKey(identity), evidence.time());
+                }
+            }
+        }
+        return receipts;
     }
 
     List<Result> capture(List<Input> inputs) throws IOException {
@@ -901,7 +924,8 @@ final class DesktopInbox {
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
-        String sourceKey = input.sample ? "" : input.channel == Channel.WEB ? AgendaSource.websiteKey(input.webAddress)
+        String sourceKey = input.sample ? "" : input.channel == Channel.APP ? input.applicationSource
+                : input.channel == Channel.WEB ? AgendaSource.websiteKey(input.webAddress)
                 : rawKey.startsWith("qq-history:") || rawKey.startsWith("wechat-copy:") ? AgendaSource.groupKey(input.channel.source, origin) : "";
         String article = input.channel == Channel.WEB && assignment != null && input.feed != null && input.feed.article() != null
                 ? HomeworkMatch.articleAddress(body) : null;

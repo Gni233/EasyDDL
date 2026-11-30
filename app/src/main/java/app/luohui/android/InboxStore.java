@@ -660,6 +660,19 @@ final class InboxStore extends SQLiteOpenHelper {
         return digest(scope + source.name() + '\n' + sender + '\n' + period + text);
     }
 
+    Map<String, Long> agendaReceipts(Evidence evidence, Set<String> knownApps) {
+        var receipts = AgendaSource.receipts(evidence.provenance(), evidence.timestamp());
+        if (evidence.source() != Intake.Source.APP || !receipts.isEmpty() || knownApps.isEmpty()) return receipts;
+        var day = Instant.ofEpochMilli(evidence.timestamp()).atZone(ZoneId.systemDefault()).toLocalDate();
+        for (var identity : knownApps) {
+            for (int offset = -2; offset <= 2; offset++) {
+                String prior = messageFingerprint("live:", Intake.Source.APP, identity, day.plusDays(offset) + "\n", evidence.body());
+                if (evidence.key().equals(prior)) return Map.of(AgendaSource.applicationKey(identity), evidence.timestamp());
+            }
+        }
+        return receipts;
+    }
+
     private static boolean hasOriginal(SQLiteDatabase database, String fingerprint) {
         try (var rows = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
             return rows.moveToFirst();
@@ -753,7 +766,8 @@ final class InboxStore extends SQLiteOpenHelper {
             candidate = Intake.applyTopic(rule, source, sender, text, timestamp, zone, candidate);
         }
         boolean web = feedKey != null;
-        String sourceKey = demo ? "" : web ? AgendaSource.websiteKey(webAddress) : AgendaSource.groupKey(source, notificationGroup);
+        String sourceKey = demo ? "" : web ? AgendaSource.websiteKey(webAddress) : source == Intake.Source.APP
+                ? AgendaSource.applicationKey(appPackage) : AgendaSource.groupKey(source, notificationGroup);
         if (candidate == null || imported == null && !topicArticle && !GeneralItems.supported(candidate.kind())
                 && !platform && !demo && (web || source != Intake.Source.IMPORT)
                 && !rule.accepts(source, candidate.kind(), sender, text)) {
@@ -1039,7 +1053,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     if (continued && previous.id() != id) return Result.IGNORED;
                     previous = find(database, "id", Long.toString(id));
                     if (previous != null && previous.kind() == candidate.kind()
-                            && (continued || rule.accepts(source, candidate.kind(), sender, text, previous.title()))) {
+                            && (continued || explicitImport && source == Intake.Source.APP
+                            || rule.accepts(source, candidate.kind(), sender, text, previous.title()))) {
                         attachSource(database, fingerprint, existing.getString(1), existing.getLong(2), sourceKey, conversationKey, timestamp);
                     }
                     if (feed == null || previous == null || previous.kind() != candidate.kind()) {

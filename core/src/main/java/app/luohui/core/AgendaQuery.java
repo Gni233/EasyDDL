@@ -107,7 +107,10 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         this(kinds, sources, keywords, status, period, dateBy, from, through, activityTypes, target, List.of());
     }
 
-    public record Origin(ItemRules.Source source, String name, long receivedAt, java.util.Map<String, Long> receipts) {
+    public record Origin(ItemRules.Source source, String name, long receivedAt, java.util.Map<String, Long> receipts, String original) {
+        public Origin(ItemRules.Source source, String name, long receivedAt, java.util.Map<String, Long> receipts) {
+            this(source, name, receivedAt, receipts, "");
+        }
         public Origin(ItemRules.Source source, String name, long receivedAt) { this(source, name, receivedAt, java.util.Map.of()); }
     }
     public record Fact(long id, ItemRules.Facts item, String displayTitle, List<Origin> origins,
@@ -165,6 +168,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     public boolean usesActivity() { return filtersInOrder().stream().anyMatch(filter -> filter.dateBy == DateBy.ACTIVITY); }
     public boolean usesTargets() { return filtersInOrder().stream().anyMatch(filter -> filter.target != null); }
+    public boolean usesApplicationTargets() {
+        return filtersInOrder().stream().anyMatch(filter -> filter.target != null && filter.target.platform() == ItemRules.Source.APP);
+    }
 
     static AgendaQuery union(List<AgendaQuery> filters) {
         var distinct = filters.stream().distinct().collect(java.util.stream.Collectors.toList());
@@ -424,9 +430,15 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     static JSONObject request(String model, String instruction, LocalDate today, InstructionMemory memory,
                               AgendaQuery previous) throws Exception {
+        return request(model, instruction, today, memory, previous, "");
+    }
+
+    static JSONObject request(String model, String instruction, LocalDate today, InstructionMemory memory,
+                              AgendaQuery previous, String additionalGuidance) throws Exception {
         var data = memory.modelContext(new JSONObject().put("instruction", instruction).put("today", today.toString()));
         if (previous != null) data.put("previousQuery", previous.filters());
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
+        var messages = new JSONArray().put(new JSONObject().put("role", "system")
+                .put("content", GUIDANCE + additionalGuidance + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", data.toString()));
         return ModelRules.jsonRequest(model, messages, 1200).put("stream", false).put("temperature", 0);
     }
@@ -590,7 +602,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private boolean matchesUpdate(Fact item, AgendaActivity event, LocalDate today, long time, ZoneId zone) {
         if (!matchesFields(item)) return false;
         if (dateBy != DateBy.ACTIVITY) return matchesDate(item, today, time, zone);
-        return event == null ? receipt(item, zone) != null : acceptsType(event.type())
+        return event == null ? receipt(item, zone) != null : applicationEvent(item, event) && acceptsType(event.type())
                 && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone);
     }
 
@@ -621,7 +633,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         };
         if (!matchesStatus) return false;
         if (!keywords.isEmpty()) {
-            String origins = row.origins.stream().filter(this::chosenOrigin).map(Origin::name).collect(java.util.stream.Collectors.joining("\n"));
+            if (applicationTarget()) return row.origins.stream().anyMatch(this::applicationOriginal);
+            String origins = row.origins.stream().filter(this::chosenOrigin).map(Origin::name)
+                    .collect(java.util.stream.Collectors.joining("\n"));
             String haystack = Intake.normalize(row.displayTitle + "\n" + row.item.title() + "\n" + row.item.course() + "\n" + origins);
             if (keywords.stream().anyMatch(word -> !haystack.contains(Intake.normalize(word)))) return false;
         }
@@ -643,7 +657,10 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return switch (dateBy) {
             case DEADLINE -> fact.item.date();
             case COMPLETED -> day(fact.completed, zone);
-            case RECEIVED -> day(receiptOrigins(fact).filter(this::chosenOrigin).map(this::receiptTime).min(Long::compare).orElse(null), zone);
+            case RECEIVED -> applicationTarget()
+                    ? day(fact.origins().stream().filter(this::applicationOriginal).map(this::receiptTime)
+                            .filter(at -> period != Period.RANGE || acceptsActivityDay(at, zone)).max(Long::compare).orElse(null), zone)
+                    : day(receiptOrigins(fact).filter(this::chosenOrigin).map(this::receiptTime).min(Long::compare).orElse(null), zone);
             case ACTIVITY -> {
                 var event = activity(fact, zone);
                 yield event == null ? null : day(event.at(), zone);
@@ -661,6 +678,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     private AgendaActivity receipt(Fact fact, ZoneId zone) {
         if (!acceptsType(AgendaActivity.Type.RECEIVED)) return null;
+        if (applicationTarget()) return fact.origins().stream().filter(this::applicationOriginal)
+                .map(this::receiptTime).filter(at -> acceptsActivityDay(at, zone)).max(Long::compare)
+                .map(at -> new AgendaActivity(AgendaActivity.Type.RECEIVED, ItemRules.Source.APP, at)).orElse(null);
         var first = receiptOrigins(fact).filter(origin -> target == null || chosenOrigin(origin))
                 .filter(origin -> receiptTime(origin) > 0)
                 .min(Comparator.comparingLong(this::receiptTime).thenComparing(origin -> !chosenOrigin(origin))).orElse(null);
@@ -671,7 +691,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private AgendaActivity activity(Fact fact, ZoneId zone) {
         AgendaActivity latest = receipt(fact, zone);
         for (var event : fact.changes()) {
-            if (acceptsType(event.type()) && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone)
+            if (applicationEvent(fact, event) && acceptsType(event.type())
+                    && (sources.isEmpty() || sources.contains(event.source())) && acceptsActivityDay(event.at(), zone)
                     && (latest == null || event.at() >= latest.at())) latest = event;
         }
         return latest;
@@ -694,6 +715,19 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
 
     private boolean chosenOrigin(Origin origin) {
         return (sources.isEmpty() || sources.contains(origin.source)) && (target == null || target.includes(origin));
+    }
+
+    private boolean applicationTarget() { return target != null && target.platform() == ItemRules.Source.APP; }
+
+    private boolean applicationOriginal(Origin origin) {
+        if (!chosenOrigin(origin)) return false;
+        String text = Intake.normalize(origin.original());
+        return keywords.stream().allMatch(word -> text.contains(Intake.normalize(word)));
+    }
+
+    private boolean applicationEvent(Fact fact, AgendaActivity event) {
+        return !applicationTarget() || event.source() == ItemRules.Source.APP
+                && fact.origins().stream().anyMatch(origin -> applicationOriginal(origin) && receiptTime(origin) == event.at());
     }
 
     private long receiptTime(Origin origin) { return target == null ? origin.receivedAt : origin.receipts.get(target.key()); }

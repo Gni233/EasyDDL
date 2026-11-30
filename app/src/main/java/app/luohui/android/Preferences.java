@@ -28,6 +28,8 @@ import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import org.json.JSONObject;
 
 final class Preferences {
     private static final Object WEB_SETTINGS = new Object();
@@ -354,13 +356,20 @@ final class Preferences {
         catch (Exception invalid) { return java.util.Map.of(); }
     }
 
+    Map<String, String> appNoticeNames() {
+        return AppNotice.names(store.getString("appNoticeNames", ""), appNotices());
+    }
+
     boolean changeAppNotice(AppNotice.Binding before, AppNotice.Binding after) throws Exception {
         synchronized (WEB_SETTINGS) {
             String id = after == null ? before.identity() : after.identity();
             var bindings = new java.util.LinkedHashMap<>(AppNotice.decode(store.getString("appNotices", "")));
             if (!java.util.Objects.equals(bindings.get(id), before)) return false;
+            var names = new java.util.LinkedHashMap<>(AppNotice.names(store.getString("appNoticeNames", ""), bindings));
+            if (after != null) names.put(id, after.label());
             if (after == null) bindings.remove(id); else bindings.put(id, after);
-            if (!store.edit().putString("appNotices", AppNotice.encode(bindings)).commit()) {
+            if (!store.edit().putString("appNotices", AppNotice.encode(bindings))
+                    .putString("appNoticeNames", new JSONObject(names).toString()).commit()) {
                 throw new IllegalStateException("无法保存应用通知范围。");
             }
             return true;

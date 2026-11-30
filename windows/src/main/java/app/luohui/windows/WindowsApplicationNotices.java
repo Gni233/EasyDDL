@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.AppNotice;
 import app.luohui.core.Intake;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,15 +30,24 @@ final class WindowsApplicationNotices {
     record App(String identity, String name) {}
 
     private final Path file;
+    private final Path namesFile;
     private Map<String, AppNotice.Binding> bindings;
 
     WindowsApplicationNotices(Path directory) {
         file = directory.resolve("application-notifications.json");
+        namesFile = directory.resolve("application-notice-names.json");
         try { bindings = read(); }
         catch (Exception unreadable) { bindings = Map.of(); }
     }
 
     Map<String, AppNotice.Binding> bindings() { return bindings; }
+
+    Map<String, String> knownNames() {
+        String remembered = "";
+        try { if (Files.exists(namesFile)) remembered = Files.readString(namesFile); }
+        catch (IOException unavailable) { }
+        return AppNotice.names(remembered, bindings);
+    }
 
     static String key(String id) { return id.toLowerCase(Locale.ROOT); }
 
@@ -46,15 +56,22 @@ final class WindowsApplicationNotices {
         String identity = after == null ? before.identity() : after.identity();
         if (!Objects.equals(bindings.get(identity), before)) return false;
         var updated = new LinkedHashMap<>(bindings);
+        var names = new LinkedHashMap<>(knownNames());
+        if (after != null) names.put(identity, after.label());
         if (after == null) updated.remove(identity); else updated.put(identity, after);
-        var temporary = Files.createTempFile(file.getParent(), "app-notices-", ".tmp");
-        try {
-            Files.writeString(temporary, AppNotice.encode(updated));
-            try { Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-            catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING); }
-            bindings = Map.copyOf(updated);
-        } finally { Files.deleteIfExists(temporary); }
+        write(namesFile, new JSONObject(names).toString());
+        write(file, AppNotice.encode(updated));
+        bindings = Map.copyOf(updated);
         return true;
+    }
+
+    private static void write(Path target, String contents) throws IOException {
+        var temporary = Files.createTempFile(target.getParent(), "app-notices-", ".tmp");
+        try {
+            Files.writeString(temporary, contents);
+            try { Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(temporary); }
     }
 
     private Map<String, AppNotice.Binding> read() throws Exception {

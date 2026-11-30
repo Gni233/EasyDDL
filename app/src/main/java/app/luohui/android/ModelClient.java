@@ -4,6 +4,7 @@ import app.luohui.core.ModelConnection;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
+import app.luohui.core.AppAgenda;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -118,6 +119,13 @@ final class ModelClient {
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return app.luohui.core.AppNotice.modelScope(settings.model(), requirement, existing, memory,
                 request -> complete(settings, request.toString()));
+    }
+
+    AgendaQuery applicationQuery(AppAgenda.Request query, java.time.LocalDate today,
+                                 app.luohui.core.InstructionMemory memory) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return query.model(settings.model(), today, memory, request -> complete(settings, request.toString()));
     }
 
     DeadlineEdit deadline(String instruction, long now, ZoneId zone) throws Exception {

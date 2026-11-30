@@ -116,4 +116,20 @@ public final class AppNotice {
                 .put("scope", ModelRules.scopeObject(binding.scope())));
         return json.toString();
     }
+
+    public static Map<String, String> names(String stored, Map<String, Binding> active) {
+        var known = new LinkedHashMap<String, String>();
+        if (!stored.isEmpty()) try {
+            var json = new JSONObject(stored);
+            for (var keys = json.keys(); keys.hasNext(); ) {
+                var key = keys.next();
+                var label = json.optString(key, "");
+                if (validIdentity(key) && !label.isBlank() && label.length() <= 120 && label.codePoints().noneMatch(Character::isISOControl)) {
+                    known.put(key, label);
+                }
+            }
+        } catch (org.json.JSONException unreadable) { /* Active bindings remain sufficient for current sources. */ }
+        active.forEach((identity, binding) -> known.put(identity, binding.label()));
+        return Map.copyOf(known);
+    }
 }
