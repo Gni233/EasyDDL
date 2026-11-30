@@ -172,6 +172,19 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         return filtersInOrder().stream().anyMatch(filter -> filter.target != null && filter.target.platform() == ItemRules.Source.APP);
     }
 
+    boolean usesApplicationIntents() {
+        return filtersInOrder().stream().anyMatch(filter -> filter.target != null && filter.target.isApplicationIntent());
+    }
+
+    boolean portableSavedQuery() {
+        return filtersInOrder().stream().allMatch(filter -> filter.target == null || filter.target.isApplicationIntent());
+    }
+
+    AgendaQuery mapTargets(java.util.function.UnaryOperator<AgendaSource> replace) {
+        if (combined()) return union(alternatives.stream().map(filter -> filter.mapTargets(replace)).collect(java.util.stream.Collectors.toList()));
+        return target == null ? this : scoped(replace.apply(target));
+    }
+
     static AgendaQuery union(List<AgendaQuery> filters) {
         var distinct = filters.stream().distinct().collect(java.util.stream.Collectors.toList());
         if (distinct.size() > MAX_ALTERNATIVES) throw new IllegalArgumentException("一次可查询最多 " + MAX_ALTERNATIVES + " 组条件。");
@@ -465,8 +478,11 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             return new JSONObject().put("anyOf", parts);
         }
         var data = filters();
-        if (target != null) data.put("target", new JSONObject().put("platform", target.platform().name())
-                .put("key", target.key()).put("label", target.label()));
+        if (target != null) {
+            var source = new JSONObject().put("platform", target.platform().name()).put("key", target.key()).put("label", target.label());
+            if (target.isApplicationIntent()) source.put("applicationIntent", true);
+            data.put("target", source);
+        }
         return data;
     }
 
@@ -541,7 +557,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         var query = new AgendaQuery(kinds, sources, keywords, status, period, basis, from, through, activityTypes);
         if (saved == null) return query;
         if (!(saved instanceof JSONObject target)) throw new IllegalArgumentException("无法读取所保存的查询来源。");
-        return query.scoped(new AgendaSource(ItemRules.Source.valueOf(target.getString("platform")), target.getString("key"), target.getString("label")));
+        return query.scoped(new AgendaSource(ItemRules.Source.valueOf(target.getString("platform")), target.getString("key"),
+                target.getString("label"), target.optBoolean("applicationIntent", false)));
     }
 
     private static <E extends Enum<E>> EnumSet<E> names(JSONArray choices, Class<E> type) throws Exception {

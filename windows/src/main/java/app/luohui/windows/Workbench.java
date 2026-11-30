@@ -679,15 +679,16 @@ public final class Workbench {
         var focus = memory.focusedUpdates();
         long now = System.currentTimeMillis();
         var roster = focus == null ? null : CourseRoster.read(inbox.directory(), now);
-        boolean scoped = focus != null && focus.query().usesTargets();
-        var apps = focus != null && focus.query().usesApplicationTargets() ? applicationNotices.knownNames().keySet() : Set.<String>of();
+        var names = focus != null && focus.query().usesApplicationTargets() ? applicationNotices.knownNames() : Map.<String, String>of();
+        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names).query();
+        boolean scoped = focusedQuery != null && focusedQuery.usesTargets();
         var updates = new ArrayList<AgendaUpdate.Row>();
         for (var mark : pending) {
             var item = inbox.item(mark.itemId());
             if (item == null) continue;
             var ref = inbox.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), inbox.activity(item.id()));
-            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, scoped, apps, List.of()),
+            boolean prioritized = focusedQuery != null && focusedQuery.relatesToUpdate(agendaFact(item, point(item), roster, scoped, names.keySet(), List.of()),
                     event, now, zone);
             updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item)));
         }
@@ -2242,13 +2243,17 @@ public final class Workbench {
     private void saveAgendaQuery(java.awt.Component owner, AgendaQuery query, String initial) {
         var body = column(PAPER);
         var input = new JTextField(initial, 24);
+        var shareable = AppAgenda.shareable(query, applicationNotices.knownNames());
+        var share = new javax.swing.JCheckBox(SavedAgendaQuery.SHARE_APPLICATION_QUERY);
+        share.setOpaque(false);
         add(body, wrapped(query.summary(), PAPER), 6);
         add(body, label(SavedAgendaQuery.NAME_HINT, 12, MUTED, false), 4);
         add(body, input, 0);
+        if (shareable != null && !shareable.equals(query)) add(body, share, 7);
         while (JOptionPane.showOptionDialog(owner, body, SavedAgendaQuery.SAVE, JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, new String[]{"保存", "取消"}, "保存") == 0) {
             try {
-                var entry = new SavedAgendaQuery(input.getText(), query);
+                var entry = new SavedAgendaQuery(input.getText(), share.isSelected() ? shareable : query);
                 var previous = inbox.ruleSnapshot().memory().savedQuery(entry.name());
                 if (previous != null && !previous.equals(entry) && JOptionPane.showOptionDialog(owner,
                         wrapped(entry.replacement(previous), PAPER), SavedAgendaQuery.REPLACE, JOptionPane.OK_CANCEL_OPTION,
@@ -2401,9 +2406,11 @@ public final class Workbench {
         var indexed = new LinkedHashMap<Long, Timeline.Point>();
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var facts = new ArrayList<AgendaQuery.Fact>();
-        boolean scoped = query.usesTargets();
-        var apps = query.usesApplicationTargets() ? applicationNotices.knownNames().keySet() : Set.<String>of();
-        boolean changes = query.usesActivity();
+        var names = query.usesApplicationTargets() ? applicationNotices.knownNames() : Map.<String, String>of();
+        var resolution = AppAgenda.resolve(query, names);
+        var active = resolution.query();
+        boolean scoped = active.usesTargets();
+        boolean changes = active.usesActivity();
         for (Item item : inbox.items()) {
             var point = point(item);
             indexed.put(item.id(), point);
@@ -2412,9 +2419,9 @@ public final class Workbench {
                 var ref = inbox.itemRef(item.id());
                 if (ref != null) refs.put(item.id(), ref);
             }
-            facts.add(agendaFact(item, point, roster, scoped, apps, changes ? inbox.activity(item.id()) : List.of()));
+            facts.add(agendaFact(item, point, roster, scoped, names.keySet(), changes ? inbox.activity(item.id()) : List.of()));
         }
-        var results = query.results(facts, now, zone);
+        var results = active.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
         var template = plan.query();
         var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull).toList(), template);
@@ -2431,6 +2438,8 @@ public final class Workbench {
             description.setColumns(48);
             add(body, description, 8);
         }
+        String sourceNote = resolution.note();
+        if (!sourceNote.isEmpty()) add(body, wrapped(sourceNote, PAPER), 8);
         JList<String> matches = new JList<>(results.stream().map(match -> {
             var item = match.fact();
             String caption = match.caption(indexed.get(item.id()), today, zone);
@@ -2446,7 +2455,7 @@ public final class Workbench {
         }, now);
         if (!results.isEmpty()) matches.setSelectedIndex(start);
         matches.setVisibleRowCount(Math.min(12, results.size()));
-        if (results.isEmpty()) add(body, label(query.emptyText(facts), 13, MUTED, false), 0);
+        if (results.isEmpty()) add(body, label(active.emptyText(facts), 13, MUTED, false), 0);
         else {
             add(body, scroll(matches), 0);
             var entries = new LinkedHashMap<Long, ItemActions.Entry>();

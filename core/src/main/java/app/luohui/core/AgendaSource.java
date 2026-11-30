@@ -4,13 +4,20 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-public record AgendaSource(ItemRules.Source platform, String key, String label) {
+public record AgendaSource(ItemRules.Source platform, String key, String label, boolean isApplicationIntent) {
     private static final Pattern KEY = Pattern.compile("[0-9a-f]{64}");
+
+    public AgendaSource(ItemRules.Source platform, String key, String label) {
+        this(platform, key, label, false);
+    }
 
     public AgendaSource {
         if (platform != ItemRules.Source.QQ && platform != ItemRules.Source.WECHAT && platform != ItemRules.Source.WEB && platform != ItemRules.Source.APP
                 || !KEY.matcher(key).matches() || label.isBlank() || label.length() > 260
-                || label.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("查询来源无效。");
+                || label.codePoints().anyMatch(Character::isISOControl)
+                || isApplicationIntent && (platform != ItemRules.Source.APP || !key.equals(intentKey(label)))) {
+            throw new IllegalArgumentException("查询来源无效。");
+        }
     }
 
     public static String groupKey(Intake.Source platform, String group) {
@@ -29,6 +36,14 @@ public record AgendaSource(ItemRules.Source platform, String key, String label) 
 
     public static String applicationKey(String identity) {
         return identity.isEmpty() ? "" : CourseProgress.hash("agenda-application\n" + identity);
+    }
+
+    AgendaSource applicationIntent() {
+        return isApplicationIntent ? this : new AgendaSource(platform, intentKey(label), label, true);
+    }
+
+    private static String intentKey(String label) {
+        return CourseProgress.hash("agenda-application-intent\n" + Intake.normalize(label));
     }
 
     public static Map<String, Long> receipts(String saved, long originalTime) {
@@ -54,5 +69,7 @@ public record AgendaSource(ItemRules.Source platform, String key, String label) 
                 .collect(java.util.stream.Collectors.joining("\n"));
     }
 
-    boolean includes(AgendaQuery.Origin origin) { return platform == origin.source() && origin.receipts().containsKey(key); }
+    boolean includes(AgendaQuery.Origin origin) {
+        return platform == origin.source() && !isApplicationIntent() && origin.receipts().containsKey(key);
+    }
 }

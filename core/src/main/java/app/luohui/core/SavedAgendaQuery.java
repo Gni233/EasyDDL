@@ -12,6 +12,7 @@ public record SavedAgendaQuery(String name, AgendaQuery query) {
     public static final String LIST = "常用查询";
     public static final String SAVE = "存为常用查询";
     public static final String NAME_HINT = "查询名称，例如晨间作业";
+    public static final String SHARE_APPLICATION_QUERY = "同步这条查询到其他设备";
     public static final String MISSING = "请先查一次事项，再存为常用查询。";
     public static final String SAVED = "已保存常用查询。";
     public static final String REMOVED = "已移除常用查询。";
@@ -70,10 +71,10 @@ public record SavedAgendaQuery(String name, AgendaQuery query) {
 
     JSONObject json() throws Exception { return new JSONObject().put("name", name).put("query", query.json()); }
 
-    static SavedAgendaQuery readPortable(String key, JSONObject encoded) throws Exception {
+    static SavedAgendaQuery readPortable(String key, JSONObject encoded, boolean applicationIntents) throws Exception {
         var query = AgendaQuery.stored(encoded.getJSONObject("query").toString());
         var name = encoded.getString("name");
-        if (query == null || query.usesTargets() || !key(name).equals(key)) {
+        if (query == null || !query.portableSavedQuery() || !applicationIntents && query.usesApplicationIntents() || !key(name).equals(key)) {
             throw new IllegalArgumentException("同步的常用查询范围无效。");
         }
         return new SavedAgendaQuery(name, query);

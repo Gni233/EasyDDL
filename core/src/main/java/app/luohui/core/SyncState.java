@@ -21,6 +21,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_RECEIPTS = 3;
     private static final int FORMAT_WITH_REDIRECTS = 4;
     private static final int FORMAT_WITH_SAVED_QUERIES = 5;
+    private static final int FORMAT_WITH_APPLICATION_QUERIES = 6;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -258,7 +259,7 @@ public final class SyncState {
         }
         for (var query : local.savedQueries()) {
             var change = savedQueries.get(SavedAgendaQuery.key(query.name()));
-            if (!query.query().usesTargets() && change != null) updated = updated.editSavedQuery(query, change.value);
+            if (query.query().portableSavedQuery() && change != null) updated = updated.editSavedQuery(query, change.value);
         }
         for (var entry : new TreeMap<>(savedQueries).entrySet()) {
             if (updated.savedQueries().size() >= SavedAgendaQuery.LIMIT) break;
@@ -300,7 +301,7 @@ public final class SyncState {
         });
         var queries = new LinkedHashMap<>(savedQueries);
         queryChanges.forEach((key, query) -> {
-            if (!validQueryKey(key) || query != null && (query.query().usesTargets() || !SavedAgendaQuery.key(query.name()).equals(key))) {
+            if (!validQueryKey(key) || query != null && (!query.query().portableSavedQuery() || !SavedAgendaQuery.key(query.name()).equals(key))) {
                 throw new IllegalArgumentException("同步的常用查询范围无效。");
             }
             queries.put(key, Field.edit(queries.get(key), query, revision));
@@ -363,6 +364,9 @@ public final class SyncState {
         }
         int format = !redirects.isEmpty() ? FORMAT_WITH_REDIRECTS : hasReceipts ? FORMAT_WITH_RECEIPTS : agendaDefaults.isEmpty() ? FORMAT : FORMAT_WITH_DEFAULTS;
         if (!savedQueries.isEmpty()) format = FORMAT_WITH_SAVED_QUERIES;
+        if (savedQueries.values().stream().anyMatch(field -> field.value != null && field.value.query().usesApplicationIntents())) {
+            format = FORMAT_WITH_APPLICATION_QUERIES;
+        }
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -396,7 +400,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_SAVED_QUERIES) throw new NewerVersion();
+        if (format > FORMAT_WITH_APPLICATION_QUERIES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -449,14 +453,14 @@ public final class SyncState {
             }
         } else if (data.has("actionRedirects")) throw new IllegalArgumentException("同步格式与数据不匹配。");
         var queries = new LinkedHashMap<String, Field<SavedAgendaQuery>>();
-        if (format == FORMAT_WITH_SAVED_QUERIES) {
+        if (format >= FORMAT_WITH_SAVED_QUERIES) {
             var encoded = data.getJSONObject("savedQueries");
             if (encoded.length() > MAX_SAVED_QUERY_RECORDS) throw new IllegalArgumentException("常用查询同步记录超出范围。");
             for (var keys = encoded.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 if (!validQueryKey(key)) throw new IllegalArgumentException("同步的常用查询名称无效。");
                 queries.put(key, readField(encoded, key, clock, array -> array.isNull(2) ? null
-                        : SavedAgendaQuery.readPortable(key, array.getJSONObject(2))));
+                        : SavedAgendaQuery.readPortable(key, array.getJSONObject(2), format >= FORMAT_WITH_APPLICATION_QUERIES)));
             }
         } else if (data.has("savedQueries")) throw new IllegalArgumentException("同步格式与数据不匹配。");
         return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,

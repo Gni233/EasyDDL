@@ -133,7 +133,7 @@ public final class LocalSync {
         var result = new LinkedHashMap<String, SavedAgendaQuery>();
         for (var keys = encoded.keys(); keys.hasNext(); ) {
             String key = keys.next();
-            result.put(key, SavedAgendaQuery.readPortable(key, encoded.getJSONObject(key)));
+            result.put(key, SavedAgendaQuery.readPortable(key, encoded.getJSONObject(key), true));
         }
         return result;
     }
@@ -145,7 +145,7 @@ public final class LocalSync {
         });
         var queries = new LinkedHashMap<String, SavedAgendaQuery>();
         for (var query : memory.savedQueries()) {
-            if (!query.query().usesTargets()) queries.put(SavedAgendaQuery.key(query.name()), query);
+            if (query.query().portableSavedQuery()) queries.put(SavedAgendaQuery.key(query.name()), query);
         }
         return new AgendaMemory(defaults, queries);
     }

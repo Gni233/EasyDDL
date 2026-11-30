@@ -472,8 +472,9 @@ public final class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
         var roster = focus == null ? null : CourseChatGroups.roster(this);
-        boolean scoped = focus != null && focus.query().usesTargets();
-        var apps = focus != null && focus.query().usesApplicationTargets() ? preferences.appNoticeNames().keySet() : Set.<String>of();
+        var names = focus != null && focus.query().usesApplicationTargets() ? preferences.appNoticeNames() : Map.<String, String>of();
+        var focusedQuery = focus == null ? null : AppAgenda.resolve(focus.query(), names).query();
+        boolean scoped = focusedQuery != null && focusedQuery.usesTargets();
         var history = pending.stream().anyMatch(mark -> mark.change() != null) ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = focus == null ? Map.<Long, Map<ItemRules.Source, Long>>of() : store.syncedReceipts();
         var updates = new ArrayList<AgendaUpdate.Row>();
@@ -483,8 +484,8 @@ public final class MainActivity extends Activity {
             var ref = store.itemRef(item.id());
             var event = mark.change() == null ? null : AgendaActivity.answer(mark.change(), history.getOrDefault(item.id(), List.of()));
             var originals = focus != null || item.kind() == Intake.Kind.EVENT ? store.evidence(item.id()) : List.<InboxStore.Evidence>of();
-            boolean prioritized = focus != null && focus.query().relatesToUpdate(agendaFact(item, point(item), roster, originals,
-                    scoped, apps, List.of(), receipts.getOrDefault(item.id(), Map.of())), event, now, zone);
+            boolean prioritized = focusedQuery != null && focusedQuery.relatesToUpdate(agendaFact(item, point(item), roster, originals,
+                    scoped, names.keySet(), List.of(), receipts.getOrDefault(item.id(), Map.of())), event, now, zone);
             updates.add(new AgendaUpdate.Row(mark, ref, title(item), event, prioritized, ref == null ? null : itemEntry(item, originals)));
         }
         if (updates.isEmpty()) return;
@@ -2327,10 +2328,12 @@ public final class MainActivity extends Activity {
         var refs = new LinkedHashMap<Long, AgendaSelection.Ref>();
         var entries = new LinkedHashMap<Long, ItemActions.Entry>();
         var facts = new ArrayList<AgendaQuery.Fact>();
-        var changes = query.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
+        var names = query.usesApplicationTargets() ? preferences.appNoticeNames() : Map.<String, String>of();
+        var resolution = AppAgenda.resolve(query, names);
+        var active = resolution.query();
+        var changes = active.usesActivity() ? store.agendaActivity() : java.util.Map.<Long, List<AgendaActivity>>of();
         var receipts = store.syncedReceipts();
-        boolean scoped = query.usesTargets();
-        var apps = query.usesApplicationTargets() ? preferences.appNoticeNames().keySet() : Set.<String>of();
+        boolean scoped = active.usesTargets();
         for (var item : store.all()) {
             var point = point(item);
             indexed.put(item.id(), point);
@@ -2343,10 +2346,10 @@ public final class MainActivity extends Activity {
                 var ref = store.itemRef(item.id());
                 if (ref != null) refs.put(item.id(), ref);
             }
-            facts.add(agendaFact(item, point, roster, originals, scoped, apps, changes.getOrDefault(item.id(), List.of()),
+            facts.add(agendaFact(item, point, roster, originals, scoped, names.keySet(), changes.getOrDefault(item.id(), List.of()),
                     receipts.getOrDefault(item.id(), Map.of())));
         }
-        var results = query.results(facts, now, zone);
+        var results = active.results(facts, now, zone);
         for (var match : results) refs.computeIfPresent(match.fact().id(), (id, ref) -> ref.withActivity(match.activityKey()));
         var template = plan.query();
         var selection = new AgendaSelection(results.stream().map(match -> refs.get(match.fact().id())).filter(java.util.Objects::nonNull)
@@ -2359,12 +2362,14 @@ public final class MainActivity extends Activity {
         var pane = dialogContent();
         String summary = (prior != null && template.anchor(today).equals(query) ? template : query).summary();
         ui.add(pane, ui.text(summary + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
+        String sourceNote = resolution.note();
+        if (!sourceNote.isEmpty()) ui.add(pane, ui.text(sourceNote, 13, Paper.MUTED, false), 8);
         var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
         var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(template, ""));
         if (results.isEmpty()) {
-            ui.add(pane, ui.text(query.emptyText(facts), 14, Paper.INK, false), 9);
+            ui.add(pane, ui.text(active.emptyText(facts), 14, Paper.INK, false), 9);
             ui.add(pane, save, 8);
             builder.show();
             return;
@@ -2535,15 +2540,19 @@ public final class MainActivity extends Activity {
 
     private void saveAgendaQuery(AgendaQuery query, String initial) {
         var body = dialogContent();
+        var shareable = AppAgenda.shareable(query, preferences.appNoticeNames());
+        var share = new android.widget.CheckBox(this);
+        share.setText(SavedAgendaQuery.SHARE_APPLICATION_QUERY);
         ui.add(body, ui.text(query.summary(), 13, Paper.MUTED, false), 0);
         var name = field(SavedAgendaQuery.NAME_HINT, initial, 1);
         name.setSelection(name.length());
         ui.add(body, name, 7);
+        if (shareable != null && !shareable.equals(query)) ui.add(body, share, 4);
         var editor = new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.SAVE).setView(body)
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
         editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
-                var entry = new SavedAgendaQuery(name.getText().toString(), query);
+                var entry = new SavedAgendaQuery(name.getText().toString(), share.isChecked() ? shareable : query);
                 var previous = preferences.ruleSnapshot().memory().savedQuery(entry.name());
                 if (previous != null && !previous.equals(entry)) {
                     new AlertDialog.Builder(this).setTitle(SavedAgendaQuery.REPLACE).setMessage(entry.replacement(previous))
