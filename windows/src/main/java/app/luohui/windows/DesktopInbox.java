@@ -226,6 +226,14 @@ final class DesktopInbox {
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
     }
 
+    List<app.luohui.core.IntakeExamples.Original> intakeOriginals(long since, Set<String> apps) {
+        return items.stream().filter(item -> !item.sample && visible(item)).flatMap(item -> item.evidence.stream())
+                .filter(record -> !record.approximate && record.channel != Channel.IMPORT && record.time >= since)
+                .sorted(Comparator.comparingLong(Evidence::time).reversed()).limit(app.luohui.core.IntakeExamples.LIMIT)
+                .map(record -> new app.luohui.core.IntakeExamples.Original(record.channel.source, record.origin, record.body,
+                        record.time, agendaReceipts(record, apps).keySet())).toList();
+    }
+
     Set<FollowedTopic> followedTopics(String address, Rule webRule) {
         String sourceKey = AgendaSource.websiteKey(address);
         var matches = new HashMap<FollowedTopic, Long>();

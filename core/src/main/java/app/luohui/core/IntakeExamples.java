@@ -1,0 +1,180 @@
+package app.luohui.core;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Optional, local-only check of a proposed intake rule against retained originals. */
+public final class IntakeExamples {
+    public static final String SHOW = "查看近期样例";
+    public static final String HIDE = "收起近期样例";
+    public static final int LIMIT = 240;
+    private static final int DISPLAY_LIMIT = 6;
+
+    public record Original(Intake.Source source, String context, String body, long time, Set<String> receipts) {}
+
+    private record Target(Intake.Source source, String address, String label, String receipt, AppNotice.Change app) {}
+    private record Example(boolean changed, boolean included, String text) {}
+
+    private final Intake.Rule before;
+    private final Intake.Rule after;
+    private final List<String> beforeFeeds;
+    private final List<String> afterFeeds;
+    private final List<Target> targets = new ArrayList<>();
+    private final EnumSet<Intake.Source> broadChats = EnumSet.noneOf(Intake.Source.class);
+
+    public IntakeExamples(Intake.Rule before, List<String> beforeFeeds, Intake.Rule after, List<String> afterFeeds,
+                          List<AppNotice.Change> apps) {
+        this.before = before;
+        this.after = after;
+        this.beforeFeeds = beforeFeeds;
+        this.afterFeeds = afterFeeds;
+        for (var app : apps) if (!java.util.Objects.equals(app.before(), app.after())) {
+            var binding = app.after() == null ? app.before() : app.after();
+            targets.add(new Target(Intake.Source.APP, "", binding.label(), AgendaSource.applicationKey(app.identity()), app));
+        }
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            if (!sameRoute(before.forSource(source), after.forSource(source))) broadChats.add(source);
+            var groups = new LinkedHashSet<String>();
+            for (var rule : List.of(before, after)) {
+                groups.addAll(rule.groups(source));
+                for (var addition : rule.chatAdditions()) if (addition.source() == source) groups.addAll(addition.groups());
+            }
+            for (String group : groups) if (!sameRoutes(before.chatRoutes(source, group), after.chatRoutes(source, group))) {
+                var target = chat(source, group);
+                if (targets.stream().noneMatch(existing -> existing.receipt.equals(target.receipt))) targets.add(target);
+            }
+        }
+        var sites = new LinkedHashSet<>(beforeFeeds);
+        sites.addAll(afterFeeds);
+        for (String site : sites) {
+            if (before.calendarFeed(site) || after.calendarFeed(site)) continue;
+            if (!sameRoute(before.forWeb(site), after.forWeb(site)) || beforeFeeds.contains(site) != afterFeeds.contains(site)) {
+                targets.add(new Target(Intake.Source.IMPORT, site, FeedChecks.label(site), AgendaSource.websiteKey(site), null));
+            }
+        }
+        if (!sameRoute(before.forSource(Intake.Source.CHAOXING), after.forSource(Intake.Source.CHAOXING))) {
+            targets.add(new Target(Intake.Source.CHAOXING, "", "课程平台", "", null));
+        }
+    }
+
+    public boolean available() { return !targets.isEmpty() || !broadChats.isEmpty(); }
+
+    public Set<String> appIdentities() {
+        return targets.stream().filter(target -> target.app != null).map(target -> target.app.identity())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
+    public static long since(long now, ZoneId zone) {
+        return Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
+    }
+
+    public String inspect(List<Original> originals, HomeworkPatterns.Rules patterns, long now, ZoneId zone) {
+        var examples = new LinkedHashMap<Target, List<Example>>();
+        targets.stream().limit(DISPLAY_LIMIT).forEach(target -> examples.put(target, new ArrayList<>()));
+        long since = since(now, zone);
+        for (var original : originals) {
+            if (original.time < since || original.time > now || original.body.isBlank() || original.body.length() > IntakeProbe.MAX_BODY) continue;
+            var target = target(original);
+            if (target == null || !examples.containsKey(target) && examples.size() >= DISPLAY_LIMIT) continue;
+            var rows = examples.computeIfAbsent(target, ignored -> new ArrayList<>());
+            int unchanged = firstChanged(rows, false);
+            int changedIndex = firstChanged(rows, true);
+            if (changedIndex >= 0 && unchanged >= 0 && rows.get(unchanged).included) continue;
+            var old = check(target, original, false, patterns, now, zone);
+            var next = check(target, original, true, patterns, now, zone);
+            if (old.cause() == IntakeProbe.Cause.COURSE_GROUP || next.cause() == IntakeProbe.Cause.COURSE_GROUP) continue;
+            var candidate = next.candidate() == null ? old.candidate() : next.candidate();
+            if (candidate == null) continue;
+            boolean changed = old.included() != next.included();
+            String title = candidate.title();
+            String snippet = original.body.replaceAll("https?://\\S+", "链接").replaceAll("\\s+", " ").strip();
+            if (snippet.codePointCount(0, snippet.length()) > 96) snippet = snippet.substring(0, snippet.offsetByCodePoints(0, 96)) + "…";
+            String outcome = (old.included() ? "目前可汇入" : "目前跳过") + " → "
+                    + (next.included() ? "应用后可汇入" : "应用后跳过 · " + next.explanation());
+            var row = new Example(changed, next.included(), title + "\n" + outcome + "\n" + snippet);
+            int prior = changed ? changedIndex : unchanged;
+            if (prior < 0) rows.add(row);
+            else if (!changed && !rows.get(prior).included && row.included) rows.set(prior, row);
+        }
+        var sections = new ArrayList<String>();
+        examples.forEach((target, rows) -> {
+            rows.sort(java.util.Comparator.comparing(Example::changed).reversed());
+            sections.add(target.label + "\n" + (rows.isEmpty() ? "暂无可核对的近期原文，待观察。"
+                    : String.join("\n\n", rows.stream().map(Example::text).toList())));
+        });
+        if (sections.isEmpty()) return "暂无可核对的近期原文，待观察。";
+        if (targets.size() > DISPLAY_LIMIT) sections.add("已展示前 " + DISPLAY_LIMIT + " 个来源的样例。");
+        return String.join("\n\n", sections);
+    }
+
+    private static int firstChanged(List<Example> rows, boolean changed) {
+        for (int index = 0; index < rows.size(); index++) if (rows.get(index).changed == changed) return index;
+        return -1;
+    }
+
+    private Target target(Original original) {
+        for (var target : targets) if (target.source == original.source &&
+                (target.receipt.isEmpty() || original.receipts.contains(target.receipt))) return target;
+        if (!broadChats.contains(original.source) || original.context.isBlank()) return null;
+        var target = chat(original.source, original.context);
+        return original.receipts.contains(target.receipt)
+                && !sameRoutes(before.chatRoutes(target.source, target.address), after.chatRoutes(target.source, target.address)) ? target : null;
+    }
+
+    private static Target chat(Intake.Source source, String group) {
+        return new Target(source, group, source.label + "群「" + group + "」", AgendaSource.groupKey(source, group), null);
+    }
+
+    private IntakeProbe.Match check(Target target, Original original, boolean proposed, HomeworkPatterns.Rules patterns, long now, ZoneId zone) {
+        var rule = proposed ? after : before;
+        var source = original.source;
+        String body = original.body;
+        String context = original.context;
+        long time = original.time;
+        if (target.app != null) {
+            var binding = proposed ? target.app.after() : target.app.before();
+            return binding == null ? new IntakeProbe.Match(null, IntakeProbe.Cause.SOURCE)
+                    : binding.probe(context, body, time, zone, rule.excludedKeywords());
+        }
+        if (ChatGroups.supports(source)) {
+            var notice = IntakeProbe.recognize(source, context, body, time, zone, patterns, null);
+            IntakeProbe.Match result = null;
+            for (var outcome : IntakeProbe.notification(rule, source, target.address, context, body, time, zone, notice.candidate(), ignored -> false)) {
+                result = IntakeProbe.strongest(result, outcome.match());
+                if (result.included()) break;
+            }
+            if (result == null) return IntakeProbe.noChatRoute(rule, source, target.address, notice.candidate());
+            if (result.included() && result.candidate().kind() == Intake.Kind.HOMEWORK) {
+                result = new IntakeProbe.Match(result.candidate(), IntakeProbe.homework(body, notice.learned(),
+                        Instant.ofEpochMilli(time).atZone(zone).toLocalDate(), Instant.ofEpochMilli(since(now, zone)).atZone(zone).toLocalDate()));
+            }
+            return result;
+        }
+        var route = source == Intake.Source.IMPORT ? rule.forWeb(target.address) : rule.forSource(source);
+        var candidate = IntakeProbe.recognize(source, context, body, time, zone, patterns,
+                source == Intake.Source.CHAOXING ? Intake.Kind.HOMEWORK : null).candidate();
+        if (source == Intake.Source.IMPORT) {
+            if (!(proposed ? afterFeeds : beforeFeeds).contains(target.address)) return new IntakeProbe.Match(candidate, IntakeProbe.Cause.FEED_ADDRESS);
+            candidate = Intake.applyTopic(route, source, context, body, time, zone, candidate);
+        }
+        return IntakeProbe.check(route, source, context, body, candidate);
+    }
+
+    private static boolean sameRoutes(List<Intake.Rule> before, List<Intake.Rule> after) {
+        if (before.size() != after.size()) return false;
+        for (int index = 0; index < before.size(); index++) if (!sameRoute(before.get(index), after.get(index))) return false;
+        return true;
+    }
+
+    private static boolean sameRoute(Intake.Rule before, Intake.Rule after) {
+        return before.sources().equals(after.sources()) && before.kinds().equals(after.kinds())
+                && before.chatGroups().equals(after.chatGroups()) && before.currentQqCourses() == after.currentQqCourses()
+                && (before.kinds().isEmpty() || before.filterScope().equals(after.filterScope()));
+    }
+}

@@ -13,6 +13,7 @@ import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.IntakeExamples;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.NotificationReplay;
@@ -2690,7 +2691,9 @@ public final class Workbench {
         var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));
         summary.setEditable(false);
         if (plan.adjustment() == null) {
-            if (!ask(heading, scroll(summary), "应用")) return;
+            var examples = new IntakeExamples(plan.before().intake(), plan.before().feeds(),
+                    setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
+            if (!ask(heading, stopping ? scroll(summary) : intakeReview(summary, examples), "应用")) return;
         } else {
             var buttons = new String[]{"应用", "继续修改", "取消"};
             int option = JOptionPane.showOptionDialog(frame, scroll(summary), heading, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
@@ -3079,11 +3082,43 @@ public final class Workbench {
 
     private void confirmApplicationNotices(List<AppNotice.Change> changes) {
         String title = changes.size() == 1 ? "汇入「" + changes.getFirst().after().label() + "」通知" : "汇入应用通知";
-        if (!ask(title, AppNotice.previewSummary(changes), "开始汇入")) return;
+        var summary = area(AppNotice.previewSummary(changes), 5);
+        summary.setEditable(false);
+        var examples = new IntakeExamples(inbox.rule(), inbox.feeds(), inbox.rule(), inbox.feeds(), changes);
+        if (!ask(title, intakeReview(summary, examples), "开始汇入")) return;
         try {
             if (!applicationNotices.change(changes)) { error("应用范围已变化，请重新核对。"); return; }
             restartApplicationNotifications();
         } catch (Exception unavailable) { error("无法保存应用通知范围。"); }
+    }
+
+    private Object intakeReview(JTextArea summary, IntakeExamples examples) {
+        if (!examples.available()) return scroll(summary);
+        var panel = new JPanel(new BorderLayout(0, 6));
+        panel.add(scroll(summary), BorderLayout.CENTER);
+        var controls = new JPanel(new BorderLayout(0, 4));
+        var toggle = new JButton(IntakeExamples.SHOW);
+        var sample = area("", 7);
+        sample.setEditable(false);
+        var detail = scroll(sample);
+        detail.setVisible(false);
+        controls.add(toggle, BorderLayout.NORTH);
+        controls.add(detail, BorderLayout.CENTER);
+        panel.add(controls, BorderLayout.SOUTH);
+        toggle.addActionListener(event -> {
+            boolean show = !detail.isVisible();
+            if (show && sample.getText().isEmpty()) {
+                long now = System.currentTimeMillis();
+                sample.setText(examples.inspect(inbox.intakeOriginals(IntakeExamples.since(now, zone), examples.appIdentities()),
+                        inbox.homeworkPatterns(), now, zone));
+                sample.setCaretPosition(0);
+            }
+            detail.setVisible(show);
+            toggle.setText(show ? IntakeExamples.HIDE : IntakeExamples.SHOW);
+            var window = SwingUtilities.getWindowAncestor(panel);
+            if (window != null) window.pack();
+        });
+        return panel;
     }
 
     private void restartApplicationNotifications() {

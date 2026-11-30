@@ -164,6 +164,11 @@ public final class AppNotice {
         }
 
         public Intake.Candidate candidate(String context, String text, long timestamp, ZoneId zone, List<String> exclusions) {
+            var result = probe(context, text, timestamp, zone, exclusions);
+            return result.included() ? result.candidate() : null;
+        }
+
+        IntakeProbe.Match probe(String context, String text, long timestamp, ZoneId zone, List<String> exclusions) {
             var source = Intake.Source.APP;
             var route = route(exclusions);
             var candidate = Intake.applyTopic(route, source, context, text, timestamp, zone,
@@ -171,10 +176,12 @@ public final class AppNotice {
             if (candidate == null && scope.kinds().contains(Intake.Kind.OTHER) && scope.topicKeywords().isEmpty()) {
                 candidate = Intake.parse(source, context, text, timestamp, zone, Intake.Kind.OTHER);
             }
-            if (candidate == null || !route.accepts(source, candidate.kind(), context, text)) return null;
-            if (candidate.kind() == Intake.Kind.HOMEWORK
-                    && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return null;
-            return candidate;
+            var checked = IntakeProbe.check(route, source, context, text, candidate);
+            if (checked.included() && candidate.kind() == Intake.Kind.HOMEWORK
+                    && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) {
+                return new IntakeProbe.Match(candidate, IntakeProbe.Cause.HOMEWORK_DATE);
+            }
+            return checked;
         }
     }
 

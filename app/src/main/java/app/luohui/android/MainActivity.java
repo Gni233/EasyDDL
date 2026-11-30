@@ -37,6 +37,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.PendingWebAddress;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.IntakeExamples;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
@@ -1635,13 +1636,40 @@ public final class MainActivity extends Activity {
 
     private void confirmApplicationNotices(List<AppNotice.Change> changes) {
         String title = changes.size() == 1 ? "汇入「" + changes.get(0).after().label() + "」通知" : "汇入应用通知";
-        new AlertDialog.Builder(this).setTitle(title).setMessage(AppNotice.previewSummary(changes))
+        var rule = preferences.rule();
+        var feeds = preferences.webFeeds();
+        var examples = new IntakeExamples(rule, feeds, rule, feeds, changes);
+        intakeReview(title, AppNotice.previewSummary(changes), examples)
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     try {
                         if (!preferences.changeAppNotices(changes)) { toast("应用范围已变化，请重新核对。"); return; }
                         enableCapture();
                     } catch (Exception unavailable) { toast(instructionError(unavailable)); }
                 }).show();
+    }
+
+    private AlertDialog.Builder intakeReview(String title, String summary, IntakeExamples examples) {
+        var dialog = new AlertDialog.Builder(this).setTitle(title);
+        if (examples == null || !examples.available()) return dialog.setMessage(summary);
+        var content = dialogContent();
+        ui.add(content, ui.text(summary, 14, Paper.INK, false), 0);
+        var sample = ui.text("", 13, Paper.INK, false);
+        sample.setVisibility(View.GONE);
+        var toggle = ui.button(IntakeExamples.SHOW, false, (View.OnClickListener) null);
+        ui.add(content, toggle, 8);
+        ui.add(content, sample, 6);
+        toggle.setOnClickListener(view -> {
+            boolean show = sample.getVisibility() != View.VISIBLE;
+            if (show && sample.getText().length() == 0) {
+                long now = System.currentTimeMillis();
+                var zone = ZoneId.systemDefault();
+                sample.setText(examples.inspect(store.intakeOriginals(IntakeExamples.since(now, zone), examples.appIdentities()),
+                        preferences.homeworkPatterns(), now, zone));
+            }
+            sample.setVisibility(show ? View.VISIBLE : View.GONE);
+            toggle.setText(show ? IntakeExamples.HIDE : IntakeExamples.SHOW);
+        });
+        return dialog.setView(scrollDialog(content));
     }
 
     private void applicationNoticeSettings(LinearLayout body) {
@@ -2779,7 +2807,9 @@ public final class MainActivity extends Activity {
         if (plan.changesItems()) sections.add((sections.isEmpty() ? "" : "事项规则\n") + previewItemRules(plan.before().items(), plan.items()));
         boolean stopping = plan.stoppingOnly();
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
-        var dialog = new AlertDialog.Builder(this).setTitle(heading).setMessage(String.join("\n\n", sections))
+        var examples = stopping || plan.adjustment() != null ? null : new IntakeExamples(plan.before().intake(), plan.before().feeds(),
+                setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
+        var dialog = intakeReview(heading, String.join("\n\n", sections), examples)
                 .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> applyIntakePlan(plan, setup, course, apps));
         if (original != null) {
             var match = original.match();

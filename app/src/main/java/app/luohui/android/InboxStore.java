@@ -1765,6 +1765,26 @@ final class InboxStore extends SQLiteOpenHelper {
                 DeadlineEdit.Saved.decode(row.getString(15)));
     }
 
+    List<app.luohui.core.IntakeExamples.Original> intakeOriginals(long since, Set<String> apps) {
+        var originals = new ArrayList<app.luohui.core.IntakeExamples.Original>();
+        try (var rows = getReadableDatabase().rawQuery("""
+                SELECT v.source,v.context,v.body,v.timestamp,v.link,v.fingerprint,v.provenance
+                FROM evidence v JOIN entries e ON e.id=v.entry_id
+                WHERE e.demo=0 AND v.source <> 'IMPORT' AND v.timestamp >= ?
+                ORDER BY v.timestamp DESC,v.id DESC LIMIT ?
+                """, new String[]{Long.toString(since), Integer.toString(app.luohui.core.IntakeExamples.LIMIT)})) {
+            while (rows.moveToNext()) {
+                String source = rows.getString(0);
+                boolean web = source.equals("WEB");
+                var record = new Evidence(web ? Intake.Source.IMPORT : Intake.Source.valueOf(source), rows.getString(1), rows.getString(2),
+                        rows.getLong(3), rows.getString(4), web, rows.getString(5), rows.getString(6));
+                originals.add(new app.luohui.core.IntakeExamples.Original(record.source, record.context, record.body,
+                        record.timestamp, agendaReceipts(record, apps).keySet()));
+            }
+        }
+        return originals;
+    }
+
     List<Evidence> evidence(long id) {
         ArrayList<Evidence> records = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
