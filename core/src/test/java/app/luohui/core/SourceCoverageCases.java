@@ -55,6 +55,13 @@ public final class SourceCoverageCases {
         require(groupRequest != null && groupRequest.matches(rule, Map.of()), "an unrelated application change cannot cancel the selected QQ group");
         require(!groupRequest.scope().equals(NotificationReplay.NamedRequest.begin(wx, rule, bound, then).scope()),
                 "authorization of another platform's identically named group cannot resume the current scope");
+        var original = new AgendaSelection.Ref(1, "first receipt");
+        var removed = new AgendaSelection.Ref(2, "removed receipt");
+        var merged = new AgendaSelection.Ref(3, "second receipt");
+        var recovery = new AgendaSelection(List.of(original, removed, merged));
+        require(recovery.targets(ref -> ref.equals(removed) ? null : ref.at(3), AgendaSelection.Ref::id)
+                        .equals(List.of(original.at(3))),
+                "a recovery view omits a deleted receipt and deduplicates by its current item ID");
         System.out.println("PASS exact source diagnostics and bounded recovery with exact source, category and scope");
     }
 

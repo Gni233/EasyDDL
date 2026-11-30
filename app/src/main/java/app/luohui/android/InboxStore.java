@@ -95,8 +95,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
     record WorkDetail(String overview, String prompts, String attachments) {}
     record TimedReminder(Entry entry, long deadline, long at) {}
-    record Result(long id, boolean added, boolean changed) {
+    record Result(long id, boolean added, boolean changed, List<AgendaSelection.Ref> refs) {
         static final Result IGNORED = new Result(-1, false, false);
+        Result(long id, boolean added, boolean changed) { this(id, added, changed, List.of()); }
+        Result withEvidence(String fingerprint) {
+            return added ? new Result(id, true, changed, List.of(new AgendaSelection.Ref(id, fingerprint))) : this;
+        }
     }
 
     private final Context context;
@@ -664,6 +668,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
         Result delivery = Result.IGNORED;
+        var refs = new ArrayList<AgendaSelection.Ref>();
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trim(body, 12_000));
         database.beginTransaction();
@@ -676,6 +681,7 @@ final class InboxStore extends SQLiteOpenHelper {
             for (String part : parts) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
                         conversation, null, afterCommit, "", requiredKind);
+                refs.addAll(saved.refs());
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
             }
@@ -684,7 +690,7 @@ final class InboxStore extends SQLiteOpenHelper {
             database.endTransaction();
         }
         afterCommit.forEach(Runnable::run);
-        return delivery;
+        return new Result(delivery.id(), delivery.added(), delivery.changed(), List.copyOf(refs));
     }
 
     private static String messageFingerprint(String scope, Intake.Source source, String sender, String period, String text) {
@@ -837,7 +843,7 @@ final class InboxStore extends SQLiteOpenHelper {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     ? AgendaSource.conversationKey(source, conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
-                    sourceKey, conversationKey, imported != null, afterCommit);
+                    sourceKey, conversationKey, imported != null, afterCommit).withEvidence(fingerprint);
         }
         Result result;
         var absorbed = new ArrayList<Long>();
@@ -976,7 +982,7 @@ final class InboxStore extends SQLiteOpenHelper {
             afterCapture(saved, demo, false);
             if (assignment != null && saved.added()) CourseSyncJob.schedule(context);
         }, afterCommit);
-        return result;
+        return result.withEvidence(fingerprint);
     }
 
     private record NotificationRoute(Intake.Rule rule, Intake.Candidate candidate) {}

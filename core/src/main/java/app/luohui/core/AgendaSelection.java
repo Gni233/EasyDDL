@@ -23,6 +23,9 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs, AgendaQuery templa
     public static final String STALE = "预览中的事项已变化，请重新查询后再操作。";
     public static final String RETURN = "返回查询";
     public static final String NO_RETURN = "还没有可返回的查询。";
+    public static final String VIEW_RECOVERED = "查看本次新增";
+    public static final String RECOVERED = "本次新增";
+    public static final String RECOVERED_MISSING = "本次新增的事项已不可用。";
 
     public record Ref(long id, String evidenceKey, AgendaActivity.Key activity) {
         public Ref(long id, String evidenceKey) { this(id, evidenceKey, null); }
@@ -96,11 +99,15 @@ public record AgendaSelection(List<AgendaSelection.Ref> refs, AgendaQuery templa
     }
 
     public <T extends AgendaReference.Item> List<T> targets(Function<Ref, T> read) {
+        return targets(read, item -> item.ref().id());
+    }
+
+    public <T> List<T> targets(Function<Ref, T> read, ToLongFunction<T> identity) {
         var targets = new ArrayList<T>();
         var used = new HashSet<Long>();
         for (var ref : refs) {
             var item = read.apply(ref);
-            if (item != null && used.add(item.ref().id())) targets.add(item);
+            if (item != null && used.add(identity.applyAsLong(item))) targets.add(item);
         }
         return targets;
     }

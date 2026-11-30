@@ -24,7 +24,9 @@ public final class NotificationReplay {
         }
     }
 
-    public record Check(String scope, long at, Outcome outcome, Count count) {
+    public record Check(String scope, long at, Outcome outcome, Count count, List<AgendaSelection.Ref> refs) {
+        public Check { refs = List.copyOf(refs); }
+        public Check(String scope, long at, Outcome outcome, Count count) { this(scope, at, outcome, count, List.of()); }
         public String describe(LongFunction<String> date) {
             return switch (outcome) {
                 case CHECKED -> "重读系统保留通知 · " + date.apply(at) + " · 有正文 " + count.readable + " 条 · 新增来源 " + count.added + " 条";

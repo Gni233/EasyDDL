@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.FeedChecks;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.FeedDiscovery;
 import app.luohui.core.FeedRefresh;
@@ -290,13 +291,12 @@ public final class WebFeedJob extends JobService {
             }, result -> {
                 var report = FeedRefresh.Report.UNAVAILABLE;
                 try {
-                    long[] added = {0};
+                    var recorded = new FeedRefresh.Report[1];
                     boolean saved;
                     synchronized (FEED_WRITES) {
-                        saved = preferences.withCurrentWebScope(result.target(), currentFeeds -> added[0] = saveFeed(inbox, journal, currentFeeds, result));
+                        saved = preferences.withCurrentWebScope(result.target(), currentFeeds -> recorded[0] = saveFeed(inbox, journal, currentFeeds, result));
                     }
-                    report = !saved ? FeedRefresh.Report.STALE : result.loaded() == null ? FeedRefresh.Report.FAILED
-                            : new FeedRefresh.Report(FeedRefresh.State.CHECKED, added[0]);
+                    report = saved ? recorded[0] : FeedRefresh.Report.STALE;
                     if (saved) InboxStore.changed();
                 } catch (IOException | RuntimeException failure) {
                     Log.w("Luohui", "Web source write failed: " + failure.getClass().getSimpleName());
@@ -314,16 +314,19 @@ public final class WebFeedJob extends JobService {
         read.report().complete(report);
     }
 
-    private static long saveFeed(InboxStore inbox, FeedChecks journal, List<String> configured,
-                                 FeedRefresh.Result<FeedDiscovery.Loaded> result) throws IOException, InterruptedException {
+    private static FeedRefresh.Report saveFeed(InboxStore inbox, FeedChecks journal, List<String> configured,
+                                               FeedRefresh.Result<FeedDiscovery.Loaded> result) throws IOException, InterruptedException {
         String source = result.target().address();
         var loaded = result.loaded();
         var check = new FeedChecks.Result("", result.problem());
         long added = 0;
+        var refs = new ArrayList<AgendaSelection.Ref>();
         if (loaded != null) {
             for (var entry : loaded.entries()) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (inbox.captureFeed(source, entry).added()) added++;
+                var saved = inbox.captureFeed(source, entry);
+                if (saved.added()) added++;
+                refs.addAll(saved.refs());
             }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             var calendar = loaded.calendar();
@@ -333,6 +336,6 @@ public final class WebFeedJob extends JobService {
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         journal.record(configured, result.target(), check, result.retryable(), System.currentTimeMillis());
-        return added;
+        return loaded == null ? FeedRefresh.Report.FAILED : new FeedRefresh.Report(FeedRefresh.State.CHECKED, added, refs);
     }
 }

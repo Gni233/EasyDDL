@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.Intake;
 import app.luohui.core.AppNotice;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.NotificationReplay;
@@ -156,6 +157,7 @@ public final class NotificationCapture extends NotificationListenerService {
         var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed()).limit(limit)
                 .sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
         int[] count = new int[2];
+        var refs = new ArrayList<AgendaSelection.Ref>();
         boolean[] partial = {retained.size() > limit};
         try (var store = new InboxStore(context)) {
             for (var payload : recent) {
@@ -176,6 +178,7 @@ public final class NotificationCapture extends NotificationListenerService {
                             result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind());
                         }
                         if (result.added()) count[1]++;
+                        refs.addAll(result.refs());
                     } catch (RuntimeException unavailable) { partial[0] = true; }
                 };
                 boolean applied = named.chat() ? preferences.withNotificationScope(source, scope, save) : preferences.withAppNotice(binding, save);
@@ -184,7 +187,7 @@ public final class NotificationCapture extends NotificationListenerService {
         }
         if (count[0] == 0 && !current.getAsBoolean()) return null;
         var outcome = partial[0] ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
-        return new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1]));
+        return new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1]), refs);
     }
 
     private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit) {

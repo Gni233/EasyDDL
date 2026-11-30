@@ -128,6 +128,8 @@ public final class MainActivity extends Activity {
     private boolean resolvingReturned;
     private NamedNotificationCheck namedNotificationCheck;
     private Runnable namedWebCoverageChanged;
+    private RecoveredView recoveredView;
+    private int restoreScroll = -1;
     private boolean resumed;
     private LinearLayout root;
     private ScrollView scroll;
@@ -155,6 +157,10 @@ public final class MainActivity extends Activity {
     private long learnAfter;
     private int itemLimit = 60;
     private int inboxScroll;
+
+    private record AgendaPosition(long opened, boolean settings, LocalDate day, int axis, int homeScroll,
+                                  int screenScroll, int limit, long originals) {}
+    private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
     private final Runnable courseAnswersChanged = () -> {
@@ -212,6 +218,9 @@ public final class MainActivity extends Activity {
             query = saved.getString("query", "");
             inboxScroll = saved.getInt("inboxScroll");
             axisScroll = saved.getInt("axisScroll", -1);
+            itemLimit = saved.getInt("itemLimit", 60);
+            expandedOriginals = saved.getLong("expandedOriginals", -1);
+            restoreScroll = saved.getInt("screenScroll", -1);
             String savedDay = saved.getString("dayFilter");
             if (savedDay != null) dayFilter = LocalDate.parse(savedDay);
             var notification = saved.getBundle("namedNotification");
@@ -229,6 +238,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (recoveredView != null) restoreAgendaPosition();
         setIntent(intent);
         handleIntent(intent);
         render(false);
@@ -236,13 +246,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putLong("openedId", openedId);
-        out.putBoolean("settings", settingsOpen);
+        var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
+        out.putLong("openedId", position.opened());
+        out.putBoolean("settings", position.settings());
         if (source != null) out.putString("source", source.name());
         out.putString("query", query);
-        out.putInt("inboxScroll", inboxScroll);
-        out.putInt("axisScroll", axisScroll);
-        if (dayFilter != null) out.putString("dayFilter", dayFilter.toString());
+        out.putInt("inboxScroll", position.homeScroll());
+        out.putInt("axisScroll", position.axis());
+        out.putInt("itemLimit", position.limit());
+        out.putLong("expandedOriginals", position.originals());
+        out.putInt("screenScroll", position.screenScroll());
+        if (position.day() != null) out.putString("dayFilter", position.day().toString());
         if (namedNotificationCheck != null) namedNotificationCheck.save(out);
     }
 
@@ -300,7 +314,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (settingsOpen || openedId >= 0) {
+        if (recoveredView != null && openedId < 0) {
+            restoreAgendaPosition();
+            navigate();
+        } else if (settingsOpen || openedId >= 0) {
             settingsOpen = false;
             openedId = -1;
             navigate();
@@ -318,6 +335,7 @@ public final class MainActivity extends Activity {
         } else if (intent.hasExtra(Reminders.OPEN_ENTRY)) {
             settingsOpen = false;
             openedId = intent.getLongExtra(Reminders.OPEN_ENTRY, -1);
+            restoreScroll = -1;
             rememberOpened(openedId);
         }
     }
@@ -340,13 +358,49 @@ public final class MainActivity extends Activity {
         if (scroll.getChildCount() > 0) ui.reveal(scroll.getChildAt(0), 4);
     }
 
+    private AgendaPosition agendaPosition() {
+        return new AgendaPosition(openedId, settingsOpen, dayFilter, axisScroll, inboxScroll,
+                scroll == null ? inboxScroll : scroll.getScrollY(), itemLimit, expandedOriginals);
+    }
+
+    private boolean showRecovered(List<AgendaSelection.Ref> refs) {
+        var selection = new AgendaSelection(refs);
+        if (selection.targets(store::rememberedEntry, InboxStore.Entry::id).isEmpty()) return false;
+        recoveredView = recoveredView == null
+                ? new RecoveredView(selection, agendaPosition(), openedId < 0 ? null : store.itemRef(openedId))
+                : new RecoveredView(selection, recoveredView.previous(), recoveredView.previousItem());
+        openedId = -1;
+        settingsOpen = false;
+        dayFilter = null;
+        axisScroll = -1;
+        inboxScroll = 0;
+        itemLimit = 60;
+        navigate();
+        return true;
+    }
+
+    private void restoreAgendaPosition() {
+        var previous = recoveredView.previous();
+        var priorItem = recoveredView.previousItem() == null ? null : store.rememberedEntry(recoveredView.previousItem());
+        recoveredView = null;
+        openedId = priorItem == null ? previous.opened() : priorItem.id();
+        settingsOpen = previous.settings();
+        dayFilter = previous.day();
+        axisScroll = previous.axis();
+        inboxScroll = previous.homeScroll();
+        itemLimit = previous.limit();
+        expandedOriginals = priorItem != null && previous.originals() == previous.opened() ? priorItem.id() : previous.originals();
+        restoreScroll = previous.screenScroll();
+    }
+
     private void render(boolean keepScroll) {
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
         itemRoster = itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(this);
         boolean home = !settingsOpen && openedId < 0;
-        int oldY = keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
+        int oldY = restoreScroll >= 0 ? restoreScroll : keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
+        restoreScroll = -1;
         root.removeAllViews();
         updatesButton = null;
         queryReturnButton = null;
@@ -358,7 +412,12 @@ public final class MainActivity extends Activity {
         LinearLayout masthead = ui.row();
         masthead.setBackgroundColor(Paper.SURFACE);
         masthead.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), ui.dp(7));
-        if (openedId >= 0) {
+        if (recoveredView != null) {
+            masthead.addView(ui.button("返回", false, this::onBackPressed));
+            var heading = ui.text(AgendaSelection.RECOVERED, 17, Paper.INK, true);
+            heading.setPadding(ui.dp(10), 0, 0, 0);
+            ui.weight(masthead, heading);
+        } else if (openedId >= 0) {
             masthead.addView(ui.button("返回", false, this::onBackPressed));
             ui.weight(masthead, new View(this));
             addQueryReturn(masthead);
@@ -404,7 +463,7 @@ public final class MainActivity extends Activity {
             openedId = -1;
             inbox(contents);
         }
-        if (openedId < 0) {
+        if (openedId < 0 && recoveredView == null) {
             ui.line(root, 0);
             LinearLayout navigation = ui.row();
             navigation.setBackgroundColor(Paper.SURFACE);
@@ -432,25 +491,7 @@ public final class MainActivity extends Activity {
 
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
-        EditText search = field("搜索事项", query, 1);
-        search.setSingleLine(true);
-        search.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 11));
-        search.setContentDescription("搜索事项");
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                query = text.toString();
-                itemLimit = 60;
-                renderTimeline();
-            }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        var searchRow = ui.row();
-        ui.weight(searchRow, search);
-        updatesButton = ui.button("", false, this::showUpdates);
-        ui.marginButton(searchRow, updatesButton);
-        addQueryReturn(searchRow);
-        ui.add(body, searchRow, 0);
+        if (recoveredView == null) addInboxSearch(body);
         LinearLayout axis = ui.row();
         axis.setPadding(0, ui.dp(5), 0, ui.dp(7));
         allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
@@ -472,6 +513,28 @@ public final class MainActivity extends Activity {
         timeline = ui.column();
         ui.add(body, timeline, 8);
         renderTimeline();
+    }
+
+    private void addInboxSearch(LinearLayout body) {
+        EditText search = field("搜索事项", query, 1);
+        search.setSingleLine(true);
+        search.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 11));
+        search.setContentDescription("搜索事项");
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                query = text.toString();
+                itemLimit = 60;
+                renderTimeline();
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        var searchRow = ui.row();
+        ui.weight(searchRow, search);
+        updatesButton = ui.button("", false, this::showUpdates);
+        ui.marginButton(searchRow, updatesButton);
+        addQueryReturn(searchRow);
+        ui.add(body, searchRow, 0);
     }
 
     private void renderUpdateCount() {
@@ -661,11 +724,11 @@ public final class MainActivity extends Activity {
         displays.clear();
         timeline.removeAllViews();
         String needle = Intake.normalize(query);
-        List<InboxStore.Entry> items = store.all();
         List<InboxStore.Entry> filtered = new ArrayList<>();
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
-        for (InboxStore.Entry item : items) {
+        if (recoveredView != null) filtered.addAll(recoveredView.selection().targets(store::rememberedEntry, InboxStore.Entry::id));
+        else for (InboxStore.Entry item : store.all()) {
             if ((needle.isEmpty() || Intake.normalize(title(item)).contains(needle) || Intake.normalize(item.title()).contains(needle))
                     && (source == null || store.evidence(item.id()).stream().anyMatch(record -> record.source() == source))) filtered.add(item);
         }
@@ -687,8 +750,10 @@ public final class MainActivity extends Activity {
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
         filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
+            if (recoveredView != null && !completed.isEmpty()) return;
             LinearLayout empty = ui.panel(Paper.SURFACE);
-            String message = source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
+            String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
+                    : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
             ui.add(empty, ui.text(message, 15, Paper.MUTED, false), 0);
             ui.add(timeline, empty, 8);
             return;
@@ -1968,6 +2033,7 @@ public final class MainActivity extends Activity {
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(body, result, 8);
+        var recovered = recoveredButton(body);
         int connection = connectionLine;
         var check = new NamedNotificationCheck(named, (message, pending) -> {
             result.setVisibility(View.VISIBLE);
@@ -1982,7 +2048,7 @@ public final class MainActivity extends Activity {
             details.setText(String.join("\n", lines));
             button.setEnabled(!pending);
             if (!pending) button.setText(namedNotificationAction(named));
-        });
+        }, refs -> bindRecovered(recovered, dialog, refs));
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         namedNotificationCheck = check;
         button.setOnClickListener(view -> check.start());
@@ -2002,6 +2068,7 @@ public final class MainActivity extends Activity {
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(body, result, 8);
+        var recovered = recoveredButton(body);
         var dialog = new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING)
                 .setView(scrollDialog(body)).setNegativeButton("关闭", null).setPositiveButton("检查来源", null).show();
         var run = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -2026,6 +2093,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             run.setEnabled(false);
+            bindRecovered(recovered, dialog, List.of());
             result.setVisibility(View.VISIBLE);
             result.setText("正在检查来源…");
             WebFeedJob.recheck(this, FeedRefresh.Target.from(rule, address)).thenAccept(report -> main.post(() -> {
@@ -2034,8 +2102,27 @@ public final class MainActivity extends Activity {
                 String feedback = report.feedback();
                 result.setText(feedback);
                 result.setVisibility(feedback.isEmpty() ? View.GONE : View.VISIBLE);
+                bindRecovered(recovered, dialog, report.refs());
                 run.setEnabled(true);
             }));
+        });
+    }
+
+    private Button recoveredButton(LinearLayout body) {
+        var button = ui.button(AgendaSelection.VIEW_RECOVERED, false, () -> {});
+        button.setVisibility(View.GONE);
+        ui.add(body, button, 8);
+        return button;
+    }
+
+    private void bindRecovered(Button button, AlertDialog dialog, List<AgendaSelection.Ref> refs) {
+        button.setVisibility(refs.isEmpty() ? View.GONE : View.VISIBLE);
+        button.setOnClickListener(refs.isEmpty() ? null : view -> {
+            if (showRecovered(refs)) dialog.dismiss();
+            else {
+                button.setVisibility(View.GONE);
+                toast(AgendaSelection.RECOVERED_MISSING);
+            }
         });
     }
 
@@ -2049,6 +2136,7 @@ public final class MainActivity extends Activity {
     private final class NamedNotificationCheck {
         private final SourceCoverage.Named named;
         private final java.util.function.BiConsumer<String, Boolean> view;
+        private final java.util.function.Consumer<List<AgendaSelection.Ref>> recovered;
         private final Runnable expired = () -> finish("这次补查已过期，可重新发起。");
         private final Runnable notConnected = () -> finish("暂未连上系统通知，可重试。");
         private volatile NotificationReplay.NamedRequest request;
@@ -2056,12 +2144,15 @@ public final class MainActivity extends Activity {
         private boolean reading;
         private boolean waitingForListener;
 
-        NamedNotificationCheck(SourceCoverage.Named named, java.util.function.BiConsumer<String, Boolean> view) {
+        NamedNotificationCheck(SourceCoverage.Named named, java.util.function.BiConsumer<String, Boolean> view,
+                               java.util.function.Consumer<List<AgendaSelection.Ref>> recovered) {
             this.named = named;
             this.view = view;
+            this.recovered = recovered;
         }
 
         void start() {
+            recovered.accept(List.of());
             var next = NotificationReplay.NamedRequest.begin(named, preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
             if (next == null) { finish("这个来源的汇入范围已更新。"); return; }
             arm(next);
@@ -2138,6 +2229,7 @@ public final class MainActivity extends Activity {
                     check -> main.post(() -> {
                         if (request != attempt || isDestroyed()) return;
                         finish(check == null ? "本次补查未完成，可重试。" : check.describe(Reminders::date));
+                        if (check != null) recovered.accept(check.refs());
                     }));
             if (reading) {
                 main.removeCallbacks(notConnected);
@@ -2162,6 +2254,7 @@ public final class MainActivity extends Activity {
         private void finish(String message) {
             cancel();
             view.accept(message, false);
+            recovered.accept(List.of());
         }
 
         void cancel() {

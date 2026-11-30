@@ -21,6 +21,7 @@ import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.AppNotice;
 import app.luohui.core.NotificationReplay;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
@@ -159,8 +160,12 @@ final class DesktopInbox {
                 DeadlineEdit.Saved localDeadline) {
         HomeworkDates.Date correctedDeadline() { return DeadlineEdit.corrected(localDeadline); }
     }
-    record Result(long id, boolean added, boolean changed, boolean evidenceChanged) {
+    record Result(long id, boolean added, boolean changed, boolean evidenceChanged, List<AgendaSelection.Ref> refs) {
         Result(long id, boolean added, boolean changed) { this(id, added, changed, false); }
+        Result(long id, boolean added, boolean changed, boolean evidenceChanged) { this(id, added, changed, evidenceChanged, List.of()); }
+        Result withEvidence(String key) {
+            return added ? new Result(id, true, changed, evidenceChanged, List.of(new AgendaSelection.Ref(id, key))) : this;
+        }
         static Result skipped() {
             return new Result(-1, false, false);
         }
@@ -773,12 +778,16 @@ final class DesktopInbox {
         return input == null ? Result.skipped() : capture(input);
     }
 
-    NotificationReplay.Count replayApplication(AppNotice.Binding binding, List<WindowsNotifications.AppToast> messages,
-                                                Intake.Kind requiredKind) throws IOException {
-        var inputs = messages.stream().sorted(java.util.Comparator.comparingLong(WindowsNotifications.AppToast::time))
-                .map(message -> applicationInput(binding, message, requiredKind)).filter(java.util.Objects::nonNull).toList();
-        int added = (int) capture(inputs).stream().filter(Result::added).count();
-        return new NotificationReplay.Count(messages.size(), added);
+    NotificationReplay.Check replayApplication(AppNotice.Binding binding, WindowsNotifications.AppSnapshot snapshot,
+                                               SourceCoverage.Named named) throws IOException {
+        var inputs = snapshot.messages().stream().sorted(java.util.Comparator.comparingLong(WindowsNotifications.AppToast::time))
+                .map(message -> applicationInput(binding, message, named.kind())).filter(java.util.Objects::nonNull).toList();
+        var saved = capture(inputs);
+        int added = (int) saved.stream().filter(Result::added).count();
+        var refs = saved.stream().flatMap(result -> result.refs().stream()).toList();
+        var outcome = snapshot.partial() ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
+        return new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome,
+                new NotificationReplay.Count(snapshot.messages().size(), added), refs);
     }
 
     private Input applicationInput(AppNotice.Binding binding, WindowsNotifications.AppToast notice, Intake.Kind requiredKind) {
@@ -890,7 +899,8 @@ final class DesktopInbox {
                             decision == null ? ItemRules.Source.valueOf(input.channel.name()) : decision.source(),
                             decision == null ? input.time : decision.changedAt(), prior, current));
                 }
-                results.set(index, new Result(target, result.added, amended && (decision == null || !old.done), result.evidenceChanged));
+                results.set(index, new Result(target, result.added, amended && (decision == null || !old.done), result.evidenceChanged,
+                        result.refs.stream().map(ref -> ref.at(target)).toList()));
             }
             commitMerged(working, id, transfers, events);
         }
@@ -901,7 +911,10 @@ final class DesktopInbox {
                 .thenComparing(Result::evidenceChanged).thenComparing(result -> result.id >= 0);
         int start = 0;
         for (int end : boundaries) {
-            deliveries.add(results.subList(start, end).stream().max(priority).orElseThrow());
+            var parts = results.subList(start, end);
+            var result = parts.stream().max(priority).orElseThrow();
+            deliveries.add(new Result(result.id, result.added, result.changed, result.evidenceChanged,
+                    parts.stream().flatMap(part -> part.refs.stream()).toList()));
             start = end;
         }
         return deliveries;
@@ -1112,7 +1125,7 @@ final class DesktopInbox {
                     var sources = new ArrayList<>(old.evidence);
                     sources.add(source);
                     working.set(matching, withEvidence(old, sources));
-                    return new Result(old.id, true, false);
+                    return new Result(old.id, true, false).withEvidence(key);
                 }
                 linkedIndex = matching;
             }
@@ -1172,7 +1185,7 @@ final class DesktopInbox {
                 transfers.put(duplicate.id, result.id);
                 working.remove(duplicate);
             }
-            return result;
+            return result.withEvidence(key);
         }
 
         if (linkedIndex < 0) {
@@ -1180,7 +1193,7 @@ final class DesktopInbox {
                     candidate.link(), input.time, false, candidate.isChange(), input.sample, false, null, List.of(source), null, null,
                     false, GeneralItems.State.EMPTY, null, null);
             working.add(fresh);
-            return new Result(id, true, false);
+            return new Result(id, true, false).withEvidence(key);
         }
 
         Item old = working.get(linkedIndex);
@@ -1188,7 +1201,7 @@ final class DesktopInbox {
             var sources = new ArrayList<>(old.evidence);
             sources.add(source);
             working.set(linkedIndex, withEvidence(old, sources));
-            return new Result(old.id, true, false);
+            return new Result(old.id, true, false).withEvidence(key);
         }
         boolean newer = reobservedCourse || input.time >= old.updated;
         boolean different = candidate.due() != null && !Objects.equals(old.due, candidate.due());
@@ -1213,7 +1226,8 @@ final class DesktopInbox {
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
                 old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
-        return new Result(old.id, true, amend);
+        var result = new Result(old.id, true, amend);
+        return reobservedCourse ? result : result.withEvidence(key);
     }
 
     private static Item withEvidence(Item item, List<Evidence> sources) {

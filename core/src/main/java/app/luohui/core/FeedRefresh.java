@@ -31,7 +31,9 @@ public final class FeedRefresh {
 
     public enum State { CHECKED, FAILED, STALE, UNAVAILABLE }
 
-    public record Report(State state, long added) {
+    public record Report(State state, long added, List<AgendaSelection.Ref> refs) {
+        public Report { refs = List.copyOf(refs); }
+        public Report(State state, long added) { this(state, added, List.of()); }
         public static final Report FAILED = new Report(State.FAILED, 0);
         public static final Report STALE = new Report(State.STALE, 0);
         public static final Report UNAVAILABLE = new Report(State.UNAVAILABLE, 0);

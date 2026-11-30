@@ -69,6 +69,7 @@ import java.awt.Component;
 import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -180,6 +181,8 @@ public final class Workbench {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
     private final JTextField search = new SearchField();
+    private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
+    private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final JButton updatesButton = button("", false, event -> showUpdates());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton moreActions = moreButton(event -> showActions());
@@ -195,6 +198,7 @@ public final class Workbench {
     private ItemRules previousItemRules = ItemRules.empty();
     private CourseRoster itemRoster;
     private LocalDate dayFilter;
+    private RecoveredView recoveredView;
     private List<Timeline.Day> previousDays = List.of();
     private java.util.Map<LocalDate, List<Item>> previousBranches = java.util.Map.of();
     private java.util.Map<LocalDate, List<Item>> previousCompleted = java.util.Map.of();
@@ -220,6 +224,10 @@ public final class Workbench {
     private CompletableFuture<Void> webRun;
     private Map<FeedRefresh.Target, CompletableFuture<FeedRefresh.Report>> webReports = Map.of();
     private Runnable namedWebCoverageChanged;
+
+    private record AgendaPosition(LocalDate day, long selected, AgendaSelection.Ref item, long originals,
+                                  Point axis, Point list, Point detail) {}
+    private record RecoveredView(AgendaSelection selection, AgendaPosition previous) {}
     private PendingWebsites.Pending checkingWebsite;
     private boolean modelBusy;
     private Channel runningChat;
@@ -517,7 +525,7 @@ public final class Workbench {
         title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
         brand.add(title);
         top.add(brand, BorderLayout.WEST);
-        JPanel actions = row(PAPER, FlowLayout.RIGHT);
+        JPanel actions = inboxActions;
         actions.add(search);
         updatesButton.setVisible(false);
         actions.add(updatesButton);
@@ -528,7 +536,13 @@ public final class Workbench {
         moreActions.setToolTipText("更多操作");
         moreActions.getAccessibleContext().setAccessibleName("更多操作");
         actions.add(moreActions);
-        top.add(actions, BorderLayout.EAST);
+        recoveredActions.add(label(AgendaSelection.RECOVERED, 15, INK, true));
+        recoveredActions.add(button("返回", false, event -> restoreAgendaPosition()));
+        recoveredActions.setVisible(false);
+        var commands = row(PAPER, FlowLayout.RIGHT);
+        commands.add(actions);
+        commands.add(recoveredActions);
+        top.add(commands, BorderLayout.EAST);
         add(header, top, 10);
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { render(selected); }
@@ -633,8 +647,11 @@ public final class Workbench {
         dates.clear();
         displays.clear();
         itemRoster = inbox.itemRules().rules().isEmpty() ? null : CourseRoster.read(inbox.directory(), System.currentTimeMillis());
+        inboxActions.setVisible(recoveredView == null);
+        recoveredActions.setVisible(recoveredView != null);
         String query = Intake.normalize(search.getText());
-        List<Item> filtered = inbox.items().stream().filter(item -> (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))
+        List<Item> filtered = recoveredView != null ? recoveredView.selection().targets(inbox::rememberedItem, Item::id)
+                : inbox.items().stream().filter(item -> (channel == null || item.evidence().stream().anyMatch(source -> source.channel() == channel))
                 && (query.isEmpty() || Intake.normalize(title(item)).contains(query) || Intake.normalize(item.title()).contains(query) || item.evidence().stream().anyMatch(source ->
                         !source.approximate() && Intake.normalize(source.origin()).contains(query)))).toList();
         long now = System.currentTimeMillis();
@@ -666,6 +683,43 @@ public final class Workbench {
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
+    }
+
+    private boolean showRecovered(List<AgendaSelection.Ref> refs) {
+        var selection = new AgendaSelection(refs);
+        if (selection.targets(inbox::rememberedItem, Item::id).isEmpty()) return false;
+        var previous = recoveredView != null ? recoveredView.previous() : new AgendaPosition(dayFilter, selected,
+                selected < 0 ? null : inbox.itemRef(selected), expandedOriginals, dateScroll.getViewport().getViewPosition(),
+                ((javax.swing.JViewport) list.getParent()).getViewPosition(), ((javax.swing.JViewport) details.getParent()).getViewPosition());
+        recoveredView = new RecoveredView(selection, previous);
+        dayFilter = null;
+        expandedOriginals = -1;
+        previousDays = List.of();
+        render(-1);
+        return true;
+    }
+
+    private void restoreAgendaPosition() {
+        if (recoveredView == null) return;
+        var previous = recoveredView.previous();
+        recoveredView = null;
+        dayFilter = previous.day();
+        var item = previous.item() == null ? null : inbox.rememberedItem(previous.item());
+        expandedOriginals = item != null && previous.originals() == previous.selected() ? item.id() : previous.originals();
+        render(item == null ? previous.selected() : item.id());
+        SwingUtilities.invokeLater(() -> {
+            if (recoveredView != null || !frame.isDisplayable()) return;
+            restoreViewport(dateScroll.getViewport(), previous.axis());
+            restoreViewport((javax.swing.JViewport) list.getParent(), previous.list());
+            restoreViewport((javax.swing.JViewport) details.getParent(), previous.detail());
+        });
+    }
+
+    private static void restoreViewport(javax.swing.JViewport viewport, Point position) {
+        var content = viewport.getViewSize();
+        var extent = viewport.getExtentSize();
+        viewport.setViewPosition(new Point(Math.min(position.x, Math.max(0, content.width - extent.width)),
+                Math.min(position.y, Math.max(0, content.height - extent.height))));
     }
 
     private void renderUpdateCount() {
@@ -1019,7 +1073,11 @@ public final class Workbench {
         pane.setBorder(BorderFactory.createEmptyBorder(26, 30, 21, 30));
         Item item = inbox.item(selected);
         if (item == null) {
-            add(pane, label(search.getText().isBlank() && channel == null ? "暂无待处理事项" : "没有匹配的待处理事项", 16, MUTED, false), 0);
+            if (recoveredView != null) {
+                if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
+            } else {
+                add(pane, label(search.getText().isBlank() && channel == null ? "暂无待处理事项" : "没有匹配的待处理事项", 16, MUTED, false), 0);
+            }
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
             String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
@@ -1664,7 +1722,7 @@ public final class Workbench {
                 lines.addAll(coverage.lines());
                 if (coverage.recovery() == ChatRecovery.NONE) {
                     caption = "补收该群历史";
-                    action = () -> requestChatHistory(chat, route);
+                    action = () -> requestChatHistory(chat, route, named);
                 } else {
                     caption = coverage.recovery().caption(chat);
                     action = () -> openChatClient(chat);
@@ -1705,9 +1763,10 @@ public final class Workbench {
         var summary = area("", 5);
         summary.setEditable(false);
         var run = new JButton("检查来源");
+        var recovered = recoveredButton();
         var close = new JButton("关闭");
         var pane = new JOptionPane(scroll(summary), JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION, null,
-                new Object[]{run, close}, close);
+                new Object[]{run, recovered, close}, close);
         var dialog = pane.createDialog(frame, named.heading() + " · " + SourceCoverage.HEADING);
         var message = new String[1];
         Runnable update = () -> {
@@ -1730,12 +1789,14 @@ public final class Workbench {
                 return;
             }
             run.setEnabled(false);
+            bindRecovered(recovered, dialog, List.of());
             message[0] = "正在检查来源…";
             update.run();
             recheckWebSource(FeedRefresh.Target.from(rule, address), dialog::isShowing).thenAccept(report -> {
                 if (!dialog.isShowing()) return;
                 message[0] = report.feedback();
                 update.run();
+                bindRecovered(recovered, dialog, report.refs());
                 run.setEnabled(true);
             });
         });
@@ -1745,6 +1806,24 @@ public final class Workbench {
         dialog.dispose();
     }
 
+    private JButton recoveredButton() {
+        var button = new JButton(AgendaSelection.VIEW_RECOVERED);
+        button.setVisible(false);
+        return button;
+    }
+
+    private void bindRecovered(JButton button, JDialog dialog, List<AgendaSelection.Ref> refs) {
+        for (var listener : button.getActionListeners()) button.removeActionListener(listener);
+        button.setVisible(!refs.isEmpty());
+        if (!refs.isEmpty()) button.addActionListener(event -> {
+            if (showRecovered(refs)) dialog.dispose();
+            else {
+                button.setVisible(false);
+                JOptionPane.showMessageDialog(dialog, AgendaSelection.RECOVERED_MISSING);
+            }
+        });
+    }
+
     private void showApplicationRecheck(SourceCoverage.Named named, List<String> lines, int connectionLine,
                                          IntakeFeedback.Suggestion feedback, Runnable adjust) {
         int retainedLine = lines.size() - 1;
@@ -1752,9 +1831,10 @@ public final class Workbench {
         var summary = area(String.join("\n", lines), Math.max(5, lines.size() + 2));
         summary.setEditable(false);
         var run = new JButton(notificationReady() ? "补查该应用通知" : "接入通知并补查");
+        var recovered = recoveredButton();
         var close = new JButton("关闭");
         var review = new JButton(feedback == null ? "调整范围" : IntakeFeedback.REVIEW);
-        Object[] options = {run, review, close};
+        Object[] options = {run, review, recovered, close};
         var pane = new JOptionPane(scroll(summary), JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, close);
         var dialog = pane.createDialog(frame, named.heading() + " · " + SourceCoverage.HEADING);
         close.addActionListener(event -> dialog.dispose());
@@ -1772,7 +1852,7 @@ public final class Workbench {
             summary.setCaretPosition(0);
             if (caption != null) run.setText(caption);
             run.setEnabled(caption != null);
-        });
+        }, refs -> bindRecovered(recovered, dialog, refs));
         namedApplicationCheck = check;
         run.addActionListener(event -> check.start());
         dialog.addWindowFocusListener(new WindowAdapter() {
@@ -1794,6 +1874,7 @@ public final class Workbench {
         private final SourceCoverage.Named named;
         private final JDialog dialog;
         private final java.util.function.BiConsumer<String, String> view;
+        private final java.util.function.Consumer<List<AgendaSelection.Ref>> recovered;
         private final Timer expiration = new Timer((int) NotificationReplay.REQUEST_LIFETIME,
                 event -> finish("这次补查已过期，可重新发起。"));
         private NotificationReplay.NamedRequest request;
@@ -1803,14 +1884,17 @@ public final class Workbench {
         private boolean leftForSettings;
         private boolean checkingSettings;
 
-        NamedApplicationCheck(SourceCoverage.Named named, JDialog dialog, java.util.function.BiConsumer<String, String> view) {
+        NamedApplicationCheck(SourceCoverage.Named named, JDialog dialog, java.util.function.BiConsumer<String, String> view,
+                              java.util.function.Consumer<List<AgendaSelection.Ref>> recovered) {
             this.named = named;
             this.dialog = dialog;
             this.view = view;
+            this.recovered = recovered;
             expiration.setRepeats(false);
         }
 
         void start() {
+            recovered.accept(List.of());
             if (request == null) {
                 request = NotificationReplay.NamedRequest.begin(named, inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
                 if (request == null) { finish("这个来源的汇入范围已更新。"); return; }
@@ -1885,14 +1969,15 @@ public final class Workbench {
                     read = null;
                     if (!valid()) return;
                     String result = "本次补查未完成，可重试。";
+                    List<AgendaSelection.Ref> refs = List.of();
                     try {
                         var snapshot = get();
                         if (connection == notificationAttempt && notificationReady() && snapshot.available()) {
                             var binding = applicationNotices.bindings().get(named.identity());
-                            var count = inbox.replayApplication(binding, snapshot.messages(), named.kind());
-                            var outcome = snapshot.partial() ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
-                            result = new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, count).describe(Workbench.this::date);
-                            if (count.added() > 0) {
+                            var check = inbox.replayApplication(binding, snapshot, named);
+                            result = check.describe(Workbench.this::date);
+                            refs = check.refs();
+                            if (check.count().added() > 0) {
                                 render(selected);
                                 reminders();
                             }
@@ -1903,6 +1988,7 @@ public final class Workbench {
                         System.err.println("Could not recheck a named application.");
                     }
                     finish(result);
+                    recovered.accept(refs);
                 }
             };
             read.execute();
@@ -1911,6 +1997,7 @@ public final class Workbench {
         private void finish(String message) {
             cancel();
             view.accept(message, notificationReady() ? "补查该应用通知" : offerSettings ? "打开系统设置" : "接入通知并补查");
+            recovered.accept(List.of());
         }
 
         void cancel() {
@@ -3732,6 +3819,10 @@ public final class Workbench {
     }
 
     private void requestChatHistory(Channel chat, Rule selected) {
+        requestChatHistory(chat, selected, null);
+    }
+
+    private void requestChatHistory(Channel chat, Rule selected, SourceCoverage.Named named) {
         if (selected != null && !inbox.rule().chatRoutes(chat.source).contains(selected)) {
             status.setText("群聊范围已更新，请从汇入状态继续。");
             if (connectionsWindow != null) connectionsWindow.dispose();
@@ -3746,7 +3837,7 @@ public final class Workbench {
         }
         details.add("轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。");
         if (ask(chat.label + "聊天历史", details.toArray(), "开始补收")) {
-            syncChat(chat, true, selected);
+            syncChat(chat, true, selected, named);
         }
     }
 
@@ -3909,6 +4000,10 @@ public final class Workbench {
     }
 
     private void syncChat(Channel chat, boolean manual, Rule requestedRoute) {
+        syncChat(chat, manual, requestedRoute, null);
+    }
+
+    private void syncChat(Channel chat, boolean manual, Rule requestedRoute, SourceCoverage.Named named) {
         if (runningChat != null) {
             if (manual) status.setText("群聊补查正在运行…");
             return;
@@ -3958,13 +4053,18 @@ public final class Workbench {
                         settings.record(next.path(), updated);
                     }
                     if (imported > 0) render(selected);
-                    if (manual) status.setText(chat.label + " · " + switch (scan.state()) {
+                    String summary = switch (scan.state()) {
                         case "DONE" -> "补收"
                                 + " · 检查 " + scan.groups() + " 个群 · 收录 " + imported + " 条"
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
                         default -> chatProblem(scan.state());
-                    });
+                    };
+                    if (manual) status.setText(chat.label + " · " + summary);
                     if (imported > 0) reminders();
+                    if (named != null && imported > 0) {
+                        var refs = results.stream().flatMap(result -> result.refs().stream()).toList();
+                        if (!refs.isEmpty()) SwingUtilities.invokeLater(() -> showChatRecovery(named, summary, refs));
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException | IOException failure) {
@@ -3975,6 +4075,15 @@ public final class Workbench {
                 }
             }
         }.execute();
+    }
+
+    private void showChatRecovery(SourceCoverage.Named named, String summary, List<AgendaSelection.Ref> refs) {
+        if (!frame.isDisplayable()) return;
+        Object[] actions = {AgendaSelection.VIEW_RECOVERED, "关闭"};
+        if (JOptionPane.showOptionDialog(frame, summary, named.heading() + " · " + SourceCoverage.HEADING,
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[1]) == 0 && !showRecovered(refs)) {
+            status.setText(AgendaSelection.RECOVERED_MISSING);
+        }
     }
 
     private CourseRoster currentCourseRoster(Rule rule) {
@@ -4963,9 +5072,9 @@ public final class Workbench {
                                     System.currentTimeMillis());
                             report.complete(FeedRefresh.Report.FAILED);
                         } else {
-                            long count = saveWebFeed(configured, target, result.loaded());
-                            added += count;
-                            report.complete(new FeedRefresh.Report(FeedRefresh.State.CHECKED, count));
+                            var checked = saveWebFeed(configured, target, result.loaded());
+                            added += checked.added();
+                            report.complete(checked);
                         }
                     } catch (IOException unavailable) {
                         storageUnavailable = true;
@@ -5009,7 +5118,7 @@ public final class Workbench {
         webRefresh.execute();
     }
 
-    private long saveWebFeed(List<String> configured, FeedRefresh.Target target, WebFeeds.Loaded loaded) throws IOException {
+    private FeedRefresh.Report saveWebFeed(List<String> configured, FeedRefresh.Target target, WebFeeds.Loaded loaded) throws IOException {
         var calendar = loaded.calendar();
         var before = calendar == null ? List.<Item>of() : inbox.items();
         var opened = selected < 0 ? null : inbox.itemRef(selected);
@@ -5030,7 +5139,7 @@ public final class Workbench {
         var check = new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail);
         feedChecks.record(configured, target, check, false, System.currentTimeMillis());
         reminders();
-        return added;
+        return new FeedRefresh.Report(FeedRefresh.State.CHECKED, added, saved.stream().flatMap(result -> result.refs().stream()).toList());
     }
 
     private void openLink(String text) {
