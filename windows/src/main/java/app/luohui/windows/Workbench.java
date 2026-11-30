@@ -39,6 +39,7 @@ import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
+import app.luohui.core.AppNotice;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -147,6 +148,7 @@ public final class Workbench {
     private final DesktopInbox inbox;
     private final DesktopModel model;
     private final WindowsNotifications notifications = new WindowsNotifications();
+    private final WindowsApplicationNotices applicationNotices;
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final CourseSync courseSync;
     private final PendingCourseReceipts pendingCourseReceipts;
@@ -233,6 +235,7 @@ public final class Workbench {
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
         this.model = new DesktopModel(inbox.directory());
+        this.applicationNotices = new WindowsApplicationNotices(inbox.directory());
         this.courseSync = new CourseSync(inbox.directory());
         this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
         this.deviceSync = new DesktopSync(inbox, () -> {
@@ -381,6 +384,7 @@ public final class Workbench {
         add(notice, notificationReplayState, 7);
         add(notice, notificationButton, 0);
         add(setup, notice, 9);
+        addApplicationNoticeSettings(setup);
 
         chatPanels.clear();
         for (Channel chat : CHAT_SOURCES) {
@@ -1438,6 +1442,7 @@ public final class Workbench {
                 if (target == null && scope == null) {
                     var course = IntakeConnections.courseAddition(text);
                     if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
+                    if (openApplicationInstruction(text, remote, config, () -> composeDraft(target, scope, text))) return;
                     String savedName = SavedAgendaQuery.saveName(text);
                     if (savedName != null) {
                         var recent = inbox.agendaSelection();
@@ -2825,7 +2830,7 @@ public final class Workbench {
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
-            notifications.start(ask, state -> SwingUtilities.invokeLater(() -> {
+            notifications.start(ask, applicationNotices.bindings().keySet(), state -> SwingUtilities.invokeLater(() -> {
                 if (attempt != notificationAttempt || !frame.isDisplayable()) return;
                 notificationAllowed = state.code().equals("ALLOWED") && notifications.running();
                 if (!notificationAllowed) waitingNotificationReplay.clear();
@@ -2859,10 +2864,89 @@ public final class Workbench {
                 }
             }), message -> SwingUtilities.invokeLater(() -> {
                 if (attempt == notificationAttempt) receiveNotification(message);
+            }), message -> SwingUtilities.invokeLater(() -> {
+                if (attempt == notificationAttempt) receiveApplicationNotice(message);
             }));
         } catch (IOException failure) {
             setNotificationStatus("无法加载通知接入组件", false);
         }
+    }
+
+    private boolean openApplicationInstruction(String text, boolean remote, DesktopModel.Configuration config, Runnable retry) {
+        var request = AppNotice.request(text);
+        if (request == null || WindowsApplicationNotices.builtIn(request.name())) return false;
+        List<WindowsApplicationNotices.App> apps;
+        try { apps = WindowsApplicationNotices.matching(request.name()); }
+        catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return true;
+        } catch (Exception unavailable) {
+            if (!request.explicit()) return false;
+            throw new IllegalArgumentException("暂时无法读取开始菜单里的应用。");
+        }
+        if (apps.isEmpty() && !request.explicit()) return false;
+        if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
+        if (apps.size() > 1) throw new IllegalArgumentException("找到同名应用，请用应用标识指定。" + apps.stream()
+                .map(WindowsApplicationNotices.App::identity).collect(java.util.stream.Collectors.joining("、")));
+        var app = apps.getFirst();
+        var current = applicationNotices.bindings().get(app.identity());
+        var filters = current == null ? new Intake.Scope(EnumSet.of(Kind.OTHER), List.of()) : current.scope();
+        var local = AppNotice.localScope(request.filters(), filters);
+        if (local != null) confirmApplicationNotice(app, current, local);
+        else if (remote) {
+            var memory = inbox.ruleSnapshot().memory();
+            startModelDraft(() -> model.appNoticeScope(config, request.filters(), filters, memory),
+                    proposed -> confirmApplicationNotice(app, current, proposed), retry);
+        } else throw new IllegalArgumentException("请说明要收录的类别或主题，例如「报名通知」或「审批通知」。");
+        return true;
+    }
+
+    private void confirmApplicationNotice(WindowsApplicationNotices.App app, AppNotice.Binding before, Intake.Scope scope) {
+        var draft = new AppNotice.Binding(app.identity(), app.name(), scope);
+        String summary = before == null ? scope.summary() : "目前 · " + before.scope().summary() + "\n拟用 · " + scope.summary();
+        if (!ask("汇入「" + app.name() + "」通知", summary, "开始汇入")) return;
+        try {
+            if (!applicationNotices.change(before, draft)) { error("应用范围已变化，请重新核对。"); return; }
+            boolean connected = notificationAllowed && notifications.running();
+            notifications.stop();
+            startNotifications(!connected);
+        } catch (Exception unavailable) { error("无法保存应用通知范围。"); }
+    }
+
+    private void addApplicationNoticeSettings(JPanel setup) {
+        var bindings = applicationNotices.bindings().values();
+        if (bindings.isEmpty()) return;
+        var card = settingsCard("应用通知");
+        for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label)).toList()) {
+            add(card, wrapped(binding.label() + " · " + binding.scope().summary(), SURFACE), 6);
+            add(card, button("停止汇入「" + binding.label() + "」", false, event -> {
+                if (!ask("停止汇入「" + binding.label() + "」", binding.scope().summary(), "停止汇入")) return;
+                try {
+                    if (!applicationNotices.change(binding, null)) { error("应用范围已变化，请重新核对。"); return; }
+                    if (notifications.running()) {
+                        notifications.stop();
+                        startNotifications(false);
+                    }
+                    settingsWindow.dispose();
+                    openSettings();
+                } catch (Exception unavailable) { error("无法保存应用通知范围。"); }
+            }), 3);
+        }
+        add(setup, card, 9);
+    }
+
+    private void receiveApplicationNotice(WindowsNotifications.AppToast message) {
+        if (!frame.isDisplayable() || !notificationAllowed) return;
+        var binding = applicationNotices.bindings().get(WindowsApplicationNotices.key(message.identity()));
+        if (binding == null) return;
+        apply(() -> {
+            var result = inbox.captureApplication(binding, message);
+            if (!result.added()) return;
+            render(selected);
+            setNotificationStatus("系统通知已接入\n本次最近收录 · " + binding.label() + " · " + date(System.currentTimeMillis()), true);
+            if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
+            reminders();
+        });
     }
 
     private void receiveNotification(DesktopInbox.Input message) {

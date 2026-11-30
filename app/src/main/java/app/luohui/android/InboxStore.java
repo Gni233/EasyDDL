@@ -619,13 +619,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp) {
-        String text = title.isBlank() || title.equals(body) ? body : title + "\n" + body;
-        text = trim(text, 12_000);
-        String origin = title.isBlank() ? binding.label() : binding.label() + " · " + title;
+        String text = trim(app.luohui.core.AppNotice.original(title, body), 12_000);
+        String origin = binding.context(title);
         var candidate = binding.candidate(origin, text, timestamp, ZoneId.systemDefault(), preferences.rule().excludedKeywords());
         if (candidate == null) return;
         var saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
-                null, null, null, candidate, null, binding.packageName());
+                null, null, null, candidate, null, binding.identity());
         if (saved.added()) {
             preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
             changed();

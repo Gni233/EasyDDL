@@ -150,6 +150,11 @@ final class DesktopModel {
         return ScopeAdjustment.model(config.model(), before, target, text, request -> complete(config, request));
     }
 
+    Intake.Scope appNoticeScope(Configuration config, String text, Intake.Scope existing,
+                                 app.luohui.core.InstructionMemory memory) throws Exception {
+        return app.luohui.core.AppNotice.modelScope(config.model(), text, existing, memory, request -> complete(config, request));
+    }
+
     DeadlineEdit deadline(Configuration config, String text, long now, ZoneId zone) throws Exception {
         return DeadlineEdit.model(config.model(), text, now, zone, request -> complete(config, request));
     }

@@ -20,18 +20,25 @@ public final class AppNotice {
 
     public record Request(String name, String filters, boolean explicit) {}
 
-    public record Binding(String packageName, String label, Intake.Scope scope) {
+    public record Binding(String identity, String label, Intake.Scope scope) {
         public Binding {
-            if (!packageName.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+") || packageName.length() > 200
+            if (!validIdentity(identity)
                     || label.isBlank() || label.length() > 120 || label.codePoints().anyMatch(Character::isISOControl) || scope.calendar()) {
                 throw new IllegalArgumentException("应用通知范围无效。");
             }
         }
 
+        public String context(String title) { return title.isBlank() ? label : label + " · " + title; }
+
+        public Intake.Rule route(List<String> exclusions) {
+            var source = Intake.Source.APP;
+            return new Intake.Rule(EnumSet.of(source), scope.kinds(), 24, true, List.of(), Map.of(source, scope), Map.of(),
+                    Map.of(), java.util.Set.of(), false, exclusions);
+        }
+
         public Intake.Candidate candidate(String context, String text, long timestamp, ZoneId zone, List<String> exclusions) {
             var source = Intake.Source.APP;
-            var route = new Intake.Rule(EnumSet.of(source), scope.kinds(), 24, true, List.of(), Map.of(source, scope), Map.of(),
-                    Map.of(), java.util.Set.of(), false, exclusions);
+            var route = route(exclusions);
             var candidate = Intake.applyTopic(route, source, context, text, timestamp, zone,
                     Intake.parse(source, context, text, timestamp, zone, null));
             if (candidate == null && scope.kinds().contains(Intake.Kind.OTHER) && scope.topicKeywords().isEmpty()) {
@@ -42,6 +49,14 @@ public final class AppNotice {
                     && Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return null;
             return candidate;
         }
+    }
+
+    public static boolean validIdentity(String identity) {
+        return !identity.isBlank() && identity.length() <= 512 && identity.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    public static String original(String title, String body) {
+        return title.isBlank() || title.equals(body) ? body : title + "\n" + body;
     }
 
     public static Request request(String spoken) {
@@ -97,7 +112,7 @@ public final class AppNotice {
 
     public static String encode(Map<String, Binding> saved) throws Exception {
         var json = new JSONObject();
-        for (var binding : saved.values()) json.put(binding.packageName(), new JSONObject().put("label", binding.label())
+        for (var binding : saved.values()) json.put(binding.identity(), new JSONObject().put("label", binding.label())
                 .put("scope", ModelRules.scopeObject(binding.scope())));
         return json.toString();
     }

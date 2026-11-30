@@ -356,7 +356,7 @@ final class Preferences {
 
     boolean changeAppNotice(AppNotice.Binding before, AppNotice.Binding after) throws Exception {
         synchronized (WEB_SETTINGS) {
-            String id = after == null ? before.packageName() : after.packageName();
+            String id = after == null ? before.identity() : after.identity();
             var bindings = new java.util.LinkedHashMap<>(AppNotice.decode(store.getString("appNotices", "")));
             if (!java.util.Objects.equals(bindings.get(id), before)) return false;
             if (after == null) bindings.remove(id); else bindings.put(id, after);
@@ -369,7 +369,7 @@ final class Preferences {
 
     boolean withAppNotice(AppNotice.Binding binding, Runnable effect) {
         synchronized (WEB_SETTINGS) {
-            if (!capturing() || !binding.equals(appNotices().get(binding.packageName()))) return false;
+            if (!capturing() || !binding.equals(appNotices().get(binding.identity()))) return false;
             effect.run();
             return true;
         }

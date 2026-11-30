@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.AppNotice;
 import app.luohui.core.NotificationReplay;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Input;
@@ -8,6 +9,7 @@ import app.luohui.windows.DesktopInbox.Input;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.EnumSet;
@@ -20,6 +22,7 @@ import java.util.function.Consumer;
 
 final class WindowsNotifications {
     record State(String code, String detail) {}
+    record AppToast(String identity, String title, String body, long time) {}
     record Snapshot(List<Input> messages, Set<Intake.Source> partial, boolean available) {
         static final Snapshot UNAVAILABLE = new Snapshot(List.of(), Set.of(), false);
     }
@@ -30,12 +33,21 @@ final class WindowsNotifications {
         return process != null && process.isAlive();
     }
 
-    synchronized void start(boolean ask, Consumer<State> status, Consumer<Input> intake) throws IOException {
+    synchronized void start(boolean ask, Set<String> apps, Consumer<State> status, Consumer<Input> intake,
+                            Consumer<AppToast> application) throws IOException {
         if (running()) return;
-        Process current = WindowsBridge.start("watch", Long.toString(ProcessHandle.current().pid()), ask ? "ask" : "quiet");
+        String parent = Long.toString(ProcessHandle.current().pid());
+        String permission = ask ? "ask" : "quiet";
+        Process current = apps.isEmpty() ? WindowsBridge.start("watch", parent, permission)
+                : WindowsBridge.start("watch", parent, permission, "apps");
+        try (var identifiers = new OutputStreamWriter(current.getOutputStream(), StandardCharsets.UTF_8)) {
+            for (var app : apps) identifiers.write(Base64.getEncoder().encodeToString(app.getBytes(StandardCharsets.UTF_8)) + "\n");
+        } catch (IOException unavailable) {
+            current.destroy();
+            throw unavailable;
+        }
         process = current;
-        current.getOutputStream().close();
-        Thread.ofVirtual().name("luohui-windows-notifications").start(() -> read(current, status, intake));
+        Thread.ofVirtual().name("luohui-windows-notifications").start(() -> read(current, status, intake, application));
     }
 
     synchronized void stop() {
@@ -96,7 +108,7 @@ final class WindowsNotifications {
         return done ? new Snapshot(List.copyOf(messages), Set.copyOf(partial), true) : Snapshot.UNAVAILABLE;
     }
 
-    private void read(Process current, Consumer<State> status, Consumer<Input> intake) {
+    private void read(Process current, Consumer<State> status, Consumer<Input> intake, Consumer<AppToast> application) {
         String lastState = "";
         try (var reader = new BufferedReader(new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
@@ -110,6 +122,9 @@ final class WindowsNotifications {
                 } else if (line.startsWith("TOAST\t")) {
                     Input decoded = decode(line);
                     if (decoded != null) intake.accept(decoded);
+                } else if (line.startsWith("APPTOAST\t")) {
+                    var decoded = decodeAppToast(line);
+                    if (decoded != null) application.accept(decoded);
                 }
             }
         } catch (IOException disconnected) {
@@ -122,6 +137,18 @@ final class WindowsNotifications {
             }
             if (ended && (lastState.isEmpty() || lastState.equals("ALLOWED"))) status.accept(new State("DISCONNECTED", ""));
         }
+    }
+
+    static AppToast decodeAppToast(String line) {
+        if (line.length() > 75_000) return null;
+        var fields = line.split("\t", -1);
+        if (fields.length != 5 || !fields[0].equals("APPTOAST")) return null;
+        try {
+            long at = Long.parseLong(fields[1]);
+            String identity = text(fields[2]);
+            String body = text(fields[4]);
+            return at > 0 && AppNotice.validIdentity(identity) && !body.isBlank() ? new AppToast(identity, text(fields[3]), body, at) : null;
+        } catch (IllegalArgumentException malformed) { return null; }
     }
 
     private synchronized boolean owns(Process current) {

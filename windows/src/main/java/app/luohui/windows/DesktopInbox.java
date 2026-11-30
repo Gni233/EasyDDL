@@ -18,6 +18,7 @@ import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
+import app.luohui.core.AppNotice;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
@@ -88,7 +89,7 @@ final class DesktopInbox {
 
     enum Channel {
         QQ("QQ", Source.QQ), WECHAT("微信", Source.WECHAT), CHAOXING("学习通", Source.CHAOXING),
-        WEB("网页汇入", Source.IMPORT), IMPORT("手动导入", Source.IMPORT);
+        WEB("网页汇入", Source.IMPORT), IMPORT("手动导入", Source.IMPORT), APP("应用通知", Source.APP);
 
         final String label;
         final Source source;
@@ -104,7 +105,7 @@ final class DesktopInbox {
     }
 
     record Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
-                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule chatRoute, Intake.Candidate imported) {
+                 CourseWork courseWork, GeneralItems.Feed feed, String webAddress, Rule intakeRoute, Intake.Candidate imported) {
         Input(Channel channel, String origin, String body, long time, Kind chosen, boolean sample, String key,
               CourseWork courseWork, GeneralItems.Feed feed, String webAddress) {
             this(channel, origin, body, time, chosen, sample, key, courseWork, feed, webAddress, null, null);
@@ -362,7 +363,7 @@ final class DesktopInbox {
             var date = item.due != null ? HomeworkDates.fromTime(item.due, false, zone) : recoveredDeadline(item, rules, roster);
             var receipts = new java.util.EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
             for (var evidence : item.evidence) {
-                if (!evidence.approximate && evidence.time > 0) {
+                if (!evidence.approximate && evidence.time > 0 && evidence.channel != Channel.APP) {
                     receipts.merge(ItemRules.Source.valueOf(evidence.channel.name()), evidence.time, Math::min);
                 }
             }
@@ -701,6 +702,18 @@ final class DesktopInbox {
         return capture(List.of(input)).getFirst();
     }
 
+    Result captureApplication(AppNotice.Binding binding, WindowsNotifications.AppToast notice) throws IOException {
+        if (!binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return Result.skipped();
+        String body = limited(AppNotice.original(notice.title(), notice.body()), 12_000);
+        String origin = binding.context(notice.title());
+        var candidate = binding.candidate(origin, body, notice.time(), zone, rule.excludedKeywords());
+        if (candidate == null) return Result.skipped();
+        String day = Instant.ofEpochMilli(notice.time()).atZone(zone).toLocalDate().toString();
+        String key = "windows-application:" + digest(binding.identity() + '\n' + day + '\n' + body);
+        return capture(new Input(Channel.APP, origin, body, notice.time(), null, false, key, null, null,
+                null, binding.route(rule.excludedKeywords()), candidate));
+    }
+
     List<Result> capture(List<Input> inputs) throws IOException {
         return capture(inputs, List.of());
     }
@@ -796,7 +809,7 @@ final class DesktopInbox {
     private List<Input> chatNoticeInputs(Input input, List<Item> working) {
         if (input.sample || input.key == null || !ChatGroups.supports(input.channel.source)) return List.of(input);
         boolean notification = input.key.startsWith("windows-notification:");
-        boolean history = input.chatRoute != null && (input.key.startsWith("qq-history:") || input.key.startsWith("wechat-copy:"));
+        boolean history = input.intakeRoute != null && (input.key.startsWith("qq-history:") || input.key.startsWith("wechat-copy:"));
         if (!notification && !history) return List.of(input);
         var parts = ChatNoticeParts.split(input.channel.source, input.origin, input.body, input.time, zone);
         if (parts.isEmpty()) return List.of(input);
@@ -810,7 +823,7 @@ final class DesktopInbox {
             String key = notification ? input.key + prefix + digest(part.body())
                     : ChatHistory.evidenceKey(protocol, input.origin, part.body(), input.time);
             return new Input(input.channel, input.origin, part.body(), input.time, history ? part.kind() : null, false, key,
-                    input.courseWork, input.feed, input.webAddress, input.chatRoute, input.imported);
+                    input.courseWork, input.feed, input.webAddress, input.intakeRoute, input.imported);
         }).toList();
     }
 
@@ -832,18 +845,19 @@ final class DesktopInbox {
         if (body.isEmpty()) return Result.skipped();
         boolean automatic = !input.sample && input.key != null;
         Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
-        if (automatic && input.chatRoute == null && input.key.startsWith("windows-notification:")
+        if (automatic && input.intakeRoute == null && input.key.startsWith("windows-notification:")
                 && rule.hasExclusiveChatScope(parsingSource)) return Result.skipped();
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
-        if (input.chatRoute != null) {
-            if (!rule.acceptsChatRoute(parsingSource, origin, input.chatRoute)) return Result.skipped();
-            routingRule = input.chatRoute;
+        if (input.intakeRoute != null) {
+            if (input.channel != Channel.APP && !rule.acceptsChatRoute(parsingSource, origin, input.intakeRoute)) return Result.skipped();
+            routingRule = input.intakeRoute;
         }
         var candidate = candidate(input, parsingSource, origin, body);
         boolean topicArticle = GeneralItems.topicArticle(input.feed);
         boolean calendar = GeneralItems.calendar(input.feed);
         boolean schedulePublication = GeneralItems.schedulePublication(input.feed);
-        if (automatic && !topicArticle && !calendar && input.courseWork == null && (input.chosen == null || input.chosen == Kind.OTHER)) {
+        if (automatic && input.channel != Channel.APP && !topicArticle && !calendar && input.courseWork == null
+                && (input.chosen == null || input.chosen == Kind.OTHER)) {
             candidate = Intake.applyTopic(routingRule, parsingSource, origin, body, input.time, zone, candidate);
         }
         boolean newTopic = topicArticle && routingRule.acceptsTopic(parsingSource, origin, body);

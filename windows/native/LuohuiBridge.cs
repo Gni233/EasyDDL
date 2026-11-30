@@ -33,8 +33,8 @@ internal static class LuohuiBridge
                 return ReadKey(args[1]);
             if (args.Length == 2 && args[0] == "key-write")
                 return WriteKey(args[1]);
-            if (args.Length == 3 && args[0] == "watch")
-                return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask");
+            if ((args.Length == 3 || args.Length == 4 && args[3] == "apps") && args[0] == "watch")
+                return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask", args.Length == 4 ? ReadWatchedApps() : null);
             if (args.Length == 2 && args[0] == "notification-snapshot")
                 return Snapshot(args[1]);
             if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
@@ -132,7 +132,21 @@ internal static class LuohuiBridge
         }
     }
 
-    private static int Watch(int parentId, bool ask)
+    private static HashSet<string> ReadWatchedApps()
+    {
+        var apps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string line;
+        while ((line = Console.ReadLine()) != null)
+        {
+            if (line.Length > 4096) throw new FormatException();
+            string identity = Encoding.UTF8.GetString(Convert.FromBase64String(line));
+            if (String.IsNullOrWhiteSpace(identity) || identity.Length > 512 || identity.Any(char.IsControl)) throw new FormatException();
+            apps.Add(identity);
+        }
+        return apps;
+    }
+
+    private static int Watch(int parentId, bool ask, HashSet<string> apps)
     {
         if (!HasPackage())
         {
@@ -141,7 +155,7 @@ internal static class LuohuiBridge
         }
         using (Process parent = Process.GetProcessById(parentId))
         {
-            if (!ask) return RunQuiet(async delegate { await Receive(parent, null, false); return 0; });
+            if (!ask) return RunQuiet(async delegate { await Receive(parent, null, false, apps); return 0; });
             Application.EnableVisualStyles();
             using (var consent = new Form())
             {
@@ -163,7 +177,7 @@ internal static class LuohuiBridge
                 {
                     try
                     {
-                        await Receive(parent, consent, true);
+                        await Receive(parent, consent, true, apps);
                     }
                     catch (Exception error)
                     {
@@ -258,7 +272,7 @@ internal static class LuohuiBridge
         return 0;
     }
 
-    private static async Task Receive(Process parent, Form consent, bool ask)
+    private static async Task Receive(Process parent, Form consent, bool ask, HashSet<string> apps)
     {
         UserNotificationListener listener = UserNotificationListener.Current;
         UserNotificationListenerAccessStatus permission = listener.GetAccessStatus();
@@ -281,12 +295,11 @@ internal static class LuohuiBridge
             }
             IReadOnlyList<UserNotification> notifications = await listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask();
             var upcoming = new HashSet<string>(StringComparer.Ordinal);
-            foreach (UserNotification item in notifications)
+            foreach (UserNotification item in notifications.OrderBy(item => item.CreationTime))
             {
-                var toast = ReadToast(item, null);
+                var toast = ReadToast(item, null, apps);
                 if (toast == null) continue;
-                upcoming.Add(toast.Key);
-                if (!current.Contains(toast.Key)) WriteToast(toast);
+                if (upcoming.Add(toast.Key) && !current.Contains(toast.Key)) WriteToast(toast);
             }
             current = upcoming;
             await Task.Delay(5500);
@@ -300,9 +313,10 @@ internal static class LuohuiBridge
         public string Title;
         public string Body;
         public string Key;
+        public string AppId;
     }
 
-    private static Toast ReadToast(UserNotification item, HashSet<string> allowed)
+    private static Toast ReadToast(UserNotification item, HashSet<string> allowed, HashSet<string> apps = null)
     {
         string appId;
         string name;
@@ -313,6 +327,7 @@ internal static class LuohuiBridge
         }
         catch (COMException) { return null; }
         string source = Source(appId, name);
+        if (source == null && apps != null && apps.Contains(appId)) source = "APP";
         if (source == null || allowed != null && !allowed.Contains(source)) return null;
         NotificationBinding binding = item.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric);
         if (binding == null) return null;
@@ -323,6 +338,7 @@ internal static class LuohuiBridge
         return new Toast
         {
             Source = source,
+            AppId = appId,
             Stamp = stamp,
             Title = texts.Count > 1 ? texts[0] : name,
             Body = body,
@@ -332,8 +348,12 @@ internal static class LuohuiBridge
 
     private static void WriteToast(Toast toast)
     {
-        Console.WriteLine("TOAST\t{0}\t{1}\t{2}\t{3}\t{4}", toast.Source, toast.Stamp.ToString(CultureInfo.InvariantCulture),
-            Encode(toast.Title, 240), Encode(toast.Body, 12000), Encode(toast.Key, 12500));
+        if (toast.Source == "APP")
+            Console.WriteLine("APPTOAST\t{0}\t{1}\t{2}\t{3}", toast.Stamp.ToString(CultureInfo.InvariantCulture),
+                Encode(toast.AppId, 512), Encode(toast.Title, 240), Encode(toast.Body, 12000));
+        else
+            Console.WriteLine("TOAST\t{0}\t{1}\t{2}\t{3}\t{4}", toast.Source, toast.Stamp.ToString(CultureInfo.InvariantCulture),
+                Encode(toast.Title, 240), Encode(toast.Body, 12000), Encode(toast.Key, 12500));
         Console.Out.Flush();
     }
 
