@@ -1300,7 +1300,7 @@ public final class Workbench {
             PastedMessages.Prepared prepared;
             try {
                 prepared = PastedMessages.prepare(text.getText(), source.source, origin.getText(), chosen,
-                        System.currentTimeMillis(), zone, inbox.rule(), inbox.homeworkPatterns());
+                        System.currentTimeMillis(), zone, inbox.rule(), inbox.homeworkPatterns(), inbox::importedOriginal);
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
                 continue;

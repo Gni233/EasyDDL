@@ -2979,16 +2979,14 @@ public final class MainActivity extends Activity {
             int position = categoryPicker.getSelectedItemPosition();
             Intake.Kind chosen = position <= 0 ? null : KINDS[position - 1];
             PastedMessages.Prepared prepared;
+            List<InboxStore.Result> results;
             try {
                 prepared = PastedMessages.prepare(raw.getText().toString(), Intake.Source.IMPORT, origin.getText().toString(),
-                        chosen, System.currentTimeMillis(), ZoneId.systemDefault(), preferences.rule(), preferences.homeworkPatterns());
+                        chosen, System.currentTimeMillis(), ZoneId.systemDefault(), preferences.rule(), preferences.homeworkPatterns(), store::importedOriginal);
+                results = store.captureImport(prepared);
             } catch (IllegalArgumentException invalid) {
                 raw.setError(invalid.getMessage());
                 return;
-            }
-            List<InboxStore.Result> results;
-            try {
-                results = store.captureImport(prepared);
             } catch (android.database.sqlite.SQLiteException failure) {
                 raw.setError("保存本机数据失败，可以重试。");
                 return;

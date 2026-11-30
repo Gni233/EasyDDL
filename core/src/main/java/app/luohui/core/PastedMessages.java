@@ -23,6 +23,11 @@ public final class PastedMessages {
 
     private PastedMessages() {}
 
+    @FunctionalInterface
+    public interface OriginalLookup {
+        boolean imported(Intake.Source source, String origin, String body, long time);
+    }
+
     public record Message(String body, long time, Intake.Candidate candidate) {}
 
     public record Prepared(Intake.Source source, String origin, Intake.Kind chosen, boolean dated, List<Message> messages,
@@ -39,6 +44,11 @@ public final class PastedMessages {
 
     public static Prepared prepare(String input, Intake.Source source, String origin, Intake.Kind chosen, long now,
                                    ZoneId zone, Intake.Rule rule, HomeworkPatterns.Rules learned) {
+        return prepare(input, source, origin, chosen, now, zone, rule, learned, (platform, sender, body, time) -> false);
+    }
+
+    public static Prepared prepare(String input, Intake.Source source, String origin, Intake.Kind chosen, long now,
+                                   ZoneId zone, Intake.Rule rule, HomeworkPatterns.Rules learned, OriginalLookup originals) {
         String text = input.strip();
         if (text.isEmpty()) throw new IllegalArgumentException("先填写一段文字或链接。");
         if (text.length() > MAX_LENGTH) throw new IllegalArgumentException("内容超过 12,000 字，请分段导入。");
@@ -81,10 +91,24 @@ public final class PastedMessages {
         var selected = new ArrayList<Message>();
         var routes = ChatGroups.supports(source) ? rule.chatRoutes(source, origin) : List.of(rule.forSource(source));
         Intake.Kind forced = blocks.size() == 1 ? chosen : null;
+        var messages = new ArrayList<Message>();
         for (var block : blocks) {
-            var notice = IntakeProbe.recognize(source, origin, block.body, block.time, zone, learned, forced);
+            var parts = ChatNoticeParts.split(source, origin, block.body, block.time, zone);
+            if (parts.isEmpty() || originals.imported(source, origin, block.body, block.time)) {
+                messages.add(block);
+            } else {
+                for (var part : parts) {
+                    var candidate = Intake.parse(source, origin, part.body(), block.time, zone, part.kind());
+                    messages.add(new Message(part.body(), block.time, candidate));
+                }
+            }
+        }
+        for (var message : messages) {
+            boolean independent = message.candidate() != null;
+            var notice = independent ? new IntakeProbe.Notice(message.candidate(), false)
+                    : IntakeProbe.recognize(source, origin, message.body, message.time, zone, learned, forced);
             var candidate = notice.candidate();
-            var topic = forced == null ? acceptedTopic(routes, source, origin, block, zone, candidate) : null;
+            var topic = !independent && forced == null ? acceptedTopic(routes, source, origin, message, zone, candidate) : null;
             if (topic != null) candidate = topic;
             if (candidate == null || chosen != null && chosen != candidate.kind()
                     || candidate.kind() == Intake.Kind.OTHER && forced == null && topic == null) {
@@ -92,14 +116,14 @@ public final class PastedMessages {
                 continue;
             }
             if (candidate.kind() == Intake.Kind.HOMEWORK) {
-                var sent = Instant.ofEpochMilli(block.time).atZone(zone).toLocalDate();
+                var sent = Instant.ofEpochMilli(message.time).atZone(zone).toLocalDate();
                 if (sent.isBefore(since)) { tooOld++; continue; }
-                if (forced == null && IntakeProbe.homework(block.body, notice.learned(), sent, since) != IntakeProbe.Cause.INCLUDED) {
+                if ((independent || forced == null) && IntakeProbe.homework(message.body, notice.learned(), sent, since) != IntakeProbe.Cause.INCLUDED) {
                     ignored++;
                     continue;
                 }
             }
-            selected.add(new Message(block.body, block.time, candidate));
+            selected.add(new Message(message.body, message.time, candidate));
         }
         selected.sort(Comparator.comparingLong(Message::time));
         return new Prepared(source, origin, chosen, true, List.copyOf(selected), ignored, tooOld);

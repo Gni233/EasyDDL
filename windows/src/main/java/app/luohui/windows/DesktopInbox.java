@@ -427,6 +427,17 @@ final class DesktopInbox {
         return items.stream().filter(item -> item.id == id).findFirst().orElse(null);
     }
 
+    boolean importedOriginal(Source source, String origin, String body, long time) {
+        var channel = Channel.valueOf(source.name());
+        String day = Instant.ofEpochMilli(time).atZone(zone).toLocalDate().toString();
+        String key = digest("live:" + pastedKey(channel, limited(origin, 240), day, limited(body, 12_000)));
+        return items.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> key.equals(evidence.key)));
+    }
+
+    private static String pastedKey(Channel channel, String origin, String day, String body) {
+        return channel.name() + '\n' + origin + '\n' + day + '\n' + body;
+    }
+
     List<Long> findOriginal(IntakeProbe.Sample sample) {
         var source = Channel.valueOf(sample.source() == IntakeProbe.Source.COURSE ? "CHAOXING" : sample.source().name());
         String origin = sample.source() == IntakeProbe.Source.WEB && sample.origin().startsWith("https://") ? "" : sample.origin();
@@ -860,7 +871,7 @@ final class DesktopInbox {
 
         String scope = input.sample ? "sample:" : "live:";
         String day = Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().toString();
-        String rawKey = input.key == null ? input.channel.name() + '\n' + origin + '\n' + day + '\n' + body : input.key;
+        String rawKey = input.key == null ? pastedKey(input.channel, origin, day, body) : input.key;
         String key = digest(scope + rawKey);
         String identity = candidate.key() == null ? null : scope + candidate.key();
         String assignment = !input.sample && candidate.kind() == Kind.HOMEWORK ? CourseLinks.assignmentKey(candidate.link()) : null;

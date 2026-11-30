@@ -570,6 +570,12 @@ final class InboxStore extends SQLiteOpenHelper {
         return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null, null);
     }
 
+    boolean importedOriginal(Intake.Source source, String origin, String body, long time) {
+        String day = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString();
+        String fingerprint = messageFingerprint("live:", source, trim(origin, 240), day + '\n', trim(body, 12_000));
+        return hasOriginal(getReadableDatabase(), fingerprint);
+    }
+
     List<Result> captureImport(PastedMessages.Prepared prepared) {
         if (!prepared.dated()) {
             var message = prepared.messages().get(0);
@@ -622,9 +628,7 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             // A replay of an older, unsplit notice follows its original evidence key.
-            try (var rows = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ?", new String[]{original})) {
-                if (rows.moveToFirst()) parts = List.of(body);
-            }
+            if (hasOriginal(database, original)) parts = List.of(body);
             for (String part : parts) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
                         conversation, null, afterCommit);
@@ -641,6 +645,12 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static String messageFingerprint(String scope, Intake.Source source, String sender, String period, String text) {
         return digest(scope + source.name() + '\n' + sender + '\n' + period + text);
+    }
+
+    private static boolean hasOriginal(SQLiteDatabase database, String fingerprint) {
+        try (var rows = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
+            return rows.moveToFirst();
+        }
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
