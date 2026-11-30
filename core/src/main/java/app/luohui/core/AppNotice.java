@@ -28,8 +28,13 @@ public final class AppNotice {
 
     private AppNotice() {}
 
-    public record Request(String name, String filters, boolean explicit, String clause) {
+    public record Request(String name, String filters, boolean explicit, String clause, ChatGroups.Filter chatFilter) {
+        public Request(String name, String filters, boolean explicit, String clause) {
+            this(name, filters, explicit, clause, null);
+        }
+
         public boolean dedicated() {
+            if (chatFilter != null) return true;
             if (explicit) return false;
             return (builtIn(name) && !name.equals("轻松汇")) || name.matches("网页|网站|日历|我的日历|课程平台")
                     || ChatGroups.startsWithGroup(clause) || STANDARD_CLAUSE.matcher(Intake.normalize(clause)).matches();
@@ -86,12 +91,18 @@ public final class AppNotice {
 
     public static Combined combined(List<Request> requests, List<Draft> drafts, InstructionPlan.Snapshot before,
                                     DedicatedModel dedicatedModel, ScopeModel scopeModel) throws Exception {
-        String dedicated = dedicatedInstruction(requests);
-        return new Combined(dedicated.isEmpty() ? null : dedicatedPlan(dedicated, before, dedicatedModel), preview(drafts, scopeModel));
+        String instruction = dedicatedInstruction(requests);
+        var groups = requests.stream().map(Request::chatFilter).filter(Objects::nonNull).toList();
+        var plan = instruction.isEmpty() ? null : dedicatedPlan(instruction, before, dedicatedModel);
+        if (!groups.isEmpty()) {
+            if (plan == null) plan = new InstructionPlan(before, null, "", null);
+            plan = plan.withChatFilters(groups, String.join("，", requests.stream().map(Request::clause).toList()));
+        }
+        return new Combined(plan, preview(drafts, scopeModel));
     }
 
-    public static Combined localCombined(String instruction, InstructionPlan.Snapshot before, List<Draft> drafts) {
-        try { return new Combined(instruction.isEmpty() ? null : dedicatedPlan(instruction, before, null), preview(drafts, null)); }
+    public static Combined localCombined(List<Request> requests, InstructionPlan.Snapshot before, List<Draft> drafts) {
+        try { return combined(requests, drafts, before, null, null); }
         catch (RuntimeException invalid) { throw invalid; }
         catch (Exception invalid) { throw new IllegalArgumentException("无法生成汇入预览。", invalid); }
     }
@@ -221,7 +232,7 @@ public final class AppNotice {
     public static String dedicatedInstruction(List<Request> requests) {
         var parts = new ArrayList<String>();
         for (var request : requests) {
-            if (!request.dedicated()) continue;
+            if (!request.dedicated() || request.chatFilter() != null) continue;
             var clause = request.clause();
             var alias = switch (Intake.normalize(request.name())) {
                 case "tim" -> "QQ";

@@ -159,6 +159,12 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
                 .map(RememberedGroup::identity).distinct().collect(java.util.stream.Collectors.toList());
     }
 
+    static List<String> identities(Rule rule, ChatGroups.Filter filter) {
+        return configured(rule).stream().filter(target -> target.source == filter.source()
+                        && ChatGroups.key(target.group).equals(ChatGroups.key(filter.group())) && target.scope.kinds().contains(filter.kind()))
+                .map(RememberedGroup::identity).distinct().toList();
+    }
+
     private String identity() {
         return CourseProgress.hash("chat-scope\n" + source + "\n" + ChatGroups.key(group) + "\n" + (addition != null)
                 + "\n" + scope.kinds() + "\n" + String.join("\n", scope.keywords()) + "\t" + String.join("\n", scope.excludedKeywords())

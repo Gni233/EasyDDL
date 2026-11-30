@@ -5,13 +5,19 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
                               RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
-                              ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal) {
+                              ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal,
+                              List<ChatGroups.Filter> chatFilters) {
+    public InstructionPlan {
+        chatFilters = List.copyOf(chatFilters);
+    }
+
     public static final String ITEMS_PREFIX = "事项规则：";
     public static final String CALENDAR_ADDRESS = "填写日历地址";
     public static final String CALENDAR_WAITING = "日历待填写 HTTPS 地址";
@@ -112,6 +118,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         this(before, intake, intakeText, items, requirement, website, group, query, action, null, null);
     }
 
+    public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
+                           RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
+                           ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal) {
+        this(before, intake, intakeText, items, requirement, website, group, query, action, adjustment, memoryProposal, List.of());
+    }
+
+    InstructionPlan withChatFilters(List<ChatGroups.Filter> filters, String instruction) {
+        return new InstructionPlan(before, intake, intakeText, items, instruction, website, group, query, action,
+                adjustment, memoryProposal, filters);
+    }
+
     static InstructionPlan adjustScope(Snapshot before, ScopeAdjustment adjustment, String instruction) {
         return new InstructionPlan(before, null, "", null, instruction, null, null, null, null, adjustment, null);
     }
@@ -192,9 +209,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static void requireCalendarPending(Snapshot before) {
         if (!before.calendarAddressPending) throw new IllegalArgumentException("当前没有等待填写地址的日历。");
     }
-    public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
+    public boolean hasRuleChanges() {
+        return intake != null || website != null || group != null || adjustment != null || !chatFilters.isEmpty() || changesItems();
+    }
     public boolean stoppingOnly() {
-        return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null && intake.webAddress() == null
+        return website == null && group == null && chatFilters.isEmpty() && intake != null && intake.stop() != null && intake.calendar() == null && intake.webAddress() == null
                 && before.intake.chatAdditions().containsAll(intake.rule().chatAdditions());
     }
 
@@ -211,6 +230,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var base = draft == null ? null : IntakeConnections.prepare(before.intake, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
+        if (!chatFilters.isEmpty()) {
+            if (base == null) base = new IntakeConnections.Setup(before.intake, before.feeds, before.pending,
+                    new IntakeConnections(false, IntakeConnections.Course.NONE, false, false, List.of(), ""));
+            var updated = base.rule();
+            for (var filter : chatFilters) updated = filter.apply(updated);
+            var connections = updated.equals(base.rule()) ? base.connections() : base.connections().withNotifications();
+            base = new IntakeConnections.Setup(updated, base.feeds(), base.pending(), connections);
+        }
         if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();
         if (group != null) rule = group.group().apply(rule, group.scope());
@@ -236,6 +263,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                     adjustment.websiteMemory(), adjustment.groupMemory(setup.rule()));
         }
         var notes = new ArrayList<String>();
+        var filteredGroups = new LinkedHashSet<String>();
         if (setup != null) {
             if (website != null) notes.add(website.website().label() + " · " + website.scope().summary());
             if (group != null) notes.add(group.preview());
@@ -264,6 +292,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 }
                 notes.add("汇入范围 · " + String.join(" / ", sources));
             }
+            for (var filter : chatFilters) {
+                notes.add("汇入范围 · " + filter.mention() + " · " + filter.kind().label + " · 排除 " + filter.exclusion());
+                filteredGroups.addAll(RememberedGroup.identities(setup.rule(), filter));
+            }
         }
         if (changesItems()) {
             var added = items.rules().stream().filter(rule -> !before.items.rules().contains(rule)).collect(java.util.stream.Collectors.toList());
@@ -271,8 +303,20 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var ids = setup == null ? List.<String>of() : RememberedWebsite.confirmed(before, intake, intakeText, setup, website);
         if (setup != null && intake != null && intake.webAddress() != null) intake.webAddress().addresses().stream().map(RememberedWebsite::id).forEach(ids::add);
-        var chatIds = setup == null ? List.<String>of() : RememberedGroup.confirmed(intake, intakeText, before.intake, setup.rule(), group);
-        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids, chatIds);
+        if (setup != null) filteredGroups.addAll(RememberedGroup.confirmed(intake, intakeText, before.intake, setup.rule(), group));
+        return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids, List.copyOf(filteredGroups));
+    }
+
+    public String chatFilterPreview(IntakeConnections.Setup setup) {
+        var lines = new ArrayList<String>();
+        for (var filter : chatFilters) {
+            var scopes = setup.rule().chatRoutes(filter.source(), filter.group()).stream()
+                    .filter(route -> route.kinds().contains(filter.kind()))
+                    .map(route -> new Intake.Scope(java.util.EnumSet.of(filter.kind()), route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary())
+                    .distinct().toList();
+            lines.add(filter.mention() + "\n" + String.join("\n", scopes));
+        }
+        return String.join("\n\n", lines);
     }
 
     public static String withItemsPrefix(String input) {

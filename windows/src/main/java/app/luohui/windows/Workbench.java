@@ -2656,6 +2656,10 @@ public final class Workbench {
             if (preview.isEmpty()) preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
+            if (plan.intake() == null) {
+                String groups = plan.chatFilterPreview(setup);
+                if (!groups.isEmpty()) sections.add(groups);
+            }
         }
         if (plan.group() != null) {
             String hint = plan.group().exclusive(setup.rule()) ?
@@ -2984,7 +2988,7 @@ public final class Workbench {
                 var snapshot = inbox.ruleSnapshot();
                 var local = input.local();
                 if (!local.isEmpty()) {
-                    presentApplicationDraft(AppNotice.localCombined(AppNotice.dedicatedInstruction(local), snapshot,
+                    presentApplicationDraft(AppNotice.localCombined(local, snapshot,
                             applicationDrafts(local, catalog, bindings)));
                     return true;
                 }
@@ -3016,7 +3020,7 @@ public final class Workbench {
                     return new AppNotice.Combined(plan, changes);
                 }, combined -> confirmPlan(combined.plan(), null, combined.apps()), retry);
             } else {
-                var combined = AppNotice.localCombined(dedicated, snapshot, drafts);
+                var combined = AppNotice.localCombined(requests, snapshot, drafts);
                 confirmPlan(combined.plan(), null, combined.apps());
             }
             return true;

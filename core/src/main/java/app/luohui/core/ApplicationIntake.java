@@ -7,12 +7,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Grounds a model-assisted notification request in the source names actually typed on this device. */
 public final class ApplicationIntake {
-    private static final Pattern INTENT = Pattern.compile("汇入|接入|收集|收录|跟进|留意|留心|关注|盯着|收进|收下|收起来|收一下|以后.*通知|有新.*就");
+    private static final Pattern INTENT = Pattern.compile("汇入|接入|收集|收录|跟进|留意|留心|关注|盯着|收进|收下|收起来|收一下|都\\s*收|以后.*通知|有新.*就");
     private static final Pattern EXISTING_ACTION = Pattern.compile("有哪些|还有哪些|还有什么|有多少|有没有|是否|之前.{0,8}收了|^事项规则"
             + "|^(?:(?:请|帮我)\\s*)?(?:查看|看看|列出|打开|(?:停止|暂停|取消|不再)\\s*(?:自动)?(?:汇入|收录|收集|跟进|关注))");
     private static final Pattern CONNECTOR = Pattern.compile("(?<![a-z0-9_./-])(?:qq|tim|wechat|weixin)(?![a-z0-9_./-])|微信(?!读书|支付)|国科大在线|超星学习通|学习通|超星|课程平台|日历|网页|网站",
@@ -24,15 +23,14 @@ public final class ApplicationIntake {
     private static final Pattern LOCAL_LEAD = Pattern.compile("(?:\\s|请|帮我|我想|我希望|以后|今后|后续|持续|一直|再|也|一起|汇入|接入|留意|留心|跟进|关注|收录|收集|收一下|盯着|从|把|另外|同时)*");
     private static final Pattern LOCAL_HEAD = Pattern.compile("^\\s*(?:都\\s*(?=有新))?(?:(?:里面|里|上|中)?\\s*(?:的|有(?=新)|发了|发的|发布了|发布的|发来|收到))?\\s*"
             + "(?:新的|新(?=作业|报名|资料|会议|日程))?\\s*");
-    private static final Pattern LOCAL_TAIL = Pattern.compile("\\s*(?:(?:(?:也(?:都)?|就|都)\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录))|我也想跟进)?[。！!\\s]*$");
+    private static final Pattern LOCAL_TAIL = Pattern.compile("\\s*(?:(?:(?:也(?:都)?|就|都)\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录|收))|我也想跟进)?[。！!\\s]*$");
     private static final Pattern SHARED_JOIN = Pattern.compile("\\s*(?:和|与|及|以及|、)\\s*");
     private static final Pattern SHARED_SCOPE = Pattern.compile("^\\s*(?:(?:里面|里|上|中)?的|都(?:只收|有|要|收集|收录|汇入|收进来))"
-            + "|都\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录)[。！!\\s]*$");
+            + "|都\\s*(?:一起|帮我)?\\s*(?:汇入|收进来|收下来|收起来|收下|收一下|跟进|收录|收)[。！!\\s]*$");
     private static final Pattern EXCLUSION = Pattern.compile("^(?:排除|不收|不要)\\s*(?:「([^」]{1,24})」|([\\p{L}\\p{N}_ -]{1,24}))$");
     private static final Pattern TOPIC_NOUN = Pattern.compile("[\\p{L}\\p{N}_ -]{0,24}?(?:审批|公告|提醒|作业|会议|例会|组会|周会|日程|报名|资料|排班|工单|故障|通知)(?:通知|提醒)?");
     private static final Pattern OTHER_ACTION = Pattern.compile("不要|不收|不汇入|不含|别收|停止|取消|暂停|排除|忽略|过滤|除了|没有|都要|所有|不同|回复|提交|删除|转发给|推送给|提醒我|只看|仅看|全部"
             + "|收进|收集|收录|收下|收一下|汇入|跟进|关注|留意|留心|帮我|希望|如果|需要|通过后|来自|并且|以及|或者|只收|仅收|关键词|(?:会议|审批|作业|资料|报名)[和及与]");
-    private static final Set<String> DEDICATED_TOPICS = Set.of("作业", "会议", "日程", "报名", "资料");
     private static final String INVALID = "请重新说明要跟进的来源和各自的范围。";
     public static final String LOCAL_HELP = "请写明应用和要收录的主题，例如「汇入钉钉和飞书的审批通知」。复杂条件可以交给模型理解。";
 
@@ -40,6 +38,7 @@ public final class ApplicationIntake {
 
     private record Hint(String name, int start, int end, boolean dedicated) {}
     private record Link(String marker, String address) {}
+    private record LocalTopic(String topic, String exclusion) {}
 
     public static boolean mayRoute(String text) {
         String plain = Intake.normalize(ADDRESS.matcher(text).replaceAll(" "));
@@ -114,21 +113,28 @@ public final class ApplicationIntake {
     }
 
     private static String localFilter(String remainder, boolean stripSourcePhrasing) {
+        var scope = scopedTopic(remainder, stripSourcePhrasing);
+        if (scope == null) return null;
+        String plain = scope.topic();
+        String filter;
+        if (plain.matches("作业|会议|日程|报名|活动报名|资料")) filter = plain;
+        else if (ScheduleMatch.requested(plain)) filter = "只收日程；关键词：" + plain;
+        else filter = plain + "通知";
+        return scope.exclusion().isEmpty() ? filter : filter + "；添加排除词「" + scope.exclusion() + "」";
+    }
+
+    private static LocalTopic scopedTopic(String remainder, boolean stripSourcePhrasing) {
         String[] parts = remainder.split("[，,；;]", -1);
         if (parts.length > 2) return null;
         String topic = stripSourcePhrasing ? localTopic(parts[0]) : parts[0].strip();
         if (!validTopic(topic)) return null;
         String plain = topic.replaceFirst("(?:通知|提醒)$", "");
-        String filter;
-        if (DEDICATED_TOPICS.contains(plain) || plain.equals("活动报名")) filter = plain;
-        else if (ScheduleMatch.requested(plain)) filter = "只收日程；关键词：" + plain;
-        else if (plain.isEmpty()) return null;
-        else filter = plain + "通知";
-        if (parts.length == 1) return filter;
+        if (plain.isEmpty()) return null;
+        if (parts.length == 1) return new LocalTopic(plain, "");
         var exclusion = EXCLUSION.matcher(parts[1].strip().replaceFirst("[。！!]+$", ""));
         if (!exclusion.matches()) return null;
         var word = exclusion.group(1) == null ? exclusion.group(2).strip() : exclusion.group(1);
-        return word.isBlank() || OTHER_ACTION.matcher(word).find() ? null : filter + "；添加排除词「" + word + "」";
+        return word.isBlank() || OTHER_ACTION.matcher(word).find() ? null : new LocalTopic(plain, word);
     }
 
     public static final class Input {
@@ -150,7 +156,7 @@ public final class ApplicationIntake {
             for (var part : parsed) if (!part.dedicated()) apps.add(Intake.normalize(part.name()));
             String dedicated = Intake.normalize(AppNotice.dedicatedInstruction(parsed));
             return hints.stream().anyMatch(hint -> hint.dedicated() ? !dedicated.contains(Intake.normalize(hint.name()))
-                    : !apps.contains(Intake.normalize(hint.name())));
+                    : !apps.contains(Intake.normalize(hint.name()))) || local().stream().anyMatch(request -> request.chatFilter() != null);
         }
 
         public List<AppNotice.Request> local() {
@@ -224,9 +230,23 @@ public final class ApplicationIntake {
                 var filter = localFilter(tail, true);
                 return filter == null ? null : new AppNotice.Request(hint.name(), filter, true, (source + tail).strip());
             }
-            var topic = localTopic(tail).replaceFirst("(?:通知|提醒)$", "");
-            if (!DEDICATED_TOPICS.contains(topic)) return null;
-            return AppNotice.request("汇入 " + source + "的" + topic);
+            var scope = scopedTopic(tail, true);
+            if (scope == null) return null;
+            var kind = switch (scope.topic()) {
+                case "作业" -> Intake.Kind.HOMEWORK;
+                case "会议", "日程" -> Intake.Kind.SCHEDULE;
+                case "报名", "活动报名" -> Intake.Kind.EVENT;
+                case "资料" -> Intake.Kind.REFERENCE;
+                default -> null;
+            };
+            if (kind == null) return null;
+            if (scope.exclusion().isEmpty()) return AppNotice.request("汇入 " + source + "的" + scope.topic());
+            var group = NAMED_GROUP.matcher(source);
+            if (!group.matches() || scope.exclusion().matches("(?s).*[、\\r\\n].*")) return null;
+            var platform = hint.name().equalsIgnoreCase("qq") ? Intake.Source.QQ : Intake.Source.WECHAT;
+            String name = group.group(1);
+            var filter = new ChatGroups.Filter(platform, name.substring(1, name.length() - 1), kind, scope.exclusion());
+            return new AppNotice.Request(hint.name(), "", false, (source + tail).strip(), filter);
         }
 
         public List<AppNotice.Request> model(String name, InstructionPlan.Complete complete) throws Exception {

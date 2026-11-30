@@ -6,6 +6,7 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,67 @@ public final class ChatGroups {
             if (!supports(source) || groups.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
             if (exclusive && groups.size() != 1) throw new IllegalArgumentException("专属群聊范围需要一个明确的群名。");
         }
+    }
+
+    record Filter(Source source, String group, Intake.Kind kind, String exclusion) {
+        Filter {
+            group = names(List.of(group)).get(0);
+            if (!supports(source) || exclusion.isBlank()) throw new IllegalArgumentException("请写明群聊与排除词。");
+        }
+
+        Intake.Rule apply(Intake.Rule current) {
+            var routes = current.chatRoutes(source, group);
+            var selected = routes.stream().filter(route -> route.kinds().contains(kind)).toList();
+            if (selected.isEmpty()) {
+                var scope = new Intake.Scope(EnumSet.of(kind), List.of(), List.of(exclusion));
+                return current.appendChat(List.of(new Addition(source, List.of(group), scope)));
+            }
+            if (selected.stream().allMatch(this::alreadyExcluded)) return current;
+
+            var replacements = new LinkedHashSet<Intake.Scope>();
+            for (var route : selected) {
+                var excluded = localExclusions(current, route);
+                if (!alreadyExcluded(route)) excluded.add(exclusion);
+                if (excluded.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
+                replacements.add(new Intake.Scope(EnumSet.of(kind), route.keywords(), List.copyOf(excluded), route.topicKeywords()));
+            }
+            for (var route : routes) {
+                var remaining = route.kinds();
+                remaining.remove(kind);
+                if (!remaining.isEmpty()) replacements.add(new Intake.Scope(remaining, route.keywords(),
+                        List.copyOf(localExclusions(current, route)), route.topicKeywords()));
+            }
+
+            var additions = new ArrayList<Addition>();
+            String target = key(group);
+            for (var old : current.chatAdditions()) {
+                if (old.source() != source || old.groups().stream().noneMatch(name -> key(name).equals(target))) {
+                    additions.add(old);
+                    continue;
+                }
+                var others = old.groups().stream().filter(name -> !key(name).equals(target)).toList();
+                if (!others.isEmpty()) additions.add(new Addition(source, others, old.scope()));
+            }
+            boolean first = true;
+            for (var scope : replacements) {
+                additions.add(new Addition(source, List.of(group), scope, first));
+                first = false;
+            }
+            return current.withChatAdditions(additions);
+        }
+
+        private static LinkedHashSet<String> localExclusions(Intake.Rule current, Intake.Rule route) {
+            var local = new LinkedHashSet<>(route.excludedKeywords());
+            local.removeAll(current.excludedKeywords());
+            return local;
+        }
+
+        private boolean alreadyExcluded(Intake.Rule route) {
+            String word = Intake.normalize(exclusion);
+            return route.excludedKeywords().stream().anyMatch(existing -> Intake.normalize(existing).equals(word));
+        }
+
+        String mention() { return source.label + "群「" + group + "」"; }
     }
 
     public record StopTarget(Addition addition, String group) {

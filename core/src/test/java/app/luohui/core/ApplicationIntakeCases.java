@@ -63,6 +63,7 @@ public final class ApplicationIntakeCases {
         });
         require(AppNotice.dedicatedInstruction(addressPlan).contains(calendar), "a validated connector restores its own local address");
         verifySharedScopes(before);
+        verifySharedChatFilter();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -74,7 +75,7 @@ public final class ApplicationIntakeCases {
                 ItemRules.empty(), InstructionMemory.empty());
         var approval = new AppNotice.Draft("approval", "钉钉", local.get(0).filters(), null);
         var meeting = new AppNotice.Draft("meetings", "飞书", local.get(1).filters(), null);
-        var combined = AppNotice.localCombined(AppNotice.dedicatedInstruction(local), before, List.of(approval, meeting));
+        var combined = AppNotice.localCombined(local, before, List.of(approval, meeting));
         var approvalScope = combined.apps().get(0).after().scope();
         var meetingScope = combined.apps().get(1).after().scope();
         require(approvalScope.topicKeywords().equals(List.of("采购审批")) && approvalScope.excludedKeywords().equals(List.of("转发"))
@@ -113,7 +114,7 @@ public final class ApplicationIntakeCases {
         var appDrafts = List.of(new AppNotice.Draft("first", "钉钉", local.get(0).filters(), current),
                 new AppNotice.Draft("second", "飞书", local.get(1).filters(), null),
                 new AppNotice.Draft("third", "企业微信", local.get(2).filters(), null));
-        var preview = AppNotice.localCombined(AppNotice.dedicatedInstruction(local), before, appDrafts);
+        var preview = AppNotice.localCombined(local, before, appDrafts);
         require(preview.apps().stream().allMatch(change -> change.after().scope().topicKeywords().equals(List.of("采购审批"))
                         && change.after().scope().excludedKeywords().contains("转发"))
                         && preview.apps().get(0).after().scope().excludedKeywords().contains("提醒测试")
@@ -176,6 +177,66 @@ public final class ApplicationIntakeCases {
     private static String shared(String text, int first, int second) throws Exception {
         return new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("text", text)
                 .put("sources", new JSONArray().put(first).put(second)))).toString();
+    }
+
+    private static void verifySharedChatFilter() throws Exception {
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        var event = Intake.Kind.EVENT;
+        var homework = Intake.Kind.HOMEWORK;
+        var reference = Intake.Kind.REFERENCE;
+        var current = Intake.interpret("汇入QQ的报名和作业，微信的资料", Intake.Rule.defaults())
+                .withFilterWords(List.of("广告"), List.of()).withChatAdditions(List.of(
+                        new ChatGroups.Addition(qq, List.of("活动组", "其他组"),
+                                new Intake.Scope(EnumSet.of(event), List.of("校园"), List.of("撤销")))));
+        var before = new InstructionPlan.Snapshot(current, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var catalog = List.of("钉钉");
+        String phrase = "钉钉和 QQ 群『活动组』的报名都收，排除转发";
+        var input = ApplicationIntake.input(phrase, catalog);
+        var requests = input.local();
+        require(requests.size() == 2 && requests.get(1).chatFilter() != null
+                && requests.get(1).chatFilter().group().equals("活动组"), "common exclusion is bound to the exact named group");
+        var drafts = List.of(new AppNotice.Draft("office", "钉钉", requests.getFirst().filters(), null));
+        var preview = AppNotice.localCombined(requests, before, drafts);
+        var setup = preview.plan().prepare(true);
+        var applied = setup.rule();
+        require(setup.connections().notifications() && setup.connections().course() == IntakeConnections.Course.NONE
+                        && preview.plan().chatFilterPreview(setup).contains("QQ群「活动组」")
+                        && preview.plan().chatFilterPreview(setup).contains("转发")
+                        && preview.apps().getFirst().after().scope().excludedKeywords().equals(List.of("转发")),
+                "the single preview shows both the app and the named group exclusion");
+        require(allows(applied, qq, "活动组", event, "校园报名开始")
+                        && !allows(applied, qq, "活动组", event, "转发校园报名")
+                        && allows(applied, qq, "活动组", homework, "转发本周作业")
+                        && allows(applied, qq, "其他组", event, "转发校园报名")
+                        && applied.chatRoutes(qq, "其他组").stream().anyMatch(route ->
+                                route.keywords().equals(List.of("校园")) && route.excludedKeywords().contains("撤销"))
+                        && applied.forSource(wechat).equals(current.forSource(wechat)),
+                "each existing registration route for the selected group honors the exclusion while other gates and groups are preserved");
+        var remembered = preview.plan().remember(setup);
+        require(!remembered.turns().isEmpty() && remembered.turns().getLast().applied().contains("排除 转发")
+                        && !remembered.turns().getLast().chatIds().isEmpty(),
+                "the successful scope is recorded with its group identity");
+        require(requests.get(1).chatFilter().apply(applied).equals(applied), "repeating a confirmed filter is idempotent");
+        require(input.model("fixture", ignored -> shared(phrase, 1, 2)).get(1).chatFilter().equals(requests.get(1).chatFilter()),
+                "a grounded shared model route produces the same typed restriction");
+
+        String mixed = "帮我留意钉钉、QQ 群「活动组」和微信群「校园报名」的报名，排除转发，学习通的新作业也都收进来";
+        var filters = ApplicationIntake.input(mixed, catalog).local();
+        var alongside = AppNotice.localCombined(filters, before, drafts).plan().prepare(true);
+        require(alongside.connections().course() == IntakeConnections.Course.CHAOXING
+                        && allows(alongside.rule(), wechat, "校园报名", event, "报名开始")
+                        && !allows(alongside.rule(), wechat, "校园报名", event, "转发校内报名")
+                        && alongside.rule().forSource(wechat).kinds().equals(Set.of(reference))
+                        && alongside.rule().chatOverride(wechat, "校园报名") == null,
+                "a new named group scope can be enabled alongside a separate course source without affecting default chat rules");
+        for (String unclear : List.of("帮我留意钉钉和 QQ 的报名，排除转发", "帮我留意钉钉和 QQ 群「活动组」的报名，排除「广告、转发」")) {
+            require(ApplicationIntake.input(unclear, catalog).local().isEmpty(), "this shared form requires an exact group and one literal exclusion");
+        }
+    }
+
+    private static boolean allows(Intake.Rule rule, Intake.Source source, String group, Intake.Kind kind, String body) {
+        return rule.chatRoutes(source, group).stream().anyMatch(route -> route.accepts(source, kind, group, body));
     }
 
     private static String response(String... parts) throws Exception {

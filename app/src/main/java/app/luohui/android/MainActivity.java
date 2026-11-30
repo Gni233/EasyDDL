@@ -1567,7 +1567,7 @@ public final class MainActivity extends Activity {
                 if (!local.isEmpty()) {
                     var drafts = applicationDrafts(local, catalog, bindings);
                     return () -> {
-                        var combined = AppNotice.localCombined(AppNotice.dedicatedInstruction(local), snapshot, drafts);
+                        var combined = AppNotice.localCombined(local, snapshot, drafts);
                         return () -> presentApplicationDraft(combined);
                     };
                 }
@@ -2739,6 +2739,10 @@ public final class MainActivity extends Activity {
             if (preview.isEmpty()) preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
+            if (plan.intake() == null) {
+                String groups = plan.chatFilterPreview(setup);
+                if (!groups.isEmpty()) sections.add(groups);
+            }
         }
         if (plan.group() != null) {
             String hint = plan.group().exclusive(setup.rule()) ?

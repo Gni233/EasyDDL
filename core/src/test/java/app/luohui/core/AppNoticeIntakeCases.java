@@ -54,13 +54,13 @@ public final class AppNoticeIntakeCases {
         var requests = AppNotice.requests("汇入QQ作业，钉钉的审批通知，并且汇入微信的报名");
         require(requests.stream().filter(request -> !request.dedicated()).map(AppNotice.Request::name).toList().equals(List.of("钉钉")),
                 "one app can appear between two dedicated source clauses");
-        var combined = AppNotice.localCombined(AppNotice.dedicatedInstruction(requests), before, List.of(application));
+        var combined = AppNotice.localCombined(requests, before, List.of(application));
         var changed = combined.plan().prepare(true).rule();
         require(changed.forSource(Intake.Source.QQ).kinds().equals(java.util.Set.of(Intake.Kind.HOMEWORK))
                 && changed.forSource(Intake.Source.WECHAT).kinds().equals(java.util.Set.of(Intake.Kind.EVENT)),
                 "both dedicated sources retain different filters");
         var named = AppNotice.requests("汇入钉钉的审批通知和 QQ 群「算法和实验」的作业，以及学习通作业");
-        var prepared = AppNotice.localCombined(AppNotice.dedicatedInstruction(named), before, List.of(application)).plan().prepare(true);
+        var prepared = AppNotice.localCombined(named, before, List.of(application)).plan().prepare(true);
         require(prepared.rule().chatRoutes(Intake.Source.QQ,"算法和实验").getFirst().kinds().equals(java.util.Set.of(Intake.Kind.HOMEWORK))
                 && prepared.rule().courseHomework(CourseLinks.Provider.CHAOXING)
                 && prepared.connections().course() == IntakeConnections.Course.CHAOXING
@@ -69,7 +69,7 @@ public final class AppNoticeIntakeCases {
         var calendar = "https://calendar.example.org/team.ics";
         var web = "https://feed.example.org/releases.atom";
         var feeds = AppNotice.requests("汇入日历 " + calendar + ", 钉钉的审批通知，网页资料 " + web);
-        var feedSetup = AppNotice.localCombined(AppNotice.dedicatedInstruction(feeds), before, List.of(application)).plan().prepare(true);
+        var feedSetup = AppNotice.localCombined(feeds, before, List.of(application)).plan().prepare(true);
         require(feedSetup.rule().calendarFeed(calendar) && feedSetup.feeds().contains(web) && feedSetup.connections().web()
                 && feedSetup.rule().forSource(Intake.Source.WECHAT).equals(rule.forSource(Intake.Source.WECHAT)),
                 "calendar and webpage addresses survive coordination with an app on either side");
