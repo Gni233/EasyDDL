@@ -10,6 +10,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Objects;
@@ -27,6 +28,7 @@ public final class GitHubSync {
     private static final String CONTENT = "application/vnd.github.object+json";
     private static final String RAW = "application/vnd.github.raw+json";
     private static final int MAX_METADATA = 96 * 1024;
+    private static final int MAX_ERROR = 4096;
     private static final int REPOS_PER_PAGE = 25;
     private static final int MAX_REPO_PAGE = 512 * 1024;
     private static final int MAX_CONTENT_JSON = SyncEnvelope.MAX_BYTES * 2;
@@ -87,6 +89,12 @@ public final class GitHubSync {
         public SignInRequired() { super("GitHub 授权已失效，请重新连接。"); }
     }
 
+    public static final class RepositoryAccessRequired extends IOException {
+        public static final String MESSAGE = "暂时无法访问同步仓库，请检查仓库状态和轻松汇的 GitHub 仓库授权。";
+
+        public RepositoryAccessRequired() { super(MESSAGE); }
+    }
+
     /** Creates the private repository on first connection, or locates an existing binding. */
     public Binding connect(Binding saved) throws IOException {
         var account = account();
@@ -144,7 +152,7 @@ public final class GitHubSync {
                     var head = readHead(verified());
                     if (!Objects.equals(head == null ? null : head.revision(), expectedRevision)) return false;
                 }
-                throw failure(result.status);
+                throw repositoryFailure(result);
             }
         };
         var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target);
@@ -157,7 +165,7 @@ public final class GitHubSync {
         var path = "/repos/" + account.login + "/" + REPOSITORY;
         var existing = send("GET", path, JSON, null, MAX_METADATA);
         if (existing.status == 200) return repository(existing.json(), account, null);
-        if (existing.status != 404) throw failure(existing.status);
+        if (existing.status != 404) throw failure(existing);
         UUID workspace = UUID.randomUUID();
         var draft = object("name", REPOSITORY, "description", MARKER + workspace, "private", true,
                 "auto_init", true, "has_issues", false, "has_projects", false, "has_wiki", false);
@@ -173,9 +181,9 @@ public final class GitHubSync {
             var concurrent = send("GET", path, JSON, null, MAX_METADATA);
             if (concurrent.status == 200) return repository(concurrent.json(), account, null);
             if (concurrent.status == 404) throw new IOException("同步仓库名称已占用，或当前 GitHub 授权看不到该仓库。");
-            throw failure(concurrent.status);
+            throw failure(concurrent);
         }
-        throw failure(created.status);
+        throw failure(created);
     }
 
     private RepositoryData verify(Account account, Binding binding) throws IOException {
@@ -185,16 +193,16 @@ public final class GitHubSync {
             var data = result.json();
             if (data.optLong("id", -1) == binding.repositoryId) return repository(data, account, binding);
         } else if (result.status != 404) {
-            throw failure(result.status);
+            throw failure(result);
         }
         var found = discover(account, binding);
-        if (found == null) throw new IOException("无法确认原同步仓库，请检查 GitHub 授权和仓库状态。");
+        if (found == null) throw new RepositoryAccessRequired();
         return verifyListed(account, found);
     }
 
     private RepositoryData verifyListed(Account account, Binding binding) throws IOException {
         var result = send("GET", "/repos/" + account.login + "/" + binding.repository, JSON, null, MAX_METADATA);
-        if (result.status != 200) throw failure(result.status);
+        if (result.status != 200) throw repositoryFailure(result);
         return repository(result.json(), account, binding);
     }
 
@@ -205,7 +213,7 @@ public final class GitHubSync {
             if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
             String path = "/user/repos?affiliation=owner&sort=full_name&direction=asc&per_page=" + REPOS_PER_PAGE + "&page=" + page;
             var result = send("GET", path, JSON, null, MAX_REPO_PAGE);
-            if (result.status != 200) throw failure(result.status);
+            if (result.status != 200) throw failure(result);
             try {
                 var entries = new JSONArray(new String(result.body, StandardCharsets.UTF_8));
                 if (entries.length() > REPOS_PER_PAGE) throw new IOException("无法核对 GitHub 仓库列表的分页。");
@@ -276,7 +284,7 @@ public final class GitHubSync {
         var reply = send("GET", contentPath(repository), CONTENT, null, MAX_CONTENT_JSON);
         if (reply.status == 404) {
             var root = send("GET", repository.path() + "/contents", CONTENT, null, MAX_METADATA);
-            if (root.status != 200) throw failure(root.status);
+            if (root.status != 200) throw repositoryFailure(root);
             try {
                 var entries = root.json().getJSONArray("entries");
                 for (int i = 0; i < entries.length(); i++) {
@@ -287,7 +295,7 @@ public final class GitHubSync {
             } catch (JSONException invalid) { throw new IOException("无法核对同步仓库的文件列表。", invalid); }
             return null;
         }
-        if (reply.status != 200) throw failure(reply.status);
+        if (reply.status != 200) throw failure(reply);
         var data = reply.json();
         try {
             String sha = data.getString("sha");
@@ -301,7 +309,7 @@ public final class GitHubSync {
                 case "base64" -> bytes = Base64.getDecoder().decode(data.getString("content").replace("\r", "").replace("\n", ""));
                 case "none" -> {
                     var blob = send("GET", repository.path() + "/git/blobs/" + sha, RAW, null, SyncEnvelope.MAX_BYTES);
-                    if (blob.status != 200) throw failure(blob.status);
+                    if (blob.status != 200) throw failure(blob);
                     bytes = blob.body;
                 }
                 default -> throw new IOException("同步文件编码不受支持。");
@@ -357,6 +365,23 @@ public final class GitHubSync {
         });
     }
 
+    private static IOException failure(Reply reply) {
+        if (reply.status == 403 && reply.body.length > 0) {
+            try {
+                if ("Resource not accessible by integration".equalsIgnoreCase(reply.json().optString("message", ""))) {
+                    return new RepositoryAccessRequired();
+                }
+            } catch (IOException invalid) {
+                // Unrecognized error details fall back to the HTTP status.
+            }
+        }
+        return failure(reply.status);
+    }
+
+    private static IOException repositoryFailure(Reply reply) {
+        return reply.status == 404 ? new RepositoryAccessRequired() : failure(reply);
+    }
+
     private static Reply request(Connections connections, String token, String verb, String path, String accept, byte[] body, int limit) throws IOException {
         URI target = API.resolve(path);
         for (int hop = 0; hop < 3; hop++) {
@@ -388,7 +413,9 @@ public final class GitHubSync {
                     catch (IllegalArgumentException invalid) { throw new IOException("GitHub 返回的跳转地址无效。", invalid); }
                     continue;
                 }
-                if (status < 200 || status >= 300) return new Reply(status, new byte[0]);
+                if (status < 200 || status >= 300) {
+                    return new Reply(status, status == 403 ? readError(connection) : new byte[0]);
+                }
                 if (connection.getContentLengthLong() > limit) throw new IOException("GitHub 同步响应超出大小限制。");
                 try (var input = connection.getInputStream(); var output = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[8192];
@@ -403,5 +430,22 @@ public final class GitHubSync {
             }
         }
         throw new IOException("GitHub 跳转次数超出限制。");
+    }
+
+    private static byte[] readError(HttpsURLConnection connection) {
+        try (var input = connection.getErrorStream()) {
+            if (input != null && connection.getContentLengthLong() <= MAX_ERROR) {
+                var buffer = new byte[MAX_ERROR];
+                int length = 0;
+                while (length < buffer.length) {
+                    int count = input.read(buffer, length, buffer.length - length);
+                    if (count < 0) return Arrays.copyOf(buffer, length);
+                    length += count;
+                }
+            }
+        } catch (IOException unavailable) {
+            // The response status still supports a generic retry message.
+        }
+        return new byte[0];
     }
 }

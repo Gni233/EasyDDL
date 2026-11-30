@@ -16,6 +16,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 import app.luohui.core.GitHubAuthorization;
+import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
 
 import java.net.URI;
@@ -25,10 +26,13 @@ final class SyncSettings {
 
     static void add(Activity activity, Paper ui, LinearLayout body, AndroidSync sync) {
         var state = sync.view();
+        boolean repositoryAccessRequired = state.status() != null && state.status().repositoryAccessRequired();
         var card = ui.panel(Paper.SURFACE);
         ui.add(card, ui.text("跨设备同步", 17, Paper.MAROON, true), 0);
         ui.add(card, ui.text(caption(state), 13, Paper.MUTED, false), 4);
-        if (!state.error().isEmpty()) ui.add(card, ui.text(state.error(), 13, Paper.INK, false), 5);
+        String note = state.error();
+        if (note.isEmpty() && !state.busy() && repositoryAccessRequired) note = GitHubSync.RepositoryAccessRequired.MESSAGE;
+        if (!note.isEmpty()) ui.add(card, ui.text(note, 13, Paper.INK, false), 5);
 
         if (!state.userCode().isEmpty()) {
             var actions = ui.row();
@@ -52,10 +56,15 @@ final class SyncSettings {
                     case RECOVERY_KEY -> primary.addView(ui.button("输入恢复密钥", true, () -> enterKey(activity, ui, sync)));
                     case CONNECTED -> {
                         if (state.keyRejected()) primary.addView(ui.button("输入恢复密钥", true, () -> enterKey(activity, ui, sync)));
-                        else primary.addView(ui.button("立即同步", false, sync::syncNow));
+                        else primary.addView(ui.button(repositoryAccessRequired ? "重试同步" : "立即同步", false, sync::syncNow));
                     }
                 }
                 ui.add(card, primary, 8);
+                if (repositoryAccessRequired) {
+                    var access = ui.row();
+                    access.addView(ui.button("管理 GitHub 仓库授权", true, () -> browser(activity, sync.installPage())));
+                    ui.add(card, access, 4);
+                }
                 var secondary = ui.row();
                 if (state.status().hasRecoveryKey()) secondary.addView(ui.button("查看恢复密钥", false,
                         () -> sync.showKey(key -> showKey(activity, ui, key))));

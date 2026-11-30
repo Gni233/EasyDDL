@@ -166,9 +166,15 @@ public final class GitHubSyncCases {
         reject(() -> android.restoreKey(SyncEnvelope.newRecoveryKey()));
         require(second.state.items().isEmpty() && api.writes == 1 && !android.status().hasRecoveryKey(),
                 "a wrong recovery key cannot change the inbox, repository, or saved credentials");
+        api.missingFile = api.rootDenied = true;
+        require(accessDenied(() -> android.restoreKey(key)) && android.status().repositoryAccessRequired()
+                        && android.status().phase() == GitHubSyncSession.Phase.RECOVERY_KEY,
+                "a device restoring an existing workspace can recover repository access before entering its key");
+        api.missingFile = api.rootDenied = false;
         android.restoreKey(key);
         android.sync(second);
-        require(second.state.sameRevision(first.state) && api.writes == 1, "the authenticated device restores without a duplicate write");
+        require(second.state.sameRevision(first.state) && api.writes == 1 && !android.status().repositoryAccessRequired(),
+                "the authenticated device clears the access warning and restores without a duplicate write");
 
         var raceApi = new FakeApi();
         var raceRepo = new GitHubSync(raceApi);
@@ -203,6 +209,44 @@ public final class GitHubSyncCases {
         reject(() -> reopened.authorize(token));
         require(reopened.status().phase() == GitHubSyncSession.Phase.SIGN_IN && reopened.recoveryKey().equals(key) && api.writes == 1,
                 "disconnect stops further sync while preserving the recovery key and original account binding");
+
+        verifyRepositoryAccessRecovery(app, credentials, token, initial);
+    }
+
+    private static void verifyRepositoryAccessRecovery(GitHubAuthorization.App app, GitHubAuthorization credentials,
+                                                       GitHubAuthorization.Token token, SyncState initial) throws Exception {
+        var api = new FakeApi();
+        var repo = new GitHubSync(api);
+        var vault = new MemoryVault();
+        var clock = new java.util.concurrent.atomic.AtomicLong(FIRST);
+        var session = new GitHubSyncSession(app, credentials, vault, ignored -> repo, clock::get);
+        session.authorize(token);
+        session.finishSetup();
+        session.sync(new MemoryInbox(initial));
+        String key = session.recoveryKey();
+        var changed = initial.edit(A, Map.of(ITEM, item(FIRST + 120000, true)), Set.of(), null);
+        var queued = new MemoryInbox(changed);
+        clock.incrementAndGet();
+        api.writeError = "You have exceeded a secondary rate limit.";
+        require(!accessDenied(() -> session.sync(queued)) && !session.status().repositoryAccessRequired(),
+                "a 403 for rate limits does not request new repository authorization");
+        api.writeError = "Resource not accessible by integration";
+        require(accessDenied(() -> session.sync(queued)) && session.status().repositoryAccessRequired(),
+                "an explicit permission denial on a content write requires repository authorization");
+        var restarted = new GitHubSyncSession(app, credentials, vault, ignored -> repo, clock::get);
+        require(restarted.status().phase() == GitHubSyncSession.Phase.CONNECTED && restarted.status().repositoryAccessRequired()
+                        && restarted.status().lastSuccess() == FIRST && restarted.recoveryKey().equals(key),
+                "permission recovery survives restart alongside the same binding, key, and last successful exchange");
+        api.metadataHidden = true;
+        require(accessDenied(() -> restarted.sync(queued)) && api.writes == 1 && api.creates == 1,
+                "a hidden private repository never triggers a new repository or a ciphertext overwrite");
+        api.metadataHidden = false;
+        api.writeError = null;
+        restarted.sync(queued);
+        require(!restarted.status().repositoryAccessRequired() && restarted.status().lastSuccess() == clock.get()
+                        && restarted.recoveryKey().equals(key) && api.writes == 2 && api.creates == 1
+                        && repo.exchange(repo.connect(null), key, SyncState.empty()).sameRevision(changed),
+                "restored access uploads the queued edit into the original encrypted workspace");
     }
 
     private static String refreshFixture(String value) { return "ghr_" + value.repeat(32); }
@@ -239,6 +283,8 @@ public final class GitHubSyncCases {
         int creates, writes, metadataReads, blobReads, listLaterReads;
         boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
         boolean replacedDefault, renameOnLaterPage, listLaterDenied, repeatPage, extraMarked;
+        boolean metadataHidden;
+        String writeError;
         byte[] encrypted, competition;
 
         @Override public GitHubSync.Reply request(String method, String path, String accept, byte[] body, int limit) throws IOException {
@@ -262,7 +308,7 @@ public final class GitHubSyncCases {
                         entries.put(new JSONObject().put("id", 101 + pageEntry).put("name", "other-sample-" + pageEntry));
                     }
                 } else {
-                    if (exists) entries.put(repository());
+                    if (exists && !metadataHidden) entries.put(repository());
                     if (extraMarked) entries.put(repository().put("id", id + 2).put("name", "another-sync-copy"));
                 }
                 return new GitHubSync.Reply(200, entries.toString().getBytes(StandardCharsets.UTF_8));
@@ -286,7 +332,7 @@ public final class GitHubSyncCases {
                 metadataReads++;
                 if (replacedDefault && !path.equals(base)) return json(200, repository().put("id", id + 17)
                         .put("name", "qingsonghui-sync").put("description", "Another private project using the previous name"));
-                return exists ? json(200, repository()) : status(404);
+                return exists && !metadataHidden ? json(200, repository()) : status(404);
             }
             if (path.equals(base + "/contents") && method.equals("GET")) {
                 if (rootDenied) return status(404);
@@ -308,6 +354,7 @@ public final class GitHubSyncCases {
                 return new GitHubSync.Reply(200, payload);
             }
             if (path.equals(base + "/contents/" + FILE) && method.equals("PUT")) {
+                if (writeError != null) return json(403, new JSONObject().put("message", writeError));
                 writes++;
                 var fields = new JSONObject(new String(body, StandardCharsets.UTF_8));
                 if (competition != null) {
@@ -350,6 +397,13 @@ public final class GitHubSyncCases {
         try { attempt.run(); }
         catch (IOException expected) { return; }
         throw new AssertionError("expected safe rejection");
+    }
+
+    private static boolean accessDenied(Attempt attempt) throws Exception {
+        try { attempt.run(); }
+        catch (GitHubSync.RepositoryAccessRequired expected) { return true; }
+        catch (IOException other) { return false; }
+        throw new AssertionError("expected sync to stop");
     }
 
     private static void require(boolean valid, String reason) {

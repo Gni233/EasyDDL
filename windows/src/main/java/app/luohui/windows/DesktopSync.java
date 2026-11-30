@@ -187,8 +187,11 @@ final class DesktopSync {
                     case RECOVERY_KEY -> action("输入恢复密钥", true, this::enterRecoveryKey);
                     case CONNECTED -> {
                         if (keyRejected) action("输入恢复密钥", true, this::enterRecoveryKey);
-                        else action("立即同步", false, this::sync);
+                        else action(status.repositoryAccessRequired() ? "重试同步" : "立即同步", false, this::sync);
                     }
+                }
+                if (status.repositoryAccessRequired()) {
+                    action("管理 GitHub 仓库授权", true, () -> openGitHub(app.installPage()));
                 }
                 if (status.hasRecoveryKey() && !keyRejected) action("恢复密钥", false, this::showRecoveryKey);
                 if (status.phase() != GitHubSyncSession.Phase.SIGN_IN) action("断开本机", false, () ->
@@ -199,7 +202,11 @@ final class DesktopSync {
             action("重试", false, this::start);
         }
         if (worker != null && challenge == null) label = activity;
-        message.setText(error.isEmpty() ? label : label + "\n" + error);
+        String note = error;
+        if (note.isEmpty() && worker == null && status != null && status.repositoryAccessRequired()) {
+            note = GitHubSync.RepositoryAccessRequired.MESSAGE;
+        }
+        message.setText(note.isEmpty() ? label : label + "\n" + note);
         content.revalidate();
         content.repaint();
     }
@@ -256,7 +263,8 @@ final class DesktopSync {
     }
 
     private static String visibleFailure(Exception failure) {
-        if (failure.getClass() == IOException.class || failure instanceof app.luohui.core.GitHubSync.SignInRequired
+        if (failure.getClass() == IOException.class || failure instanceof GitHubSync.SignInRequired
+                || failure instanceof GitHubSync.RepositoryAccessRequired
                 || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion) return failure.getMessage();
         return "暂时无法完成同步，请检查网络后重试。";
     }
