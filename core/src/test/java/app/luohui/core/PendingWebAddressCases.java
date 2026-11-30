@@ -90,7 +90,44 @@ public final class PendingWebAddressCases {
         });
         require(custom.pendingWebAddressesAfter().get(0).scope().topicKeywords().equals(List.of("设备借用")) && custom.prepare().rule().equals(rule),
                 "model-created topic scope applies only after attaching the missing address");
+        completeSeveral(before);
         System.out.println("PendingWebAddressCases passed");
+    }
+
+    private static void completeSeveral(InstructionPlan.Snapshot before) throws Exception {
+        var pending = snapshotAfter(InstructionPlan.local("再收一个新网页的资料，关键词是手册，另一个新网页的报名，关键词是讲座，"
+                + "再收一个新网页的日程，同时接入日历", before));
+        String manual = "https://manual.example.test/feed?key=Ab%2BC;region=x,y";
+        String calendar = "https://calendar.example.test/share.ics?access=CaL%2bFixture";
+        String phrase = "第二个网页地址是：" + NEW + "，第一个网页地址是：" + manual + "\n日历共享地址是：" + calendar;
+        var plan = InstructionPlan.model("fixture", phrase, pending, request -> { throw new AssertionError("addresses stay out of model calls"); });
+        var setup = plan.prepare();
+        var result = snapshotAfter(plan);
+        require(result.pendingWebAddresses().equals(List.of(pending.pendingWebAddresses().get(2))) && !result.calendarAddressPending()
+                && result.feeds().equals(List.of(PRIOR, calendar, NEW, manual)) && result.intake().calendarFeed(calendar)
+                && result.intake().webScopes().get(NEW).equals(REGISTRATION) && result.intake().webScopes().get(manual).equals(MANUALS)
+                && result.intake().forWeb(PRIOR).equals(before.intake().forWeb(PRIOR)), "out-of-order reply binds each target from one snapshot");
+        String preview = plan.addressPreview(setup);
+        require(preview.contains("第 2 个 · 报名") && preview.contains("第 1 个 · 资料") && preview.contains("calendar.example.test")
+                && !preview.contains("CaL%2bFixture") && !result.memory().encoded().contains("MiXed+token")
+                && !result.memory().encoded().contains("Ab%2BC"), "preview and memory omit supplied query values");
+        var calendarFirst = snapshotAfter(InstructionPlan.local("日历链接为" + calendar + "以及第二个网页地址是" + NEW, pending));
+        require(calendarFirst.intake().calendarFeed(calendar) && calendarFirst.intake().webScopes().get(NEW).equals(REGISTRATION),
+                "calendar-first reply uses the same local path");
+        var severalForOne = snapshotAfter(InstructionPlan.local("第一个网页地址是" + manual + "\nhttps://manual2.example.test/feed；第二个网页地址是" + NEW, pending));
+        require(severalForOne.intake().webScopes().get("https://manual2.example.test/feed").equals(MANUALS)
+                && severalForOne.calendarAddressPending(), "legacy one-scope multiple URL input stays valid in a batch");
+
+        for (String invalid : List.of("第二个网页地址是http://beta.example.test", "第二个网页地址是" + manual,
+                "第二个网页地址是beta.example.test", "第一个网页地址是" + NEW, "第九个网页地址是" + NEW,
+                "日历地址是" + manual, "第二个网页地址是" + PRIOR, "第二个网页地址是")) {
+            try {
+                InstructionPlan.local("第一个网页地址是" + manual + "，" + invalid, pending);
+                throw new AssertionError("invalid batch must not produce a plan: " + invalid);
+            } catch (IllegalArgumentException expected) { require(!expected.getMessage().isBlank(), "verify an actionable address error"); }
+        }
+        require(pending.pendingWebAddresses().size() == 3 && pending.calendarAddressPending() && pending.feeds().equals(List.of(PRIOR)),
+                "preparation and failed replies leave the original snapshot untouched");
     }
 
     private static InstructionPlan.Snapshot snapshotAfter(InstructionPlan plan) {

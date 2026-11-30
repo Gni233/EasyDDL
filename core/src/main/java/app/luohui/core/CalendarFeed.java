@@ -36,9 +36,9 @@ final class CalendarFeed {
     private static final Pattern REQUEST = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:并且|并|也|同时|另外|然后|再|以及)\\s*)?(?:汇入|接入|同步|跟进|添加|收录)\\s*"
             + "(?:" + SOURCE_NAME + "|日程)" + REQUEST_END);
     private static final Pattern SOURCE = Pattern.compile("^" + SOURCE_NAME + REQUEST_END);
-    private static final Pattern ADDRESS_REPLY = Pattern.compile("^(?:(?:这个|这份|我的)\\s*)?日历(?:的)?(?:共享|订阅)?(?:地址|链接)"
-                    + "\\s*(?:(?:是|为)\\s*)?[:：]?\\s*((?i:https?://).*|)$",
-            Pattern.DOTALL);
+    static final String ADDRESS_PREFIX = "(?:(?:这个|这份|我的)\\s*)?日历(?:的)?(?:共享|订阅)?(?:地址|链接)";
+    private static final Pattern ADDRESS_REPLY = Pattern.compile("^" + ADDRESS_PREFIX
+            + "\\s*(?:(?:是|为)\\s*)?[:：]?\\s*((?i:https?://).*|)$", Pattern.DOTALL);
     private static final int MAX_OUTPUT = 512;
     private static final int MAX_EXPANSION_DAYS = 60_000;
 

@@ -1587,8 +1587,8 @@ public final class MainActivity extends Activity {
         }
         var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
         if (probe != null) return () -> () -> startIntakeProbe(probe);
-        var pendingWeb = target == null && scope == null ? InstructionPlan.webAddressFollowUp(text, preferences.ruleSnapshot()) : null;
-        if (pendingWeb != null) return () -> () -> presentPlan(pendingWeb);
+        var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, preferences.ruleSnapshot()) : null;
+        if (addressPlan != null) return () -> () -> presentPlan(addressPlan);
         var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
         if (coverage != null) return () -> () -> showSourceCoverage(coverage);
         long now = System.currentTimeMillis();

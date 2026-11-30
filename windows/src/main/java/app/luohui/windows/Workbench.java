@@ -1490,8 +1490,8 @@ public final class Workbench {
                     startIntakeProbe(probe);
                     return;
                 }
-                var pendingWeb = target == null && scope == null ? InstructionPlan.webAddressFollowUp(text, inbox.ruleSnapshot()) : null;
-                if (pendingWeb != null) { presentPlan(pendingWeb); return; }
+                var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, inbox.ruleSnapshot()) : null;
+                if (addressPlan != null) { presentPlan(addressPlan); return; }
                 var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
                 if (coverage != null) {
                     showSourceCoverage(coverage);

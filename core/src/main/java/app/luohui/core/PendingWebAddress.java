@@ -20,8 +20,9 @@ public final class PendingWebAddress {
             + NEW_SITE + "\\s*(?:的\\s*)?(.*)$");
     static final Pattern FILTER = Pattern.compile("^(?:关键词|包含|不限关键词|清除关键词|新增排除词|添加排除词|加上排除词|排除|只收|仅收|也收)");
     private static final String ORDINAL = "第\\s*(" + AgendaReference.ORDER_NUMBER.replace("[0-9]", "[0-9０-９]") + ")\\s*[个条项]";
-    private static final Pattern REPLY = Pattern.compile("^(?:(?:这个|新|(?:刚才|上次)(?:的|那个|这个)?|" + ORDINAL
-            + ")\\s*)?(?:待填写地址的)?(?:网页源?|网站)(?:的)?(?:地址|链接)"
+    static final String ADDRESS_PREFIX = "(?:(?:这个|新|(?:刚才|上次)(?:的|那个|这个)?|" + ORDINAL
+            + ")\\s*)?(?:待填写地址的)?(?:网页源?|网站)(?:的)?(?:地址|链接)";
+    private static final Pattern REPLY = Pattern.compile("^" + ADDRESS_PREFIX
             + "\\s*(?:(?:是|为)\\s*)?[:：]?\\s*((?i:https?://).*|)$", Pattern.DOTALL);
     private static final Pattern CANCEL_REPLY = Pattern.compile("^取消(?:" + ORDINAL + "\\s*)?(?:待填(?:写)?地址|待接入)的网页[。！!]*$");
     private static final Intake.Scope DEFAULT = new Intake.Scope(EnumSet.allOf(Intake.Kind.class), List.of());
@@ -33,15 +34,23 @@ public final class PendingWebAddress {
         public String choice(int index) { return "第 " + (index + 1) + " 个 · " + scope.summary(); }
     }
 
-    record Change(List<Entry> waiting, Entry target, List<String> addresses) {
+    record Resolution(Entry target, List<String> addresses) {
+        Resolution { addresses = List.copyOf(addresses); }
+    }
+
+    record Change(List<Entry> waiting, List<Resolution> resolutions) {
         Change {
             waiting = List.copyOf(waiting);
-            addresses = List.copyOf(addresses);
+            resolutions = List.copyOf(resolutions);
+        }
+
+        List<String> addresses() {
+            return resolutions.stream().flatMap(resolution -> resolution.addresses().stream()).collect(java.util.stream.Collectors.toList());
         }
 
         List<Entry> apply(List<Entry> previous) {
             var entries = new ArrayList<>(previous);
-            if (target != null) entries.remove(target);
+            resolutions.forEach(resolution -> entries.remove(resolution.target()));
             entries.addAll(waiting);
             return List.copyOf(entries);
         }
@@ -116,28 +125,42 @@ public final class PendingWebAddress {
         } catch (Exception invalid) { return List.of(); }
     }
 
-    static IntakeConnections.Setup prepare(Change change, IntakeConnections.Setup base) {
+    static IntakeConnections.Setup prepare(Change change, List<Entry> waiting, IntakeConnections.Setup base) {
         var previous = base.connections();
         var rule = base.rule();
         var feeds = base.feeds();
-        String detail = change.target == null ? "网页待填写 HTTPS 地址\n" + change.waiting.stream()
-                .map(entry -> entry.scope().summary()).collect(java.util.stream.Collectors.joining("\n"))
-                : CANCEL + " · " + change.target.scope().summary();
-        if (!change.addresses.isEmpty()) {
-            var scope = change.target.scope();
-            feeds = FeedReader.addAddresses(feeds, change.addresses);
+        var addresses = change.addresses();
+        if (!addresses.isEmpty()) {
+            feeds = FeedReader.addAddresses(feeds, addresses);
             var scoped = new LinkedHashMap<>(rule.webScopes());
-            for (String address : change.addresses) scoped.put(address, scope);
+            for (var resolution : change.resolutions) {
+                for (String address : resolution.addresses) scoped.put(address, resolution.target.scope());
+            }
             if (!rule.usesSource(Intake.Source.IMPORT) && base.feeds().stream().allMatch(rule::calendarFeed)) rule = activateFirst(rule);
             rule = rule.withWebScopes(scoped);
-            detail = change.addresses.stream().map(address -> FeedReader.address(address).getHost()).collect(java.util.stream.Collectors.joining("、"))
-                    + " · " + scope.summary() + (rule.usesSource(Intake.Source.IMPORT) ? "" : " · 网页汇入已暂停");
         }
+        String detail = preview(change, waiting, rule.usesSource(Intake.Source.IMPORT));
         String preview = previous.feedPreview().isEmpty() ? detail : previous.feedPreview() + "\n\n" + detail;
         var connections = new IntakeConnections(previous.notifications(), previous.course(),
-                previous.web() || !change.addresses.isEmpty() && rule.usesSource(Intake.Source.IMPORT), previous.needsFeedAddress(),
-                FeedReader.addAddresses(previous.feedAddresses(), change.addresses), preview, previous.needsCalendarAddress());
+                previous.web() || !addresses.isEmpty() && rule.usesSource(Intake.Source.IMPORT), previous.needsFeedAddress(),
+                FeedReader.addAddresses(previous.feedAddresses(), addresses), preview, previous.needsCalendarAddress());
         return new IntakeConnections.Setup(rule, feeds, base.pending(), connections);
+    }
+
+    private static String preview(Change change, List<Entry> waiting, boolean active) {
+        if (change.resolutions.isEmpty()) return "网页待填写 HTTPS 地址\n" + change.waiting.stream()
+                .map(entry -> entry.scope().summary()).collect(java.util.stream.Collectors.joining("\n"));
+        var lines = new ArrayList<String>();
+        for (var resolution : change.resolutions) {
+            if (resolution.addresses.isEmpty()) lines.add(CANCEL + " · " + resolution.target.scope().summary());
+            else {
+                String label = waiting.size() < 2 ? resolution.target.scope().summary() : resolution.target.choice(waiting.indexOf(resolution.target));
+                String hosts = resolution.addresses.stream().map(address -> FeedReader.address(address).getHost())
+                        .collect(java.util.stream.Collectors.joining("、"));
+                lines.add(label + " · " + hosts + (active ? "" : " · 网页汇入已暂停"));
+            }
+        }
+        return String.join("\n", lines);
     }
 
     private static Intake.Rule activateFirst(Intake.Rule rule) {
