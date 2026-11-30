@@ -66,6 +66,7 @@ public final class ApplicationIntakeCases {
         verifySharedChatFilter();
         verifyDedicatedSharedScopes();
         verifySharedLists();
+        verifySharedKeywords();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -405,6 +406,87 @@ public final class ApplicationIntakeCases {
             throw new AssertionError("a ninth exclusion should not be accepted");
         } catch (IllegalArgumentException rejected) {
             require(rejected.getMessage().contains("8 个排除词"), "saved exclusion limits apply to the whole local list");
+        }
+    }
+
+    private static void verifySharedKeywords() throws Exception {
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        var signup = Intake.Kind.EVENT;
+        var reference = Intake.Kind.REFERENCE;
+        var group = "活动组";
+        var oldScope = new Intake.Scope(EnumSet.of(signup), List.of("旧条件"), List.of("撤回"));
+        var original = Intake.interpret("汇入QQ本学期课程群的作业和报名，微信的报名", Intake.Rule.defaults())
+                .withChatAdditions(List.of(new ChatGroups.Addition(qq, List.of(group, "其他群"), oldScope)));
+        var before = new InstructionPlan.Snapshot(original, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var words = List.of("校内", "竞赛");
+        String scope = "的报名、资料都收，关键词是校内或者竞赛，排除转发、广告";
+        String text = "钉钉、QQ 群「活动组」和微信群「活动组」" + scope;
+        var input = ApplicationIntake.input(text, List.of("钉钉"));
+        var requests = input.local();
+        require(requests.size() == 3 && requests.subList(1, 3).stream().allMatch(part -> part.chatFilter().keywords().equals(words)),
+                "a shared keyword list reaches all named chat sources");
+        require(input.model("fixture", ignored -> shared(text, 1, 2, 3)).equals(requests), "grounded model routing retains the keywords");
+        reject(input, shared(text.substring(0, text.indexOf('，')), 1, 2, 3));
+        var draft = new AppNotice.Draft("office", "钉钉", requests.getFirst().filters(), null);
+        var combined = AppNotice.localCombined(requests, before, List.of(draft));
+        var binding = combined.apps().getFirst().after();
+        require(binding.scope().keywords().equals(words) && AppNotice.decode(AppNotice.encode(java.util.Map.of("office", binding)))
+                .get("office").equals(binding), "application keywords persist with the binding");
+        var setup = combined.plan().prepare(true);
+        var rule = setup.rule();
+        for (var source : List.of(qq, wechat)) for (var kind : List.of(signup, reference)) {
+            require(allows(rule, source, group, kind, "校内更新") && allows(rule, source, group, kind, "竞赛更新")
+                            && !allows(rule, source, group, kind, "旧条件更新") && !allows(rule, source, group, kind, "转发竞赛更新")
+                            && !allows(rule, source, group, kind, "校内广告"),
+                    "each targeted route enforces the same any-keyword condition and exclusions");
+        }
+        require(rule.chatRoutes(qq, "其他群").stream().anyMatch(route -> route.kinds().contains(signup)
+                                && route.keywords().equals(oldScope.keywords()) && route.excludedKeywords().equals(oldScope.excludedKeywords()))
+                        && rule.chatRoutes(qq, group).stream().anyMatch(Intake.Rule::currentQqCourses)
+                        && rule.chatRoutes(qq, group).stream().anyMatch(route -> route.kinds().contains(signup)
+                                && route.excludedKeywords().contains("撤回") && route.keywords().equals(words)),
+                "other groups, original exclusions and the homework course gate are preserved");
+        require(requests.get(1).chatFilter().apply(rule).equals(rule) && rule.withChatAdditions(
+                        ModelRules.decodeChatAdditions(ModelRules.encodeChatAdditions(rule))).equals(rule),
+                "the updated routes are idempotent and survive settings reload");
+        var memory = InstructionMemory.stored(combined.plan().remember(setup).encoded());
+        require(combined.plan().chatFilterPreview(setup).contains("关键词 校内、竞赛")
+                        && memory.turns().getFirst().applied().contains("关键词 校内、竞赛"),
+                "the applied keywords appear in preview and persisted instruction memory");
+
+        String clear = "汇入 QQ 群「活动组」和微信群「活动组」的报名，不限关键词";
+        var filtered = new InstructionPlan.Snapshot(rule, List.of(), List.of(), ItemRules.empty(), memory);
+        var removal = AppNotice.localCombined(ApplicationIntake.input(clear, List.of()).local(), filtered, List.of()).plan();
+        var cleared = removal.prepare(true);
+        require(allows(cleared.rule(), qq, group, signup, "普通更新") && !allows(cleared.rule(), qq, group, signup, "转发更新")
+                        && !allows(cleared.rule(), qq, group, reference, "普通更新")
+                        && removal.chatFilterPreview(cleared).contains("不限关键词"),
+                "explicit clearing changes only the selected category and preserves exclusions");
+
+        String topic = "钉钉和飞书的设备审批都收，排除转发，关键词为「校内和竞赛」或QQ";
+        var apps = ApplicationIntake.input(topic, List.of("钉钉", "飞书"));
+        var appRequests = apps.local();
+        require(appRequests.size() == 2 && apps.model("fixture", ignored -> shared(topic, 1, 2)).equals(appRequests),
+                "app name and connector words inside the keyword clause are literals");
+        var device = new AppNotice.Draft("office", "钉钉", appRequests.getFirst().filters(), null);
+        var deviceBinding = device.confirm(device.local()).after();
+        var route = deviceBinding.route(List.of());
+        require(route.accepts(Intake.Source.APP, Intake.Kind.OTHER, "钉钉", "校内和竞赛设备审批待确认")
+                        && route.accepts(Intake.Source.APP, Intake.Kind.OTHER, "钉钉", "QQ设备审批待确认")
+                        && !route.accepts(Intake.Source.APP, Intake.Kind.OTHER, "钉钉", "设备审批待确认")
+                        && !route.accepts(Intake.Source.APP, Intake.Kind.OTHER, "钉钉", "校内和竞赛通知"),
+                "a custom application topic and an explicit keyword are both required");
+
+        String named = "汇入 QQ 群「活动组」和微信群「活动组」的报名，";
+        for (String invalid : List.of("关键词是校内且竞赛", "关键词是", "关键词是校内或", "关键词是校内，关键词是竞赛",
+                "关键词是甲、乙、丙、丁、戊、己、庚、辛、壬")) {
+            try {
+                ApplicationIntake.input(named + invalid, List.of());
+                throw new AssertionError("invalid keyword clause fell through: " + invalid);
+            } catch (IllegalArgumentException rejected) {
+                require(rejected.getMessage().contains("关键词"), "malformed explicit keywords receive feedback");
+            }
         }
     }
 

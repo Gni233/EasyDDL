@@ -300,8 +300,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 notes.add("汇入范围 · " + String.join(" / ", sources));
             }
             for (var filter : chatFilters) {
-                var kinds = filter.kinds().stream().map(kind -> kind.label).toList();
-                notes.add("汇入范围 · " + filter.mention() + " · " + String.join("、", kinds) + " · 排除 " + String.join("、", filter.exclusions()));
+                notes.add("汇入范围 · " + filter.mention() + " · " + filter.summary());
                 filteredGroups.addAll(RememberedGroup.identities(setup.rule(), filter));
             }
         }
@@ -324,6 +323,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 var selected = filter.selected(route.kinds());
                 if (!selected.isEmpty()) scopes.add(new Intake.Scope(selected, route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary());
             }
+            if (filter.clearsKeywords()) scopes.add("不限关键词");
             if (routes.stream().anyMatch(Intake.Rule::currentQqCourses)) scopes.add("作业按本学期课程核对");
             lines.add(filter.mention() + "\n" + String.join("\n", scopes));
         }

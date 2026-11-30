@@ -45,13 +45,14 @@ public final class ChatGroups {
 
     private record FilteredScope(Intake.Scope scope, boolean requiresCourseMatch) {}
 
-    record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions) {
+    record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions, List<String> keywords) {
         Filter {
             group = names(List.of(group)).get(0);
             kinds = kinds.clone();
             exclusions = List.copyOf(exclusions);
-            if (!supports(source) || kinds.isEmpty() || exclusions.isEmpty()) {
-                throw new IllegalArgumentException("请写明群聊、类别与排除词。");
+            if (keywords != null) keywords = List.copyOf(keywords);
+            if (!supports(source) || kinds.isEmpty() || exclusions.isEmpty() && keywords == null) {
+                throw new IllegalArgumentException("请写明群聊、类别及关键词或排除词条件。");
             }
         }
 
@@ -68,9 +69,10 @@ public final class ChatGroups {
             var used = routes.stream().filter(route -> !selected(route.kinds()).isEmpty()).toList();
             var missing = kinds();
             for (var route : used) missing.removeAll(route.kinds());
-            if (used.stream().allMatch(this::alreadyExcluded)) {
+            var addedKeywords = keywords == null ? List.<String>of() : keywords;
+            if (used.stream().allMatch(this::alreadyMatches)) {
                 if (missing.isEmpty()) return current;
-                var scope = new Intake.Scope(missing, List.of(), exclusions);
+                var scope = new Intake.Scope(missing, addedKeywords, exclusions);
                 return current.appendChat(List.of(new Addition(source, List.of(group), scope)));
             }
             var replacements = new LinkedHashSet<FilteredScope>();
@@ -78,13 +80,13 @@ public final class ChatGroups {
                 var excluded = localExclusions(current, route);
                 for (var word : exclusions) if (!containsWord(route.excludedKeywords(), word)) excluded.add(word);
                 if (excluded.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
-                addScope(replacements, route, selected(route.kinds()), List.copyOf(excluded));
+                addScope(replacements, route, selected(route.kinds()), keywords == null ? route.keywords() : keywords, List.copyOf(excluded));
             }
-            if (!missing.isEmpty()) replacements.add(new FilteredScope(new Intake.Scope(missing, List.of(), exclusions), false));
+            if (!missing.isEmpty()) replacements.add(new FilteredScope(new Intake.Scope(missing, addedKeywords, exclusions), false));
             for (var route : routes) {
                 var remaining = route.kinds();
                 remaining.removeAll(kinds);
-                addScope(replacements, route, remaining, List.copyOf(localExclusions(current, route)));
+                addScope(replacements, route, remaining, route.keywords(), List.copyOf(localExclusions(current, route)));
             }
 
             var additions = new ArrayList<Addition>();
@@ -106,11 +108,11 @@ public final class ChatGroups {
         }
 
         private static void addScope(LinkedHashSet<FilteredScope> scopes, Intake.Rule route,
-                                     EnumSet<Intake.Kind> kinds, List<String> excluded) {
+                                     EnumSet<Intake.Kind> kinds, List<String> keywords, List<String> excluded) {
             if (route.currentQqCourses() && kinds.remove(Intake.Kind.HOMEWORK)) {
-                scopes.add(new FilteredScope(new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), route.keywords(), excluded), true));
+                scopes.add(new FilteredScope(new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), keywords, excluded), true));
             }
-            if (!kinds.isEmpty()) scopes.add(new FilteredScope(new Intake.Scope(kinds, route.keywords(), excluded, route.topicKeywords()), false));
+            if (!kinds.isEmpty()) scopes.add(new FilteredScope(new Intake.Scope(kinds, keywords, excluded, route.topicKeywords()), false));
         }
 
         private static LinkedHashSet<String> localExclusions(Intake.Rule current, Intake.Rule route) {
@@ -119,8 +121,9 @@ public final class ChatGroups {
             return local;
         }
 
-        private boolean alreadyExcluded(Intake.Rule route) {
-            return exclusions.stream().allMatch(word -> containsWord(route.excludedKeywords(), word));
+        private boolean alreadyMatches(Intake.Rule route) {
+            return (keywords == null || keywords.equals(route.keywords()))
+                    && exclusions.stream().allMatch(word -> containsWord(route.excludedKeywords(), word));
         }
 
         private static boolean containsWord(List<String> words, String word) {
@@ -129,6 +132,13 @@ public final class ChatGroups {
         }
 
         String mention() { return source.label + "群「" + group + "」"; }
+
+        boolean clearsKeywords() { return keywords != null && keywords.isEmpty(); }
+
+        String summary() {
+            return new Intake.Scope(kinds, keywords == null ? List.of() : keywords, exclusions).summary()
+                    + (clearsKeywords() ? " · 不限关键词" : "");
+        }
     }
 
     public record StopTarget(Addition addition, String group) {

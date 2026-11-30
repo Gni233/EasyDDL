@@ -97,7 +97,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
         for (String clause : requirement.split("[；;\\n]+")) {
             String plain = PREFIX.matcher(Intake.normalize(clause)).replaceFirst("").replaceFirst("[。！!]+$", "").strip();
             if (plain.isEmpty()) continue;
-            if (plain.matches("不限关键词|不限制关键词|取消关键词限制|清除关键词|关键词不限")) {
+            if (clearsKeywords(plain)) {
                 keywords = List.of();
                 continue;
             }
@@ -130,6 +130,10 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
             else return null;
         }
         return new Intake.Scope(kinds, keywords, excluded, scope.topicKeywords());
+    }
+
+    static boolean clearsKeywords(String clause) {
+        return clause.matches("不限关键词|不限制关键词|取消关键词限制|清除关键词|关键词不限");
     }
 
     public static InstructionPlan model(String name, InstructionPlan.Snapshot before, Target target, String raw,
