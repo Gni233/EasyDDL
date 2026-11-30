@@ -21,6 +21,7 @@ import app.luohui.core.SignupMatch;
 import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
@@ -597,13 +598,48 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp, CourseChatGroups.Observation conversation) {
-        Result result = capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation);
+        var zone = ZoneId.systemDefault();
+        var parts = HomeworkNoticeParts.split(source, origin, body, timestamp, zone);
+        Result result = parts.isEmpty()
+                ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null, conversation)
+                : captureHomeworkNotice(source, origin, group, body, timestamp, conversation, zone, parts);
         if (conversation != null && result.id() > 0 && preferences.rule().courseGroup(source, group)) CourseSyncJob.schedule(context);
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
         }
         return result;
+    }
+
+    private Result captureHomeworkNotice(Intake.Source source, String origin, String group, String body, long timestamp,
+                                         CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts) {
+        var database = getWritableDatabase();
+        var afterCommit = new ArrayList<Runnable>();
+        Result delivery = Result.IGNORED;
+        String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
+        String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trim(body, 12_000));
+        database.beginTransaction();
+        try {
+            // A replay of an older, unsplit notice follows its original evidence key.
+            try (var rows = database.rawQuery("SELECT 1 FROM evidence WHERE fingerprint = ?", new String[]{original})) {
+                if (rows.moveToFirst()) parts = List.of(body);
+            }
+            for (String part : parts) {
+                var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
+                        conversation, null, afterCommit);
+                if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
+                        || delivery.id() <= 0) delivery = saved;
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        afterCommit.forEach(Runnable::run);
+        return delivery;
+    }
+
+    private static String messageFingerprint(String scope, Intake.Source source, String sender, String period, String text) {
+        return digest(scope + source.name() + '\n' + sender + '\n' + period + text);
     }
 
     Result captureCourse(String origin, String body, long timestamp) {
@@ -704,7 +740,7 @@ final class InboxStore extends SQLiteOpenHelper {
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String period = platform ? "" : date + '\n';
         String keyText = platform ? HomeworkDates.deduplicationText(text) : text;
-        String fingerprint = digest(web ? scope + "web:" + feedKey : scope + source.name() + '\n' + sender + '\n' + period + keyText);
+        String fingerprint = web ? digest(scope + "web:" + feedKey) : messageFingerprint(scope, source, sender, period, keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
         String homeworkConversation = liveHomework && !web && !sourceKey.isEmpty() && conversation != null

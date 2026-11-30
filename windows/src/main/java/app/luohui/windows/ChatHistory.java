@@ -6,6 +6,7 @@ import app.luohui.core.AgendaSource;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -545,6 +546,16 @@ final class ChatHistory {
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
             var check = app.luohui.core.IntakeProbe.history(rule, channel.source, origin, body, received, zone, homeworkSince, learned);
+            if (!check.included()) {
+                // A keyword exclusion in one assignment must not hide another assignment in the same post.
+                for (var part : HomeworkNoticeParts.split(channel.source, origin, body, received, zone)) {
+                    var match = app.luohui.core.IntakeProbe.history(rule, channel.source, origin, part, received, zone, homeworkSince, learned);
+                    if (match.included()) {
+                        check = match;
+                        break;
+                    }
+                }
+            }
             var candidate = check.candidate();
             if (!check.included() || candidate.kind() == Kind.HOMEWORK && !groupMatchesCourse(channel, origin, course)) return null;
             return new Input(channel, origin, body, received, candidate.kind(), false,

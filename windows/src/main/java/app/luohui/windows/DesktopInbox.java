@@ -25,6 +25,7 @@ import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkMatch;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ItemRules;
@@ -696,15 +697,21 @@ final class DesktopInbox {
     List<Result> capture(List<Input> inputs, List<CalendarCoverage> calendars) throws IOException {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
+        var fragments = new ArrayList<Input>(inputs.size());
+        var boundaries = new ArrayList<Integer>(inputs.size());
         var transfers = new HashMap<Long, Long>();
         var events = new HashMap<Long, List<AgendaActivity>>();
         long id = nextId;
         boolean changed = false;
         for (Input input : inputs) {
-            Result result = merge(working, input, id, transfers, events);
-            results.add(result);
-            changed |= result.added;
-            if (result.added && result.id == id) id++;
+            for (Input part : homeworkNoticeInputs(input, working)) {
+                Result result = merge(working, part, id, transfers, events);
+                fragments.add(part);
+                results.add(result);
+                changed |= result.added;
+                if (result.added && result.id == id) id++;
+            }
+            boundaries.add(results.size());
         }
         if (!calendars.isEmpty()) {
             var coverage = new HashMap<String, CalendarCoverage>();
@@ -745,7 +752,7 @@ final class DesktopInbox {
                 long target = transferredId(result.id, redirects);
                 var decision = reconciled.get(target);
                 var old = before.get(target);
-                var input = inputs.get(index);
+                var input = fragments.get(index);
                 boolean amended = decision == null ? result.changed : old != null && !decision.conflict()
                         && revisedSince(old, decision) && announced.add(target);
                 if (amended && old != null && old.kind == Kind.HOMEWORK && !old.sample) {
@@ -762,7 +769,38 @@ final class DesktopInbox {
             }
             commitMerged(working, id, transfers, events);
         }
-        return results;
+        if (results.size() == inputs.size()) return results;
+        // Callers count deliveries, even when one delivery adds several entries.
+        var deliveries = new ArrayList<Result>(inputs.size());
+        var priority = java.util.Comparator.comparing(Result::added).thenComparing(Result::changed)
+                .thenComparing(Result::evidenceChanged).thenComparing(result -> result.id >= 0);
+        int start = 0;
+        for (int end : boundaries) {
+            deliveries.add(results.subList(start, end).stream().max(priority).orElseThrow());
+            start = end;
+        }
+        return deliveries;
+    }
+
+    private List<Input> homeworkNoticeInputs(Input input, List<Item> working) {
+        if (input.sample || input.key == null || input.chosen != null && input.chosen != Kind.HOMEWORK
+                || !ChatGroups.supports(input.channel.source)) return List.of(input);
+        boolean notification = input.key.startsWith("windows-notification:");
+        boolean history = input.chatRoute != null && (input.key.startsWith("qq-history:") || input.key.startsWith("wechat-copy:"));
+        if (!notification && !history) return List.of(input);
+        var parts = HomeworkNoticeParts.split(input.channel.source, input.origin, input.body, input.time, zone);
+        if (parts.isEmpty()) return List.of(input);
+        String original = digest("live:" + input.key);
+        if (working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)))) {
+            return List.of(input);
+        }
+        String protocol = input.channel == Channel.QQ ? "qq-history" : "wechat-copy";
+        return parts.stream().map(part -> {
+            String key = notification ? input.key + ":homework-part:" + digest(part)
+                    : ChatHistory.evidenceKey(protocol, input.origin, part, input.time);
+            return new Input(input.channel, input.origin, part, input.time, input.chosen, false, key,
+                    input.courseWork, input.feed, input.webAddress, input.chatRoute, input.imported);
+        }).toList();
     }
 
     private static void recordActivity(Map<Long, List<AgendaActivity>> events, long id, AgendaActivity event) {
