@@ -15,22 +15,23 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public final class NotificationCapture extends NotificationListenerService {
     private static final Object CONNECTION = new Object();
     private static final int MAX_REPLAY = 100;
-    private static final Map<Intake.Source, String> pendingReplay = new EnumMap<>(Intake.Source.class);
+    private static final int ALL_RETAINED = Integer.MAX_VALUE;
     private static volatile NotificationCapture connected;
-    private final ExecutorService writer = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
                            CourseChatGroups.Observation conversation) {}
@@ -38,13 +39,9 @@ public final class NotificationCapture extends NotificationListenerService {
     @Override public void onListenerConnected() {
         super.onListenerConnected();
         synchronized (CONNECTION) {
+            if (writer.isShutdown()) return;
             connected = this;
-            var pending = Map.copyOf(pendingReplay);
-            pendingReplay.clear();
-            enqueue(() -> {
-                if (!pending.isEmpty()) replay(pending);
-                captureActive();
-            });
+            enqueue(() -> captureActive(NotificationReplay.SOURCES));
         }
         InboxStore.changed();
     }
@@ -57,16 +54,19 @@ public final class NotificationCapture extends NotificationListenerService {
     static boolean isConnected() { return connected != null; }
 
     static void refreshActive() {
+        refreshActive(NotificationReplay.SOURCES);
+    }
+
+    static void refreshActive(List<Intake.Source> sources) {
         NotificationCapture listener = connected;
-        if (listener != null) listener.enqueue(() -> listener.captureActive());
+        if (listener != null) listener.enqueue(() -> listener.captureActive(sources));
     }
 
     static void replayChanges(Map<Intake.Source, String> changed) {
         if (changed.isEmpty()) return;
         synchronized (CONNECTION) {
             var listener = connected;
-            if (listener == null) pendingReplay.putAll(changed);
-            else listener.enqueue(() -> listener.replay(changed));
+            if (listener != null) listener.enqueue(() -> listener.replay(changed, MAX_REPLAY));
         }
     }
 
@@ -74,36 +74,46 @@ public final class NotificationCapture extends NotificationListenerService {
         var listener = connected;
         if (listener == null) return false;
         return listener.enqueue(() -> {
-            try { listener.replay(Map.of(source, scope)); }
+            try { listener.replay(Map.of(source, scope), MAX_REPLAY); }
             finally { finished.run(); }
         });
     }
 
-    private void replay(Map<Intake.Source, String> changed) {
-        if (connected != this || !new Preferences(this).capturing()) return;
+    private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit) {
+        if (scopes.isEmpty() || connected != this || !new Preferences(this).capturing()) return Map.of();
         StatusBarNotification[] active;
-        RankingMap ranking;
+        RankingMap ranking = null;
         try {
             active = getActiveNotifications();
-            ranking = getCurrentRanking();
         } catch (RuntimeException unavailable) {
             active = null;
-            ranking = null;
         }
-        try { replayRetained(this, changed, active, ranking, () -> connected == this); }
-        catch (RuntimeException unavailable) { Log.w("Luohui", "Could not recheck retained notifications."); }
+        if (active != null) {
+            try { ranking = getCurrentRanking(); }
+            catch (RuntimeException unavailable) { /* The available notification bodies can still be read. */ }
+        }
+        try { return replayRetained(this, scopes, active, ranking, () -> connected == this, limit); }
+        catch (RuntimeException unavailable) {
+            Log.w("Luohui", "Could not recheck retained notifications.");
+            return Map.of();
+        }
     }
 
     static void replayRetained(Context context, Map<Intake.Source, String> expected, StatusBarNotification[] active,
                                RankingMap ranking, BooleanSupplier attached) {
+        replayRetained(context, expected, active, ranking, attached, MAX_REPLAY);
+    }
+
+    private static Map<Intake.Source, String> replayRetained(Context context, Map<Intake.Source, String> expected, StatusBarNotification[] active,
+                                                             RankingMap ranking, BooleanSupplier attached, int limit) {
         var preferences = new Preferences(context);
-        if (!attached.getAsBoolean() || !preferences.capturing()) return;
+        if (!attached.getAsBoolean() || !preferences.capturing()) return Map.of();
         var rule = preferences.rule();
         var selected = new EnumMap<Intake.Source, String>(Intake.Source.class);
         expected.forEach((source, scope) -> {
             if (scope.equals(NotificationReplay.scope(rule, source))) selected.put(source, scope);
         });
-        if (selected.isEmpty()) return;
+        if (selected.isEmpty()) return Map.of();
         var retained = new EnumMap<Intake.Source, List<Payload>>(Intake.Source.class);
         var groups = new EnumMap<Intake.Source, List<CourseChatGroups.Observation>>(Intake.Source.class);
         if (active != null) for (var posted : active) {
@@ -117,30 +127,42 @@ public final class NotificationCapture extends NotificationListenerService {
             groups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source),
                     () -> CourseChatGroups.observe(context, source, observations)));
         }
+        var batch = new ArrayList<Payload>();
+        var counts = new EnumMap<Intake.Source, int[]>(Intake.Source.class);
+        var partial = EnumSet.noneOf(Intake.Source.class);
+        for (var source : selected.keySet()) {
+            counts.put(source, new int[2]);
+            var all = retained.getOrDefault(source, List.of());
+            if (all.size() <= limit) batch.addAll(all);
+            else {
+                partial.add(source);
+                all.stream().sorted(Comparator.comparingLong(Payload::at).reversed()).limit(limit).forEach(batch::add);
+            }
+        }
+        batch.sort(Comparator.comparingLong(Payload::at));
+        var empty = new EnumMap<Intake.Source, String>(Intake.Source.class);
         try (var store = new InboxStore(context)) {
+            for (var payload : batch) {
+                if (!attached.getAsBoolean()) return Map.of();
+                var source = payload.source;
+                var count = counts.get(source);
+                preferences.withNotificationScope(source, selected.get(source), () -> {
+                    count[0]++;
+                    try { if (save(store, payload)) count[1]++; }
+                    catch (RuntimeException unavailable) { partial.add(source); }
+                });
+            }
             for (var entry : selected.entrySet()) {
-                if (!attached.getAsBoolean()) return;
+                if (!attached.getAsBoolean()) return Map.of();
                 var source = entry.getKey();
-                var all = retained.getOrDefault(source, List.of());
-                var batch = all.stream().sorted(Comparator.comparingLong(Payload::at).reversed()).limit(MAX_REPLAY)
-                        .sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
-                int[] saved = {0, 0};
-                boolean[] partial = {all.size() > MAX_REPLAY};
-                for (var payload : batch) {
-                    if (!attached.getAsBoolean()) return;
-                    if (!preferences.withNotificationScope(source, entry.getValue(), () -> {
-                        saved[0]++;
-                        try { if (save(store, payload)) saved[1]++; }
-                        catch (RuntimeException unavailable) { partial[0] = true; }
-                    })) break;
-                }
-                if (!attached.getAsBoolean()) return;
-                var outcome = active == null ? NotificationReplay.Outcome.UNAVAILABLE : partial[0]
+                var count = counts.get(source);
+                var outcome = active == null ? NotificationReplay.Outcome.UNAVAILABLE : partial.contains(source)
                         ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
                 preferences.withNotificationScope(source, entry.getValue(), () -> {
+                    if (count[0] == 0) empty.put(source, entry.getValue());
                     try {
                         NotificationReplay.remember(context.getFilesDir().toPath(), source, new NotificationReplay.Check(
-                                entry.getValue(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(saved[0], saved[1])));
+                                entry.getValue(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1])));
                     } catch (java.io.IOException unavailable) {
                         Log.w("Luohui", "Could not save notification replay coverage.");
                     }
@@ -148,29 +170,21 @@ public final class NotificationCapture extends NotificationListenerService {
             }
         }
         InboxStore.changed();
+        return empty;
     }
 
-    private void captureActive() {
-        var preferences = new Preferences(this);
-        if (connected != this || !preferences.capturing()) return;
-        try {
-            StatusBarNotification[] active = getActiveNotifications();
-            if (active == null) return;
-            var conversations = new LinkedHashMap<String, CourseChatGroups.Observation>();
-            RankingMap ranking;
-            try { ranking = getCurrentRanking(); } catch (RuntimeException unavailable) { ranking = null; }
-            var groups = new EnumMap<Intake.Source, List<CourseChatGroups.Observation>>(Intake.Source.class);
-            for (var posted : active) {
-                var group = chatConversation(posted, ranking);
-                if (group == null) continue;
-                conversations.put(posted.getKey(), group);
-                groups.computeIfAbsent(source(posted), ignored -> new ArrayList<>()).add(group);
-            }
-            groups.forEach((source, observed) -> CourseChatGroups.observe(this, source, observed));
-            java.util.Arrays.sort(active, Comparator.comparingLong(StatusBarNotification::getPostTime));
-            for (StatusBarNotification posted : active) capture(posted, true, conversations.get(posted.getKey()));
-        } catch (RuntimeException unavailable) {
-            Log.w("Luohui", "Active notifications unavailable: " + unavailable.getClass().getSimpleName());
+    private void captureActive(List<Intake.Source> sources) {
+        var rule = new Preferences(this).rule();
+        var scopes = new EnumMap<Intake.Source, String>(Intake.Source.class);
+        for (var source : sources) {
+            String scope = NotificationReplay.scope(rule, source);
+            if (!scope.isEmpty()) scopes.put(source, scope);
+        }
+        var empty = replay(scopes, ALL_RETAINED);
+        if (!empty.isEmpty()) {
+            // The system can populate individual apps' active notifications just after binding the listener.
+            try { writer.schedule(() -> replay(empty, ALL_RETAINED), 1, TimeUnit.SECONDS); }
+            catch (RejectedExecutionException disconnected) { /* The next connection reads the current rules. */ }
         }
     }
 
@@ -183,16 +197,16 @@ public final class NotificationCapture extends NotificationListenerService {
             if (conversation != null) {
                 CourseChatGroups.observe(this, source(posted), Collections.singletonList(conversation));
             }
-            capture(posted, false, conversation);
+            capture(posted, conversation);
         });
     }
 
-    private void capture(StatusBarNotification posted, boolean backlog, CourseChatGroups.Observation courseConversation) {
+    private void capture(StatusBarNotification posted, CourseChatGroups.Observation courseConversation) {
         var source = source(posted);
         if (source == null) return;
         var preferences = new Preferences(this);
         if (!preferences.capturing() || !preferences.rule().usesSource(source)) return;
-        for (var payload : payloads(posted, source, backlog, courseConversation)) record(payload);
+        for (var payload : payloads(posted, source, false, courseConversation)) record(payload);
     }
 
     private static Intake.Source source(StatusBarNotification posted) {
@@ -275,8 +289,8 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     @Override public void onDestroy() {
-        detach();
         writer.shutdown();
+        detach();
         super.onDestroy();
     }
 

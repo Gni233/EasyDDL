@@ -9,6 +9,7 @@ import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
+import app.luohui.core.Intake;
 import app.luohui.android.CourseSync.Report;
 import app.luohui.android.CourseSync.State;
 
@@ -372,7 +373,7 @@ final class CourseDiscovery {
         try { roster.save(context.getFilesDir().toPath()); }
         catch (IOException unavailable) { return false; }
         if (before == null || !before.scope().equals(roster.scope()) || !before.targets().equals(roster.targets())) {
-            NotificationCapture.refreshActive();
+            NotificationCapture.refreshActive(List.of(Intake.Source.QQ));
             InboxStore.changed();
         }
         return true;
