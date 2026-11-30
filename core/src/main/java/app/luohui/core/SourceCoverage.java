@@ -94,13 +94,13 @@ public final class SourceCoverage {
     }
 
     public static List<String> websites(Intake.Rule rule, List<FeedChecks.SourceStatus> sources, List<PendingWebsites.Pending> checking,
-                                        String schedule, LongFunction<String> date, Intake.Scope awaitingAddress) {
+                                        String schedule, LongFunction<String> date, List<PendingWebAddress.Entry> awaitingAddress) {
         var details = web(false, rule, sources, checking, schedule, date);
-        if (awaitingAddress == null) return details;
-        String waiting = PendingWebAddress.summary(awaitingAddress);
-        if (checking.isEmpty() && sources.stream().allMatch(FeedChecks.SourceStatus::calendar)) return List.of(waiting);
+        if (awaitingAddress.isEmpty()) return details;
+        var waiting = PendingWebAddress.summaries(awaitingAddress);
+        if (checking.isEmpty() && sources.stream().allMatch(FeedChecks.SourceStatus::calendar)) return waiting;
         var lines = new ArrayList<>(details);
-        lines.add(waiting);
+        lines.addAll(waiting);
         return List.copyOf(lines);
     }
 }

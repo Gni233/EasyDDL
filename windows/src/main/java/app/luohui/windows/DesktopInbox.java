@@ -174,7 +174,7 @@ final class DesktopInbox {
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
     private boolean calendarAddressPending;
-    private Intake.Scope pendingWebAddress;
+    private List<PendingWebAddress.Entry> pendingWebAddresses = List.of();
     private long nextId = 1;
     private String syncJournal = "";
     private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
@@ -511,11 +511,11 @@ final class DesktopInbox {
     ItemRules itemRules() { return itemRules; }
 
     InstructionPlan.Snapshot ruleSnapshot() {
-        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(), calendarAddressPending, pendingWebAddress);
+        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(), calendarAddressPending, pendingWebAddresses);
     }
 
     boolean calendarAddressPending() { return calendarAddressPending; }
-    Intake.Scope pendingWebAddress() { return pendingWebAddress; }
+    List<PendingWebAddress.Entry> pendingWebAddresses() { return pendingWebAddresses; }
 
     AgendaQuery recentAgenda() { return recentAgenda; }
     AgendaSelection agendaSelection() { return agendaSelection; }
@@ -598,7 +598,7 @@ final class DesktopInbox {
         var memory = plan.remember(preview).retainObservations(instructionMemory);
         if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
         else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection,
-                recentlyOpened, discussion, Map.of(), Map.of(), 0, plan.calendarAddressPendingAfter(), plan.pendingWebAddressAfter());
+                recentlyOpened, discussion, Map.of(), Map.of(), 0, plan.calendarAddressPendingAfter(), plan.pendingWebAddressesAfter());
         return true;
     }
 
@@ -1695,7 +1695,7 @@ final class DesktopInbox {
             feeds = List.copyOf(addresses);
             pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
             calendarAddressPending = Boolean.parseBoolean(values.getProperty("calendarAddressPending", "false"));
-            pendingWebAddress = PendingWebAddress.decode(values.getProperty("pendingWebAddress", ""));
+            pendingWebAddresses = PendingWebAddress.decode(values.getProperty("pendingWebAddress", ""));
             ArrayList<Item> saved = new ArrayList<>();
             var savedActivity = new HashMap<Long, List<AgendaActivity>>();
             var savedUpdates = new HashMap<Long, AgendaUpdate>();
@@ -1850,14 +1850,14 @@ final class DesktopInbox {
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
                         Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough) throws IOException {
         commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed,
-                transfers, events, reviewedThrough, calendarAddressPending, pendingWebAddress);
+                transfers, events, reviewedThrough, calendarAddressPending, pendingWebAddresses);
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
                         Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
-                        boolean awaitingCalendarAddress, Intake.Scope awaitingWebAddress) throws IOException {
+                        boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
@@ -1895,7 +1895,7 @@ final class DesktopInbox {
         put(values, "feeds", newFeeds.size());
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
         if (awaitingCalendarAddress) put(values, "calendarAddressPending", true);
-        if (awaitingWebAddress != null) put(values, "pendingWebAddress", PendingWebAddress.encode(awaitingWebAddress));
+        if (!awaitingWebAddresses.isEmpty()) put(values, "pendingWebAddress", PendingWebAddress.encode(awaitingWebAddresses));
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());
         for (int i = 0; i < updated.size(); i++) {
@@ -1926,7 +1926,7 @@ final class DesktopInbox {
         feeds = List.copyOf(newFeeds);
         pendingWebsites = List.copyOf(waiting);
         calendarAddressPending = awaitingCalendarAddress;
-        pendingWebAddress = awaitingWebAddress;
+        pendingWebAddresses = awaitingWebAddresses;
         itemRules = processing;
         instructionMemory = memory;
         recentAgenda = agenda;

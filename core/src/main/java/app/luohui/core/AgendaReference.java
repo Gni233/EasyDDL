@@ -11,7 +11,7 @@ public record AgendaReference(boolean query, int ordinal, Intake.Kind kind, bool
             + "(?:(?:那|这)(?:一)?[条项]|事项)?"
             + "|(?:刚才|刚刚)的?(?:那|这)(?:一)?[条项]|这(?:一)?[条项]";
     private static final String QUERY = "(?:(?:刚才|刚刚|刚|上次)查(?:到)?的|(?:上次|刚才)查询的|查询结果(?:中|里)的?)";
-    private static final String ORDER_NUMBER = "[0-9]{1,3}|[一二两三四五六七八九]|[一二两三四五六七八九]?十[一二三四五六七八九]?";
+    static final String ORDER_NUMBER = "[0-9]{1,3}|[一二两三四五六七八九]|[一二两三四五六七八九]?十[一二三四五六七八九]?";
     private static final String ORDER = "第(?:" + ORDER_NUMBER + ")[条项个]";
     private static final String QUERY_ITEM = "(?:" + ORDER + "|(?:那|这)(?:一)?[条项])";
     private static final String KIND = "(?:事项|作业|报名|资料|日程)?";

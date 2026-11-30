@@ -64,10 +64,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern SCOPED_REMINDER = Pattern.compile("(?i)(?:qq|微信|学习通|网页|作业|报名|资料|事项|课程|这类|那类)"
             + "[^，,。；;]{0,42}(?:提前[^，,。；;]{0,18}(?:提醒|分钟|小时|天)|不(?:用|再|需要)?提醒|关闭[^，,。；;]{0,8}提醒)");
     private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及|顺便|还)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
-            + "|汇入|接入|同步|跟进|添加|收录|追加|新增|收(?=\\s*(?:qq|微信|网页|网站)))",
+            + "|汇入|接入|同步|跟进|添加|收录|追加|新增|收(?=\\s*(?:qq|微信|网页|网站|" + PendingWebAddress.NEW_SITE + ")))",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅|再|也|还|顺便|同时)\\s*)?"
-            + "(?:汇入|接入|同步|跟进|添加|收录|追加|新增|加上|收(?=\\s*(?:qq|微信|网页|网站)))", Pattern.CASE_INSENSITIVE);
+            + "(?:汇入|接入|同步|跟进|添加|收录|追加|新增|加上|收(?=\\s*(?:qq|微信|网页|网站|"
+            + PendingWebAddress.NEW_SITE + ")))", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?="
             + "(?<chat>(?:qq|微信)\\s*(?:群聊|群)\\s*[「『“\"])"
             + "|" + PendingWebAddress.NEW_SITE
@@ -80,10 +81,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
-                           InstructionMemory memory, boolean calendarAddressPending, Intake.Scope pendingWebAddress) {
+                           InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses) {
         public Snapshot {
             feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
             pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
+            pendingWebAddresses = List.copyOf(pendingWebAddresses);
         }
 
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items, InstructionMemory memory) {
@@ -92,7 +94,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                         InstructionMemory memory, boolean calendarAddressPending) {
-            this(intake, feeds, pending, items, memory, calendarAddressPending, null);
+            this(intake, feeds, pending, items, memory, calendarAddressPending, List.of());
         }
     }
 
@@ -116,11 +118,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return intake == null || intake.calendar() == null ? before.calendarAddressPending : intake.calendar().needsAddress();
     }
 
-    public Intake.Scope pendingWebAddressAfter() {
-        return intake == null || intake.webAddress() == null ? before.pendingWebAddress : intake.webAddress().waiting();
+    public List<PendingWebAddress.Entry> pendingWebAddressesAfter() {
+        return intake == null || intake.webAddress() == null ? before.pendingWebAddresses : intake.webAddress().apply(before.pendingWebAddresses);
     }
 
-    public boolean awaitsWebAddress() { return intake != null && intake.webAddress() != null && intake.webAddress().waiting() != null; }
+    public boolean awaitsWebAddress() { return intake != null && intake.webAddress() != null && !intake.webAddress().waiting().isEmpty(); }
 
     public String addressPreview(IntakeConnections.Setup setup) {
         if (intake != null && intake.webAddress() != null && intakeText.isEmpty() && website == null && group == null) {
@@ -130,7 +132,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public static InstructionPlan resumeWebAddress(String address, Snapshot before) {
-        requirePendingWebAddress(before);
+        return resumeWebAddress(address, before, PendingWebAddress.target(before.pendingWebAddresses, null));
+    }
+
+    public static InstructionPlan resumeWebAddress(String address, Snapshot before, PendingWebAddress.Entry target) {
+        requirePendingWebAddress(before, target);
         var addresses = FeedReader.addresses(address);
         if (addresses.isEmpty()) throw new IllegalArgumentException("请填写网页或 RSS 源的 HTTPS 地址。");
         if (addresses.stream().anyMatch(source -> before.feeds.contains(source)
@@ -138,11 +144,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             throw new IllegalArgumentException("此地址已有汇入范围，请填写新网页的地址。");
         }
         return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
-                .withWebAddress(PendingWebAddress.FILL, new PendingWebAddress.Change(null, addresses));
+                .withWebAddress(PendingWebAddress.FILL, new PendingWebAddress.Change(List.of(), target, addresses));
     }
 
-    private static void requirePendingWebAddress(Snapshot before) {
-        if (before.pendingWebAddress == null) throw new IllegalArgumentException("当前没有等待填写地址的网页。");
+    public static InstructionPlan cancelWebAddress(Snapshot before, PendingWebAddress.Entry target) {
+        requirePendingWebAddress(before, target);
+        return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                .withWebAddress(PendingWebAddress.CANCEL, new PendingWebAddress.Change(List.of(), target, List.of()));
+    }
+
+    private static void requirePendingWebAddress(Snapshot before, PendingWebAddress.Entry target) {
+        if (!before.pendingWebAddresses.contains(target)) throw new IllegalArgumentException("这条网页接入请求已改变，请从汇入状态重新打开。");
     }
 
     public String calendarPreview(IntakeConnections.Setup setup) {
@@ -174,7 +186,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public IntakeConnections.Setup prepare() {
         if (adjustment != null) return adjustment.prepare(before);
         var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
-        if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before, base);
+        if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), base);
         if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();
         if (group != null) rule = group.group().apply(rule, group.scope());
@@ -210,8 +222,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (CANCEL_CALENDAR_ADDRESS.equals(requirement)) notes.add("已取消待接入的日历");
             if (intake != null && intake.webAddress() != null) {
                 var change = intake.webAddress();
-                notes.add(change.waiting() != null ? PendingWebAddress.summary(change.waiting()) : change.addresses().isEmpty()
-                        ? PendingWebAddress.CANCEL : "网页汇入 · " + before.pendingWebAddress.summary());
+                notes.add(!change.waiting().isEmpty() ? String.join(" · ", PendingWebAddress.summaries(change.waiting())) : change.addresses().isEmpty()
+                        ? PendingWebAddress.CANCEL : "网页汇入 · " + change.target().scope().summary());
             }
             if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
             else if (intake != null && (intake.calendar() == null && intake.webAddress() == null || !intakeText.isEmpty())) {
@@ -259,7 +271,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
         var resumed = resumeCalendarReply(text, before);
         if (resumed != null) return resumed;
-        var resumedWeb = resumeWebReply(text, before);
+        var resumedWeb = webAddressFollowUp(text, before);
         if (resumedWeb != null) return resumedWeb;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
@@ -276,11 +288,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var webAddress = deferredWebPart(text);
         if (webAddress != null) {
-            var scope = PendingWebAddress.scope(before.intake, webAddress.filters());
-            if (scope == null) throw new IllegalArgumentException("请用模型理解新网页要收录的信息范围。");
+            var entries = new ArrayList<PendingWebAddress.Entry>();
+            for (String filters : webAddress.filters()) {
+                var scope = PendingWebAddress.scope(before.intake, filters);
+                if (scope == null) throw new IllegalArgumentException("请用模型理解新网页要收录的信息范围。");
+                entries.add(PendingWebAddress.Entry.create(scope));
+            }
             var rest = webAddress.other().isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
                     : local(webAddress.other(), before, previous);
-            return rest.withWebAddress(original, new PendingWebAddress.Change(scope, List.of()));
+            return rest.withWebAddress(original, new PendingWebAddress.Change(entries, null, List.of()));
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -346,7 +362,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
         var resumed = resumeCalendarReply(text, before);
         if (resumed != null) return resumed;
-        var resumedWeb = resumeWebReply(text, before);
+        var resumedWeb = webAddressFollowUp(text, before);
         if (resumedWeb != null) return resumedWeb;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
@@ -364,11 +380,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var webAddress = deferredWebPart(text);
         if (webAddress != null) {
-            var scope = PendingWebAddress.scope(name, before, webAddress.filters(), complete);
+            var entries = new ArrayList<PendingWebAddress.Entry>();
+            for (String filters : webAddress.filters()) entries.add(PendingWebAddress.Entry.create(PendingWebAddress.scope(name, before, filters, complete)));
             String restText = itemHint && !webAddress.other().isEmpty() ? ITEMS_PREFIX + webAddress.other() : webAddress.other();
             var rest = restText.isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
                     : model(name, restText, before, previous, complete);
-            return rest.withWebAddress(original, new PendingWebAddress.Change(scope, List.of()));
+            return rest.withWebAddress(original, new PendingWebAddress.Change(entries, null, List.of()));
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -673,36 +690,32 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 adjustment, memoryProposal);
     }
 
-    private static InstructionPlan resumeWebReply(String text, Snapshot before) {
-        if (PendingWebAddress.CANCEL.equals(Intake.normalize(text).replaceFirst("[。！!]+$", ""))) {
-            requirePendingWebAddress(before);
-            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
-                    .withWebAddress(PendingWebAddress.CANCEL, new PendingWebAddress.Change(null, List.of()));
-        }
-        if (before.pendingWebAddress == null) return null;
-        String address = PendingWebAddress.reply(text);
-        return address == null ? null : resumeWebAddress(address, before);
+    public static InstructionPlan webAddressFollowUp(String text, Snapshot before) {
+        var reply = PendingWebAddress.reply(text);
+        if (reply == null || before.pendingWebAddresses.isEmpty() && !reply.cancel() && reply.position() == null) return null;
+        var target = PendingWebAddress.target(before.pendingWebAddresses, reply.position());
+        return reply.cancel() ? cancelWebAddress(before, target) : resumeWebAddress(reply.address(), before, target);
     }
 
-    private record WebAddressPart(String filters, String other) {}
+    private record WebAddressPart(List<String> filters, String other) {}
 
     private static WebAddressPart deferredWebPart(String text) {
         if (!PendingWebAddress.MENTION.matcher(text).find()) return null;
         var parts = split(text);
         var others = new ArrayList<String>();
-        var wanted = new ArrayList<String>();
-        boolean found = false;
+        var scopes = new ArrayList<String>();
         for (int i = 0; i < parts.clauses().size(); i++) {
             String clause = parts.restore(parts.clauses().get(i));
-            var request = PendingWebAddress.REQUEST.matcher(Intake.normalize(clause));
+            String normalized = Intake.normalize(clause);
+            if (!scopes.isEmpty() && PendingWebAddress.MENTION.matcher(normalized).lookingAt()) normalized = "汇入 " + normalized;
+            var request = PendingWebAddress.REQUEST.matcher(normalized);
             String next = i + 1 < parts.clauses().size() ? parts.restore(parts.clauses().get(i + 1)) : "";
             if (!request.matches() || !FeedReader.literalAddresses(clause).isEmpty()
                     || !next.isEmpty() && FeedReader.withoutLinks(next).isBlank() || !PublicSources.requested(clause).isEmpty()) {
                 others.add(clause);
                 continue;
             }
-            if (found) throw new IllegalArgumentException("请分别确认两个还没有地址的网页范围。");
-            found = true;
+            var wanted = new ArrayList<String>();
             String filters = request.group(1).strip();
             if (!filters.isEmpty()) wanted.add(PendingWebAddress.FILTER.matcher(filters).find() ? filters : "只收" + filters);
             while (i + 1 < parts.clauses().size()) {
@@ -711,8 +724,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 wanted.add(filter);
                 i++;
             }
+            scopes.add(String.join("；", wanted));
         }
-        return found ? new WebAddressPart(String.join("；", wanted), String.join("，", others)) : null;
+        return scopes.isEmpty() ? null : new WebAddressPart(scopes, String.join("，", others));
     }
 
     private static InstructionPlan resumeCalendarReply(String text, Snapshot before) {
