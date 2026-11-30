@@ -102,6 +102,7 @@ public final class GitHubSyncCases {
         require(incomplete.creates == 0, "repeated metadata pages cannot drive indefinite requests or creation");
         verifySignInAndRecovery(initial);
         verifyInstallationRequired();
+        verifyReinstallResumesExistingWorkspace(initial);
     }
 
     private static void verifyInstallationRequired() throws Exception {
@@ -141,6 +142,65 @@ public final class GitHubSyncCases {
         api.createDenied = false;
         require(reopened.finishSetup().phase() == GitHubSyncSession.Phase.CONNECTED && reopened.status().hasRecoveryKey()
                 && api.exists && api.privateRepo, "continue after authorized installation provisions the same private workspace");
+    }
+
+    private static void verifyReinstallResumesExistingWorkspace(SyncState initial) throws Exception {
+        var app = new GitHubAuthorization.App("fixture-client", "fixture-app");
+        var credentials = new GitHubAuthorization(app, (path, fields) -> {
+            throw new AssertionError("reinstalling must not involve a new device request");
+        }, () -> FIRST, millis -> {});
+        var credential = new GitHubAuthorization.Token("ghu_" + "a".repeat(32), refreshFixture("a"),
+                FIRST + 28_800_000, FIRST + 15_897_600_000L);
+        var api = new FakeApi();
+        var repo = new GitHubSync(api);
+        java.util.function.Function<String, GitHubSync> originalAuthorization = token -> {
+            require(token.equals(credential.access()), "retain the original account token after reinstallation");
+            return repo;
+        };
+        var vault = new MemoryVault();
+        var clock = new java.util.concurrent.atomic.AtomicLong(FIRST);
+        var first = new GitHubSyncSession(app, credentials, vault, originalAuthorization, clock::get);
+        first.authorize(credential);
+        first.finishSetup();
+        first.sync(new MemoryInbox(initial));
+        String key = first.recoveryKey();
+        byte[] originalCiphertext = api.encrypted.clone();
+        var otherVault = new MemoryVault();
+        var other = new GitHubSyncSession(app, credentials, otherVault, originalAuthorization, clock::get);
+        other.authorize(credential);
+        require(other.finishSetup().phase() == GitHubSyncSession.Phase.RECOVERY_KEY, "another device waits for the existing key");
+
+        var changed = initial.edit(A, Map.of(ITEM, item(FIRST + 120_000, true)), Set.of(), null);
+        var queued = new MemoryInbox(changed);
+        api.installationStatus = 200;
+        api.metadataHidden = true;
+        require(installationRequired(() -> first.sync(queued)) && installationRequired(() -> other.restoreKey(key))
+                && api.creates == 1 && api.writes == 1 && java.util.Arrays.equals(api.encrypted, originalCiphertext)
+                && queued.applied == 0, "installation loss stops both synchronization and key verification without changing either inbox");
+        var resumed = new GitHubSyncSession(app, credentials, vault, originalAuthorization, clock::get);
+        var resumedOther = new GitHubSyncSession(app, credentials, otherVault, originalAuthorization, clock::get);
+        require(resumed.status().phase() == GitHubSyncSession.Phase.INSTALL_APP && resumed.status().lastSuccess() == FIRST
+                && resumed.recoveryKey().equals(key) && resumedOther.status().phase() == GitHubSyncSession.Phase.INSTALL_APP
+                && !resumedOther.status().hasRecoveryKey(), "both devices retain their installation wait and existing recovery status on restart");
+        int installationReads = api.installationReads;
+        int prepared = queued.prepared;
+        require(installationRequired(() -> resumed.sync(queued)) && installationRequired(() -> resumedOther.restoreKey(key))
+                && api.installationReads == installationReads && queued.prepared == prepared,
+                "pending reinstallation skips background probes and inbox preparation");
+
+        api.installationTotal = 1;
+        api.installationAccount = api.ownerId;
+        api.metadataHidden = false;
+        clock.incrementAndGet();
+        require(resumed.finishSetup().phase() == GitHubSyncSession.Phase.CONNECTED
+                && resumedOther.finishSetup().phase() == GitHubSyncSession.Phase.RECOVERY_KEY,
+                "reinstalling reconnects the same private repository for both devices");
+        resumed.sync(queued);
+        resumedOther.restoreKey(key);
+        var restored = new MemoryInbox(SyncState.empty());
+        resumedOther.sync(restored);
+        require(resumed.status().lastSuccess() == clock.get() && resumed.recoveryKey().equals(key) && api.creates == 1
+                && api.writes == 2 && restored.state.sameRevision(changed), "queued edits reach the other device in the original encrypted workspace");
     }
 
     private static void verifySignInAndRecovery(SyncState initial) throws Exception {
@@ -355,9 +415,11 @@ public final class GitHubSyncCases {
 
     private static final class MemoryInbox implements GitHubSyncSession.Inbox {
         SyncState state;
+        int prepared, applied;
+
         MemoryInbox(SyncState state) { this.state = state; }
-        @Override public SyncState prepare(UUID workspace) { return state; }
-        @Override public void apply(UUID workspace, SyncState incoming) { state = incoming; }
+        @Override public SyncState prepare(UUID workspace) { prepared++; return state; }
+        @Override public void apply(UUID workspace, SyncState incoming) { applied++; state = incoming; }
     }
 
     private static SyncState.Item item(long due, boolean done) {
@@ -506,6 +568,12 @@ public final class GitHubSyncCases {
         catch (GitHubSync.RepositoryAccessRequired expected) { return true; }
         catch (IOException other) { return false; }
         throw new AssertionError("expected sync to stop");
+    }
+
+    private static boolean installationRequired(Attempt attempt) throws Exception {
+        try { attempt.run(); }
+        catch (GitHubSync.AppInstallationRequired expected) { return true; }
+        return false;
     }
 
     private static void require(boolean valid, String reason) {

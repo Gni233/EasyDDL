@@ -107,9 +107,12 @@ public final class GitHubSync {
         try {
             return saved == null ? locateOrCreate(account).binding : verify(account, saved).binding;
         } catch (RepositoryAccessRequired denied) {
-            if (installationMissing(account)) throw new AppInstallationRequired();
-            throw denied;
+            throw installationOrAccessFailure(account, denied);
         }
+    }
+
+    private IOException installationOrAccessFailure(Account account, RepositoryAccessRequired denied) {
+        return installationMissing(account) ? new AppInstallationRequired() : denied;
     }
 
     private boolean installationMissing(Account account) {
@@ -135,13 +138,19 @@ public final class GitHubSync {
     }
 
     boolean hasState(Binding binding) throws IOException {
-        return readHead(verify(account(), binding)) != null;
+        return boundHead(binding) != null;
     }
 
     void verifyRecoveryKey(Binding binding, String recoveryKey) throws IOException {
-        var head = readHead(verify(account(), binding));
+        var head = boundHead(binding);
         if (head == null) throw new IOException("同步仓库还没有可恢复的事项。");
         SyncEnvelope.open(binding.workspace, recoveryKey, head.ciphertext());
+    }
+
+    private SyncExchange.Head boundHead(Binding binding) throws IOException {
+        var account = account();
+        try { return readHead(verify(account, binding)); }
+        catch (RepositoryAccessRequired denied) { throw installationOrAccessFailure(account, denied); }
     }
 
     public SyncState exchange(Binding binding, String recoveryKey, SyncState local) throws IOException {
@@ -182,8 +191,10 @@ public final class GitHubSync {
                 throw repositoryFailure(result);
             }
         };
-        var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target);
-        return new BoundState(target.current, merged);
+        try {
+            var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target);
+            return new BoundState(target.current, merged);
+        } catch (RepositoryAccessRequired denied) { throw installationOrAccessFailure(account, denied); }
     }
 
     private RepositoryData locateOrCreate(Account account) throws IOException {

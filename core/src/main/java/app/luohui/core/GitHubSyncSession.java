@@ -86,20 +86,14 @@ public final class GitHubSyncSession {
             write(ready);
             return status(ready);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
-        catch (GitHubSync.AppInstallationRequired missing) {
-            if (!saved.appInstallationRequired) write(saved.withInstallationRequired(true));
-            throw missing;
-        } catch (GitHubSync.RepositoryAccessRequired unavailable) {
-            if (saved.appInstallationRequired) {
-                saved = saved.withInstallationRequired(false);
-                write(saved);
-            }
-            throw rememberRepositoryAccess(saved, unavailable);
+        catch (GitHubSync.AppInstallationRequired | GitHubSync.RepositoryAccessRequired unavailable) {
+            throw rememberAccessFailure(saved, unavailable);
         }
     }
 
     public synchronized Status restoreKey(String recoveryKey) throws IOException {
         var saved = current();
+        if (saved.appInstallationRequired) throw new GitHubSync.AppInstallationRequired();
         if (saved.binding == null || saved.repositoryCheckPending) throw new IOException("请先完成 GitHub 仓库连接。");
         String key = recoveryKey.strip();
         try {
@@ -108,12 +102,15 @@ public final class GitHubSyncSession {
             write(ready);
             return status(ready);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
-        catch (GitHubSync.RepositoryAccessRequired unavailable) { throw rememberRepositoryAccess(saved, unavailable); }
+        catch (GitHubSync.AppInstallationRequired | GitHubSync.RepositoryAccessRequired unavailable) {
+            throw rememberAccessFailure(saved, unavailable);
+        }
     }
 
     public synchronized Status sync(Inbox inbox) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var saved = current();
+        if (saved.appInstallationRequired) throw new GitHubSync.AppInstallationRequired();
         if (saved.key == null || saved.binding == null) throw new IOException("请先完成跨设备同步设置。");
         var workspace = saved.binding.workspace();
         var local = inbox.prepare(workspace);
@@ -125,7 +122,9 @@ public final class GitHubSyncSession {
             write(checked);
             return status(checked);
         } catch (GitHubSync.SignInRequired expired) { throw signInAgain(saved); }
-        catch (GitHubSync.RepositoryAccessRequired unavailable) { throw rememberRepositoryAccess(saved, unavailable); }
+        catch (GitHubSync.AppInstallationRequired | GitHubSync.RepositoryAccessRequired unavailable) {
+            throw rememberAccessFailure(saved, unavailable);
+        }
     }
 
     public synchronized String recoveryKey() throws IOException {
@@ -157,11 +156,11 @@ public final class GitHubSyncSession {
         return new GitHubSync.SignInRequired();
     }
 
-    private GitHubSync.RepositoryAccessRequired rememberRepositoryAccess(Saved saved, GitHubSync.RepositoryAccessRequired unavailable)
-            throws IOException {
-        if (saved.binding != null && !saved.repositoryAccessRequired) {
-            write(new Saved(saved.token, saved.binding, saved.key, saved.lastSuccess, true, saved.repositoryCheckPending,
-                    saved.appInstallationRequired));
+    private IOException rememberAccessFailure(Saved saved, IOException unavailable) throws IOException {
+        boolean missing = unavailable instanceof GitHubSync.AppInstallationRequired;
+        boolean denied = !missing && saved.binding != null;
+        if (saved.appInstallationRequired != missing || saved.repositoryAccessRequired != denied) {
+            write(new Saved(saved.token, saved.binding, saved.key, saved.lastSuccess, denied, saved.repositoryCheckPending, missing));
         }
         return unavailable;
     }
