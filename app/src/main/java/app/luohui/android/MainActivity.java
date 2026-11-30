@@ -34,6 +34,7 @@ import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
+import app.luohui.core.PendingWebAddress;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
@@ -1163,12 +1164,15 @@ public final class MainActivity extends Activity {
         }
         for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, Paper.INK, false), 5);
         if (preferences.calendarAddressPending()) ui.add(web, ui.text(InstructionPlan.CALENDAR_WAITING, 13, Paper.INK, false), 5);
+        var awaitingWeb = preferences.pendingWebAddress();
+        if (awaitingWeb != null) ui.add(web, ui.text(PendingWebAddress.summary(awaitingWeb), 13, Paper.INK, false), 5);
         var webActions = ui.row();
         webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
         if (activeFeeds) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
         ui.add(web, webActions, 8);
         if (!waiting.isEmpty()) ui.add(web, ui.button("待接入网页", false, this::managePendingWebsites), 5);
-        if (preferences.calendarAddressPending()) ui.add(web, ui.button(InstructionPlan.CALENDAR_ADDRESS, false, this::editCalendarAddress), 5);
+        if (preferences.calendarAddressPending()) ui.add(web, ui.button(InstructionPlan.CALENDAR_ADDRESS, false, () -> editSourceAddress(true)), 5);
+        if (awaitingWeb != null) ui.add(web, ui.button(PendingWebAddress.FILL, false, () -> editSourceAddress(false)), 5);
         ui.add(body, web, 10);
 
         LinearLayout rules = ui.panel(Paper.SURFACE);
@@ -1720,12 +1724,20 @@ public final class MainActivity extends Activity {
         if (web || calendar) {
             var sources = WebFeedJob.checks(this).coverage(preferences.webFeeds(), rule, Reminders::date);
             String schedule = WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排检查";
-            if (web) addCoverage(content, dialog, "网页", String.join("\n", SourceCoverage.web(false, rule, sources,
-                    preferences.pendingWebsites(), schedule, Reminders::date)), "管理网页源", this::manageFeeds);
+            if (web) {
+                var scope = preferences.pendingWebAddress();
+                var card = addCoverage(content, dialog, "网页", String.join("\n", SourceCoverage.websites(rule, sources,
+                        preferences.pendingWebsites(), schedule, Reminders::date, scope)), scope == null ? "管理网页源" : PendingWebAddress.FILL,
+                        scope == null ? this::manageFeeds : () -> editSourceAddress(false));
+                if (scope != null) ui.add(card, ui.button(PendingWebAddress.CANCEL, false, () -> {
+                    dialog.dismiss();
+                    if (preferences.pendingWebAddress() != null) confirmPlan(InstructionPlan.local(PendingWebAddress.CANCEL, preferences.ruleSnapshot()));
+                }), 5);
+            }
             if (calendar) {
                 boolean waiting = preferences.calendarAddressPending();
                 var card = addCoverage(content, dialog, "日历", String.join("\n", SourceCoverage.calendars(rule, sources, schedule, Reminders::date, waiting)),
-                        waiting ? InstructionPlan.CALENDAR_ADDRESS : "管理网页与日历", waiting ? this::editCalendarAddress : this::manageFeeds);
+                        waiting ? InstructionPlan.CALENDAR_ADDRESS : "管理网页与日历", waiting ? () -> editSourceAddress(true) : this::manageFeeds);
                 if (waiting) ui.add(card, ui.button(InstructionPlan.CANCEL_CALENDAR_ADDRESS, false, () -> {
                     dialog.dismiss();
                     if (preferences.calendarAddressPending()) confirmPlan(InstructionPlan.local(InstructionPlan.CANCEL_CALENDAR_ADDRESS, preferences.ruleSnapshot()));
@@ -2529,7 +2541,7 @@ public final class MainActivity extends Activity {
         var course = setup != null && (setup.connections().web() || setup.connections().needsCalendarAddress())
                 ? IntakeConnections.Course.NONE : IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
-            String preview = plan.calendarPreview(setup);
+            String preview = plan.addressPreview(setup);
             if (preview.isEmpty()) preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
@@ -2586,7 +2598,7 @@ public final class MainActivity extends Activity {
                     ruleChanged(plan.before().intake(), setup.rule(), message);
                     if (!plan.stoppingOnly()) {
                         if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
-                        else connectIntakeSources(setup.connections());
+                        else connectIntakeSources(setup.connections(), plan.awaitsWebAddress());
                     }
                 });
             } catch (Exception invalid) {
@@ -2649,7 +2661,7 @@ public final class MainActivity extends Activity {
         if (!message.isEmpty()) toast(message);
     }
 
-    private void connectIntakeSources(IntakeConnections plan) {
+    private void connectIntakeSources(IntakeConnections plan, boolean awaitsWebAddress) {
         LinearLayout actions = dialogContent();
         var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).create();
         boolean granted = listenerGranted();
@@ -2678,29 +2690,35 @@ public final class MainActivity extends Activity {
             ui.add(actions, ui.button("选择课程平台", false, () ->
                     chooseCourse("课程平台", provider -> LinkRouter.connect(this, provider))), 6);
         }
-        if (plan.web() && preferences.webFeeds().isEmpty() && plan.needsFeedAddress()) {
-            ui.add(actions, ui.button("填写网页源地址", false, this::manageFeeds), 6);
+        if (!awaitsWebAddress && plan.web() && preferences.webFeeds().isEmpty() && plan.needsFeedAddress()) {
+            ui.add(actions, ui.button(PendingWebAddress.FILL, false, this::manageFeeds), 6);
         }
+        if (awaitsWebAddress) ui.add(actions, ui.button(PendingWebAddress.FILL, false, () -> {
+            dialog.dismiss();
+            editSourceAddress(false);
+        }), 6);
         if (plan.needsCalendarAddress()) ui.add(actions, ui.button(InstructionPlan.CALENDAR_ADDRESS, false, () -> {
             dialog.dismiss();
-            editCalendarAddress();
+            editSourceAddress(true);
         }), 6);
         if (actions.getChildCount() != 0) dialog.show();
     }
 
-    private void editCalendarAddress() {
+    private void editSourceAddress(boolean calendar) {
         var snapshot = preferences.ruleSnapshot();
-        if (!snapshot.calendarAddressPending()) return;
+        if (calendar ? !snapshot.calendarAddressPending() : snapshot.pendingWebAddress() == null) return;
         var content = dialogContent();
-        var input = field("日历提供的 HTTPS 地址", "", 1);
+        var input = field(calendar ? "日历提供的 HTTPS 地址" : "网页或 RSS 源的 HTTPS 地址", "", 1);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         ui.add(content, input, 0);
-        var dialog = new AlertDialog.Builder(this).setTitle(InstructionPlan.CALENDAR_ADDRESS).setView(content)
-                .setNegativeButton("取消", null).setPositiveButton("接入日历", null).create();
+        if (!calendar) ui.add(content, ui.text(snapshot.pendingWebAddress().summary(), 13, Paper.INK, false), 6);
+        var dialog = new AlertDialog.Builder(this).setTitle(calendar ? InstructionPlan.CALENDAR_ADDRESS : PendingWebAddress.FILL).setView(content)
+                .setNegativeButton("取消", null).setPositiveButton(calendar ? "接入日历" : "接入网页", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
-                var plan = InstructionPlan.resumeCalendar(input.getText().toString(), snapshot);
+                var plan = calendar ? InstructionPlan.resumeCalendar(input.getText().toString(), snapshot)
+                        : InstructionPlan.resumeWebAddress(input.getText().toString(), snapshot);
                 var setup = plan.prepare();
                 dialog.dismiss();
                 applyIntakePlan(plan, setup, IntakeConnections.Course.NONE);

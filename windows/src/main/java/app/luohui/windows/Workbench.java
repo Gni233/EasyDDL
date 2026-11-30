@@ -42,6 +42,7 @@ import app.luohui.core.AgendaStatus;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PendingWebAddress;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
@@ -161,7 +162,8 @@ public final class Workbench {
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
-    private final JButton pendingCalendarButton = button(InstructionPlan.CALENDAR_ADDRESS, false, event -> editCalendarAddress());
+    private final JButton pendingCalendarButton = button(InstructionPlan.CALENDAR_ADDRESS, false, event -> editSourceAddress(true));
+    private final JButton pendingWebAddressButton = button(PendingWebAddress.FILL, false, event -> editSourceAddress(false));
     private final JButton stopChatButton = button("停止一条群聊汇入", false, event -> stopChatRule());
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final JButton courseSyncButton = button("立即同步课程", false, event -> refreshCourses(true));
@@ -412,6 +414,7 @@ public final class Workbench {
         webActions.add(button("立即更新", false, event -> refreshFeeds(true)));
         webActions.add(pendingWebButton);
         webActions.add(pendingCalendarButton);
+        webActions.add(pendingWebAddressButton);
         add(web, webActions, 0);
         add(setup, web, 14);
 
@@ -1649,12 +1652,22 @@ public final class Workbench {
         if (web || calendar) {
             var sources = feedChecks.coverage(inbox.feeds(), rule, this::date);
             String schedule = syncing ? "正在检查" : "运行期间约每 15 分钟检查";
-            if (web) addCoverage(body, "网页", String.join("\n", SourceCoverage.web(false, rule, sources, inbox.pendingWebsites(), schedule, this::date)),
-                    "管理网页源", this::manageFeeds);
+            if (web) {
+                var scope = inbox.pendingWebAddress();
+                var card = addCoverage(body, "网页", String.join("\n", SourceCoverage.websites(rule, sources, inbox.pendingWebsites(), schedule,
+                        this::date, scope)), scope == null ? "管理网页源" : PendingWebAddress.FILL,
+                        scope == null ? this::manageFeeds : () -> editSourceAddress(false));
+                if (scope != null) add(card, button(PendingWebAddress.CANCEL, false, event -> {
+                    SwingUtilities.getWindowAncestor(body).dispose();
+                    SwingUtilities.invokeLater(() -> {
+                        if (inbox.pendingWebAddress() != null) confirmPlan(InstructionPlan.local(PendingWebAddress.CANCEL, inbox.ruleSnapshot()));
+                    });
+                }), 5);
+            }
             if (calendar) {
                 boolean waiting = inbox.calendarAddressPending();
                 var card = addCoverage(body, "日历", String.join("\n", SourceCoverage.calendars(rule, sources, schedule, this::date, waiting)),
-                        waiting ? InstructionPlan.CALENDAR_ADDRESS : "管理网页与日历", waiting ? this::editCalendarAddress : this::manageFeeds);
+                        waiting ? InstructionPlan.CALENDAR_ADDRESS : "管理网页与日历", waiting ? () -> editSourceAddress(true) : this::manageFeeds);
                 if (waiting) add(card, button(InstructionPlan.CANCEL_CALENDAR_ADDRESS, false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> cancelPendingCalendar());
@@ -2515,7 +2528,7 @@ public final class Workbench {
         var course = IntakeConnections.courseAddition(plan.intakeText());
         if (setup != null) {
             if (setup.connections().web() || setup.connections().needsCalendarAddress()) course = IntakeConnections.Course.NONE;
-            String preview = plan.calendarPreview(setup);
+            String preview = plan.addressPreview(setup);
             if (preview.isEmpty()) preview = course == IntakeConnections.Course.NONE ? previewIntake(plan.intake(), setup)
                     : IntakeConnections.courseAdditionPreview(course, setup.rule());
             if (!preview.isEmpty()) sections.add(preview);
@@ -2577,13 +2590,13 @@ public final class Workbench {
                 var qq = chatSettings.get(Channel.QQ);
                 if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
                 if (course != IntakeConnections.Course.NONE) openAddedCourse(course);
-                else connectIntakeSources(setup.connections(), plan.before().intake());
+                else connectIntakeSources(setup.connections(), plan.before().intake(), plan.awaitsWebAddress());
             });
             if (plan.changesItems()) status.setText("规则已应用。");
         });
     }
 
-    private void connectIntakeSources(IntakeConnections plan, Rule previous) {
+    private void connectIntakeSources(IntakeConnections plan, Rule previous, boolean awaitsWebAddress) {
         if (connectionsWindow != null) connectionsWindow.dispose();
         JPanel form = column(PAPER);
         form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
@@ -2623,11 +2636,15 @@ public final class Workbench {
         }
         if (plan.web()) {
             if (!inbox.feeds().isEmpty()) refreshDueFeeds();
-            else if (plan.needsFeedAddress()) add(form, button("填写网页源地址", false, event -> manageFeeds()), 7);
+            else if (plan.needsFeedAddress() && !awaitsWebAddress) add(form, button(PendingWebAddress.FILL, false, event -> manageFeeds()), 7);
         }
+        if (awaitsWebAddress) add(form, button(PendingWebAddress.FILL, false, event -> {
+            connectionsWindow.dispose();
+            editSourceAddress(false);
+        }), 7);
         if (plan.needsCalendarAddress()) add(form, button(InstructionPlan.CALENDAR_ADDRESS, false, event -> {
             connectionsWindow.dispose();
-            editCalendarAddress();
+            editSourceAddress(true);
         }), 7);
         if (form.getComponentCount() == 0) return;
         connectionsWindow = new JDialog(frame, "接入信息源");
@@ -4073,26 +4090,30 @@ public final class Workbench {
         var waiting = inbox.pendingWebsites();
         pendingWebButton.setVisible(!waiting.isEmpty());
         pendingCalendarButton.setVisible(inbox.calendarAddressPending());
+        var awaitingWeb = inbox.pendingWebAddress();
+        pendingWebAddressButton.setVisible(awaitingWeb != null);
         String activity = inbox.rule().activeWebFeeds(feeds).isEmpty() && !enabled && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
                 : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : syncing ? "正在检查网页源" : "运行期间约每 15 分钟检查";
         var details = new ArrayList<>(feedChecks.describe(feeds, inbox.rule(), this::date));
         if (inbox.calendarAddressPending()) details.add(InstructionPlan.CALENDAR_WAITING);
+        if (awaitingWeb != null) details.add(PendingWebAddress.summary(awaitingWeb));
         for (var site : waiting) details.add(enabled && site.equals(checkingWebsite)
                 ? site.candidate().publisher() + " · 正在核对" : site.summary(enabled, this::date));
         webState.setText(activity + (details.isEmpty() ? "" : "\n" + String.join("\n", details)));
     }
 
-    private void editCalendarAddress() {
+    private void editSourceAddress(boolean calendar) {
         var snapshot = inbox.ruleSnapshot();
-        if (!snapshot.calendarAddressPending()) return;
+        if (calendar ? !snapshot.calendarAddressPending() : snapshot.pendingWebAddress() == null) return;
         var input = new JTextField(36);
         var form = column(PAPER);
-        add(form, label("日历提供的 HTTPS 地址", 13, INK, false), 6);
+        add(form, label(calendar ? "日历提供的 HTTPS 地址" : "网页或 RSS 源的 HTTPS 地址", 13, INK, false), 6);
         add(form, input, 0);
-        while (ask(InstructionPlan.CALENDAR_ADDRESS, form, "接入日历")) {
+        if (!calendar) add(form, wrapped(snapshot.pendingWebAddress().summary(), PAPER), 6);
+        while (ask(calendar ? InstructionPlan.CALENDAR_ADDRESS : PendingWebAddress.FILL, form, calendar ? "接入日历" : "接入网页")) {
             try {
-                var plan = InstructionPlan.resumeCalendar(input.getText(), snapshot);
+                var plan = calendar ? InstructionPlan.resumeCalendar(input.getText(), snapshot) : InstructionPlan.resumeWebAddress(input.getText(), snapshot);
                 applyIntakePlan(plan, plan.prepare(), IntakeConnections.Course.NONE);
                 return;
             } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }

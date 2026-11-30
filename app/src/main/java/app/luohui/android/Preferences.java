@@ -10,6 +10,7 @@ import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PendingWebAddress;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
@@ -116,7 +117,8 @@ final class Preferences {
 
     InstructionPlan.Snapshot ruleSnapshot() {
         synchronized (WEB_SETTINGS) {
-            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed(), calendarAddressPending());
+            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed(),
+                    calendarAddressPending(), pendingWebAddress());
         }
     }
 
@@ -245,7 +247,8 @@ final class Preferences {
         synchronized (WEB_SETTINGS) {
             if (!ruleSnapshot().equals(plan.before())) return false;
             var editor = preview == null ? store.edit() : ruleEditor(preview.rule(), preview.connections().notifications(), preview.feeds(), preview.pending());
-            if (preview != null) editor.putBoolean("calendarAddressPending", plan.calendarAddressPendingAfter());
+            if (preview != null) editor.putBoolean("calendarAddressPending", plan.calendarAddressPendingAfter())
+                    .putString("pendingWebAddress", PendingWebAddress.encode(plan.pendingWebAddressAfter()));
             if (plan.items() != null) editor.putString("itemRules", plan.items().json().toString());
             var current = instructionMemory();
             var memory = plan.remember(preview).retainObservations(current);
@@ -258,6 +261,7 @@ final class Preferences {
     List<String> webFeeds() { return FeedReader.addresses(store.getString("webFeeds", "")); }
 
     boolean calendarAddressPending() { return store.getBoolean("calendarAddressPending", false); }
+    Intake.Scope pendingWebAddress() { return PendingWebAddress.decode(store.getString("pendingWebAddress", "")); }
 
     interface WebWrite { void save(List<String> configured) throws IOException, InterruptedException; }
 

@@ -70,6 +70,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + "(?:汇入|接入|同步|跟进|添加|收录|追加|新增|加上|收(?=\\s*(?:qq|微信|网页|网站)))", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?="
             + "(?<chat>(?:qq|微信)\\s*(?:群聊|群)\\s*[「『“\"])"
+            + "|" + PendingWebAddress.NEW_SITE
             + "|(?:网页|网站|rss|atom)\\s*(?:上的?|的)?\\s*(?:活动报名|会议日程|作业|资料|报名|公告|会议|日程)?\\s*[:：]?\\s*⟦"
             + "|(?:" + CalendarFeed.SOURCE_NAME + "|日程)\\s*[:：]?\\s*⟦"
             + "|" + CalendarFeed.SOURCE_NAME + "\\s*(?:[，,；;。！？!?\\r\\n]|$))",
@@ -79,7 +80,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
-                           InstructionMemory memory, boolean calendarAddressPending) {
+                           InstructionMemory memory, boolean calendarAddressPending, Intake.Scope pendingWebAddress) {
         public Snapshot {
             feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
             pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
@@ -87,6 +88,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items, InstructionMemory memory) {
             this(intake, feeds, pending, items, memory, false);
+        }
+
+        public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
+                        InstructionMemory memory, boolean calendarAddressPending) {
+            this(intake, feeds, pending, items, memory, calendarAddressPending, null);
         }
     }
 
@@ -108,6 +114,35 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public boolean changesItems() { return items != null && !items.equals(before.items); }
     public boolean calendarAddressPendingAfter() {
         return intake == null || intake.calendar() == null ? before.calendarAddressPending : intake.calendar().needsAddress();
+    }
+
+    public Intake.Scope pendingWebAddressAfter() {
+        return intake == null || intake.webAddress() == null ? before.pendingWebAddress : intake.webAddress().waiting();
+    }
+
+    public boolean awaitsWebAddress() { return intake != null && intake.webAddress() != null && intake.webAddress().waiting() != null; }
+
+    public String addressPreview(IntakeConnections.Setup setup) {
+        if (intake != null && intake.webAddress() != null && intakeText.isEmpty() && website == null && group == null) {
+            return setup.connections().feedPreview();
+        }
+        return calendarPreview(setup);
+    }
+
+    public static InstructionPlan resumeWebAddress(String address, Snapshot before) {
+        requirePendingWebAddress(before);
+        var addresses = FeedReader.addresses(address);
+        if (addresses.isEmpty()) throw new IllegalArgumentException("请填写网页或 RSS 源的 HTTPS 地址。");
+        if (addresses.stream().anyMatch(source -> before.feeds.contains(source)
+                || before.pending.stream().anyMatch(item -> item.candidate().address().equals(source)))) {
+            throw new IllegalArgumentException("此地址已有汇入范围，请填写新网页的地址。");
+        }
+        return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                .withWebAddress(PendingWebAddress.FILL, new PendingWebAddress.Change(null, addresses));
+    }
+
+    private static void requirePendingWebAddress(Snapshot before) {
+        if (before.pendingWebAddress == null) throw new IllegalArgumentException("当前没有等待填写地址的网页。");
     }
 
     public String calendarPreview(IntakeConnections.Setup setup) {
@@ -132,13 +167,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
     public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
     public boolean stoppingOnly() {
-        return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null
+        return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null && intake.webAddress() == null
                 && before.intake.chatAdditions().containsAll(intake.rule().chatAdditions());
     }
 
     public IntakeConnections.Setup prepare() {
         if (adjustment != null) return adjustment.prepare(before);
         var base = intake == null ? null : IntakeConnections.prepare(before.intake, intake, before.feeds, before.pending, intakeText);
+        if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before, base);
         if (website == null && group == null) return base;
         var rule = base == null ? before.intake : base.rule();
         if (group != null) rule = group.group().apply(rule, group.scope());
@@ -172,8 +208,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
             if (intake != null && intake.calendar() != null && intake.calendar().needsAddress()) notes.add(CALENDAR_WAITING);
             if (CANCEL_CALENDAR_ADDRESS.equals(requirement)) notes.add("已取消待接入的日历");
+            if (intake != null && intake.webAddress() != null) {
+                var change = intake.webAddress();
+                notes.add(change.waiting() != null ? PendingWebAddress.summary(change.waiting()) : change.addresses().isEmpty()
+                        ? PendingWebAddress.CANCEL : "网页汇入 · " + before.pendingWebAddress.summary());
+            }
             if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
-            else if (intake != null && (intake.calendar() == null || !intakeText.isEmpty())) {
+            else if (intake != null && (intake.calendar() == null && intake.webAddress() == null || !intakeText.isEmpty())) {
                 var rule = setup.rule();
                 var sources = new ArrayList<String>();
                 for (var source : rule.sources()) {
@@ -192,6 +233,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             notes.add(added.isEmpty() ? "事项规则 · " + items.summary() : new ItemRules(added).summary());
         }
         var ids = setup == null ? List.<String>of() : RememberedWebsite.confirmed(before, intake, intakeText, setup, website);
+        if (setup != null && intake != null && intake.webAddress() != null) intake.webAddress().addresses().stream().map(RememberedWebsite::id).forEach(ids::add);
         var chatIds = setup == null ? List.<String>of() : RememberedGroup.confirmed(intake, intakeText, before.intake, setup.rule(), group);
         return notes.isEmpty() ? before.memory : before.memory.remember(requirement, String.join(" / ", notes), ids, chatIds);
     }
@@ -217,6 +259,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
         var resumed = resumeCalendarReply(text, before);
         if (resumed != null) return resumed;
+        var resumedWeb = resumeWebReply(text, before);
+        if (resumedWeb != null) return resumedWeb;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
@@ -229,6 +273,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var rest = calendar.other().isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
                     : local(calendar.other(), before, previous);
             return rest.withCalendar(original, calendar.request());
+        }
+        var webAddress = deferredWebPart(text);
+        if (webAddress != null) {
+            var scope = PendingWebAddress.scope(before.intake, webAddress.filters());
+            if (scope == null) throw new IllegalArgumentException("请用模型理解新网页要收录的信息范围。");
+            var rest = webAddress.other().isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    : local(webAddress.other(), before, previous);
+            return rest.withWebAddress(original, new PendingWebAddress.Change(scope, List.of()));
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -294,6 +346,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
         var resumed = resumeCalendarReply(text, before);
         if (resumed != null) return resumed;
+        var resumedWeb = resumeWebReply(text, before);
+        if (resumedWeb != null) return resumedWeb;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
@@ -307,6 +361,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var rest = restText.isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
                     : model(name, restText, before, previous, complete);
             return rest.withCalendar(original, calendar.request());
+        }
+        var webAddress = deferredWebPart(text);
+        if (webAddress != null) {
+            var scope = PendingWebAddress.scope(name, before, webAddress.filters(), complete);
+            String restText = itemHint && !webAddress.other().isEmpty() ? ITEMS_PREFIX + webAddress.other() : webAddress.other();
+            var rest = restText.isEmpty() ? intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    : model(name, restText, before, previous, complete);
+            return rest.withWebAddress(original, new PendingWebAddress.Change(scope, List.of()));
         }
         if (AgendaStatus.refers(text)) {
             if (previous == null) throw new IllegalArgumentException(AgendaSelection.MISSING);
@@ -601,6 +663,57 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     private record CalendarParts(String other, CalendarFeed.IntakeRequest request) {}
+
+    private InstructionPlan withWebAddress(String original, PendingWebAddress.Change request) {
+        if (action != null || memoryProposal != null || adjustment != null) {
+            throw new IllegalArgumentException("请单独确认事项操作或记忆，再添加网页汇入。");
+        }
+        var draft = intake == null ? new ModelRules.Draft(before.intake, List.of()) : intake;
+        return new InstructionPlan(before, draft.withWebAddress(request), intakeText, items, original, website, group, query, action,
+                adjustment, memoryProposal);
+    }
+
+    private static InstructionPlan resumeWebReply(String text, Snapshot before) {
+        if (PendingWebAddress.CANCEL.equals(Intake.normalize(text).replaceFirst("[。！!]+$", ""))) {
+            requirePendingWebAddress(before);
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    .withWebAddress(PendingWebAddress.CANCEL, new PendingWebAddress.Change(null, List.of()));
+        }
+        if (before.pendingWebAddress == null) return null;
+        String address = PendingWebAddress.reply(text);
+        return address == null ? null : resumeWebAddress(address, before);
+    }
+
+    private record WebAddressPart(String filters, String other) {}
+
+    private static WebAddressPart deferredWebPart(String text) {
+        if (!PendingWebAddress.MENTION.matcher(text).find()) return null;
+        var parts = split(text);
+        var others = new ArrayList<String>();
+        var wanted = new ArrayList<String>();
+        boolean found = false;
+        for (int i = 0; i < parts.clauses().size(); i++) {
+            String clause = parts.restore(parts.clauses().get(i));
+            var request = PendingWebAddress.REQUEST.matcher(Intake.normalize(clause));
+            String next = i + 1 < parts.clauses().size() ? parts.restore(parts.clauses().get(i + 1)) : "";
+            if (!request.matches() || !FeedReader.literalAddresses(clause).isEmpty()
+                    || !next.isEmpty() && FeedReader.withoutLinks(next).isBlank() || !PublicSources.requested(clause).isEmpty()) {
+                others.add(clause);
+                continue;
+            }
+            if (found) throw new IllegalArgumentException("请分别确认两个还没有地址的网页范围。");
+            found = true;
+            String filters = request.group(1).strip();
+            if (!filters.isEmpty()) wanted.add(PendingWebAddress.FILTER.matcher(filters).find() ? filters : "只收" + filters);
+            while (i + 1 < parts.clauses().size()) {
+                String filter = parts.restore(parts.clauses().get(i + 1));
+                if (!PendingWebAddress.FILTER.matcher(filter).find()) break;
+                wanted.add(filter);
+                i++;
+            }
+        }
+        return found ? new WebAddressPart(String.join("；", wanted), String.join("，", others)) : null;
+    }
 
     private static InstructionPlan resumeCalendarReply(String text, Snapshot before) {
         if (CANCEL_CALENDAR_ADDRESS.equals(Intake.normalize(text).replaceFirst("[。！!]+$", ""))) {
