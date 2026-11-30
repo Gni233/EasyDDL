@@ -234,19 +234,20 @@ internal static class LuohuiBridge
         }
         Status("ALLOWED", "");
         var notifications = await listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask();
-        var emitted = sources.ToDictionary(source => source, source => 0, StringComparer.Ordinal);
+        var emitted = sources.ToDictionary(source => source, source => new HashSet<Tuple<string, string>>(), StringComparer.Ordinal);
         var partial = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in notifications.OrderByDescending(item => item.CreationTime))
         {
             var toast = ReadToast(item, sources);
-            if (toast == null) continue;
-            if (emitted[toast.Source] >= maxPerSource)
+            if (toast == null || partial.Contains(toast.Source)) continue;
+            var deliveries = emitted[toast.Source];
+            if (!deliveries.Add(Tuple.Create(toast.Key, toast.Title))) continue;
+            if (deliveries.Count > maxPerSource)
             {
                 partial.Add(toast.Source);
                 continue;
             }
             WriteToast(toast);
-            emitted[toast.Source]++;
         }
         if (listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed)
         {

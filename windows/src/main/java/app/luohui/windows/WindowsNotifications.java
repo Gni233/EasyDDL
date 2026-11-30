@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake;
+import app.luohui.core.NotificationReplay;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Input;
 
@@ -9,9 +10,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.EnumMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -61,7 +62,7 @@ final class WindowsNotifications {
     }
 
     static Snapshot readSnapshot(BufferedReader reader, Set<Intake.Source> sources) throws IOException {
-        var messages = new ArrayList<Input>();
+        var messages = new LinkedHashSet<Input>();
         var partial = EnumSet.noneOf(Intake.Source.class);
         var counts = new EnumMap<Intake.Source, Integer>(Intake.Source.class);
         boolean allowed = false;
@@ -85,10 +86,10 @@ final class WindowsNotifications {
                 if (!allowed || done) return Snapshot.UNAVAILABLE;
                 var decoded = decode(line);
                 if (decoded == null) partial.addAll(sources);
-                else if (sources.contains(decoded.channel().source)) {
+                else if (sources.contains(decoded.channel().source) && !messages.contains(decoded)) {
                     var source = decoded.channel().source;
                     int count = counts.merge(source, 1, Integer::sum);
-                    if (count <= 100) messages.add(decoded); else partial.add(source);
+                    if (count <= NotificationReplay.MAX_MESSAGES_PER_SOURCE) messages.add(decoded); else partial.add(source);
                 }
             }
         }

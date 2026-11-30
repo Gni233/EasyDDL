@@ -18,8 +18,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,7 +30,6 @@ import java.util.concurrent.TimeUnit;
 
 public final class NotificationCapture extends NotificationListenerService {
     private static final Object CONNECTION = new Object();
-    private static final int MAX_REPLAY = 100;
     private static final int ALL_RETAINED = Integer.MAX_VALUE;
     private static volatile NotificationCapture connected;
     private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
@@ -66,7 +67,7 @@ public final class NotificationCapture extends NotificationListenerService {
         if (changed.isEmpty()) return;
         synchronized (CONNECTION) {
             var listener = connected;
-            if (listener != null) listener.enqueue(() -> listener.replay(changed, MAX_REPLAY));
+            if (listener != null) listener.enqueue(() -> listener.replay(changed, NotificationReplay.MAX_MESSAGES_PER_SOURCE));
         }
     }
 
@@ -74,7 +75,7 @@ public final class NotificationCapture extends NotificationListenerService {
         var listener = connected;
         if (listener == null) return false;
         return listener.enqueue(() -> {
-            try { listener.replay(Map.of(source, scope), MAX_REPLAY); }
+            try { listener.replay(Map.of(source, scope), NotificationReplay.MAX_MESSAGES_PER_SOURCE); }
             finally { finished.run(); }
         });
     }
@@ -101,7 +102,7 @@ public final class NotificationCapture extends NotificationListenerService {
 
     static void replayRetained(Context context, Map<Intake.Source, String> expected, StatusBarNotification[] active,
                                RankingMap ranking, BooleanSupplier attached) {
-        replayRetained(context, expected, active, ranking, attached, MAX_REPLAY);
+        replayRetained(context, expected, active, ranking, attached, NotificationReplay.MAX_MESSAGES_PER_SOURCE);
     }
 
     private static Map<Intake.Source, String> replayRetained(Context context, Map<Intake.Source, String> expected, StatusBarNotification[] active,
@@ -114,25 +115,25 @@ public final class NotificationCapture extends NotificationListenerService {
             if (scope.equals(NotificationReplay.scope(rule, source))) selected.put(source, scope);
         });
         if (selected.isEmpty()) return Map.of();
-        var retained = new EnumMap<Intake.Source, List<Payload>>(Intake.Source.class);
-        var groups = new EnumMap<Intake.Source, List<CourseChatGroups.Observation>>(Intake.Source.class);
+        var retained = new EnumMap<Intake.Source, Set<Payload>>(Intake.Source.class);
+        var groups = new EnumMap<Intake.Source, Set<CourseChatGroups.Observation>>(Intake.Source.class);
         if (active != null) for (var posted : active) {
             var source = source(posted);
             if (source == null || !selected.containsKey(source)) continue;
             var conversation = chatConversation(posted, ranking);
-            if (conversation != null) groups.computeIfAbsent(source, ignored -> new ArrayList<>()).add(conversation);
-            retained.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(payloads(posted, source, conversation));
+            if (conversation != null) groups.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).add(conversation);
+            retained.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).addAll(payloads(posted, source, conversation));
         }
         if (attached.getAsBoolean()) {
             groups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source),
-                    () -> CourseChatGroups.observe(context, source, observations)));
+                    () -> CourseChatGroups.observe(context, source, List.copyOf(observations))));
         }
         var batch = new ArrayList<Payload>();
         var counts = new EnumMap<Intake.Source, int[]>(Intake.Source.class);
         var partial = EnumSet.noneOf(Intake.Source.class);
         for (var source : selected.keySet()) {
             counts.put(source, new int[2]);
-            var all = retained.getOrDefault(source, List.of());
+            var all = retained.getOrDefault(source, Set.of());
             if (all.size() <= limit) batch.addAll(all);
             else {
                 partial.add(source);
@@ -235,7 +236,7 @@ public final class NotificationCapture extends NotificationListenerService {
         long timestamp = posted.getPostTime();
         Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
         if (messages != null && messages.length > 0) {
-            var read = new ArrayList<Payload>();
+            var read = new LinkedHashSet<Payload>();
             int first = Math.max(0, messages.length - Notification.MessagingStyle.MAXIMUM_RETAINED_MESSAGES);
             for (int i = first; i < messages.length; i++) {
                 if (!(messages[i] instanceof Bundle entry)) continue;
@@ -250,8 +251,7 @@ public final class NotificationCapture extends NotificationListenerService {
                 read.add(new Payload(source, origin, group, message, sentAt, courseConversation));
             }
             if (!read.isEmpty()) {
-                read.sort(Comparator.comparingLong(Payload::at));
-                return read;
+                return read.stream().sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
             }
         }
         String body = text(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));

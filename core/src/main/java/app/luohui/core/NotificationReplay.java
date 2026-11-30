@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.function.LongFunction;
 
 public final class NotificationReplay {
+    public static final int MAX_MESSAGES_PER_SOURCE = 100;
     public static final List<Intake.Source> SOURCES = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
 
     public enum Outcome { CHECKED, PARTIAL, UNAVAILABLE }
