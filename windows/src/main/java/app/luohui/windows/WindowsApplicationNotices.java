@@ -18,7 +18,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /** Device-local application identities and their confirmed notification ranges. */
@@ -66,13 +65,15 @@ final class WindowsApplicationNotices {
     static String key(String id) { return id.toLowerCase(Locale.ROOT); }
 
     boolean change(AppNotice.Binding before, AppNotice.Binding after) throws Exception {
+        return change(List.of(new AppNotice.Change(before, after)));
+    }
+
+    boolean change(List<AppNotice.Change> changes) throws Exception {
         if (!read().equals(bindings)) throw new IOException("本机应用通知设置已变化，请重开轻松汇后再试。");
-        String identity = after == null ? before.identity() : after.identity();
-        if (!Objects.equals(bindings.get(identity), before)) return false;
-        var updated = new LinkedHashMap<>(bindings);
+        var updated = AppNotice.apply(bindings, changes);
+        if (updated == null) return false;
         var names = new LinkedHashMap<>(knownNames());
-        if (after != null) names.put(identity, after.label());
-        if (after == null) updated.remove(identity); else updated.put(identity, after);
+        for (var change : changes) if (change.after() != null) names.put(change.identity(), change.after().label());
         write(namesFile, new JSONObject(names).toString());
         write(file, AppNotice.encode(updated));
         bindings = Map.copyOf(updated);
@@ -92,11 +93,11 @@ final class WindowsApplicationNotices {
         return Files.notExists(file) ? Map.of() : AppNotice.decode(Files.readString(file));
     }
 
-    static boolean builtIn(String name) {
-        return Intake.normalize(name).matches("qq|tim|微信|wechat|weixin|超星学习通|学习通|国科大在线|超星|轻松汇");
+    static List<App> matching(String requested) throws Exception {
+        return matching(catalog(), requested);
     }
 
-    static List<App> matching(String requested) throws Exception {
+    static JSONArray catalog() throws Exception {
         String root = System.getenv("SystemRoot");
         if (root == null) throw new IOException("无法读取开始菜单的应用。");
         var powershell = Path.of(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -108,7 +109,7 @@ final class WindowsApplicationNotices {
             process.getOutputStream().close();
             var bytes = input.readNBytes(CATALOG_LIMIT + 1);
             if (bytes.length > CATALOG_LIMIT || process.waitFor() != 0) throw new IOException("无法读取开始菜单的应用。");
-            return matching(new JSONArray(new String(bytes, StandardCharsets.UTF_8)), requested);
+            return new JSONArray(new String(bytes, StandardCharsets.UTF_8));
         } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
 
@@ -121,7 +122,7 @@ final class WindowsApplicationNotices {
             String identity = key(entry.optString("AppID", ""));
             String label = entry.optString("Name", "").strip();
             if (!AppNotice.validIdentity(identity) || label.isBlank() || label.length() > 120
-                    || label.codePoints().anyMatch(Character::isISOControl) || builtIn(label) || identity.startsWith("luohui.workbench_")) continue;
+                    || label.codePoints().anyMatch(Character::isISOControl) || AppNotice.builtIn(label) || identity.startsWith("luohui.workbench_")) continue;
             if (identity.equals(id) || Intake.normalize(label).equals(name)) possible.putIfAbsent(identity, new App(identity, label));
         }
         var exact = possible.get(id);

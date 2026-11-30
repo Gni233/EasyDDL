@@ -5,20 +5,76 @@ import org.json.JSONObject;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /** Confirmed notification filters for one installed application. */
 public final class AppNotice {
-    private static final Pattern REQUEST = Pattern.compile("^\\s*(?:请\\s*)?(?:再)?(?:汇入|接入|收集)\\s*(应用\\s*)?(?:[「『“\"]([^」』”\"]{1,120})[」』”\"]|([^，。\\r\\n]{1,120}?))\\s*(?:里面的|里的|的)\\s*(.+)$");
+    private static final String VERB = "(?:汇入|接入|收集)";
+    private static final Pattern REQUEST = Pattern.compile("^\\s*(?:请\\s*)?(?:再)?" + VERB
+            + "\\s*(应用\\s*)?(?:[「『“\"]([^」』”\"]{1,120})[」』”\"]|([^，,；;、。\\r\\n]{1,120}?))\\s*(?:里面的|里的|的)\\s*(.+)$", Pattern.DOTALL);
+    private static final Pattern SEPARATOR = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\""
+            + "|\\s*(?:[，,；;、。\\r\\n]+\\s*(?:(?:以及|还有|另外)\\s*)?|以及|还有|和)\\s*");
+    private static final Pattern NEW_REQUEST = Pattern.compile("^(?:也|再)?" + VERB);
+    private static final Pattern FILTER_CLAUSE = Pattern.compile("^(?:只|仅|都|要|去掉|过滤|排除|不要|不收|忽略|去重|筛选|其中|包含|关键词|标题|备注|来自|带有|有|把|给|按|除了|比如|例如|但)");
     private static final Pattern TOPIC = Pattern.compile("^([\\p{IsHan}A-Za-z0-9_-]{2,24}?)(?:通知|提醒)$");
+    public static final String NEEDED_SCOPE = "请说明要收录的类别或主题，例如「报名通知」或「审批通知」。";
+    public static final String MIXED_SOURCES = "请分别确认应用通知和 QQ、微信等专用汇入来源。";
 
     private AppNotice() {}
 
     public record Request(String name, String filters, boolean explicit) {}
+
+    public record Change(Binding before, Binding after) {
+        public Change {
+            if (before == null && after == null || before != null && after != null && !before.identity().equals(after.identity())) {
+                throw new IllegalArgumentException("应用来源已变化，请重新核对。");
+            }
+        }
+
+        public String identity() { return after == null ? before.identity() : after.identity(); }
+
+        public String summary() {
+            if (after == null) return before.scope().summary();
+            return before == null ? after.scope().summary()
+                    : "目前 · " + before.scope().summary() + "\n拟用 · " + after.scope().summary();
+        }
+    }
+
+    public record Draft(String identity, String label, String requirement, Binding before) {
+        public Intake.Scope currentScope() {
+            return before == null ? new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of()) : before.scope();
+        }
+
+        public Intake.Scope local() { return localScope(requirement, currentScope()); }
+
+        public Change confirm(Intake.Scope scope) { return new Change(before, new Binding(identity, label, scope)); }
+    }
+
+    @FunctionalInterface public interface ScopeModel {
+        Intake.Scope scope(Draft draft) throws Exception;
+    }
+
+    public static List<Change> preview(List<Draft> drafts, ScopeModel model) throws Exception {
+        var changes = new ArrayList<Change>();
+        for (var draft : drafts) {
+            var local = draft.local();
+            if (local == null && model == null) throw new IllegalArgumentException("「" + draft.label() + "」 · " + NEEDED_SCOPE);
+            changes.add(draft.confirm(local == null ? model.scope(draft) : local));
+        }
+        return List.copyOf(changes);
+    }
+
+    public static String previewSummary(List<Change> changes) {
+        if (changes.size() == 1) return changes.get(0).summary();
+        return changes.stream().map(change -> change.after().label() + "\n" + change.summary())
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+    }
 
     public record Binding(String identity, String label, Intake.Scope scope) {
         public Binding {
@@ -64,6 +120,50 @@ public final class AppNotice {
         if (!match.matches()) return null;
         String name = (match.group(2) == null ? match.group(3) : match.group(2)).strip();
         return new Request(name, match.group(4).strip(), match.group(1) != null);
+    }
+
+    public static List<Request> requests(String spoken) {
+        String text = spoken.strip();
+        Request whole = request(text);
+        if (whole == null) return List.of();
+        var result = new ArrayList<Request>();
+        var separators = SEPARATOR.matcher(text);
+        int start = 0;
+        while (separators.find()) {
+            if ("「『“\"".indexOf(separators.group().charAt(0)) >= 0) continue;
+            int next = separators.end();
+            var previous = clause(text.substring(start, separators.start()), start == 0);
+            var following = clause(text.substring(next), false);
+            if (previous == null || following == null) continue;
+            result.add(previous);
+            start = next;
+        }
+        if (start == 0) return List.of(whole);
+        result.add(clause(text.substring(start), false));
+        return List.copyOf(result);
+    }
+
+    private static Request clause(String phrase, boolean first) {
+        String text = phrase.strip();
+        if (first) return request(text);
+        if (NEW_REQUEST.matcher(text).find()) return request(text.replaceFirst("^也", ""));
+        if (FILTER_CLAUSE.matcher(text).find()) return null;
+        return request("汇入" + text);
+    }
+
+    public static boolean builtIn(String name) {
+        return Intake.normalize(name).matches("qq|tim|微信|wechat|weixin|超星学习通|学习通|国科大在线|超星|轻松汇");
+    }
+
+    public static Map<String, Binding> apply(Map<String, Binding> current, List<Change> changes) {
+        var updated = new LinkedHashMap<>(current);
+        var confirmed = new java.util.HashSet<String>();
+        for (var change : changes) {
+            if (!confirmed.add(change.identity()) || !Objects.equals(current.get(change.identity()), change.before())) return null;
+            if (change.after() == null) updated.remove(change.identity());
+            else updated.put(change.identity(), change.after());
+        }
+        return updated;
     }
 
     public static Intake.Scope localScope(String requirement, Intake.Scope existing) {

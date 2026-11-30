@@ -1490,7 +1490,6 @@ public final class MainActivity extends Activity {
             try {
                 String phrase = input.getText().toString();
                 if (target == null && scope == null && openCourseInstruction(phrase, dialog)) return;
-                if (target == null && scope == null && openApplicationInstruction(phrase, dialog, input, false)) return;
                 var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
@@ -1506,7 +1505,6 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 if (target == null && scope == null && openCourseInstruction(instruction, dialog)) return;
-                if (target == null && scope == null && openApplicationInstruction(instruction, dialog, input, true)) return;
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
                     proposal = prepareInstruction(instruction, target, scope, true);
@@ -1552,57 +1550,40 @@ public final class MainActivity extends Activity {
                 ? error.getMessage() : "无法理解这次要求，请核对后再试。";
     }
 
-    private boolean openApplicationInstruction(String phrase, AlertDialog composer, EditText input, boolean remote) {
-        var request = AppNotice.request(phrase);
-        if (request == null) return false;
-        try {
-            var apps = InstalledNotificationApps.matching(this, request.name());
-            if (apps.isEmpty() && !request.explicit()) return false;
+    private java.util.concurrent.Callable<Runnable> applicationInstruction(String phrase, boolean remote) {
+        var requests = AppNotice.requests(phrase);
+        if (requests.isEmpty() || requests.stream().allMatch(request -> AppNotice.builtIn(request.name()))) return null;
+        var catalog = InstalledNotificationApps.catalog(this);
+        var matches = new ArrayList<List<InstalledNotificationApps.App>>();
+        for (var request : requests) matches.add(InstalledNotificationApps.matching(catalog, request.name()));
+        if (requests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return null;
+        if (requests.stream().anyMatch(request -> AppNotice.builtIn(request.name()))) throw new IllegalArgumentException(AppNotice.MIXED_SOURCES);
+        var drafts = new ArrayList<AppNotice.Draft>();
+        var identities = new java.util.HashSet<String>();
+        var bindings = preferences.appNotices();
+        for (int index = 0; index < requests.size(); index++) {
+            var request = requests.get(index);
+            var apps = matches.get(index);
             if (apps.isEmpty()) throw new IllegalArgumentException("找不到已安装的应用「" + request.name() + "」。");
-            if (apps.size() > 1) throw new IllegalArgumentException("找到同名应用，请用包名指定。" + apps.stream()
+            if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用包名指定。" + apps.stream()
                     .map(InstalledNotificationApps.App::packageName).collect(java.util.stream.Collectors.joining("、")));
             var app = apps.get(0);
-            var current = preferences.appNotices().get(app.packageName());
-            var filters = current == null ? new Intake.Scope(EnumSet.of(Intake.Kind.OTHER), List.of()) : current.scope();
-            var local = AppNotice.localScope(request.filters(), filters);
-            if (local != null) {
-                composer.dismiss();
-                confirmApplicationNotice(app, current, local);
-                return true;
-            }
-            if (!remote) throw new IllegalArgumentException("请说明要收录的类别或主题，例如「报名通知」或「审批通知」。");
-            var action = composer.getButton(AlertDialog.BUTTON_POSITIVE);
-            var memory = preferences.instructionMemory();
-            action.setEnabled(false);
-            action.setText("正在理解");
-            executor.execute(() -> {
-                try {
-                    var proposed = model.appNoticeScope(request.filters(), filters, memory);
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || !composer.isShowing()) return;
-                        composer.dismiss();
-                        confirmApplicationNotice(app, current, proposed);
-                    });
-                } catch (Exception unavailable) {
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || !composer.isShowing()) return;
-                        action.setEnabled(true);
-                        action.setText("继续");
-                        input.setError(instructionError(unavailable));
-                    });
-                }
-            });
-        } catch (IllegalArgumentException unavailable) { input.setError(unavailable.getMessage()); }
-        return true;
+            if (!identities.add(app.packageName())) throw new IllegalArgumentException("请把「" + app.label() + "」的条件写在同一段。");
+            drafts.add(new AppNotice.Draft(app.packageName(), app.label(), request.filters(), bindings.get(app.packageName())));
+        }
+        var memory = remote ? preferences.instructionMemory() : null;
+        return () -> {
+            var changes = AppNotice.preview(drafts, remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), memory) : null);
+            return () -> confirmApplicationNotices(changes);
+        };
     }
 
-    private void confirmApplicationNotice(InstalledNotificationApps.App app, AppNotice.Binding current, Intake.Scope filters) {
-        var draft = new AppNotice.Binding(app.packageName(), app.label(), filters);
-        String summary = current == null ? filters.summary() : "目前 · " + current.scope().summary() + "\n拟用 · " + filters.summary();
-        new AlertDialog.Builder(this).setTitle("汇入「" + app.label() + "」通知").setMessage(summary)
+    private void confirmApplicationNotices(List<AppNotice.Change> changes) {
+        String title = changes.size() == 1 ? "汇入「" + changes.get(0).after().label() + "」通知" : "汇入应用通知";
+        new AlertDialog.Builder(this).setTitle(title).setMessage(AppNotice.previewSummary(changes))
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     try {
-                        if (!preferences.changeAppNotice(current, draft)) { toast("应用范围已变化，请重新核对。"); return; }
+                        if (!preferences.changeAppNotices(changes)) { toast("应用范围已变化，请重新核对。"); return; }
                         enableCapture();
                     } catch (Exception unavailable) { toast(instructionError(unavailable)); }
                 }).show();
@@ -1640,6 +1621,8 @@ public final class MainActivity extends Activity {
                                                                        AgendaSelection.Ref scope, boolean remote) {
         if (target == null && AgendaSelection.returnRequest(text)) return () -> this::returnToAgenda;
         if (target == null && scope == null) {
+            var appDraft = applicationInstruction(text, remote);
+            if (appDraft != null) return appDraft;
             String savedName = SavedAgendaQuery.saveName(text);
             if (savedName != null) {
                 var recent = preferences.agendaSelection();

@@ -376,14 +376,17 @@ final class Preferences {
     }
 
     boolean changeAppNotice(AppNotice.Binding before, AppNotice.Binding after) throws Exception {
+        return changeAppNotices(List.of(new AppNotice.Change(before, after)));
+    }
+
+    boolean changeAppNotices(List<AppNotice.Change> changes) throws Exception {
         synchronized (WEB_SETTINGS) {
-            String id = after == null ? before.identity() : after.identity();
-            var bindings = new java.util.LinkedHashMap<>(AppNotice.decode(store.getString("appNotices", "")));
-            if (!java.util.Objects.equals(bindings.get(id), before)) return false;
+            var bindings = AppNotice.decode(store.getString("appNotices", ""));
+            var updated = AppNotice.apply(bindings, changes);
+            if (updated == null) return false;
             var names = new java.util.LinkedHashMap<>(AppNotice.names(store.getString("appNoticeNames", ""), bindings));
-            if (after != null) names.put(id, after.label());
-            if (after == null) bindings.remove(id); else bindings.put(id, after);
-            if (!store.edit().putString("appNotices", AppNotice.encode(bindings))
+            for (var change : changes) if (change.after() != null) names.put(change.identity(), change.after().label());
+            if (!store.edit().putString("appNotices", AppNotice.encode(updated))
                     .putString("appNoticeNames", new JSONObject(names).toString()).commit()) {
                 throw new IllegalStateException("无法保存应用通知范围。");
             }

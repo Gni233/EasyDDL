@@ -2950,40 +2950,59 @@ public final class Workbench {
     }
 
     private boolean openApplicationInstruction(String text, boolean remote, DesktopModel.Configuration config, Runnable retry) {
-        var request = AppNotice.request(text);
-        if (request == null || WindowsApplicationNotices.builtIn(request.name())) return false;
-        List<WindowsApplicationNotices.App> apps;
-        try { apps = WindowsApplicationNotices.matching(request.name()); }
+        var requests = AppNotice.requests(text);
+        if (requests.isEmpty() || requests.stream().allMatch(request -> AppNotice.builtIn(request.name()))) return false;
+        boolean explicit = requests.stream().anyMatch(AppNotice.Request::explicit);
+        var matches = new ArrayList<List<WindowsApplicationNotices.App>>();
+        try {
+            var catalog = WindowsApplicationNotices.catalog();
+            for (var request : requests) matches.add(WindowsApplicationNotices.matching(catalog, request.name()));
+        }
         catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             return true;
         } catch (Exception unavailable) {
-            if (!request.explicit()) return false;
+            if (!explicit) return false;
             throw new IllegalArgumentException("暂时无法读取开始菜单里的应用。");
         }
-        if (apps.isEmpty() && !request.explicit()) return false;
-        if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
-        if (apps.size() > 1) throw new IllegalArgumentException("找到同名应用，请用应用标识指定。" + apps.stream()
-                .map(WindowsApplicationNotices.App::identity).collect(java.util.stream.Collectors.joining("、")));
-        var app = apps.getFirst();
-        var current = applicationNotices.bindings().get(app.identity());
-        var filters = current == null ? new Intake.Scope(EnumSet.of(Kind.OTHER), List.of()) : current.scope();
-        var local = AppNotice.localScope(request.filters(), filters);
-        if (local != null) confirmApplicationNotice(app, current, local);
-        else if (remote) {
+        if (!explicit && matches.stream().allMatch(List::isEmpty)) return false;
+        if (requests.stream().anyMatch(request -> AppNotice.builtIn(request.name()))) throw new IllegalArgumentException(AppNotice.MIXED_SOURCES);
+        var drafts = new ArrayList<AppNotice.Draft>();
+        var identities = new java.util.HashSet<String>();
+        var bindings = applicationNotices.bindings();
+        for (int index = 0; index < requests.size(); index++) {
+            var request = requests.get(index);
+            var apps = matches.get(index);
+            if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
+            if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用应用标识指定。" + apps.stream()
+                    .map(WindowsApplicationNotices.App::identity).collect(java.util.stream.Collectors.joining("、")));
+            var app = apps.getFirst();
+            if (!identities.add(app.identity())) throw new IllegalArgumentException("请把「" + app.name() + "」的条件写在同一段。");
+            drafts.add(new AppNotice.Draft(app.identity(), app.name(), request.filters(), bindings.get(app.identity())));
+        }
+        var changes = new ArrayList<AppNotice.Change>();
+        for (var draft : drafts) {
+            var local = draft.local();
+            if (local == null) {
+                if (!remote) throw new IllegalArgumentException("「" + draft.label() + "」 · " + AppNotice.NEEDED_SCOPE);
+                break;
+            }
+            changes.add(draft.confirm(local));
+        }
+        if (changes.size() == drafts.size()) confirmApplicationNotices(changes);
+        else {
             var memory = inbox.ruleSnapshot().memory();
-            startModelDraft(() -> model.appNoticeScope(config, request.filters(), filters, memory),
-                    proposed -> confirmApplicationNotice(app, current, proposed), retry);
-        } else throw new IllegalArgumentException("请说明要收录的类别或主题，例如「报名通知」或「审批通知」。");
+            startModelDraft(() -> AppNotice.preview(drafts, draft -> model.appNoticeScope(config, draft.requirement(), draft.currentScope(), memory)),
+                    this::confirmApplicationNotices, retry);
+        }
         return true;
     }
 
-    private void confirmApplicationNotice(WindowsApplicationNotices.App app, AppNotice.Binding before, Intake.Scope scope) {
-        var draft = new AppNotice.Binding(app.identity(), app.name(), scope);
-        String summary = before == null ? scope.summary() : "目前 · " + before.scope().summary() + "\n拟用 · " + scope.summary();
-        if (!ask("汇入「" + app.name() + "」通知", summary, "开始汇入")) return;
+    private void confirmApplicationNotices(List<AppNotice.Change> changes) {
+        String title = changes.size() == 1 ? "汇入「" + changes.getFirst().after().label() + "」通知" : "汇入应用通知";
+        if (!ask(title, AppNotice.previewSummary(changes), "开始汇入")) return;
         try {
-            if (!applicationNotices.change(before, draft)) { error("应用范围已变化，请重新核对。"); return; }
+            if (!applicationNotices.change(changes)) { error("应用范围已变化，请重新核对。"); return; }
             boolean connected = notificationAllowed && notifications.running();
             notifications.stop();
             startNotifications(!connected);
