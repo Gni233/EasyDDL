@@ -41,6 +41,7 @@ import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.AppNotice;
+import app.luohui.core.ApplicationIntake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
@@ -2962,13 +2963,11 @@ public final class Workbench {
     private boolean openApplicationInstruction(String text, boolean remote, DesktopModel.Configuration config, Runnable retry) {
         var requests = AppNotice.requests(text);
         var applicationRequests = requests.stream().filter(request -> !request.dedicated()).toList();
-        if (applicationRequests.isEmpty()) return false;
+        boolean flexible = remote && ApplicationIntake.mayRoute(text);
+        if (applicationRequests.isEmpty() && !flexible) return false;
         boolean explicit = applicationRequests.stream().anyMatch(AppNotice.Request::explicit);
-        var matches = new ArrayList<List<WindowsApplicationNotices.App>>();
-        try {
-            var catalog = WindowsApplicationNotices.catalog();
-            for (var request : applicationRequests) matches.add(WindowsApplicationNotices.matching(catalog, request.name()));
-        }
+        List<WindowsApplicationNotices.App> catalog;
+        try { catalog = WindowsApplicationNotices.installed(WindowsApplicationNotices.catalog()); }
         catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             return true;
@@ -2976,20 +2975,30 @@ public final class Workbench {
             if (!explicit) return false;
             throw new IllegalArgumentException("暂时无法读取开始菜单里的应用。");
         }
-        if (!explicit && matches.stream().allMatch(List::isEmpty)) return false;
-        var drafts = new ArrayList<AppNotice.Draft>();
-        var identities = new java.util.HashSet<String>();
         var bindings = applicationNotices.bindings();
-        for (int index = 0; index < applicationRequests.size(); index++) {
-            var request = applicationRequests.get(index);
-            var apps = matches.get(index);
-            if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
-            if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用应用标识指定。" + apps.stream()
-                    .map(WindowsApplicationNotices.App::identity).collect(java.util.stream.Collectors.joining("、")));
-            var app = apps.getFirst();
-            if (!identities.add(app.identity())) throw new IllegalArgumentException("请把「" + app.name() + "」的条件写在同一段。");
-            drafts.add(new AppNotice.Draft(app.identity(), app.name(), request.filters(), bindings.get(app.identity())));
+        if (flexible) {
+            var names = new ArrayList<String>();
+            for (var app : catalog) { names.add(app.name()); names.add(app.identity()); }
+            var input = ApplicationIntake.input(text, names);
+            if (input != null && input.needsRouting(requests)) {
+                var snapshot = inbox.ruleSnapshot();
+                var previous = inbox.recentAgenda();
+                startModelDraft(() -> {
+                    var routed = model.applicationIntake(config, input);
+                    if (routed.isEmpty()) {
+                        var fallback = model.instructionPlan(config, text, snapshot, previous);
+                        return (Runnable) () -> presentPlan(fallback);
+                    }
+                    var drafts = applicationDrafts(routed, catalog, bindings);
+                    var combined = AppNotice.combined(routed, drafts, snapshot, instruction -> model.instructionPlan(config, instruction, snapshot, null),
+                            draft -> model.appNoticeScope(config, draft.requirement(), draft.currentScope(), snapshot.memory()));
+                    return (Runnable) () -> presentApplicationDraft(combined);
+                }, Runnable::run, retry);
+                return true;
+            }
         }
+        var drafts = applicationDrafts(applicationRequests, catalog, bindings);
+        if (drafts.isEmpty()) return false;
         String dedicated = AppNotice.dedicatedInstruction(requests);
         if (!dedicated.isEmpty()) {
             var snapshot = inbox.ruleSnapshot();
@@ -3021,6 +3030,31 @@ public final class Workbench {
                     this::confirmApplicationNotices, retry);
         }
         return true;
+    }
+
+    private List<AppNotice.Draft> applicationDrafts(List<AppNotice.Request> requests, List<WindowsApplicationNotices.App> catalog,
+                                                     Map<String, AppNotice.Binding> bindings) {
+        var appRequests = requests.stream().filter(request -> !request.dedicated()).toList();
+        var matches = appRequests.stream().map(request -> WindowsApplicationNotices.matching(catalog, request.name())).toList();
+        if (appRequests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return List.of();
+        var drafts = new ArrayList<AppNotice.Draft>();
+        var identities = new java.util.HashSet<String>();
+        for (int index = 0; index < appRequests.size(); index++) {
+            var request = appRequests.get(index);
+            var apps = matches.get(index);
+            if (apps.isEmpty()) throw new IllegalArgumentException("开始菜单里找不到应用「" + request.name() + "」。");
+            if (apps.size() > 1) throw new IllegalArgumentException("「" + request.name() + "」有同名应用，请用应用标识指定。" + apps.stream()
+                    .map(WindowsApplicationNotices.App::identity).collect(java.util.stream.Collectors.joining("、")));
+            var app = apps.getFirst();
+            if (!identities.add(app.identity())) throw new IllegalArgumentException("请把「" + app.name() + "」的条件写在同一段。");
+            drafts.add(new AppNotice.Draft(app.identity(), app.name(), request.filters(), bindings.get(app.identity())));
+        }
+        return drafts;
+    }
+
+    private void presentApplicationDraft(AppNotice.Combined draft) {
+        if (draft.plan() == null) confirmApplicationNotices(draft.apps());
+        else confirmPlan(draft.plan(), null, draft.apps());
     }
 
     private void confirmApplicationNotices(List<AppNotice.Change> changes) {

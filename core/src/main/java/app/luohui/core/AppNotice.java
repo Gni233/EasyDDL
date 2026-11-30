@@ -16,9 +16,9 @@ import java.util.regex.Pattern;
 /** Confirmed notification filters for one installed application. */
 public final class AppNotice {
     private static final String VERB = "(?:汇入|接入|收集|收录|收)";
-    private static final Pattern COMMAND = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:再|也|同时)\\s*)?" + VERB + "\\s*(.+)$", Pattern.DOTALL);
+    private static final Pattern COMMAND = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想|我希望)\\s*)?(?:(?:再|也|同时)\\s*)?" + VERB + "\\s*(.+)$", Pattern.DOTALL);
     private static final Pattern REQUEST = Pattern.compile("^(应用\\s*)?(?:[「『“\"]([^」』”\"]{1,120})[」』”\"]|([^，,；;、。\\r\\n]{1,120}?))\\s*(?:里面的|里的|的)\\s*(.+)$", Pattern.DOTALL);
-    private static final Pattern STANDARD_CLAUSE = Pattern.compile("^(?:(?:本|这|当前)学期\\s*(?:的\\s*)?)?(?:qq|微信|学习通|超星|国科大在线|课程平台|网页|网站)\\s*(?:的\\s*)?(?:作业|课程群|报名|资料|日程|会议|通知).*$|^(?:我的)?日历(?:\\s+.*|[。！!]?)$", Pattern.DOTALL);
+    private static final Pattern STANDARD_CLAUSE = Pattern.compile("^(?:(?:本|这|当前)学期\\s*(?:的\\s*)?)?(?:qq|微信|学习通|超星|国科大在线|课程平台|网页|网站)\\s*(?:(?:在?里面|里|中|上)?(?:的|有|发来|发布了?)?\\s*)?(?:新(?:的)?\\s*)?(?:作业|课程群|报名|资料|日程|会议|通知).*$|^(?:我的)?日历(?:\\s+.*|[。！!]?)$", Pattern.DOTALL);
     private static final Pattern SEPARATOR = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|https://[^\\s,，。;；、！？]+"
             + "|\\s*(?:[，,；;、。\\r\\n]+\\s*(?:(?:以及|还有|另外|并且|然后)\\s*)?|以及|还有|和|并且|并(?=\\s*" + VERB + "))\\s*");
     private static final Pattern NEW_REQUEST = Pattern.compile("^(?:也|再|同时)?" + VERB);
@@ -83,6 +83,12 @@ public final class AppNotice {
     }
 
     public record Combined(InstructionPlan plan, List<Change> apps) {}
+
+    public static Combined combined(List<Request> requests, List<Draft> drafts, InstructionPlan.Snapshot before,
+                                    DedicatedModel dedicatedModel, ScopeModel scopeModel) throws Exception {
+        String dedicated = dedicatedInstruction(requests);
+        return new Combined(dedicated.isEmpty() ? null : dedicatedPlan(dedicated, before, dedicatedModel), preview(drafts, scopeModel));
+    }
 
     public static Combined localCombined(String instruction, InstructionPlan.Snapshot before, List<Draft> drafts) {
         try { return new Combined(dedicatedPlan(instruction, before, null), preview(drafts, null)); }

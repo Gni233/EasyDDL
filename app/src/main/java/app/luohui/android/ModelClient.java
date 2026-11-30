@@ -5,6 +5,8 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AppAgenda;
+import app.luohui.core.AppNotice;
+import app.luohui.core.ApplicationIntake;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -117,8 +119,14 @@ final class ModelClient {
                                               app.luohui.core.InstructionMemory memory) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return app.luohui.core.AppNotice.modelScope(settings.model(), requirement, existing, memory,
+        return AppNotice.modelScope(settings.model(), requirement, existing, memory,
                 request -> complete(settings, request.toString()));
+    }
+
+    List<AppNotice.Request> applicationIntake(ApplicationIntake.Input input) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return input.model(settings.model(), request -> complete(settings, request.toString()));
     }
 
     AgendaQuery applicationQuery(AppAgenda.Request query, java.time.LocalDate today,

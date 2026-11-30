@@ -41,6 +41,7 @@ import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.AppNotice;
+import app.luohui.core.ApplicationIntake;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
@@ -1552,15 +1553,48 @@ public final class MainActivity extends Activity {
 
     private java.util.concurrent.Callable<Runnable> applicationInstruction(String phrase, boolean remote) {
         var requests = AppNotice.requests(phrase);
-        var applicationRequests = requests.stream().filter(request -> !request.dedicated()).collect(java.util.stream.Collectors.toList());
-        if (applicationRequests.isEmpty()) return null;
+        boolean flexible = remote && ApplicationIntake.mayRoute(phrase);
+        if (requests.stream().allMatch(AppNotice.Request::dedicated) && !flexible) return null;
         var catalog = InstalledNotificationApps.catalog(this);
+        var bindings = preferences.appNotices();
+        if (flexible) {
+            var names = new ArrayList<String>();
+            for (var app : catalog) { names.add(app.label()); names.add(app.packageName()); }
+            var input = ApplicationIntake.input(phrase, names);
+            if (input != null && input.needsRouting(requests)) {
+                var snapshot = preferences.ruleSnapshot();
+                var previous = preferences.recentAgenda();
+                return () -> {
+                    var routed = model.applicationIntake(input);
+                    if (routed.isEmpty()) {
+                        var fallback = model.instructionPlan(phrase, snapshot, previous);
+                        return () -> presentPlan(fallback);
+                    }
+                    var drafts = applicationDrafts(routed, catalog, bindings);
+                    var combined = AppNotice.combined(routed, drafts, snapshot, instruction -> model.instructionPlan(instruction, snapshot, null),
+                            draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()));
+                    return () -> presentApplicationDraft(combined);
+                };
+            }
+        }
+        var drafts = applicationDrafts(requests, catalog, bindings);
+        if (drafts.isEmpty()) return null;
+        var snapshot = preferences.ruleSnapshot();
+        return () -> {
+            var combined = AppNotice.combined(requests, drafts, snapshot, remote ? instruction -> model.instructionPlan(instruction, snapshot, null) : null,
+                    remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()) : null);
+            return () -> presentApplicationDraft(combined);
+        };
+    }
+
+    private List<AppNotice.Draft> applicationDrafts(List<AppNotice.Request> requests, List<InstalledNotificationApps.App> catalog,
+                                                     Map<String, AppNotice.Binding> bindings) {
+        var applicationRequests = requests.stream().filter(request -> !request.dedicated()).collect(java.util.stream.Collectors.toList());
         var matches = new ArrayList<List<InstalledNotificationApps.App>>();
         for (var request : applicationRequests) matches.add(InstalledNotificationApps.matching(catalog, request.name()));
-        if (applicationRequests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return null;
+        if (applicationRequests.stream().noneMatch(AppNotice.Request::explicit) && matches.stream().allMatch(List::isEmpty)) return List.of();
         var drafts = new ArrayList<AppNotice.Draft>();
         var identities = new java.util.HashSet<String>();
-        var bindings = preferences.appNotices();
         for (int index = 0; index < applicationRequests.size(); index++) {
             var request = applicationRequests.get(index);
             var apps = matches.get(index);
@@ -1571,20 +1605,12 @@ public final class MainActivity extends Activity {
             if (!identities.add(app.packageName())) throw new IllegalArgumentException("请把「" + app.label() + "」的条件写在同一段。");
             drafts.add(new AppNotice.Draft(app.packageName(), app.label(), request.filters(), bindings.get(app.packageName())));
         }
-        String dedicated = AppNotice.dedicatedInstruction(requests);
-        if (!dedicated.isEmpty()) {
-            var snapshot = preferences.ruleSnapshot();
-            return () -> {
-                var plan = AppNotice.dedicatedPlan(dedicated, snapshot, remote ? instruction -> model.instructionPlan(instruction, snapshot, null) : null);
-                var changes = AppNotice.preview(drafts, remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()) : null);
-                return () -> confirmPlan(plan, null, changes);
-            };
-        }
-        var memory = remote ? preferences.instructionMemory() : null;
-        return () -> {
-            var changes = AppNotice.preview(drafts, remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), memory) : null);
-            return () -> confirmApplicationNotices(changes);
-        };
+        return drafts;
+    }
+
+    private void presentApplicationDraft(AppNotice.Combined draft) {
+        if (draft.plan() == null) confirmApplicationNotices(draft.apps());
+        else confirmPlan(draft.plan(), null, draft.apps());
     }
 
     private void confirmApplicationNotices(List<AppNotice.Change> changes) {

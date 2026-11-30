@@ -6,6 +6,8 @@ import java.time.ZoneId;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
 import app.luohui.core.AppAgenda;
+import app.luohui.core.AppNotice;
+import app.luohui.core.ApplicationIntake;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -153,7 +155,11 @@ final class DesktopModel {
 
     Intake.Scope appNoticeScope(Configuration config, String text, Intake.Scope existing,
                                  app.luohui.core.InstructionMemory memory) throws Exception {
-        return app.luohui.core.AppNotice.modelScope(config.model(), text, existing, memory, request -> complete(config, request));
+        return AppNotice.modelScope(config.model(), text, existing, memory, request -> complete(config, request));
+    }
+
+    List<AppNotice.Request> applicationIntake(Configuration config, ApplicationIntake.Input input) throws Exception {
+        return input.model(config.model(), request -> complete(config, request));
     }
 
     AgendaQuery applicationQuery(Configuration config, AppAgenda.Request query, java.time.LocalDate today,

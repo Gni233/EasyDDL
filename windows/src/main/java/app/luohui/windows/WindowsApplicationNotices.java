@@ -98,18 +98,26 @@ final class WindowsApplicationNotices {
     }
 
     static List<App> matching(JSONArray catalog, String requested) throws Exception {
+        return matching(installed(catalog), requested);
+    }
+
+    static List<App> installed(JSONArray catalog) throws Exception {
         var possible = new LinkedHashMap<String, App>();
-        var name = Intake.normalize(requested);
-        var id = key(requested.strip());
         for (int index = 0; index < catalog.length(); index++) {
             var entry = catalog.getJSONObject(index);
             String identity = key(entry.optString("AppID", ""));
             String label = entry.optString("Name", "").strip();
             if (!AppNotice.validIdentity(identity) || label.isBlank() || label.length() > 120
                     || label.codePoints().anyMatch(Character::isISOControl) || AppNotice.builtIn(label) || identity.startsWith("luohui.workbench_")) continue;
-            if (identity.equals(id) || Intake.normalize(label).equals(name)) possible.putIfAbsent(identity, new App(identity, label));
+            possible.putIfAbsent(identity, new App(identity, label));
         }
-        var exact = possible.get(id);
-        return exact == null ? List.copyOf(possible.values()) : List.of(exact);
+        return List.copyOf(possible.values());
+    }
+
+    static List<App> matching(List<App> catalog, String requested) {
+        var id = key(requested.strip());
+        for (var app : catalog) if (app.identity().equals(id)) return List.of(app);
+        var name = Intake.normalize(requested);
+        return catalog.stream().filter(app -> Intake.normalize(app.name()).equals(name)).toList();
     }
 }
