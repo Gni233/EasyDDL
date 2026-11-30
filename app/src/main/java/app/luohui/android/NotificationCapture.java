@@ -121,7 +121,7 @@ public final class NotificationCapture extends NotificationListenerService {
             if (source == null || !selected.containsKey(source)) continue;
             var conversation = chatConversation(posted, ranking);
             if (conversation != null) groups.computeIfAbsent(source, ignored -> new ArrayList<>()).add(conversation);
-            retained.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(payloads(posted, source, true, conversation));
+            retained.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(payloads(posted, source, conversation));
         }
         if (attached.getAsBoolean()) {
             groups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source),
@@ -189,24 +189,30 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     @Override public void onNotificationPosted(StatusBarNotification posted, RankingMap ranking) {
-        enqueue(() -> {
-            if (connected != this) return;
-            var preferences = new Preferences(this);
-            if (!preferences.capturing()) return;
-            var conversation = chatConversation(posted, ranking);
-            if (conversation != null) {
-                CourseChatGroups.observe(this, source(posted), Collections.singletonList(conversation));
-            }
-            capture(posted, conversation);
-        });
+        enqueue(() -> capturePosted(this, posted, ranking, () -> connected == this));
     }
 
-    private void capture(StatusBarNotification posted, CourseChatGroups.Observation courseConversation) {
+    static void capturePosted(Context context, StatusBarNotification posted, RankingMap ranking, BooleanSupplier attached) {
         var source = source(posted);
-        if (source == null) return;
-        var preferences = new Preferences(this);
-        if (!preferences.capturing() || !preferences.rule().usesSource(source)) return;
-        for (var payload : payloads(posted, source, false, courseConversation)) record(payload);
+        if (source == null || !attached.getAsBoolean()) return;
+        var preferences = new Preferences(context);
+        if (!preferences.capturing()) return;
+        var conversation = chatConversation(posted, ranking);
+        if (conversation != null) CourseChatGroups.observe(context, source, Collections.singletonList(conversation));
+        var scope = NotificationReplay.scope(preferences.rule(), source);
+        if (scope.isEmpty()) return;
+        var messages = payloads(posted, source, conversation);
+        if (messages.isEmpty()) return;
+        try (var store = new InboxStore(context)) {
+            for (var payload : messages) {
+                if (!attached.getAsBoolean()) return;
+                boolean current = preferences.withNotificationScope(source, scope, () -> {
+                    try { save(store, payload); }
+                    catch (RuntimeException error) { Log.w("Luohui", "Could not save a notification: " + error.getClass().getSimpleName()); }
+                });
+                if (!current) return;
+            }
+        }
     }
 
     private static Intake.Source source(StatusBarNotification posted) {
@@ -218,7 +224,7 @@ public final class NotificationCapture extends NotificationListenerService {
         };
     }
 
-    private static List<Payload> payloads(StatusBarNotification posted, Intake.Source source, boolean backlog,
+    private static List<Payload> payloads(StatusBarNotification posted, Intake.Source source,
                                           CourseChatGroups.Observation courseConversation) {
         Notification notification = posted.getNotification();
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0 || notification.extras == null) return List.of();
@@ -230,14 +236,23 @@ public final class NotificationCapture extends NotificationListenerService {
         Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
         if (messages != null && messages.length > 0) {
             var read = new ArrayList<Payload>();
-            for (int i = backlog ? 0 : messages.length - 1; i < messages.length; i++) {
+            int first = Math.max(0, messages.length - Notification.MessagingStyle.MAXIMUM_RETAINED_MESSAGES);
+            for (int i = first; i < messages.length; i++) {
                 if (!(messages[i] instanceof Bundle entry)) continue;
                 String message = text(entry.getCharSequence("text"));
                 if (message.isEmpty()) continue;
-                long sentAt = entry.getLong("time", timestamp);
-                read.add(new Payload(source, origin, group, message, sentAt > 0 ? sentAt : timestamp, courseConversation));
+                long sentAt = entry.getLong("time");
+                if (sentAt <= 0 || sentAt > timestamp) {
+                    // A repost's time only stands in for the newest message.
+                    if (i != messages.length - 1) continue;
+                    sentAt = timestamp;
+                }
+                read.add(new Payload(source, origin, group, message, sentAt, courseConversation));
             }
-            if (!read.isEmpty()) return read;
+            if (!read.isEmpty()) {
+                read.sort(Comparator.comparingLong(Payload::at));
+                return read;
+            }
         }
         String body = text(extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
         if (body.isEmpty()) body = text(extras.getCharSequence(Notification.EXTRA_TEXT));
@@ -268,15 +283,6 @@ public final class NotificationCapture extends NotificationListenerService {
 
     private static boolean save(InboxStore store, Payload payload) {
         return store.captureNotification(payload.source, payload.origin, payload.group, payload.text, payload.at, payload.conversation).added();
-    }
-
-    private void record(Payload payload) {
-        if (!new Preferences(this).capturing()) return;
-        try (InboxStore store = new InboxStore(this)) {
-            save(store, payload);
-        } catch (RuntimeException error) {
-            Log.w("Luohui", "Could not save a notification: " + error.getClass().getSimpleName());
-        }
     }
 
     private boolean enqueue(Runnable event) {
