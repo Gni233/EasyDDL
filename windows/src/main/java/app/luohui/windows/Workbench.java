@@ -262,7 +262,7 @@ public final class Workbench {
             updateChatStatuses();
             updateWebStatus();
             scheduleWebRefresh(3500);
-        });
+        }, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
@@ -2013,7 +2013,33 @@ public final class Workbench {
         }
     }
 
-    private void showSourceCoverage(SourceCoverage.Query query) {
+    private Set<SourceCoverage.Target> sourceRecoveryTargets() {
+        var rule = inbox.rule();
+        return SourceCoverage.recoveryTargets(rule, platform -> {
+            var provider = Provider.valueOf(platform.name());
+            return (courseRun == null || courseRun.provider != provider || courseRun.cancelled) && !courseSync.canResume(provider);
+        }, (source, route) -> chatNeedsConnection(source == Source.QQ ? Channel.QQ : Channel.WECHAT, rule, route));
+    }
+
+    private boolean chatNeedsConnection(Channel chat, Rule rule, Rule route) {
+        var base = rule.forSource(chat.source);
+        if (toastScope(rule, chat.source) && route.equals(base)) return !notificationAllowed && !notifications.running();
+        var settings = chatSettings.get(chat);
+        if (settings.opening || runningChat == chat && route.equals(runningChatRule)) return false;
+        var saved = settings.coverage(route, base);
+        return saved.plan() == null || !saved.plan().matches(route, settings.course(route), currentCourseRoster(route))
+                || ChatRecovery.from(saved, settings.automatic()) != ChatRecovery.NONE;
+    }
+
+    private void openSourceRecovery() {
+        var targets = sourceRecoveryTargets();
+        if (targets.isEmpty()) { deviceSync.refreshSources(); return; }
+        showSourceCoverage(new SourceCoverage.Query(targets, false), true);
+    }
+
+    private void showSourceCoverage(SourceCoverage.Query query) { showSourceCoverage(query, false); }
+
+    private void showSourceCoverage(SourceCoverage.Query query, boolean recovering) {
         var body = column(PAPER);
         var rule = inbox.rule();
         if (query.diagnosing()) add(body, wrapped(SourceCoverage.LIMIT, PAPER), 9);
@@ -2025,17 +2051,26 @@ public final class Workbench {
         for (var chat : CHAT_SOURCES) {
             var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
             if (!query.shows(target)) continue;
-            var routes = rule.chatRoutes(chat.source);
+            var routes = recovering ? SourceCoverage.recoveryChatRoutes(rule, chat.source).stream()
+                    .filter(route -> chatNeedsConnection(chat, rule, route)).toList() : rule.chatRoutes(chat.source);
             if (routes.isEmpty()) {
+                if (recovering) continue;
                 addCoverage(body, chat.label, "未纳入当前汇入规则", "调整汇入范围", () -> composeDraft(null, null, "汇入" + chat.label + "的"));
                 continue;
             }
             var card = settingsCard(chat.label);
-            var summary = wrapped(chatCoverage(chat), SURFACE);
+            var summary = wrapped(chatCoverage(chat, routes), SURFACE);
             add(card, summary, 6);
             var actions = row(SURFACE, FlowLayout.LEFT);
             var named = routes.stream().filter(route -> namedChatRoute(chat, route)).toList();
-            if (notificationAllowed && toastScope(rule, chat.source)) {
+            if (recovering && !notifications.running() && toastScope(rule, chat.source) && routes.contains(rule.forSource(chat.source))) {
+                actions.add(button("接入系统通知", false, event -> {
+                    SwingUtilities.getWindowAncestor(body).dispose();
+                    SwingUtilities.invokeLater(() -> {
+                        if (sourceRecoveryTargets().contains(target) && toastScope(inbox.rule(), chat.source)) startNotifications(true);
+                    });
+                }));
+            } else if (!recovering && notificationAllowed && toastScope(rule, chat.source)) {
                 actions.add(button("补查保留通知", false, event -> recheckRetained(chat, summary, (JButton) event.getSource())));
             } else if (!toastScope(rule, chat.source) && named.isEmpty()) {
                 actions.add(button("补收聊天历史", false, event -> {
@@ -2069,13 +2104,28 @@ public final class Workbench {
             add(body, card, 8);
         }
         if (query.shows(SourceCoverage.Target.COURSES)) {
-            boolean tracks = readyCourseProviders().stream().anyMatch(this::tracksCourseAssignments);
-            addCoverage(body, "课程平台", courseStatus(), tracks ? "打开课程平台" : IntakeConnections.ADD_COURSE,
-                    tracks ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
+            if (recovering) addCoverage(body, "课程平台", "本机尚未连接", "选择课程平台", () -> {
+                if (!sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) return;
+                var provider = chooseCourse("连接课程平台");
+                if (provider != null && sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) launchChaoxing(provider, false);
+            });
+            else {
+                boolean tracks = readyCourseProviders().stream().anyMatch(this::tracksCourseAssignments);
+                addCoverage(body, "课程平台", courseStatus(), tracks ? "打开课程平台" : IntakeConnections.ADD_COURSE,
+                        tracks ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
+            }
         }
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (!query.shows(target)) continue;
+            if (recovering) {
+                var saved = courseSync.snapshot(provider);
+                String caption = (saved != null && saved.problem() == ChaoxingConnect.State.LOGIN ? "重新登录" : "连接") + provider.label;
+                addCoverage(body, provider.label, courseStatus(provider), caption, () -> {
+                    if (sourceRecoveryTargets().contains(target)) launchChaoxing(provider, false);
+                });
+                continue;
+            }
             boolean enabled = tracksCourseAssignments(provider);
             var card = addCoverage(body, provider.label, courseStatus(provider), enabled ? "打开" + provider.label : IntakeConnections.ADD_COURSE,
                     () -> {
@@ -2124,7 +2174,7 @@ public final class Workbench {
         int height = Math.max(180, Math.min(460, body.getPreferredSize().height + 12));
         pane.setPreferredSize(new Dimension(565, height));
         var request = IntakeProbe.Request.from(query);
-        boolean canProbe = request.source() != null || query.targets().isEmpty() || query.diagnosing();
+        boolean canProbe = !recovering && (request.source() != null || query.targets().isEmpty() || query.diagnosing());
         String[] buttons = canProbe ? new String[]{IntakeProbe.ACTION, "关闭"} : new String[]{"关闭"};
         int choice = JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                 null, buttons, "关闭");
@@ -2132,18 +2182,22 @@ public final class Workbench {
     }
 
     private String chatCoverage(Channel chat) {
+        return chatCoverage(chat, inbox.rule().chatRoutes(chat.source));
+    }
+
+    private String chatCoverage(Channel chat, List<Rule> routes) {
         var rule = inbox.rule();
         var lines = new ArrayList<String>();
         String notification = notificationState.getText().lines().findFirst().orElse("");
-        if (rule.hasExclusiveChatScope(chat.source) || !rule.groups(chat.source).isEmpty()) {
+        if (routes.stream().anyMatch(route -> !route.groups(chat.source).isEmpty())) {
             lines.add(notification + " · 指定群消息由聊天历史补收");
-        } else if (chat == Channel.QQ && rule.currentQqCourses()) {
+        } else if (routes.stream().anyMatch(Rule::currentQqCourses)) {
             lines.add(notification + " · 本学期课程群作业由聊天历史补收");
         } else lines.add(notification + " · 覆盖系统提供的通知正文");
         String replay = notificationReplayDetail(rule, chat.source);
         if (!replay.isEmpty()) lines.add(replay);
         var base = rule.forSource(chat.source);
-        for (var route : rule.chatRoutes(chat.source)) {
+        for (var route : routes) {
             lines.add(SourceCoverage.chatRange(route, chat.source));
             lines.addAll(chatStatus(chat, route, base).lines());
         }
@@ -3858,6 +3912,7 @@ public final class Workbench {
     }
 
     private void updateChatStatuses() {
+        deviceSync.refreshSources();
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         chatPanels.forEach((chat, panel) -> {
             var routes = inbox.rule().chatRoutes(chat.source);
@@ -4157,6 +4212,7 @@ public final class Workbench {
         notificationState.setForeground(active ? GREEN.darker() : MUTED);
         notificationButton.setText(active ? "暂停系统通知" : "开启系统通知");
         updateNotificationReplayStatus();
+        deviceSync.refreshSources();
     }
 
     private String notificationReplayDetail(Rule rule, Source source) {
@@ -4592,6 +4648,7 @@ public final class Workbench {
     }
 
     private void updateCourseStatus() {
+        deviceSync.refreshSources();
         courseState.setText(courseStatus());
         courseSyncButton.setText(inbox.rule().courseHomework() ? "立即同步课程"
                 : readyCourseProviders().stream().anyMatch(provider -> !reviewCourses(provider).isEmpty())

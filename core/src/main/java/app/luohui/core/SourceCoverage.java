@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.LongFunction;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 public final class SourceCoverage {
@@ -40,6 +42,43 @@ public final class SourceCoverage {
                     : targets.contains(target);
         }
     }
+
+    public static Set<Target> recoveryTargets(Intake.Rule rule, Predicate<CourseLinks.Provider> courseMissing,
+                                               BiPredicate<Intake.Source, Intake.Rule> chatMissing) {
+        var targets = EnumSet.noneOf(Target.class);
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            if (recoveryChatRoutes(rule, source).stream().anyMatch(route -> chatMissing.test(source, route))) {
+                targets.add(source == Intake.Source.QQ ? Target.QQ : Target.WECHAT);
+            }
+        }
+        boolean needsCatalog = recoveryChatRoutes(rule, Intake.Source.QQ).stream().anyMatch(Intake.Rule::currentQqCourses);
+        if (rule.courseHomework() && rule.courseProviders().isEmpty() && configuredBase(rule, Intake.Source.CHAOXING)
+                && java.util.Arrays.stream(CourseLinks.Provider.values()).allMatch(courseMissing) && !needsCatalog) {
+            targets.add(Target.COURSES);
+        }
+        for (var provider : CourseLinks.Provider.values()) {
+            boolean named = rule.courseHomework(provider) && rule.courseProviders().contains(provider);
+            if ((named || provider == CourseLinks.Provider.UCAS && needsCatalog) && courseMissing.test(provider)) {
+                targets.add(provider == CourseLinks.Provider.UCAS ? Target.UCAS : Target.CHAOXING);
+            }
+        }
+        return targets;
+    }
+
+    public static List<Intake.Rule> recoveryChatRoutes(Intake.Rule rule, Intake.Source source) {
+        var base = rule.forSource(source);
+        boolean configured = configuredBase(rule, source) || !base.groups(source).isEmpty() || base.currentQqCourses();
+        return rule.chatRoutes(source).stream()
+                .filter(route -> !route.kinds().isEmpty() && (configured || !route.equals(base)))
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    private static boolean configuredBase(Intake.Rule rule, Intake.Source source) {
+        return !rule.sources().equals(Intake.Source.standard())
+                || !rule.forSource(source).filterScope().equals(Intake.Rule.defaults().filterScope());
+    }
+
+    public static String recoveryLabel(int sources) { return "恢复来源 · " + sources + " 项"; }
 
     public record Named(Intake.Source source, String identity, String label, Intake.Kind kind) {
         public Named(Intake.Source source, String identity, String label) { this(source, identity, label, null); }

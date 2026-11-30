@@ -168,7 +168,8 @@ public final class MainActivity extends Activity {
     };
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener courseStateChanged = (values, key) -> {
         main.removeCallbacks(courseAnswersChanged);
-        main.post(courseAnswersChanged);
+        if (settingsOpen) this.changes.run();
+        else main.post(courseAnswersChanged);
     };
     private final Runnable refresh = () -> {
         if (!isDestroyed() && !isFinishing()) {
@@ -1294,7 +1295,8 @@ public final class MainActivity extends Activity {
             ui.add(body, itemSettings, 10);
         }
 
-        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync);
+        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync,
+                () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
 
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
@@ -2269,12 +2271,27 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showSourceCoverage(SourceCoverage.Query query) {
+    private Set<SourceCoverage.Target> sourceRecoveryTargets() {
+        boolean canReadNotifications = listenerGranted() && preferences.capturing() && NotificationCapture.isConnected();
+        return SourceCoverage.recoveryTargets(preferences.rule(), provider ->
+                        !courses.hasSession(provider) && checkingCourse != provider && !CourseSyncJob.checking(provider),
+                (source, route) -> !canReadNotifications);
+    }
+
+    private void openSourceRecovery() {
+        var targets = sourceRecoveryTargets();
+        if (targets.isEmpty()) { render(true); return; }
+        showSourceCoverage(new SourceCoverage.Query(targets, false), true);
+    }
+
+    private void showSourceCoverage(SourceCoverage.Query query) { showSourceCoverage(query, false); }
+
+    private void showSourceCoverage(SourceCoverage.Query query, boolean recovering) {
         var content = dialogContent();
         var builder = new AlertDialog.Builder(this).setTitle(SourceCoverage.HEADING).setView(scrollDialog(content))
                 .setNegativeButton("关闭", null);
         var probe = IntakeProbe.Request.from(query);
-        if (probe.source() != null || query.targets().isEmpty() || query.diagnosing()) {
+        if (!recovering && (probe.source() != null || query.targets().isEmpty() || query.diagnosing())) {
             builder.setNeutralButton(IntakeProbe.ACTION, (window, action) -> editIntakeProbe(probe, null));
         }
         var dialog = builder.create();
@@ -2294,7 +2311,16 @@ public final class MainActivity extends Activity {
             addCoverage(content, dialog, "系统通知", String.join("\n", lines),
                     configured ? captureAction : "查看汇入规则", configured ? capture : this::editRule);
         }
-        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+        if (recovering && (query.shows(SourceCoverage.Target.QQ) || query.shows(SourceCoverage.Target.WECHAT))) {
+            String label = query.shows(SourceCoverage.Target.QQ) && query.shows(SourceCoverage.Target.WECHAT) ? "QQ、微信通知"
+                    : query.shows(SourceCoverage.Target.QQ) ? "QQ 通知" : "微信通知";
+            addCoverage(content, dialog, label, notificationCoverageState(true, granted, enabled, connected), captureAction, () -> {
+                var current = sourceRecoveryTargets();
+                if (query.shows(SourceCoverage.Target.QQ) && current.contains(SourceCoverage.Target.QQ)
+                        || query.shows(SourceCoverage.Target.WECHAT) && current.contains(SourceCoverage.Target.WECHAT)) enableCapture();
+            });
+        }
+        for (var source : recovering ? List.<Intake.Source>of() : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
             var target = source == Intake.Source.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
             if (!query.shows(target)) continue;
             if (!rule.usesSource(source)) {
@@ -2311,8 +2337,24 @@ public final class MainActivity extends Activity {
                 ui.add(card, ui.button("补查保留通知", false, view -> recheckNotifications(source, dialog, summary, view)), 7);
             }
         }
+        if (recovering && query.shows(SourceCoverage.Target.COURSES)) {
+            addCoverage(content, dialog, "课程平台", "本机尚未连接", "选择课程平台", () -> {
+                if (!sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) return;
+                chooseCourse("连接课程平台", provider -> {
+                    if (sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) LinkRouter.connect(this, provider);
+                });
+            });
+        }
         for (var provider : Provider.values()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+            if (recovering) {
+                if (query.shows(target)) addCoverage(content, dialog, provider.label,
+                        courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
+                        courses.openLabel(provider) + provider.label, () -> {
+                            if (sourceRecoveryTargets().contains(target)) LinkRouter.connect(this, provider);
+                        });
+                continue;
+            }
             if (query.shows(SourceCoverage.Target.COURSES) || query.shows(target)) {
                 boolean tracks = courses.tracksAssignments(rule, provider);
                 var card = addCoverage(content, dialog, provider.label,

@@ -3,6 +3,7 @@ package app.luohui.core;
 import java.util.List;
 import java.util.Map;
 import java.util.EnumSet;
+import java.util.Set;
 
 public final class SourceCoverageCases {
     public static void main(String[] args) {
@@ -62,7 +63,37 @@ public final class SourceCoverageCases {
         require(recovery.targets(ref -> ref.equals(removed) ? null : ref.at(3), AgendaSelection.Ref::id)
                         .equals(List.of(original.at(3))),
                 "a recovery view omits a deleted receipt and deduplicates by its current item ID");
+        verifyDeviceRecovery();
         System.out.println("PASS exact source diagnostics and bounded recovery with exact source, category and scope");
+    }
+
+    private static void verifyDeviceRecovery() {
+        var defaults = Intake.Rule.defaults();
+        require(SourceCoverage.recoveryTargets(defaults, provider -> true, (source, route) -> true).isEmpty()
+                && SourceCoverage.recoveryTargets(Intake.interpret("提前两小时提醒", defaults),
+                provider -> true, (source, route) -> true).isEmpty(), "default sources and reminder edits give no recovery prompts");
+        var initial = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var course = InstructionPlan.local("只汇入学习通作业", initial).prepare().rule();
+        var qq = new ChatGroups.Addition(Intake.Source.QQ, List.of("设备协作"),
+                new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("维护")));
+        var wechat = new ChatGroups.Addition(Intake.Source.WECHAT, List.of("本学期光学", "实验组"),
+                new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), List.of("光学")));
+        var all = course.withChatAdditions(List.of(qq, wechat));
+        var stopped = new ChatGroups.StopTarget(qq, "设备协作").applyTo(all);
+        require(SourceCoverage.recoveryTargets(stopped, provider -> true, (source, route) -> true)
+                .equals(Set.of(SourceCoverage.Target.CHAOXING, SourceCoverage.Target.WECHAT)),
+                "only the specified course platform and active chat platform prompt, with one count for multiple groups");
+        require(SourceCoverage.recoveryTargets(stopped, provider -> false, (source, route) -> true)
+                .equals(Set.of(SourceCoverage.Target.WECHAT)), "a local course connection clears that prompt");
+        require(SourceCoverage.recoveryTargets(stopped, provider -> false, (source, route) -> false).isEmpty(),
+                "already connected sources need no follow-up");
+        var unnamedCourse = new Intake.Rule(EnumSet.of(Intake.Source.CHAOXING),
+                EnumSet.of(Intake.Kind.HOMEWORK), 24, true, List.of());
+        require(SourceCoverage.recoveryTargets(unnamedCourse, provider -> true, (source, route) -> true)
+                .equals(Set.of(SourceCoverage.Target.COURSES)), "an unspecified course platform is one choice");
+        var currentTerm = Intake.interpret("只汇入本学期 QQ 课程群作业", defaults);
+        require(SourceCoverage.recoveryTargets(currentTerm, provider -> true, (source, route) -> true)
+                .equals(Set.of(SourceCoverage.Target.QQ, SourceCoverage.Target.UCAS)), "automatic term matching needs the configured catalog");
     }
 
     private static void expectAmbiguous(String input, Map<String, String> apps, List<String> feeds, Intake.Rule rule) {

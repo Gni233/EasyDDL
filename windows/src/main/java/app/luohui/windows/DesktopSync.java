@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.GitHubAuthorization;
 import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncEnvelope;
 import app.luohui.core.SyncState;
 
@@ -33,6 +34,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 import static app.luohui.windows.Theme.*;
 
@@ -47,14 +49,19 @@ final class DesktopSync {
     private final JPanel content = column(SURFACE);
     private final JPanel actions = row(SURFACE, FlowLayout.LEFT);
     private final javax.swing.JTextArea message = Workbench.wrapped("", SURFACE);
+    private final JPanel sourceActions = row(SURFACE, FlowLayout.LEFT);
+    private final JButton sourceStatus;
+    private final IntSupplier missingSources;
     private GitHubSyncSession.Status status;
     private GitHubAuthorization.Challenge challenge;
     private SwingWorker<?, ?> worker;
     private boolean stopped, waitForAuthorization, keyRejected;
     private String activity = "", error = "";
 
-    DesktopSync(DesktopInbox inbox, Runnable updated) {
+    DesktopSync(DesktopInbox inbox, Runnable updated, IntSupplier missingSources, Runnable openSources) {
         app = configuration();
+        this.missingSources = missingSources;
+        sourceStatus = button("", false, event -> openSources.run());
         GitHubSync.Connections connections = address -> (HttpsURLConnection) WebFeeds.open(address);
         authorization = app == null ? null : new GitHubAuthorization(app, connections);
         session = app == null ? null : new GitHubSyncSession(app, authorization, new ProtectedSettings(inbox.directory()), connections);
@@ -69,6 +76,8 @@ final class DesktopSync {
         };
         add(content, message, 7);
         add(content, actions, 0);
+        sourceActions.add(sourceStatus);
+        add(content, sourceActions, 0);
         content.addHierarchyListener(event -> {
             if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !content.isShowing()) cancelAuthorization();
         });
@@ -78,6 +87,12 @@ final class DesktopSync {
     boolean available() { return session != null; }
 
     JPanel content() { return content; }
+
+    void refreshSources() {
+        int count = status != null && status.hasSynced() && !keyRejected ? missingSources.getAsInt() : 0;
+        if (count > 0) sourceStatus.setText(SourceCoverage.recoveryLabel(count));
+        sourceActions.setVisible(count > 0);
+    }
 
     void start() {
         if (available()) request("正在读取同步设置…", session::status, checked -> {
@@ -214,6 +229,7 @@ final class DesktopSync {
             note = GitHubSync.RepositoryAccessRequired.MESSAGE;
         }
         message.setText(note.isEmpty() ? label : label + "\n" + note);
+        refreshSources();
         content.revalidate();
         content.repaint();
     }

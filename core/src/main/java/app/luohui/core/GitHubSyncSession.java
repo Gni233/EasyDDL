@@ -13,7 +13,9 @@ import java.util.function.LongSupplier;
 public final class GitHubSyncSession {
     public enum Phase { SIGN_IN, INSTALL_APP, FINISH_SETUP, RECOVERY_KEY, CONNECTED }
     public record Status(Phase phase, long lastSuccess, boolean hasRecoveryKey, boolean repositoryAccessRequired,
-                         boolean repositoryCheckPending) {}
+                         boolean repositoryCheckPending) {
+        public boolean hasSynced() { return phase == Phase.CONNECTED && lastSuccess > 0; }
+    }
 
     public interface Vault {
         String read() throws IOException;
