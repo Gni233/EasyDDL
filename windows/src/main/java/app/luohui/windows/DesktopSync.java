@@ -173,6 +173,7 @@ final class DesktopSync {
         } else if (status != null) {
             label = switch (status.phase()) {
                 case SIGN_IN -> status.hasRecoveryKey() ? "同步已断开" : "使用 GitHub 私有仓库加密同步事项";
+                case INSTALL_APP -> "GitHub 已登录 · 待安装轻松汇 App";
                 case FINISH_SETUP -> "GitHub 已登录，等待仓库连接";
                 case RECOVERY_KEY -> "输入另一台设备的恢复密钥";
                 case CONNECTED -> status.lastSuccess() == 0 ? "已连接 · 等待首次同步" : "上次同步 · " +
@@ -181,6 +182,10 @@ final class DesktopSync {
             if (worker == null) {
                 switch (status.phase()) {
                     case SIGN_IN -> action("连接 GitHub", true, this::connect);
+                    case INSTALL_APP -> {
+                        action("在 GitHub 安装", true, () -> openGitHub(app.installPage()));
+                        action("安装后继续", false, this::finishSetup);
+                    }
                     case FINISH_SETUP -> {
                         action(status.repositoryCheckPending() ? "继续连接" : "重试连接", true, this::finishSetup);
                         action("管理 GitHub 仓库授权", false, () -> openGitHub(app.installPage()));
@@ -265,6 +270,7 @@ final class DesktopSync {
 
     private static String visibleFailure(Exception failure) {
         if (failure.getClass() == IOException.class || failure instanceof GitHubSync.SignInRequired
+                || failure instanceof GitHubSync.AppInstallationRequired
                 || failure instanceof GitHubSync.RepositoryAccessRequired
                 || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion) return failure.getMessage();
         return "暂时无法完成同步，请检查网络后重试。";

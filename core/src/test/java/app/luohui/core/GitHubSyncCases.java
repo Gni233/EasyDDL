@@ -101,6 +101,46 @@ public final class GitHubSyncCases {
         reject(() -> new GitHubSync(incomplete).connect(null));
         require(incomplete.creates == 0, "repeated metadata pages cannot drive indefinite requests or creation");
         verifySignInAndRecovery(initial);
+        verifyInstallationRequired();
+    }
+
+    private static void verifyInstallationRequired() throws Exception {
+        var app = new GitHubAuthorization.App("fixture-client", "fixture-app");
+        var credentials = new GitHubAuthorization(app, (path, fields) -> {
+            throw new AssertionError("retained authorization must not involve a new device request");
+        }, () -> FIRST, millis -> {});
+        var credential = new GitHubAuthorization.Token("ghu_" + "a".repeat(32), refreshFixture("a"),
+                FIRST + 28_800_000, FIRST + 15_897_600_000L);
+        var api = new FakeApi();
+        api.createDenied = true;
+        api.installationStatus = 200;
+        var repo = new GitHubSync(api);
+        var vault = new MemoryVault();
+        var session = new GitHubSyncSession(app, credentials, vault, token -> {
+            require(token.equals(credential.access()), "reuse the original account token");
+            return repo;
+        }, () -> FIRST);
+        session.authorize(credential);
+        try {
+            session.finishSetup();
+            throw new AssertionError("missing installation must be distinguished");
+        } catch (GitHubSync.AppInstallationRequired expected) { }
+        require(session.status().phase() == GitHubSyncSession.Phase.INSTALL_APP && !session.status().hasRecoveryKey()
+                && !session.status().repositoryCheckPending() && api.installationReads == 1
+                && !api.exists && api.writes == 0, "installation prompt leaves the uncreated repository and credentials safe");
+        var reopened = new GitHubSyncSession(app, credentials, vault, ignored -> repo, () -> FIRST);
+        require(reopened.status().phase() == GitHubSyncSession.Phase.INSTALL_APP, "installation phase survives restart");
+
+        api.installationTotal = 26;
+        require(accessDenied(reopened::finishSetup) && reopened.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP,
+                "a partial installation list cannot prove the app is missing");
+        api.installationTotal = 1;
+        api.installationAccount = api.ownerId;
+        require(accessDenied(reopened::finishSetup) && reopened.status().phase() == GitHubSyncSession.Phase.FINISH_SETUP,
+                "an existing installation with denied repository access stays on the access-repair flow");
+        api.createDenied = false;
+        require(reopened.finishSetup().phase() == GitHubSyncSession.Phase.CONNECTED && reopened.status().hasRecoveryKey()
+                && api.exists && api.privateRepo, "continue after authorized installation provisions the same private workspace");
     }
 
     private static void verifySignInAndRecovery(SyncState initial) throws Exception {
@@ -331,10 +371,12 @@ public final class GitHubSyncCases {
         long userId = ownerId, id = 8271;
         String name = "qingsonghui-sync", description = "";
         UUID workspace;
-        int creates, writes, metadataReads, blobReads, listLaterReads;
+        int creates, writes, metadataReads, blobReads, listLaterReads, installationReads;
+        int installationStatus = 503, installationTotal;
+        long installationAccount;
         boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
         boolean replacedDefault, renameOnLaterPage, listLaterDenied, repeatPage, extraMarked;
-        boolean metadataHidden, stateReadUnavailable;
+        boolean metadataHidden, stateReadUnavailable, createDenied;
         String writeError;
         byte[] encrypted, competition;
 
@@ -347,6 +389,13 @@ public final class GitHubSyncCases {
             String base = "/repos/sample-owner/" + name;
             if (path.equals("/user") && method.equals("GET")) {
                 return json(200, new JSONObject().put("id", userId).put("login", "sample-owner").put("type", "User"));
+            }
+            if (path.equals("/user/installations?per_page=25") && method.equals("GET")) {
+                installationReads++;
+                if (installationStatus != 200) return status(installationStatus);
+                var installations = new JSONArray();
+                if (installationAccount > 0) installations.put(new JSONObject().put("account", new JSONObject().put("id", installationAccount)));
+                return json(200, new JSONObject().put("total_count", installationTotal).put("installations", installations));
             }
             if (path.startsWith("/user/repos?") && method.equals("GET")) {
                 require(path.contains("affiliation=owner") && path.contains("per_page=25"), "lookup scopes metadata to owned repositories");
@@ -366,6 +415,7 @@ public final class GitHubSyncCases {
             }
             if (path.equals("/user/repos") && method.equals("POST")) {
                 creates++;
+                if (createDenied) return json(403, new JSONObject().put("message", "Resource not accessible by integration"));
                 var fields = new JSONObject(new String(body, StandardCharsets.UTF_8));
                 require(fields.getString("name").equals(name) && fields.getBoolean("private") && fields.getBoolean("auto_init"),
                         "first request provisions a private initialized repository");

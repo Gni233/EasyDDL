@@ -95,11 +95,38 @@ public final class GitHubSync {
         public RepositoryAccessRequired() { super(MESSAGE); }
     }
 
+    public static final class AppInstallationRequired extends IOException {
+        public static final String MESSAGE = "安装后返回轻松汇继续连接。";
+
+        AppInstallationRequired() { super(MESSAGE); }
+    }
+
     /** Creates the private repository on first connection, or locates an existing binding. */
     public Binding connect(Binding saved) throws IOException {
         var account = account();
-        if (saved != null) return verify(account, saved).binding;
-        return locateOrCreate(account).binding;
+        try {
+            return saved == null ? locateOrCreate(account).binding : verify(account, saved).binding;
+        } catch (RepositoryAccessRequired denied) {
+            if (installationMissing(account)) throw new AppInstallationRequired();
+            throw denied;
+        }
+    }
+
+    private boolean installationMissing(Account account) {
+        try {
+            var response = send("GET", "/user/installations?per_page=" + REPOS_PER_PAGE, JSON, null, MAX_REPO_PAGE);
+            if (response.status != 200) return false;
+            var data = response.json();
+            var installations = data.getJSONArray("installations");
+            if (data.getInt("total_count") != installations.length() || installations.length() > REPOS_PER_PAGE) return false;
+            for (int i = 0; i < installations.length(); i++) {
+                long accountId = installations.getJSONObject(i).getJSONObject("account").getLong("id");
+                if (accountId <= 0 || accountId == account.id) return false;
+            }
+            return true;
+        } catch (IOException | JSONException unavailable) {
+            return false;
+        }
     }
 
     void checkAccount(Binding saved) throws IOException {

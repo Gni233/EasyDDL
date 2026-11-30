@@ -49,6 +49,10 @@ final class SyncSettings {
                 var primary = ui.row();
                 switch (state.status().phase()) {
                     case SIGN_IN -> primary.addView(ui.button("连接 GitHub", true, sync::connect));
+                    case INSTALL_APP -> {
+                        primary.addView(ui.button("在 GitHub 安装", true, () -> browser(activity, sync.installPage())));
+                        ui.marginButton(primary, ui.button("安装后继续", false, sync::finishSetup));
+                    }
                     case FINISH_SETUP -> {
                         String action = state.status().repositoryCheckPending() ? "继续连接" : "重试连接";
                         primary.addView(ui.button(action, true, sync::finishSetup));
@@ -84,6 +88,7 @@ final class SyncSettings {
         if (state.status() == null) return "同步设置暂不可用";
         return switch (state.status().phase()) {
             case SIGN_IN -> state.status().hasRecoveryKey() ? "同步已断开" : "使用 GitHub 私有仓库加密同步事项";
+            case INSTALL_APP -> "GitHub 已登录 · 待安装轻松汇 App";
             case FINISH_SETUP -> "GitHub 已登录，等待仓库连接";
             case RECOVERY_KEY -> "输入另一台设备的恢复密钥";
             case CONNECTED -> state.status().lastSuccess() == 0 ? "已连接 · 等待首次同步" : "上次同步 · " + Reminders.date(state.status().lastSuccess());
