@@ -82,4 +82,14 @@ public final class SourceCoverage {
         if (waiting) pending.forEach(site -> lines.add(site.summary(enabled, date)));
         return List.copyOf(lines);
     }
+
+    public static List<String> calendars(Intake.Rule rule, List<FeedChecks.SourceStatus> sources, String schedule,
+                                         LongFunction<String> date, boolean awaitingAddress) {
+        if (awaitingAddress && sources.stream().noneMatch(FeedChecks.SourceStatus::calendar)) return List.of(InstructionPlan.CALENDAR_WAITING);
+        var details = web(true, rule, sources, List.of(), schedule, date);
+        if (!awaitingAddress) return details;
+        var lines = new ArrayList<>(details);
+        lines.add(InstructionPlan.CALENDAR_WAITING);
+        return List.copyOf(lines);
+    }
 }

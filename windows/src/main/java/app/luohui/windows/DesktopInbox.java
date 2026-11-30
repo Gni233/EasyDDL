@@ -172,6 +172,7 @@ final class DesktopInbox {
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
+    private boolean calendarAddressPending;
     private long nextId = 1;
     private String syncJournal = "";
     private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
@@ -508,8 +509,10 @@ final class DesktopInbox {
     ItemRules itemRules() { return itemRules; }
 
     InstructionPlan.Snapshot ruleSnapshot() {
-        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed());
+        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(), calendarAddressPending);
     }
+
+    boolean calendarAddressPending() { return calendarAddressPending; }
 
     AgendaQuery recentAgenda() { return recentAgenda; }
     AgendaSelection agendaSelection() { return agendaSelection; }
@@ -591,7 +594,8 @@ final class DesktopInbox {
         var processing = plan.items() == null ? itemRules : plan.items();
         var memory = plan.remember(preview).retainObservations(instructionMemory);
         if (preview == null) commit(items, rule, feeds, pendingWebsites, nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
-        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection, recentlyOpened, discussion);
+        else commit(items, preview.rule(), preview.feeds(), preview.pending(), nextId, processing, memory, recentAgenda, agendaSelection,
+                recentlyOpened, discussion, Map.of(), Map.of(), 0, plan.calendarAddressPendingAfter());
         return true;
     }
 
@@ -1687,6 +1691,7 @@ final class DesktopInbox {
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
             pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
+            calendarAddressPending = Boolean.parseBoolean(values.getProperty("calendarAddressPending", "false"));
             ArrayList<Item> saved = new ArrayList<>();
             var savedActivity = new HashMap<Long, List<AgendaActivity>>();
             var savedUpdates = new HashMap<Long, AgendaUpdate>();
@@ -1840,6 +1845,15 @@ final class DesktopInbox {
                         long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
                         Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough) throws IOException {
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed,
+                transfers, events, reviewedThrough, calendarAddressPending);
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
+                        long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
+                        AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
+                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
+                        boolean awaitingCalendarAddress) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
@@ -1876,6 +1890,7 @@ final class DesktopInbox {
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
         put(values, "feeds", newFeeds.size());
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
+        if (awaitingCalendarAddress) put(values, "calendarAddressPending", true);
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));
         put(values, "items", updated.size());
         for (int i = 0; i < updated.size(); i++) {
@@ -1905,6 +1920,7 @@ final class DesktopInbox {
         rule = newRule;
         feeds = List.copyOf(newFeeds);
         pendingWebsites = List.copyOf(waiting);
+        calendarAddressPending = awaitingCalendarAddress;
         itemRules = processing;
         instructionMemory = memory;
         recentAgenda = agenda;

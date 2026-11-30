@@ -13,6 +13,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                               RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
                               ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal) {
     public static final String ITEMS_PREFIX = "事项规则：";
+    public static final String CALENDAR_ADDRESS = "填写日历地址";
+    public static final String CALENDAR_WAITING = "日历待填写 HTTPS 地址";
+    public static final String CANCEL_CALENDAR_ADDRESS = "取消待接入的日历";
     private static final Pattern PREFIX = Pattern.compile("^\\s*(?:汇入\\s*[·/–—-]\\s*)?事项规则\\s*[:：]\\s*");
     private static final String GUIDANCE = """
             Classify every numbered clause of an instruction to a personal information organizer. Output one JSON object
@@ -76,10 +79,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
-                           InstructionMemory memory) {
+                           InstructionMemory memory, boolean calendarAddressPending) {
         public Snapshot {
             feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
             pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
+        }
+
+        public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items, InstructionMemory memory) {
+            this(intake, feeds, pending, items, memory, false);
         }
     }
 
@@ -99,6 +106,30 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public interface Complete { String run(JSONObject request) throws Exception; }
 
     public boolean changesItems() { return items != null && !items.equals(before.items); }
+    public boolean calendarAddressPendingAfter() {
+        return intake == null || intake.calendar() == null ? before.calendarAddressPending : intake.calendar().needsAddress();
+    }
+
+    public String calendarPreview(IntakeConnections.Setup setup) {
+        if (intake == null || intake.calendar() == null || !intakeText.isEmpty() || website != null || group != null) return "";
+        if (!intake.calendar().addresses().isEmpty()) return setup.connections().feedPreview();
+        return intake.calendar().needsAddress() ? CALENDAR_WAITING : CANCEL_CALENDAR_ADDRESS;
+    }
+
+    public static InstructionPlan resumeCalendar(String address, Snapshot before) {
+        requireCalendarPending(before);
+        var addresses = FeedReader.addresses(address);
+        if (addresses.isEmpty()) throw new IllegalArgumentException(CalendarFeed.ADDRESS_REQUIRED);
+        if (addresses.stream().anyMatch(source -> before.feeds.contains(source) && !before.intake.calendarFeed(source))) {
+            throw new IllegalArgumentException("此地址已用于网页汇入，请填写日历提供的 HTTPS 地址。");
+        }
+        return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                .withCalendar(CALENDAR_ADDRESS, new CalendarFeed.IntakeRequest(addresses, false));
+    }
+
+    private static void requireCalendarPending(Snapshot before) {
+        if (!before.calendarAddressPending) throw new IllegalArgumentException("当前没有等待填写地址的日历。");
+    }
     public boolean hasRuleChanges() { return intake != null || website != null || group != null || adjustment != null || changesItems(); }
     public boolean stoppingOnly() {
         return website == null && group == null && intake != null && intake.stop() != null && intake.calendar() == null
@@ -139,6 +170,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (intake != null && intake.calendar() != null && !intake.calendar().addresses().isEmpty()) {
                 notes.add("日历汇入 · " + intake.calendar().addresses().size() + " 个");
             }
+            if (intake != null && intake.calendar() != null && intake.calendar().needsAddress()) notes.add(CALENDAR_WAITING);
+            if (CANCEL_CALENDAR_ADDRESS.equals(requirement)) notes.add("已取消待接入的日历");
             if (intake != null && intake.stop() != null) notes.add(intake.stop().summary());
             else if (intake != null && (intake.calendar() == null || !intakeText.isEmpty())) {
                 var rule = setup.rule();
@@ -182,6 +215,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
         String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        var resumed = resumeCalendarReply(text, before);
+        if (resumed != null) return resumed;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
@@ -257,6 +292,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
         String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        var resumed = resumeCalendarReply(text, before);
+        if (resumed != null) return resumed;
         var learned = before.memory.learnAlias(text);
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
@@ -565,11 +602,24 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     private record CalendarParts(String other, CalendarFeed.IntakeRequest request) {}
 
+    private static InstructionPlan resumeCalendarReply(String text, Snapshot before) {
+        if (CANCEL_CALENDAR_ADDRESS.equals(Intake.normalize(text).replaceFirst("[。！!]+$", ""))) {
+            requireCalendarPending(before);
+            return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
+                    .withCalendar(CANCEL_CALENDAR_ADDRESS, new CalendarFeed.IntakeRequest(List.of(), false));
+        }
+        if (!before.calendarAddressPending) return null;
+        String address = CalendarFeed.addressReply(text);
+        return address == null ? null : resumeCalendar(address, before);
+    }
+
     private static CalendarParts calendarParts(String text) {
         String plain = Intake.normalize(FeedReader.withoutLinks(text));
         if (!plain.contains("日历") && !plain.contains("日程") && !plain.contains("icalendar")) return null;
         if (CalendarFeed.requested(text)) {
-            return new CalendarParts("", new CalendarFeed.IntakeRequest(IntakeConnections.calendarAddresses(text), false));
+            var addresses = FeedReader.mentionedAddresses(text);
+            if (addresses.isEmpty() && !text.equals(FeedReader.withoutLinks(text))) throw new IllegalArgumentException(CalendarFeed.ADDRESS_REQUIRED);
+            return new CalendarParts("", new CalendarFeed.IntakeRequest(addresses, addresses.isEmpty()));
         }
         boolean collecting = INTAKE_VERB.matcher(plain).find();
         var parts = split(text, true, collecting);
@@ -595,7 +645,6 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             missing |= addresses.isEmpty();
         }
         if (!found) return null;
-        if (others.isEmpty() && calendars.isEmpty()) throw new IllegalArgumentException(CalendarFeed.ADDRESS_REQUIRED);
         return new CalendarParts(String.join("，", others), new CalendarFeed.IntakeRequest(new ArrayList<>(calendars), missing));
     }
 

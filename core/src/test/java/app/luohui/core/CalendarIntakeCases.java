@@ -54,13 +54,59 @@ public final class CalendarIntakeCases {
             throw new AssertionError("calendar alone stays local");
         }).prepare();
         require(only.rule().calendarFeed(CAL) && only.feeds().size() == 1, "calendar alone still works");
-        try {
-            InstructionPlan.local("汇入日历", empty);
-            throw new AssertionError("a lone calendar still asks for an address");
-        } catch (IllegalArgumentException expected) {
-            require(expected.getMessage().contains("HTTPS"), "help identifies the missing input");
-        }
+        pendingAddress(empty, next);
         System.out.println("CalendarIntakeCases passed");
+    }
+
+    private static void pendingAddress(InstructionPlan.Snapshot empty, InstructionPlan.Snapshot previous) throws Exception {
+        var deferred = InstructionPlan.local("汇入日历", empty);
+        var preview = deferred.prepare();
+        require(deferred.calendarAddressPendingAfter() && preview.feeds().isEmpty() && preview.connections().needsCalendarAddress()
+                && deferred.calendarPreview(preview).equals(InstructionPlan.CALENDAR_WAITING), "standalone request can wait for its address");
+        var plan = InstructionPlan.local("汇入网页报名 " + WEB + " 和我的日历", previous);
+        var mixed = snapshotAfter(plan);
+        require(mixed.calendarAddressPending() && mixed.feeds().equals(List.of(CAL, WEB)), "mixed request can wait without blocking the website");
+
+        var changed = snapshotAfter(InstructionPlan.local("再收 QQ 群「项目组」的会议", mixed));
+        require(changed.calendarAddressPending() && changed.intake().chatRoutes(Intake.Source.QQ, "项目组").size() == 1,
+                "later unrelated edits keep the pending address");
+        require(SourceCoverage.calendars(changed.intake(), List.of(), "将在后台检查", String::valueOf, true)
+                .equals(List.of(InstructionPlan.CALENDAR_WAITING)), "coverage can tell a deferred source from a missing one");
+
+        for (String invalid : List.of("", "http://calendar.example.net/calendar.ics", WEB)) {
+            try {
+                InstructionPlan.resumeCalendar(invalid, changed);
+                throw new AssertionError("empty, insecure and already assigned website addresses must be rejected");
+            } catch (IllegalArgumentException expected) { require(!expected.getMessage().isBlank(), "input has an explanation"); }
+        }
+        String opaque = "https://calendar.example.net/share?access=FiXtUrE+token";
+        var filled = InstructionPlan.model("fixture", "这个日历的共享地址是：" + opaque, changed, request -> {
+            throw new AssertionError("a resumed private calendar stays local");
+        });
+        var connected = snapshotAfter(filled);
+        require(!connected.calendarAddressPending() && connected.feeds().equals(List.of(CAL, WEB, opaque))
+                && connected.intake().calendarFeed(opaque) && connected.intake().forWeb(WEB).equals(changed.intake().forWeb(WEB))
+                && connected.intake().chatRoutes(Intake.Source.QQ, "项目组").equals(changed.intake().chatRoutes(Intake.Source.QQ, "项目组")),
+                "completion connects exactly the calendar while other routes are unchanged");
+        require(!connected.memory().encoded().contains("FiXtUrE") && !filled.calendarPreview(filled.prepare()).contains("FiXtUrE"),
+                "address secret does not appear in instruction memory or preview");
+        var pasted = snapshotAfter(InstructionPlan.local(SECOND, changed));
+        require(pasted.intake().calendarFeed(SECOND) && !pasted.calendarAddressPending(), "a literal iCalendar link can resume the pending source");
+        var cancelled = snapshotAfter(InstructionPlan.local("取消待接入的日历。", changed));
+        require(!cancelled.calendarAddressPending() && cancelled.feeds().equals(changed.feeds()) && cancelled.intake().equals(changed.intake()),
+                "cancellation only clears the unsupplied address request");
+        try {
+            InstructionPlan.resumeCalendar(SECOND, cancelled);
+            throw new AssertionError("a stale input cannot attach after cancellation");
+        } catch (IllegalArgumentException expected) {
+            require(expected.getMessage().contains("没有等待"), "the requested follow-up is gone");
+        }
+    }
+
+    private static InstructionPlan.Snapshot snapshotAfter(InstructionPlan plan) {
+        var setup = plan.prepare();
+        return new InstructionPlan.Snapshot(setup.rule(), setup.feeds(), setup.pending(), plan.before().items(),
+                plan.remember(setup), plan.calendarAddressPendingAfter());
     }
 
     private static void require(boolean condition, String detail) {
