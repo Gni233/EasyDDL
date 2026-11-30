@@ -164,7 +164,12 @@ public final class IntakeFeedback {
         } catch (IOException unavailable) { return false; }
     }
 
-    public static synchronized Suggestion suggestion(Path directory, Intake.Rule rules, Map<String, AppNotice.Binding> apps, long now) {
+    public static Suggestion suggestion(Path directory, Intake.Rule rules, Map<String, AppNotice.Binding> apps, long now) {
+        return suggestion(directory, rules, apps, null, now);
+    }
+
+    public static synchronized Suggestion suggestion(Path directory, Intake.Rule rules, Map<String, AppNotice.Binding> apps,
+                                                     SourceCoverage.Named named, long now) {
         var state = read(directory, now);
         var events = state.events.values().stream().filter(row -> row.at > state.kept.getOrDefault(row.scope, 0L))
                 .sorted(Comparator.comparingLong(Signal::at).reversed()).toList();
@@ -185,6 +190,8 @@ public final class IntakeFeedback {
         long latest = 0;
         for (var entry : targets.entrySet()) {
             var target = entry.getKey();
+            if (named != null && (named.source() != target.source || named.kind() != null && named.kind() != target.kind || !(named.chat()
+                    ? ChatGroups.key(named.identity()).equals(ChatGroups.key(target.identity)) : named.identity().equals(target.identity)))) continue;
             String signature = target.signature();
             var last = events.stream().filter(row -> row.scope.equals(signature)).limit(MINIMUM).toList();
             if (last.size() != MINIMUM || last.getFirst().at <= latest) continue;

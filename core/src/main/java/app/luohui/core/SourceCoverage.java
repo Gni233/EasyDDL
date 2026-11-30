@@ -3,6 +3,8 @@ package app.luohui.core;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.regex.Pattern;
@@ -22,6 +24,10 @@ public final class SourceCoverage {
     private static final Pattern NEXT = Pattern.compile("(?:同时|顺便|然后|并且|并|再|[，,。；;\\n])\\s*(?:把|将|暂停|停止|删除|关闭|开启|立即同步|重新连接|设置|修改)");
     private static final Pattern ITEM_POINTER = Pattern.compile("^(?:请问)?\\s*(?:第[零一二三四五六七八九十两0-9]+[条项个]|这(?:一)?[条项]|刚才那(?:一)?[条项])");
     private static final Pattern ABOUT_STATUS = Pattern.compile("(?:有哪些|有什么|查(?:看|找)?).{0,30}(?:关于|有关).{0,24}(?:状态|同步).{0,20}(?:通知|事项|消息|资料)");
+    private static final Pattern READ_TIME = Pattern.compile("(?:最近|上次|上回|最后一次).{0,24}(?:读到|收到|收录|汇入).{0,18}(?:时间|何时|什么时候|哪天|几点|了吗|了没)"
+            + "|(?:何时|什么时候|哪天|几点).{0,24}(?:读到|收到|收录|汇入)");
+    private static final Pattern NAMED_CHANNEL = Pattern.compile("(应用|网页源?|网站|栏目|日历)\\s*([「『“\"]([^」』”\"\\r\\n]{1,120})[」』”\"])");
+    private static final Pattern FEWER = Pattern.compile("(?:为什么|怎么|为何).{0,20}(?:少了|变少|漏了|没出现)");
 
     public enum Target {
         QQ, WECHAT, COURSES, CHAOXING, UCAS, WEB, CALENDAR, NOTIFICATIONS
@@ -35,12 +41,28 @@ public final class SourceCoverage {
         }
     }
 
+    public record Named(Intake.Source source, String identity, String label, Intake.Kind kind) {
+        public Named(Intake.Source source, String identity, String label) { this(source, identity, label, null); }
+        public String key() {
+            return switch (source) {
+                case APP -> AgendaSource.applicationKey(identity);
+                case IMPORT -> AgendaSource.websiteKey(identity);
+                default -> AgendaSource.groupKey(source, identity);
+            };
+        }
+
+        public boolean chat() { return ChatGroups.supports(source); }
+
+        public String heading() { return chat() ? source.label + "群「" + label + "」" : label; }
+    }
+
+    private record Mention(int start, int end, List<Named> sources) {}
+
     private SourceCoverage() {}
 
     public static Query read(String raw) {
         String phrase = QUOTED.matcher(Intake.normalize(raw)).replaceAll(" ");
-        if (WRITE.matcher(phrase).find() || NEXT.matcher(phrase).find() || ITEM_POINTER.matcher(phrase).find()
-                || ABOUT_STATUS.matcher(phrase).find()) return null;
+        if (!allowsRead(phrase)) return null;
         var targets = EnumSet.noneOf(Target.class);
         if (Intake.QQ_SOURCE.matcher(phrase).find()) targets.add(Target.QQ);
         if (phrase.contains("微信")) targets.add(Target.WECHAT);
@@ -56,6 +78,135 @@ public final class SourceCoverage {
             return new Query(targets, missing);
         }
         return null;
+    }
+
+    public static Named named(String raw, Map<String, String> apps, List<String> feeds, Intake.Rule rule) {
+        String phrase = QUOTED.matcher(Intake.normalize(FeedReader.withoutLinks(raw))).replaceAll(" ");
+        if (phrase.length() > 1000 || !allowsRead(phrase) || !(STATUS.matcher(phrase).find() || MISSING.matcher(phrase).find()
+                || READ_TIME.matcher(phrase).find() || FEWER.matcher(phrase).find())) return null;
+        var matched = new LinkedHashMap<String, Named>();
+        var groups = ChatGroups.NAMED_GROUP.matcher(raw);
+        while (groups.find()) {
+            String quoted = groups.group(1);
+            String label = validLabel(quoted.substring(1, quoted.length() - 1));
+            var source = Intake.normalize(groups.group()).startsWith("qq") ? Intake.Source.QQ : Intake.Source.WECHAT;
+            put(matched, new Named(source, label, label));
+        }
+        var explicit = NAMED_CHANNEL.matcher(ChatGroups.withoutGroupNames(raw));
+        while (explicit.find()) {
+            String label = validLabel(explicit.group(3));
+            put(matched, explicit.group(1).equals("应用") ? appNamed(label, apps) : siteNamed(label, feeds, rule));
+        }
+        var addresses = new java.util.LinkedHashSet<>(FeedReader.mentionedAddresses(raw));
+        if (matched.isEmpty()) FeedReader.literalAddresses(raw).stream().filter(feeds::contains).forEach(addresses::add);
+        for (String address : addresses) {
+            put(matched, new Named(Intake.Source.IMPORT, address, websiteLabel(address, rule)));
+        }
+        if (matched.isEmpty()) {
+            String text = Intake.normalize(FeedReader.withoutLinks(raw));
+            var known = new LinkedHashMap<String, List<Named>>();
+            for (var entry : apps.entrySet()) {
+                if (AppNotice.builtIn(entry.getValue())) continue;
+                var target = new Named(Intake.Source.APP, entry.getKey(), entry.getValue());
+                addKnown(known, entry.getKey(), target);
+                addKnown(known, entry.getValue(), target);
+            }
+            boolean qq = Intake.QQ_SOURCE.matcher(phrase).find();
+            boolean wechat = phrase.contains("微信");
+            for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+                if (qq != wechat && (qq != (source == Intake.Source.QQ))) continue;
+                var names = new java.util.LinkedHashSet<>(rule.groups(source));
+                for (var addition : rule.chatAdditions()) if (addition.source() == source) names.addAll(addition.groups());
+                for (String name : names) addKnown(known, name, new Named(source, name, name));
+            }
+            for (String address : feeds) {
+                var target = new Named(Intake.Source.IMPORT, address, websiteLabel(address, rule));
+                addKnown(known, target.label, target);
+                var alias = rule.websiteNames().get(address);
+                if (alias != null) addKnown(known, alias.publisher(), target);
+            }
+            var mentions = new ArrayList<Mention>();
+            for (var entry : known.entrySet()) {
+                String name = entry.getKey();
+                String edge = "[a-z0-9_.!/]";
+                String left = name.substring(0, 1).matches(edge) ? "(?<!" + edge + ")" : "";
+                String right = name.substring(name.length() - 1).matches(edge) ? "(?!" + edge + ")" : "";
+                var matches = Pattern.compile(left + Pattern.quote(name) + right).matcher(text);
+                while (matches.find()) mentions.add(new Mention(matches.start(), matches.end(), entry.getValue()));
+            }
+            mentions.sort(java.util.Comparator.comparingInt((Mention item) -> item.end - item.start).reversed());
+            var selected = new ArrayList<Mention>();
+            for (var mention : mentions) {
+                if (selected.stream().anyMatch(prior -> prior.start < mention.end && mention.start < prior.end)) continue;
+                selected.add(mention);
+                for (var target : mention.sources) put(matched, target);
+            }
+        }
+        if (matched.size() > 1) throw new IllegalArgumentException("请用一个准确的群名、应用标识或网页地址指定要核对的来源。");
+        var selected = matched.values().stream().findFirst().orElse(null);
+        if (selected == null) return null;
+        var kinds = Intake.literalKinds(phrase.replace(Intake.normalize(selected.label), " "));
+        return kinds.size() == 1 ? new Named(selected.source, selected.identity, selected.label, kinds.iterator().next()) : selected;
+    }
+
+    private static void addKnown(Map<String, List<Named>> known, String raw, Named target) {
+        String key = Intake.normalize(raw);
+        if (!key.isEmpty()) known.computeIfAbsent(key, ignored -> new ArrayList<>()).add(target);
+    }
+
+    private static boolean allowsRead(String phrase) {
+        return !WRITE.matcher(phrase).find() && !NEXT.matcher(phrase).find() && !ITEM_POINTER.matcher(phrase).find()
+                && !ABOUT_STATUS.matcher(phrase).find();
+    }
+
+    private static Named appNamed(String label, Map<String, String> apps) {
+        for (var app : apps.entrySet()) if (Intake.normalize(app.getKey()).equals(Intake.normalize(label))) {
+            return new Named(Intake.Source.APP, app.getKey(), app.getValue());
+        }
+        var hits = apps.entrySet().stream().filter(entry -> Intake.normalize(entry.getValue()).equals(Intake.normalize(label))).toList();
+        if (hits.size() > 1) throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
+        return hits.isEmpty() ? new Named(Intake.Source.APP, "", label) : new Named(Intake.Source.APP, hits.getFirst().getKey(), hits.getFirst().getValue());
+    }
+
+    private static Named siteNamed(String label, List<String> feeds, Intake.Rule rule) {
+        String name = Intake.normalize(label);
+        var hits = feeds.stream().filter(address -> {
+            var alias = rule.websiteNames().get(address);
+            return Intake.normalize(websiteLabel(address, rule)).equals(name) || alias != null && Intake.normalize(alias.publisher()).equals(name);
+        }).distinct().toList();
+        if (hits.size() > 1) throw new IllegalArgumentException("找到同名网页，请写明要核对的网址。");
+        return hits.isEmpty() ? new Named(Intake.Source.IMPORT, "", label) : new Named(Intake.Source.IMPORT, hits.getFirst(), websiteLabel(hits.getFirst(), rule));
+    }
+
+    private static String websiteLabel(String address, Intake.Rule rule) {
+        var alias = rule.websiteNames().get(address);
+        return alias == null ? FeedChecks.label(address) : alias.label();
+    }
+
+    private static String validLabel(String label) {
+        String cleaned = label.strip();
+        if (cleaned.isEmpty() || cleaned.length() > 120 || cleaned.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("请写明要核对的来源名称。");
+        }
+        return cleaned;
+    }
+
+    private static void put(Map<String, Named> found, Named named) {
+        found.putIfAbsent(named.source + "\n" + (named.key().isEmpty() ? Intake.normalize(named.label) : named.key()), named);
+    }
+
+    public static String retained(long time, LongFunction<String> date) {
+        return time > 0 ? "最近留存原文的发送时间 · " + date.apply(time) : "本机暂无这一个来源的原文记录。";
+    }
+
+    public static List<Intake.Rule> namedChatRoutes(Intake.Rule rule, Named named) {
+        return rule.chatRoutes(named.source, named.identity).stream().filter(route -> named.kind == null || route.kinds().contains(named.kind)).toList();
+    }
+
+    public static String namedChatRange(List<Intake.Rule> routes, Named named) {
+        if (routes.isEmpty()) return named.kind == null ? "当前规则未涵盖这个群。" : "当前规则未涵盖这个群的" + named.kind.label + "。";
+        return routes.stream().map(route -> route.filterScope().summary()
+                + (route.currentQqCourses() ? " · 作业按本学期课程群匹配" : "")).distinct().collect(java.util.stream.Collectors.joining("\n"));
     }
 
     public static String chatRange(Intake.Rule route, Intake.Source source) {

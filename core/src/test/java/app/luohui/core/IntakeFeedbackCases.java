@@ -75,6 +75,9 @@ public final class IntakeFeedbackCases {
         var groupSuggestion = IntakeFeedback.suggestion(directory, rules, apps, now);
         require(groupSuggestion != null && !groupSuggestion.application() && groupSuggestion.message().contains("QQ群「活动组」")
                 && groupSuggestion.message().contains("缺少「校内」"), "only the exact QQ group has sufficient feedback");
+        require(IntakeFeedback.suggestion(directory, rules, apps, new SourceCoverage.Named(wx, "活动组", "活动组"), now) == null
+                && IntakeFeedback.suggestion(directory, rules, apps, new SourceCoverage.Named(qq, "活动组", "活动组"), now) != null,
+                "exact diagnoses never borrow feedback from the same name on another platform");
         var existing = new InstructionPlan.Snapshot(rules, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
         var plan = groupSuggestion.groupPlan(existing);
         require(plan != null && plan.before().equals(existing), "feedback uses the regular preview and apply path");

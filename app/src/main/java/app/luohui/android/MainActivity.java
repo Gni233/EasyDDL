@@ -1786,6 +1786,9 @@ public final class MainActivity extends Activity {
         if (probe != null) return () -> () -> startIntakeProbe(probe);
         var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, preferences.ruleSnapshot()) : null;
         if (addressPlan != null) return () -> () -> presentPlan(addressPlan);
+        var named = target == null && scope == null
+                ? SourceCoverage.named(text, preferences.appNoticeNames(), preferences.webFeeds(), preferences.rule()) : null;
+        if (named != null) return () -> () -> showNamedSourceCoverage(named);
         var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
         if (coverage != null) return () -> () -> showSourceCoverage(coverage);
         long now = System.currentTimeMillis();
@@ -1858,6 +1861,60 @@ public final class MainActivity extends Activity {
             var plan = remote ? model.instructionPlan(text, current, previous) : InstructionPlan.local(text, current, previous);
             return () -> presentPlan(plan);
         };
+    }
+
+    private void showNamedSourceCoverage(SourceCoverage.Named named) {
+        var rule = preferences.rule();
+        var apps = preferences.appNotices();
+        var lines = new ArrayList<String>();
+        boolean granted = listenerGranted();
+        boolean connected = granted && preferences.capturing() && NotificationCapture.isConnected();
+        String caption;
+        Runnable action;
+        boolean needsCapture = false;
+        if (named.chat()) {
+            var routes = SourceCoverage.namedChatRoutes(rule, named);
+            lines.add(SourceCoverage.namedChatRange(routes, named));
+            if (routes.isEmpty()) {
+                caption = "调整该群范围";
+                action = () -> composeInstruction(null, null, "汇入 " + named.heading() + "的");
+            } else {
+                lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
+                needsCapture = !connected;
+                caption = IntakeProbe.ACTION;
+                var probe = new IntakeProbe.Request(IntakeProbe.Source.valueOf(named.source().name()), named.identity(), "");
+                action = () -> editIntakeProbe(probe, null);
+            }
+        } else if (named.source() == Intake.Source.APP) {
+            var binding = apps.get(named.identity());
+            lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+            String name = named.identity().isEmpty() ? named.label() : named.identity();
+            if (binding != null) lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
+            needsCapture = binding != null && !connected;
+            caption = binding == null ? "接入该应用通知" : "调整该应用范围";
+            action = () -> composeInstruction(null, null, "汇入应用「" + name + "」的");
+        } else {
+            if (preferences.webFeeds().contains(named.identity())) lines.addAll(WebFeedJob.checks(this)
+                    .coverage(List.of(named.identity()), rule, Reminders::date).stream().map(FeedChecks.SourceStatus::text).toList());
+            else lines.add("当前未接入这个网页源。");
+            caption = "管理网页源";
+            action = this::manageFeeds;
+        }
+        lines.add(SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
+        var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), rule, apps, named, System.currentTimeMillis());
+        if (needsCapture) {
+            caption = !granted ? "授权采集" : !preferences.capturing() ? "开启采集" : "重新接入通知";
+            action = this::enableCapture;
+        } else if (feedback != null) {
+            lines.add(feedback.message());
+            caption = IntakeFeedback.REVIEW;
+            action = () -> reviewIntakeFeedback(feedback);
+        }
+        var body = dialogContent();
+        ui.add(body, ui.text(String.join("\n", lines), 14, Paper.INK, false), 0);
+        var selected = action;
+        new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING).setView(scrollDialog(body))
+                .setPositiveButton(caption, (dialog, which) -> selected.run()).setNegativeButton("关闭", null).show();
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {

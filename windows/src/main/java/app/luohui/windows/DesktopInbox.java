@@ -235,6 +235,15 @@ final class DesktopInbox {
                         record.time, agendaReceipts(record, apps).keySet())).toList();
     }
 
+    long recentSourceOriginal(app.luohui.core.SourceCoverage.Named named) {
+        String key = named.key();
+        if (key.isEmpty()) return 0;
+        var apps = named.source() == Source.APP ? Set.of(named.identity()) : Set.<String>of();
+        return items.stream().filter(item -> !item.sample && visible(item) && (named.kind() == null || item.kind == named.kind())).flatMap(item -> item.evidence.stream())
+                .filter(record -> !record.approximate && record.channel != Channel.IMPORT && record.channel.source == named.source())
+                .filter(record -> agendaReceipts(record, apps).containsKey(key)).mapToLong(Evidence::time).max().orElse(0);
+    }
+
     Set<FollowedTopic> followedTopics(String address, Rule webRule) {
         String sourceKey = AgendaSource.websiteKey(address);
         var matches = new HashMap<FollowedTopic, Long>();

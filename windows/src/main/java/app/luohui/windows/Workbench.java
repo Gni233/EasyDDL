@@ -1546,6 +1546,9 @@ public final class Workbench {
                 }
                 var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, inbox.ruleSnapshot()) : null;
                 if (addressPlan != null) { presentPlan(addressPlan); return; }
+                var named = target == null && scope == null
+                        ? SourceCoverage.named(text, applicationNotices.knownNames(), inbox.feeds(), inbox.rule()) : null;
+                if (named != null) { showNamedSourceCoverage(named); return; }
                 var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
                 if (coverage != null) {
                     showSourceCoverage(coverage);
@@ -1625,6 +1628,70 @@ public final class Workbench {
         if (local != null) showItemAnswer(local, ref);
         else if (remote) startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, ref), retry);
         else throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+    }
+
+    private void showNamedSourceCoverage(SourceCoverage.Named named) {
+        var rule = inbox.rule();
+        var lines = new ArrayList<String>();
+        var feedback = IntakeFeedback.suggestion(inbox.directory(), rule, applicationNotices.bindings(), named, System.currentTimeMillis());
+        String caption;
+        Runnable action;
+        if (named.chat()) {
+            var chat = Channel.valueOf(named.source().name());
+            var routes = SourceCoverage.namedChatRoutes(rule, named);
+            lines.add(SourceCoverage.namedChatRange(routes, named));
+            var probe = new IntakeProbe.Request(IntakeProbe.Source.valueOf(named.source().name()), named.identity(), "");
+            caption = IntakeProbe.ACTION;
+            action = () -> editIntakeProbe(probe, null);
+            if (routes.isEmpty()) {
+                caption = "调整该群范围";
+                action = () -> composeDraft(null, null, "汇入 " + named.heading() + "的");
+            } else if (routes.size() == 1 && routes.getFirst().groups(named.source()).size() == 1
+                    && ChatGroups.key(routes.getFirst().groups(named.source()).getFirst()).equals(ChatGroups.key(named.identity()))) {
+                var route = routes.getFirst();
+                var coverage = chatStatus(chat, route, rule.forSource(chat.source));
+                lines.addAll(coverage.lines());
+                if (coverage.recovery() == ChatRecovery.NONE) {
+                    caption = "补收该群历史";
+                    action = () -> requestChatHistory(chat, route);
+                } else {
+                    caption = coverage.recovery().caption(chat);
+                    action = () -> openChatClient(chat);
+                    feedback = null;
+                }
+            }
+        } else if (named.source() == Source.APP) {
+            var binding = applicationNotices.bindings().get(named.identity());
+            lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+            String name = named.identity().isEmpty() ? named.label() : named.identity();
+            if (binding != null && (!notificationAllowed || !notifications.running())) {
+                lines.add(notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
+                caption = "接入系统通知";
+                action = () -> startNotifications(true);
+                feedback = null;
+            } else {
+                caption = binding == null ? "接入该应用通知" : "调整该应用范围";
+                action = () -> composeDraft(null, null, "汇入应用「" + name + "」的");
+            }
+        } else {
+            boolean connected = inbox.feeds().contains(named.identity());
+            if (connected) lines.addAll(feedChecks.coverage(List.of(named.identity()), rule, this::date).stream().map(FeedChecks.SourceStatus::text).toList());
+            else lines.add("当前未接入这个网页源。");
+            caption = connected && rule.usesWeb(named.identity()) ? "检查该网页" : "管理网页源";
+            action = connected && rule.usesWeb(named.identity()) ? () -> refreshFeeds(true, List.of(named.identity())) : this::manageFeeds;
+        }
+        lines.add(SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+        if (feedback != null) {
+            var suggestion = feedback;
+            lines.add(suggestion.message());
+            caption = IntakeFeedback.REVIEW;
+            action = () -> reviewIntakeFeedback(suggestion);
+        }
+        var summary = area(String.join("\n", lines), Math.min(12, Math.max(4, lines.size() + 1)));
+        summary.setEditable(false);
+        String[] buttons = {caption, "关闭"};
+        if (JOptionPane.showOptionDialog(frame, scroll(summary), named.heading() + " · " + SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭") == 0) action.run();
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {

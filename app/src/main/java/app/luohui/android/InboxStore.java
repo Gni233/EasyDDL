@@ -1812,6 +1812,27 @@ final class InboxStore extends SQLiteOpenHelper {
         return records;
     }
 
+    long recentSourceOriginal(app.luohui.core.SourceCoverage.Named named) {
+        String key = named.key();
+        if (key.isEmpty()) return 0;
+        var source = named.source();
+        var apps = source == Intake.Source.APP ? Set.of(named.identity()) : Set.<String>of();
+        String kind = named.kind() == null ? "" : named.kind().name();
+        try (var rows = getReadableDatabase().rawQuery("""
+                SELECT v.context,v.body,v.timestamp,v.link,v.fingerprint,v.provenance
+                FROM evidence v JOIN entries e ON e.id=v.entry_id
+                WHERE e.demo=0 AND v.source=? AND (?='' OR e.kind=?) AND (instr(v.provenance,?)>0 OR (v.source='APP' AND v.provenance=''))
+                ORDER BY v.timestamp DESC,v.id DESC
+                """, new String[]{source == Intake.Source.IMPORT ? "WEB" : source.name(), kind, kind, key})) {
+            while (rows.moveToNext()) {
+                var record = new Evidence(source, rows.getString(0), rows.getString(1), rows.getLong(2), rows.getString(3),
+                        source == Intake.Source.IMPORT, rows.getString(4), rows.getString(5));
+                if (agendaReceipts(record, apps).containsKey(key)) return record.timestamp;
+            }
+        }
+        return 0;
+    }
+
     ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date) {
         return itemFacts(item, roster, date, evidence(item.id()));
     }
