@@ -16,7 +16,7 @@ public final class DeadlineBasisCases {
     private static final long LATER = time("2026-11-27T12:00");
     private static final String TITLE = "第八次作业";
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
         var group = original(TITLE + "\n截止时间：12月1日 20:00", NEXT, QQ, "group-clock");
         var merged = explain(course, group);
@@ -83,7 +83,61 @@ public final class DeadlineBasisCases {
                 ZONE, List.of(new ItemRules.DeadlineMarker(WECHAT, "预约关门")));
         check(marker.date().exactTime().equals(time("2026-12-01T19:00")) && marker.proofs().equals(List.of(proof(RULE, WECHAT, "rule"))),
                 "a non-homework deadline can point to a configured notice field");
+        questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void questions(DeadlineBasis merged, DeadlineBasis revised, DeadlineBasis corrected, DeadlineBasis restored,
+                                  DeadlineBasis estimate, DeadlineBasis details) throws Exception {
+        var question = AgendaItemQuery.read("刚才那条为什么是周五截止？");
+        check(question != null && !question.reference().query() && question.asksTimeBasis(), "why phrasing uses the recent record");
+        var second = AgendaItemQuery.read("为什么第二条作业是周五晚上八点截止？");
+        check(second != null && second.reference().query() && second.reference().ordinal() == 2 && second.asksTimeBasis(),
+                "why-first phrasing can target the second result");
+        var combined = AgendaItemQuery.read("第二条什么时候截止以及截止依据");
+        check(combined.fields().equals(List.of(AgendaItemQuery.Field.TIME, AgendaItemQuery.Field.TIME_BASIS)), "combined read-only intent");
+        check(AgendaItemQuery.discussionQuestion("那截止时间是怎么定的？") != null
+                && AgendaItemQuery.followUp("那这条作业的日期从哪来的？").asksTimeBasis(), "current conversation understands source wording");
+        check(AgendaItemQuery.read("刚才那条截止时间改到周五") == null
+                && AgendaItemQuery.followUp("为什么有人没交？") == null, "mutations and unrelated why questions stay outside time basis");
+        var prior = List.of(AgendaItemQuery.Field.TIME);
+        var inferred = AgendaItemQuery.modelFollowUp("fixture", "我想知道它使用这天的理由", prior, request -> {
+            var message = request.getJSONArray("messages").getJSONObject(1).getString("content");
+            var inputs = new org.json.JSONObject(message);
+            check(inputs.length() == 2 && inputs.getJSONArray("lastAnswered").getString(0).equals("TIME")
+                    && inputs.getString("question").equals("我想知道它使用这天的理由"), "model receives a question and field names");
+            return "{\"fields\":[\"TIME_BASIS\"]}";
+        });
+        check(inferred.asksTimeBasis(), "model path can choose time basis");
+
+        var ref = new AgendaSelection.Ref(8, "a".repeat(64));
+        var discussion = new AgendaItemQuery.Discussion(new AgendaSelection.Opened(ref, FIRST), inferred.fields());
+        var recalled = AgendaItemQuery.Discussion.stored(discussion.encoded());
+        check(discussion.equals(recalled) && AgendaItemQuery.followUp("再说一遍", recalled.fields()).asksTimeBasis(),
+                "continuing after restart retains the type of question");
+        var answers = combined.answer(facts(ref, merged), ZONE);
+        check(answers.size() == 3 && answers.get(0).text().contains("2026-12-01 20:00")
+                && answers.get(1).text().contains("国科大在线的作业列表") && answers.get(1).evidence().label().equals("查看日期原文")
+                && answers.get(2).text().contains("QQ") && answers.get(2).evidence().proof().evidenceKey().equals("group-clock"),
+                "time appears once, with separately addressable proof for date and clock");
+        var amendments = question.answer(facts(ref, revised), ZONE);
+        check(amendments.get(1).text().contains("微信") && amendments.get(1).evidence().proof().evidenceKey().equals("extension"),
+                "latest amendment has its own evidence");
+        check(question.answer(facts(ref, corrected), ZONE).get(0).text().contains("时刻待确认")
+                && question.answer(facts(ref, corrected), ZONE).get(1).evidence() == null, "manual date-only correction does not invent an original");
+        check(question.answer(facts(ref, restored), ZONE).get(1).text().contains("本机尚无可核对的原文")
+                && question.answer(facts(ref, restored), ZONE).get(1).evidence() == null, "sync-only time only claims portable metadata");
+        check(question.answer(facts(ref, estimate), ZONE).get(0).text().contains("约 ")
+                && question.answer(facts(ref, estimate), ZONE).get(1).text().contains("剩余时间估算"), "approximate time is explained");
+        check(question.answer(facts(ref, details), ZONE).get(1).evidence().label().equals("查看作业说明"),
+                "deadline parsed from the official detail opens that section");
+    }
+
+    private static AgendaItemQuery.Facts facts(AgendaSelection.Ref ref, DeadlineBasis basis) {
+        boolean corrected = basis.proofs().get(0).kind() == MANUAL;
+        return new AgendaItemQuery.Facts(ref, TITLE, Intake.Kind.HOMEWORK, basis.date(), null, corrected, false,
+                false, false, false, GeneralItems.Status.OPEN, "https://mooc.mooc.ucas.edu.cn/work/task?courseId=42&clazzId=1&workId=8",
+                List.of(), WorkBrief.EMPTY, null, basis);
     }
 
     private static HomeworkDates.Evidence original(String body, long at, ItemRules.Source source, String key) {

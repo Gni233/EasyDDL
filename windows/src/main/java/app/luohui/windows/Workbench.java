@@ -252,7 +252,7 @@ public final class Workbench {
     private record CourseWindow(Provider provider, CourseRecovery recovery) {}
     private CourseWindow queuedCourseWindow;
     private ReturnReview returnReview;
-    private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
+    private final List<Runnable> itemAnswerUpdates = new ArrayList<>();
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
         this.inbox = inbox;
@@ -681,6 +681,7 @@ public final class Workbench {
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
+        for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
     }
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
@@ -2473,9 +2474,9 @@ public final class Workbench {
         var pane = scroll(body);
         pane.setPreferredSize(new Dimension(475, Math.min(455, 142 * matches.size())));
         Runnable refresh = () -> visibleAnswers.forEach(this::showSubmissionAnswer);
-        courseAnswerUpdates.add(refresh);
+        itemAnswerUpdates.add(refresh);
         try { JOptionPane.showMessageDialog(frame, pane, SubmissionQuestion.HEADING, JOptionPane.PLAIN_MESSAGE); }
-        finally { courseAnswerUpdates.remove(refresh); }
+        finally { itemAnswerUpdates.remove(refresh); }
     }
 
     private void showSubmissionAnswer(JPanel row, AgendaSelection.Ref ref) {
@@ -2513,15 +2514,20 @@ public final class Workbench {
         sections.forEach(section -> actions.add("查看" + section.label));
         var text = wrapped(message, PAPER);
         javax.swing.JComponent content = text;
-        if (!sections.isEmpty()) {
+        if (!sections.isEmpty() || question.asksTimeBasis()) {
             text.setColumns(42);
             text.setRows(Math.min(16, message.split("\\R").length + 2));
             content = scroll(text);
         }
         JPanel courseAction = asksSubmission ? column(PAPER) : null;
-        if (entry != null || courseAction != null) {
+        JPanel proofActions = question.asksTimeBasis() ? column(PAPER) : null;
+        if (entry != null || courseAction != null || proofActions != null) {
             var body = column(PAPER);
             add(body, content, 0);
+            if (proofActions != null) {
+                add(body, proofActions, 3);
+                fillTimeProofActions(proofActions, question, facts, answers);
+            }
             if (courseAction != null) {
                 add(body, courseAction, 3);
                 var action = courseAnswerAction(facts.ref(), check, now);
@@ -2537,29 +2543,67 @@ public final class Workbench {
         Runnable refresh = () -> {
             long currentTime = System.currentTimeMillis();
             var current = inbox.answer(question, facts.ref(), currentTime);
-            courseAction.removeAll();
+            if (courseAction != null) courseAction.removeAll();
+            if (proofActions != null) proofActions.removeAll();
             if (current == null) text.setText(AgendaItemQuery.UNAVAILABLE);
             else {
-                var latest = courseCheckDetail(inbox.rememberedItem(current.ref()), currentTime);
-                text.setText(itemAnswerText(current, question.answer(current, zone, entry, latest)));
-                var action = courseAnswerAction(current.ref(), latest, currentTime);
-                if (action != null) add(courseAction, action, 0);
+                var latest = asksSubmission ? courseCheckDetail(inbox.rememberedItem(current.ref()), currentTime) : null;
+                var currentAnswers = question.answer(current, zone, entry, latest);
+                String refreshed = itemAnswerText(current, currentAnswers);
+                if (!text.getText().equals(refreshed)) text.setText(refreshed);
+                if (proofActions != null) fillTimeProofActions(proofActions, question, current, currentAnswers);
+                if (courseAction != null) {
+                    var action = courseAnswerAction(current.ref(), latest, currentTime);
+                    if (action != null) add(courseAction, action, 0);
+                }
             }
-            courseAction.revalidate();
-            courseAction.repaint();
+            if (courseAction != null) { courseAction.revalidate(); courseAction.repaint(); }
+            if (proofActions != null) { proofActions.revalidate(); proofActions.repaint(); }
         };
-        if (courseAction != null) courseAnswerUpdates.add(refresh);
+        if (courseAction != null || proofActions != null) itemAnswerUpdates.add(refresh);
         int selection;
         try {
             selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
                     JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions.toArray(String[]::new), actions.getFirst());
-        } finally { courseAnswerUpdates.remove(refresh); }
+        } finally { itemAnswerUpdates.remove(refresh); }
         if (selection == 0) {
             SwingUtilities.invokeLater(() -> composeDraft(null, facts.ref(), ""));
         } else if (selection == 1 || selection >= 3) {
             if (fromQuery) leaveAgenda(facts.ref());
             openAnswerDetails(facts.ref(), selection == 1 ? null : sections.get(selection - 3));
         }
+    }
+
+    private void fillTimeProofActions(JPanel pane, AgendaItemQuery question, AgendaItemQuery.Facts facts,
+                                      List<AgendaItemQuery.Answer> answers) {
+        for (var answer : answers) {
+            var action = answer.evidence();
+            if (action != null) add(pane, button(action.label(), false,
+                    event -> showTimeEvidence(pane, question, facts, action)), 4);
+        }
+    }
+
+    private void showTimeEvidence(Component owner, AgendaItemQuery question, AgendaItemQuery.Facts shown,
+                                  AgendaItemQuery.EvidenceAction action) {
+        var current = inbox.answer(question, shown.ref(), System.currentTimeMillis());
+        if (current == null || !java.util.Objects.equals(current.basis(), shown.basis())) {
+            JOptionPane.showMessageDialog(owner, AgendaItemQuery.PROOF_UPDATED);
+            return;
+        }
+        var item = inbox.rememberedItem(current.ref());
+        var body = column(PAPER);
+        if (item != null && action.proof().kind() == DeadlineBasis.Kind.COURSE_DETAIL && item.workDetail() != null) {
+            add(body, wrapped(item.workDetail().overview(), PAPER), 0);
+        } else if (item != null && action.proof().evidenceKey() != null) {
+            item.evidence().stream().filter(source -> !source.approximate() && source.key().equals(action.proof().evidenceKey()))
+                    .findFirst().ifPresent(source -> fillOriginals(body, item, null, List.of(source)));
+        }
+        if (body.getComponentCount() == 0) add(body, label(AgendaItemQuery.PROOF_UNAVAILABLE, 13, MUTED, false), 0);
+        var pane = scroll(body);
+        pane.setPreferredSize(new Dimension(430, 280));
+        Object[] options = {AgendaItemQuery.RETURN_TO_ANSWER};
+        JOptionPane.showOptionDialog(owner, pane, action.label(), JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
     }
 
     private String itemAnswerText(AgendaItemQuery.Facts facts, List<AgendaItemQuery.Answer> answers) {
@@ -4720,7 +4764,7 @@ public final class Workbench {
         courseSyncButton.setText(inbox.rule().courseHomework() ? "立即同步课程"
                 : readyCourseProviders().stream().anyMatch(provider -> !reviewCourses(provider).isEmpty())
                 ? "立即核对提交" : IntakeConnections.ADD_COURSE);
-        for (var refresh : List.copyOf(courseAnswerUpdates)) refresh.run();
+        for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
     }
 
     private String courseStatus() {

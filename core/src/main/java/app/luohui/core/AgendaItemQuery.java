@@ -15,9 +15,11 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
     private static final Pattern OPEN_ENTRY = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:打开|进入|带我去)\\s*("
             + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
-    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|入口|是否|处理|状态|附件|作业|题目|改了|变更))");
+    private static final Pattern WHY_ITEM = Pattern.compile("^(?:请问\\s*)?(为什么|为何)\\s*("
+            + AgendaReference.SINGLE_POINTER + ")\\s*的?\\s*(.+)$");
+    private static final Pattern PART = Pattern.compile("[，,、。！？!?；;\\n]+|(?:以及|和)(?=\\s*(?:从|来源|什么时候|哪里|几点|提交|报名|入口|是否|处理|状态|附件|作业|题目|改了|变更|截止|为什么))");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(?:(?:那么|那(?!一?[条项])|另外|再问一下)\\s*)?"
-            + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:的)?\\s*)?");
+            + "(?:(?:它|[这那](?:一)?[条项]|刚才那(?:一)?[条项])(?:事项|作业|报名|资料|日程)?(?:的)?\\s*)?");
     private static final Pattern PRIOR_QUESTION = Pattern.compile("^(?:(?:接着|继续)(?:刚才|上次)的?(?:问答|话题)"
             + "|(?:刚才|刚刚|上次)(?:我们)?(?:问|聊|谈)(?:过|到)?的[那这]?(?:一)?[条项](?:事项|作业|报名|资料|日程)?)"
             + "\\s*(?:[，,：:]\\s*|的\\s*)?");
@@ -30,11 +32,16 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
     public static final String CHOOSE = "选择要查询的事项";
     public static final String UNAVAILABLE = "这条事项已变化或已移除，请重新打开事项或查询后再试。";
     public static final String CONTINUE_TITLE = "汇入 · 继续问";
-    public static final String CONTINUE_HINT = "例如：那来源呢？或提前一天提醒我";
+    public static final String CONTINUE_HINT = "可以问「那截止时间是怎么定的？」";
     public static final String CONTINUE_HELP = "可以继续问事项详情，或提出提醒、处理状态和截止时间的改动。";
     public static final String RESUME = "继续上次";
     public static final String DISCUSSION_MISSING = "请先在「汇入」问一条事项，再继续追问。";
     public static final String DISCUSSION_HINT = "可以接着问「那附件呢？」";
+    public static final String PROOF_UPDATED = "时间依据已更新，请核对当前回答。";
+    public static final String PROOF_UNAVAILABLE = "这条时间依据的原文暂时无法打开。";
+    public static final String RETURN_TO_ANSWER = "返回问答";
+
+    private static final String DEADLINE_WORD = "(?:截止|到期|报名截止|开始)(?:日期|时间|时刻)?";
 
     public static String resumeLabel(String title) {
         String text = title.strip();
@@ -46,6 +53,14 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         TIME("(?:最晚)?(?:什么(?:时候|时间)|何时|哪天|几[点号])(?:\\s*(?:截止|到期|开始|开场|前交|前提交|交))"
                 + "|(?:作业|报名|活动)?(?:截止(?:时间|日期|时刻)?|开始时间|到期时间|ddl)(?:\\s*(?:呢|是几[点号]|是哪天|是什么时候|是什么))?"
                 + "|(?:截止|到期|开始)(?:到|在)?(?:什么时候|哪天|几[点号])"),
+        TIME_BASIS(DEADLINE_WORD + "(?:的)?(?:依据|根据|来源)(?:呢|是什么|是哪里|在哪(?:儿|里)?|从哪(?:儿|里)?来(?:的)?)?"
+                + "|(?:这个|当前)?(?:" + DEADLINE_WORD + "|时间|日期)(?:是)?(?:(?:怎么|如何)(?:定|来|算|确认|确定|取|得出)(?:的|出来的|呢)?"
+                + "|从哪(?:儿|里|条通知|个来源)?来(?:的)?|出自哪里)"
+                + "|(?:为什么|为何)\\s*(?:是|按|以|用|显示|写的|定在|定成)?\\s*(?:(?:这个|当前的)(?:截止(?:时间|日期|时刻)?|时间)"
+                + "|(?:" + HomeworkDates.DATE_EXPRESSION + ")(?:[ \\t]*" + Intake.CLOCK_TEXT + ")?\\s*(?:截止|到期|交|开始))"
+                + "(?:呢|为准)?"
+                + "|(?:为什么|为何)" + DEADLINE_WORD + "(?:是|显示成?|定在)\\s*(?:" + HomeworkDates.DATE_EXPRESSION
+                + ")(?:[ \\t]*" + Intake.CLOCK_TEXT + ")?(?:呢)?"),
         ORIGIN("来源(?:\\s*(?:呢|是哪里|是哪个群|在哪(?:儿|里)?|是什么))?"
                 + "|(?:是)?(?:从哪(?:儿|里|个群|个平台|个应用)?(?:来|发)的?|来自哪(?:儿|里)?|哪(?:儿|里)来的|哪个群发的)"),
         STATUS("(?:当前)?(?:处理)?状态(?:呢|是什么|怎么样)?|(?:现在)?(?:是待办吗|处理了吗|完成了吗|(?:已经|已)处理了吗|是否(?:已|已经)?处理|是否待办|取消了吗)"),
@@ -71,6 +86,7 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         private String label() {
             return switch (this) {
                 case TIME -> "时间";
+                case TIME_BASIS -> "时间依据";
                 case ORIGIN -> "来源";
                 case STATUS -> "处理状态";
                 case SUBMISSION -> "提交状态";
@@ -93,15 +109,18 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     public record Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
                         boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
-                        String link, List<Origin> origins, WorkBrief work, AgendaActivity activity) implements AgendaReference.Item {
+                        String link, List<Origin> origins, WorkBrief work, AgendaActivity activity, DeadlineBasis basis) implements AgendaReference.Item {
         public Facts(AgendaSelection.Ref ref, String title, Intake.Kind kind, HomeworkDates.Date time, LocalDate allDay, boolean corrected,
                      boolean recovered, boolean attention, boolean done, boolean submitted, GeneralItems.Status status,
                      String link, List<Origin> origins, WorkBrief work) {
-            this(ref, title, kind, time, allDay, corrected, recovered, attention, done, submitted, status, link, origins, work, null);
+            this(ref, title, kind, time, allDay, corrected, recovered, attention, done, submitted, status, link, origins, work, null, null);
         }
     }
 
-    public record Answer(String text, WorkBrief.Section section) {
+    public record EvidenceAction(String label, DeadlineBasis.Proof proof) {}
+
+    public record Answer(String text, WorkBrief.Section section, EvidenceAction evidence) {
+        Answer(String text, WorkBrief.Section section) { this(text, section, null); }
         Answer(String text) { this(text, null); }
     }
 
@@ -147,6 +166,11 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         if (match.matches()) {
             var fields = readFields(match.group(2));
             return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(match.group(1)), fields);
+        }
+        var why = WHY_ITEM.matcher(text);
+        if (why.matches()) {
+            var fields = readFields(why.group(1) + why.group(3));
+            return fields.isEmpty() ? null : new AgendaItemQuery(AgendaReference.from(why.group(2)), fields);
         }
         var open = OPEN_ENTRY.matcher(text);
         return open.matches() && Field.ENTRY == field(open.group(2).replaceFirst("[。！？?!]$", "").strip())
@@ -195,7 +219,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         var guide = """
                 Classify a read-only question about a single record that the app has already selected.
                 Return only {"fields":["TIME"]} or a list of these distinct fields in the requested order:
-                TIME deadline or start, ORIGIN source, STATUS local review status or cancellation,
+                TIME deadline or start, TIME_BASIS why this date or time applies and which evidence supports it,
+                ORIGIN source, STATUS local review status or cancellation,
                 SUBMISSION official homework submission status, ENTRY where to submit or register,
                 REQUIREMENTS homework requirements or what to do, PROMPTS homework questions, ATTACHMENTS recorded attachment names,
                 CHANGE what changed for the record, confirmed reschedule, cancellation or reopening and before/after times if available.
@@ -241,6 +266,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
 
     public boolean asks(Field field) { return fields.contains(field); }
 
+    public boolean asksTimeBasis() { return asks(Field.TIME_BASIS); }
+
     public boolean asksWork() { return asks(Field.REQUIREMENTS) || asks(Field.PROMPTS) || asks(Field.ATTACHMENTS); }
 
     public static Timeline.Point point(HomeworkDates.Date time, LocalDate allDay, long updated, ZoneId zone) {
@@ -265,7 +292,8 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         var answers = new LinkedHashSet<Answer>();
         for (var field : fields) {
             answers.addAll(switch (field) {
-                case TIME -> List.of(new Answer(time(facts, zone)));
+                case TIME -> List.of(new Answer(time(facts, zone, !asksTimeBasis())));
+                case TIME_BASIS -> explainTime(facts, zone);
                 case ORIGIN -> List.of(new Answer(origins(facts.origins)));
                 case STATUS -> List.of(new Answer("状态 · " + status(facts)));
                 case SUBMISSION -> List.of(new Answer(submission(facts, check, zone)));
@@ -304,7 +332,42 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         return List.of(new Answer("暂未收录" + missing + "，可从详情核对。"));
     }
 
-    private static String time(Facts facts, ZoneId zone) {
+    private static List<Answer> explainTime(Facts facts, ZoneId zone) {
+        var answers = new java.util.ArrayList<Answer>();
+        answers.add(new Answer(time(facts, zone, false)));
+        if (facts.basis == null || facts.status.sourceClosed() || facts.allDay != null
+                || facts.status.awaitingDeadline() && !facts.corrected) return answers;
+        var proofs = facts.basis.proofs();
+        String course = CourseLinks.Provider.UCAS.accepts(facts.link) ? CourseLinks.Provider.UCAS.label : ItemRules.Source.CHAOXING.label;
+        var keys = new LinkedHashSet<String>();
+        for (int index = 0; index < proofs.size(); index++) {
+            var proof = proofs.get(index);
+            String origin = proof.source() == ItemRules.Source.CHAOXING ? course : proof.source() == null ? "" : proof.source().label;
+            String part = proofs.size() == 1 ? "时间" : index == 0 ? "日期" : "时刻";
+            String note = switch (proof.kind()) {
+                case MANUAL -> "使用你校正的时间。";
+                case COURSE_LIST -> part + "取自" + course + "的作业列表。";
+                case COURSE_DETAIL -> part + "取自" + course + "的作业说明。";
+                case COUNTDOWN -> part + "根据" + course + "当时显示的剩余时间估算。";
+                case NOTICE -> part + "取自" + origin + "通知。";
+                case LEARNED_NOTICE -> part + "按已学会的通知写法从" + origin + "原文中提取。";
+                case REVISION -> "采用" + origin + "通知中明确调整后的时间。";
+                case RULE -> part + "按你设置的截止提示语从" + origin + "原文中提取。";
+                case STORED -> "本机保留了这个时间，原文暂无法核对。";
+                case SYNCED -> "这个时间随事项同步而来，本机尚无可核对的原文。";
+                case CONFLICT -> "现有来源的时间有冲突，暂时无法确认。";
+            };
+            String diagnostic = proof.kind() != DeadlineBasis.Kind.CONFLICT && facts.attention && !facts.corrected
+                    ? "来源仍待核对。" : "";
+            String label = proof.kind() == DeadlineBasis.Kind.COURSE_DETAIL ? "查看作业说明"
+                    : proof.evidenceKey() != null && keys.add(proof.evidenceKey()) ? "查看" + part + "原文" : "";
+            var action = label.isEmpty() ? null : new EvidenceAction(label, proof);
+            answers.add(new Answer(note + (index == proofs.size() - 1 ? diagnostic : ""), null, action));
+        }
+        return answers;
+    }
+
+    private static String time(Facts facts, ZoneId zone, boolean shorthand) {
         var heading = switch (facts.kind) {
             case SCHEDULE -> "开始时间";
             case EVENT -> "报名截止";
@@ -315,9 +378,9 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         if (facts.status.awaitingDeadline() && !facts.corrected) return heading + " · " + facts.status.label;
         if (facts.allDay != null) return heading + " · " + facts.allDay + " · 全天";
         if (facts.time == null) return heading + " · " + (facts.attention ? "来源待核对" : "暂无明确时间");
-        var basis = facts.corrected ? "本机校正" : facts.attention ? "来源待核对"
+        var basis = !shorthand ? "" : facts.corrected ? "本机校正" : facts.attention ? "来源待核对"
                 : facts.time.approximate() ? "根据倒计时估算" : facts.recovered ? "根据已收录原文提取" : "";
-        if (facts.status.awaitingDeadline()) basis += " · " + facts.status.label;
+        if (facts.status.awaitingDeadline()) basis = basis.isEmpty() ? facts.status.label : basis + " · " + facts.status.label;
         return heading + " · " + DeadlineEdit.display(facts.time, zone) + (basis.isEmpty() ? "" : " · " + basis);
     }
 

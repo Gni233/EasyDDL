@@ -1676,9 +1676,13 @@ final class DesktopInbox {
         if (item == null) return null;
         var correction = item.correctedDeadline();
         HomeworkDates.Date time = correction;
-        if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general.status().sourceClosed()) {
+        DeadlineBasis basis = null;
+        if (!item.general.status().sourceClosed() && (question.asksTimeBasis() || time == null && question.asks(AgendaItemQuery.Field.TIME))) {
             var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
-            time = deadlineBasis(item, roster).date();
+            if (question.asksTimeBasis()) {
+                basis = deadlineBasis(item, roster);
+                time = basis.date();
+            } else time = sourceDeadline(item, roster);
         }
         var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? item.evidence.reversed().stream()
                 .filter(source -> !source.approximate)
@@ -1688,7 +1692,7 @@ final class DesktopInbox {
         var contents = work == null ? WorkBrief.EMPTY : new WorkBrief(work.overview, work.prompts, work.attachments);
         var change = question.asks(AgendaItemQuery.Field.CHANGE) ? AgendaActivity.answer(ref.activity(), activity(item.id)) : null;
         return new AgendaItemQuery.Facts(ref.at(item.id), item.title, item.kind, time, item.general.allDay(), correction != null,
-                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents, change);
+                item.due == null && time != null, item.attention, item.done, item.submitted, item.general.status(), item.link, origins, contents, change, basis);
     }
 
     List<SubmissionQuestion.Match> submissionMatches(SubmissionQuestion question, long now) {

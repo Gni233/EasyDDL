@@ -2642,7 +2642,7 @@ public final class MainActivity extends Activity {
             }
         }
         var dialog = new AlertDialog.Builder(this).setTitle(SubmissionQuestion.HEADING).setView(scrollDialog(content)).setPositiveButton("关闭", null).create();
-        showCourseAnswerDialog(dialog, () -> visibleAnswers.forEach(this::showSubmissionAnswer));
+        showUpdatingAnswerDialog(dialog, () -> visibleAnswers.forEach(this::showSubmissionAnswer));
     }
 
     private void showSubmissionAnswer(LinearLayout row, AgendaSelection.Ref ref) {
@@ -2673,18 +2673,19 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null, fromQuery)).create();
         boolean asksEntry = question.asks(AgendaItemQuery.Field.ENTRY);
         boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
+        boolean updates = asksSubmission || question.asksTimeBasis();
         var item = asksEntry || asksSubmission ? store.rememberedEntry(facts.ref()) : null;
         var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
         var fields = ui.column();
         ui.add(content, fields, 0);
         Runnable readAnswer = () -> {
             long now = System.currentTimeMillis();
-            var current = asksSubmission ? store.answer(question, facts.ref(), preferences) : facts;
+            var current = updates ? store.answer(question, facts.ref(), preferences) : facts;
             fields.removeAllViews();
             if (current == null) { ui.add(fields, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 8); return; }
-            if (asksSubmission) title.setText(agendaItemTitle(current));
+            if (updates) title.setText(agendaItemTitle(current));
             var check = asksSubmission ? courses.checkDetail(store.rememberedEntry(current.ref()), preferences.rule(), checkingCourse, now) : null;
-            addAnswerFields(fields, dialog, question.answer(current, ZoneId.systemDefault(), entry, check), current.ref(), fromQuery);
+            addAnswerFields(fields, dialog, question.answer(current, ZoneId.systemDefault(), entry, check), current, question, fromQuery);
             if (asksSubmission) addCourseAnswerAction(fields, current.ref(), check, now);
         };
         readAnswer.run();
@@ -2692,12 +2693,12 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             openItemEntry(facts.ref(), entry, fromQuery);
         }), 8);
-        if (asksSubmission) showCourseAnswerDialog(dialog, readAnswer);
+        if (updates) showUpdatingAnswerDialog(dialog, readAnswer);
         else dialog.show();
     }
 
     private void addAnswerFields(LinearLayout panel, AlertDialog dialog, List<AgendaItemQuery.Answer> answers,
-                                 AgendaSelection.Ref ref, boolean fromQuery) {
+                                 AgendaItemQuery.Facts facts, AgendaItemQuery question, boolean fromQuery) {
         for (var answer : answers) {
             var line = ui.text(answer.text(), 14, Paper.INK, false);
             line.setTextIsSelectable(true);
@@ -2705,13 +2706,40 @@ public final class MainActivity extends Activity {
             if (answer.section() != null) {
                 ui.add(panel, ui.button("查看" + answer.section().label, false, () -> {
                     dialog.dismiss();
-                    openAnswerDetails(ref, answer.section(), fromQuery);
+                    openAnswerDetails(facts.ref(), answer.section(), fromQuery);
                 }), 4);
             }
+            var action = answer.evidence();
+            if (action != null) ui.add(panel, ui.button(action.label(), false,
+                    () -> showTimeEvidence(question, facts, action)), 4);
         }
     }
 
-    private void showCourseAnswerDialog(AlertDialog dialog, Runnable update) {
+    private void showTimeEvidence(AgendaItemQuery question, AgendaItemQuery.Facts shown, AgendaItemQuery.EvidenceAction action) {
+        var current = store.answer(question, shown.ref(), preferences);
+        if (current == null || !java.util.Objects.equals(current.basis(), shown.basis())) {
+            toast(AgendaItemQuery.PROOF_UPDATED);
+            return;
+        }
+        var item = store.rememberedEntry(current.ref());
+        var body = dialogContent();
+        if (item != null && action.proof().kind() == DeadlineBasis.Kind.COURSE_DETAIL) {
+            var work = store.workDetail(item);
+            if (work != null) {
+                var quote = ui.text(work.overview(), 14, Paper.INK, false);
+                quote.setTextIsSelectable(true);
+                ui.add(body, quote, 0);
+            }
+        } else if (item != null && action.proof().evidenceKey() != null) {
+            store.evidence(item.id()).stream().filter(source -> source.key().equals(action.proof().evidenceKey())).findFirst()
+                    .ifPresent(source -> fillOriginals(body, item, List.of(source)));
+        }
+        if (body.getChildCount() == 0) ui.add(body, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, Paper.MUTED, false), 0);
+        new AlertDialog.Builder(this).setTitle(action.label()).setView(scrollDialog(body))
+                .setPositiveButton(AgendaItemQuery.RETURN_TO_ANSWER, null).show();
+    }
+
+    private void showUpdatingAnswerDialog(AlertDialog dialog, Runnable update) {
         courseAnswerUpdates.add(update);
         dialog.setOnDismissListener(window -> courseAnswerUpdates.remove(update));
         dialog.show();

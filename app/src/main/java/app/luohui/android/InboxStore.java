@@ -2083,10 +2083,14 @@ final class InboxStore extends SQLiteOpenHelper {
         if (item == null) return null;
         var correction = item.correctedDeadline();
         HomeworkDates.Date time = correction;
-        if (time == null && question.asks(AgendaItemQuery.Field.TIME) && !item.general().status().sourceClosed()) {
+        DeadlineBasis basis = null;
+        if (!item.general().status().sourceClosed() && (question.asksTimeBasis() || time == null && question.asks(AgendaItemQuery.Field.TIME))) {
             var rules = preferences.itemRules();
             var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
-            time = deadlineBasis(item, rules, roster).date();
+            if (question.asksTimeBasis()) {
+                basis = deadlineBasis(item, rules, roster);
+                time = basis.date();
+            } else time = sourceDeadline(item, rules, roster);
         }
         var origins = question.asks(AgendaItemQuery.Field.ORIGIN) ? evidence(item.id()).stream()
                 .map(source -> new AgendaItemQuery.Origin(source.web() ? ItemRules.Source.WEB
@@ -2098,7 +2102,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 readAgendaActivity(item.id()).getOrDefault(item.id(), List.of())) : null;
         if (!item.equals(rememberedEntry(ref))) return null;
         return new AgendaItemQuery.Facts(ref.at(item.id()), item.title(), item.kind(), time, item.general().allDay(), correction != null,
-                item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins, contents, change);
+                item.due() == null && time != null, item.attention(), item.done(), item.submitted(), item.general().status(), item.link(), origins,
+                contents, change, basis);
     }
 
     List<SubmissionQuestion.Match> submissionMatches(SubmissionQuestion question, long now) {
