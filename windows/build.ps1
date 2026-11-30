@@ -6,7 +6,8 @@ param(
     [string] $SigningThumbprint = '',
     [string] $GitHubAppClientId = $env:LUOHUI_GITHUB_APP_CLIENT_ID,
     [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG,
-    [string] $BuildRoot = ''
+    [string] $BuildRoot = '',
+    [switch] $KeepAppImage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,95 +91,114 @@ if ((Get-FileHash -LiteralPath $WebView2Package -Algorithm SHA256).Hash -ne $web
 
 $tag = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
 if (-not $BuildRoot) { $BuildRoot = Join-Path $PSScriptRoot 'build' }
-$build = Join-Path $BuildRoot $tag
-$classes = Join-Path $build 'classes'
-$inputDir = Join-Path $build 'input'
-$imageDir = Join-Path $build 'image'
-New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
+$build = (New-Item -ItemType Directory -Path (Join-Path $BuildRoot $tag)).FullName
+$work = Join-Path $build 'work'
+$classes = Join-Path $work 'classes'
+$inputDir = Join-Path $work 'input'
+$imageRoot = if ($KeepAppImage) { $build } else { $work }
+$imageDir = Join-Path $imageRoot 'image'
+New-Item -ItemType Directory -Path $work | Out-Null
 
-$sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
-$sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
-& $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar" -d $classes @sources
-if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
-$brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
-Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
-Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/luohui/windows/github-sync.properties') -Value @(
-    "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
-)
+try {
+    New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
 
-$assembly = Join-Path $inputDir 'luohui.jar'
-$manifest = Join-Path $build 'JarManifest.mf'
-Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName", '')
-& $jar --create --file $assembly --manifest $manifest -C $classes .
-if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
-Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
-Copy-Item -LiteralPath $htmlJar -Destination (Join-Path $inputDir $htmlName)
+    $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
+    $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
+    & $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar" -d $classes @sources
+    if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
+    $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
+    Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
+    Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/luohui/windows/github-sync.properties') -Value @(
+        "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
+    )
 
-$icoPath = Join-Path $build 'luohui.ico'
-& $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath
-if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
+    $assembly = Join-Path $inputDir 'luohui.jar'
+    $manifest = Join-Path $work 'JarManifest.mf'
+    Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName", '')
+    & $jar --create --file $assembly --manifest $manifest -C $classes .
+    if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
+    Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
+    Copy-Item -LiteralPath $htmlJar -Destination (Join-Path $inputDir $htmlName)
 
-$packageArgs = @(
-    '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
-    '--main-jar', 'luohui.jar', '--main-class', 'app.luohui.windows.Workbench', '--icon', $icoPath,
-    '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Dluohui.version=$version",
-    '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
-)
-& $jpackage @packageArgs
-if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
+    $icoPath = Join-Path $work 'luohui.ico'
+    & $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
 
-$appDir = Join-Path $imageDir 'Luohui'
-$bridge = Join-Path $appDir 'LuohuiBridge.exe'
-$nativeDir = Join-Path $PSScriptRoot 'native'
-$nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
-$webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
-    'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt')
-$webViewDir = Join-Path $build 'webview2'
-New-Item -ItemType Directory -Path $webViewDir | Out-Null
-& tar.exe -xf $WebView2Package -C $webViewDir @webViewFiles
-if ($LASTEXITCODE -ne 0) { throw 'Could not extract the WebView2 SDK.' }
-foreach ($file in $webViewFiles) {
-    $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
-    Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
-}
-$courseAssets = Join-Path $repo 'core/src/main/assets'
-Copy-Item -LiteralPath (Join-Path $courseAssets 'chaoxing-assignments.js'),(Join-Path $courseAssets 'chaoxing-courses.js'),
-    (Join-Path $courseAssets 'chaoxing-work-detail.js'),(Join-Path $courseAssets 'chaoxing-work-previews.js') -Destination $appDir
-$metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
-$references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
-    'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
-$automation = @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase') |
-    ForEach-Object { '/reference:' + (Join-Path $netFx ('WPF/' + $_ + '.dll')) }
-$bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
-    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
-    '/reference:System.Web.dll', '/reference:System.Web.Extensions.dll',
-    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
-    ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $automation + $nativeSources
-& $csc @bridgeArgs
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
+    $packageArgs = @(
+        '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
+        '--main-jar', 'luohui.jar', '--main-class', 'app.luohui.windows.Workbench', '--icon', $icoPath,
+        '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Dluohui.version=$version",
+        '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
+    )
+    & $jpackage @packageArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 
-$zip = Join-Path $build "qingsonghui-win-x64-$version.zip"
-Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
-[xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
-$packageManifest.Package.Identity.Version = "$version.0"
-$packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
-& $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
-if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
-$msix = Join-Path $build "qingsonghui-win-notifications-x64-$version.msix"
-& $makeAppx pack /d $appDir /p $msix /o
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
-if ($SigningThumbprint) {
-    $cert = Get-Item -LiteralPath ("Cert:/CurrentUser/My/" + $SigningThumbprint)
-    if ($cert.Subject -ne 'CN=Luohui Development' -or -not $cert.HasPrivateKey) {
-        throw 'The selected certificate must have the Luohui Development publisher and a private key.'
+    $appDir = Join-Path $imageDir 'Luohui'
+    $bridge = Join-Path $appDir 'LuohuiBridge.exe'
+    $nativeDir = Join-Path $PSScriptRoot 'native'
+    $nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
+    $webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
+        'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt')
+    $webViewDir = Join-Path $work 'webview2'
+    New-Item -ItemType Directory -Path $webViewDir | Out-Null
+    & tar.exe -xf $WebView2Package -C $webViewDir @webViewFiles
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the WebView2 SDK.' }
+    foreach ($file in $webViewFiles) {
+        $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
+        Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
     }
-    $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
-    & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
-    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows notification package.' }
-    $publicCert = Join-Path $build 'luohui-notifications-dev.cer'
-    Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
-    Write-Output $publicCert
+    $courseAssets = Join-Path $repo 'core/src/main/assets'
+    Copy-Item -LiteralPath (Join-Path $courseAssets 'chaoxing-assignments.js'),(Join-Path $courseAssets 'chaoxing-courses.js'),
+        (Join-Path $courseAssets 'chaoxing-work-detail.js'),(Join-Path $courseAssets 'chaoxing-work-previews.js') -Destination $appDir
+    $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
+    $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
+        'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
+    $automation = @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase') |
+        ForEach-Object { '/reference:' + (Join-Path $netFx ('WPF/' + $_ + '.dll')) }
+    $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
+        '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
+        '/reference:System.Web.dll', '/reference:System.Web.Extensions.dll',
+        ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
+        ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $automation + $nativeSources
+    & $csc @bridgeArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
+
+    $zip = Join-Path $build "qingsonghui-win-x64-$version.zip"
+    Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
+    [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
+    $packageManifest.Package.Identity.Version = "$version.0"
+    $packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
+    & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
+    $msix = Join-Path $build "qingsonghui-win-notifications-x64-$version.msix"
+    & $makeAppx pack /d $appDir /p $msix /o
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
+    if ($SigningThumbprint) {
+        $cert = Get-Item -LiteralPath ("Cert:/CurrentUser/My/" + $SigningThumbprint)
+        if ($cert.Subject -ne 'CN=Luohui Development' -or -not $cert.HasPrivateKey) {
+            throw 'The selected certificate must have the Luohui Development publisher and a private key.'
+        }
+        $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
+        & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
+        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows notification package.' }
+        $publicCert = Join-Path $build 'luohui-notifications-dev.cer'
+        Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
+        Write-Output $publicCert
+    }
+    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'Luohui.exe') }
+    Write-Output $zip
+    Write-Output $msix
+} finally {
+    try {
+        $staging = Get-Item -LiteralPath $work -Force
+        $resolved = (Resolve-Path -LiteralPath $staging.FullName).ProviderPath
+        if ($resolved -ine (Join-Path $build 'work') -or
+            ($staging.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Get-ChildItem -LiteralPath $resolved -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1)) {
+            throw 'The staging path could not be verified.'
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    } catch {
+        Write-Warning "Could not remove Windows build staging at '$work': $_"
+    }
 }
-Write-Output (Join-Path $appDir 'Luohui.exe')
-Write-Output $zip
-Write-Output $msix
