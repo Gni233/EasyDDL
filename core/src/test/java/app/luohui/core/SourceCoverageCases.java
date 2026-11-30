@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.util.List;
 import java.util.Map;
+import java.util.EnumSet;
 
 public final class SourceCoverageCases {
     public static void main(String[] args) {
@@ -39,7 +40,22 @@ public final class SourceCoverageCases {
                 && SourceCoverage.read("QQ汇入状态") != null, "agenda, writes and platform-wide status retain their own entry points");
         require(SourceCoverage.retained(12, value -> "发送样例").contains("发送时间") && SourceCoverage.retained(0, Long::toString).contains("暂无"),
                 "stored originals do not imply that the client has read every message");
-        System.out.println("PASS exact source diagnostics, unquoted names, ambiguous labels, source receipts and read-only routing");
+        var binding = new AppNotice.Binding(app.identity(), app.label(), new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("学校")));
+        var bound = Map.of(app.identity(), binding);
+        long then = 500L;
+        var request = NotificationReplay.NamedRequest.begin(app, rule, bound, then);
+        require(request != null && request.matches(rule, bound) && !request.matches(rule, Map.of()), "app continuation needs its own active binding");
+        var changed = new AppNotice.Binding(binding.identity(), binding.label(), new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("实习")));
+        require(!request.matches(rule, Map.of(changed.identity(), changed)), "changing a keyword invalidates the waiting request");
+        require(NotificationReplay.NamedRequest.begin(new SourceCoverage.Named(Intake.Source.APP, app.identity(), app.label(), Intake.Kind.REFERENCE),
+                rule, bound, then) == null, "a missing category cannot open a permission request");
+        require(request.remaining(then - 1) == 0 && request.remaining(then + NotificationReplay.REQUEST_LIFETIME - 1) == 1
+                && request.remaining(then + NotificationReplay.REQUEST_LIFETIME) == 0, "permission continuation expires without a grace race");
+        var groupRequest = NotificationReplay.NamedRequest.begin(qq, rule, bound, then);
+        require(groupRequest != null && groupRequest.matches(rule, Map.of()), "an unrelated application change cannot cancel the selected QQ group");
+        require(!groupRequest.scope().equals(NotificationReplay.NamedRequest.begin(wx, rule, bound, then).scope()),
+                "authorization of another platform's identically named group cannot resume the current scope");
+        System.out.println("PASS exact source diagnostics and bounded recovery with exact source, category and scope");
     }
 
     private static void expectAmbiguous(String input, Map<String, String> apps, List<String> feeds, Intake.Rule rule) {

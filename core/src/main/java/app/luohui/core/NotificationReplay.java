@@ -12,6 +12,7 @@ import java.util.function.LongFunction;
 
 public final class NotificationReplay {
     public static final int MAX_MESSAGES_PER_SOURCE = 100;
+    public static final long REQUEST_LIFETIME = 5 * 60_000L;
     public static final List<Intake.Source> SOURCES = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
 
     public enum Outcome { CHECKED, PARTIAL, UNAVAILABLE }
@@ -33,7 +34,39 @@ public final class NotificationReplay {
         }
     }
 
+    public record NamedRequest(SourceCoverage.Named named, String scope, long startedAt) {
+        public static NamedRequest begin(SourceCoverage.Named named, Intake.Rule rule, Map<String, AppNotice.Binding> apps, long now) {
+            String current = namedScope(named, rule, apps);
+            return current.isEmpty() ? null : new NamedRequest(named, current, now);
+        }
+
+        public long remaining(long now) {
+            return now < startedAt ? 0 : Math.max(0, REQUEST_LIFETIME - (now - startedAt));
+        }
+
+        public boolean matches(Intake.Rule rule, Map<String, AppNotice.Binding> apps) {
+            return !scope.isEmpty() && scope.equals(namedScope(named, rule, apps));
+        }
+    }
+
     private NotificationReplay() {}
+
+    private static String namedScope(SourceCoverage.Named named, Intake.Rule rule, Map<String, AppNotice.Binding> apps) {
+        String key = named.key();
+        if (key.isEmpty()) return "";
+        var text = new StringBuilder(key).append('\n').append(named.kind()).append('\n').append(String.join("\t", rule.excludedKeywords()));
+        if (named.chat()) {
+            var routes = SourceCoverage.namedChatRoutes(rule, named);
+            if (routes.isEmpty()) return "";
+            for (var route : routes) append(text, route, named.source());
+        } else if (named.source() == Intake.Source.APP) {
+            var binding = apps.get(named.identity());
+            if (binding == null || named.kind() != null && !binding.scope().kinds().contains(named.kind())) return "";
+            text.append('\n').append(binding.label());
+            append(text, binding.route(rule.excludedKeywords()).forSource(Intake.Source.APP), Intake.Source.APP);
+        } else return "";
+        return CourseProgress.hash(text.toString());
+    }
 
     public static Map<Intake.Source, String> changed(Intake.Rule before, Intake.Rule after) {
         var selected = new EnumMap<Intake.Source, String>(Intake.Source.class);

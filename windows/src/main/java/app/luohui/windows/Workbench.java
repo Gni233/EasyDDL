@@ -225,6 +225,7 @@ public final class Workbench {
     private int nextChat;
     private int notificationAttempt;
     private boolean notificationAllowed;
+    private NamedApplicationCheck namedApplicationCheck;
     private final EnumMap<Source, String> waitingNotificationReplay = new EnumMap<>(Source.class);
     private Map<Source, String> runningNotificationReplay = Map.of();
     private TrayIcon tray;
@@ -1636,7 +1637,7 @@ public final class Workbench {
         var feedback = IntakeFeedback.suggestion(inbox.directory(), rule, applicationNotices.bindings(), named, System.currentTimeMillis());
         String caption;
         Runnable action;
-        AppNotice.Binding recheck = null;
+        int connectionLine = -1;
         if (named.chat()) {
             var chat = Channel.valueOf(named.source().name());
             var routes = SourceCoverage.namedChatRoutes(rule, named);
@@ -1665,15 +1666,11 @@ public final class Workbench {
             var binding = applicationNotices.bindings().get(named.identity());
             lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
             String name = named.identity().isEmpty() ? named.label() : named.identity();
-            if (binding != null && (!notificationAllowed || !notifications.running())) {
+            caption = binding == null ? "接入该应用通知" : "调整该应用范围";
+            action = () -> composeDraft(null, null, "汇入应用「" + name + "」的");
+            if (binding != null && (named.kind() == null || binding.scope().kinds().contains(named.kind()))) {
+                connectionLine = lines.size();
                 lines.add(notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
-                caption = "接入系统通知";
-                action = () -> startNotifications(true);
-                feedback = null;
-            } else {
-                caption = binding == null ? "接入该应用通知" : "调整该应用范围";
-                action = () -> composeDraft(null, null, "汇入应用「" + name + "」的");
-                if (binding != null && (named.kind() == null || binding.scope().kinds().contains(named.kind()))) recheck = binding;
             }
         } else {
             boolean connected = inbox.feeds().contains(named.identity());
@@ -1683,8 +1680,8 @@ public final class Workbench {
             action = connected && rule.usesWeb(named.identity()) ? () -> refreshFeeds(true, List.of(named.identity())) : this::manageFeeds;
         }
         lines.add(SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
-        if (recheck != null) {
-            showApplicationRecheck(named, recheck, lines, feedback, action);
+        if (connectionLine >= 0) {
+            showApplicationRecheck(named, lines, connectionLine, feedback, action);
             return;
         }
         if (feedback != null) {
@@ -1700,13 +1697,13 @@ public final class Workbench {
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭") == 0) action.run();
     }
 
-    private void showApplicationRecheck(SourceCoverage.Named named, AppNotice.Binding binding, List<String> lines,
+    private void showApplicationRecheck(SourceCoverage.Named named, List<String> lines, int connectionLine,
                                          IntakeFeedback.Suggestion feedback, Runnable adjust) {
         int retainedLine = lines.size() - 1;
         if (feedback != null) lines.add(feedback.message());
         var summary = area(String.join("\n", lines), Math.max(5, lines.size() + 2));
         summary.setEditable(false);
-        var run = new JButton("补查该应用通知");
+        var run = new JButton(notificationReady() ? "补查该应用通知" : "接入通知并补查");
         var close = new JButton("关闭");
         var review = new JButton(feedback == null ? "调整范围" : IntakeFeedback.REVIEW);
         Object[] options = {run, review, close};
@@ -1718,24 +1715,132 @@ public final class Workbench {
             if (feedback == null) adjust.run();
             else reviewIntakeFeedback(feedback);
         });
-        run.addActionListener(event -> {
-            run.setEnabled(false);
-            summary.setText(String.join("\n", lines) + "\n\n正在补查系统留存通知…");
-            int attempt = notificationAttempt;
-            var exclusions = inbox.rule().excludedKeywords();
-            new SwingWorker<WindowsNotifications.AppSnapshot, Void>() {
+        var check = new NamedApplicationCheck(named, dialog, (message, caption) -> {
+            var binding = applicationNotices.bindings().get(named.identity());
+            lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+            lines.set(connectionLine, notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
+            lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+            summary.setText(String.join("\n", lines) + "\n\n" + message);
+            summary.setCaretPosition(0);
+            if (caption != null) run.setText(caption);
+            run.setEnabled(caption != null);
+        });
+        namedApplicationCheck = check;
+        run.addActionListener(event -> check.start());
+        dialog.addWindowFocusListener(new WindowAdapter() {
+            @Override public void windowLostFocus(WindowEvent event) { check.leftWindow(); }
+            @Override public void windowGainedFocus(WindowEvent event) { check.returnedToWindow(); }
+        });
+        try {
+            dialog.setVisible(true);
+        } finally {
+            check.cancel();
+            if (namedApplicationCheck == check) namedApplicationCheck = null;
+            dialog.dispose();
+        }
+    }
+
+    private boolean notificationReady() { return notificationAllowed && notifications.running(); }
+
+    private final class NamedApplicationCheck {
+        private final SourceCoverage.Named named;
+        private final JDialog dialog;
+        private final java.util.function.BiConsumer<String, String> view;
+        private final Timer expiration = new Timer((int) NotificationReplay.REQUEST_LIFETIME,
+                event -> finish("这次补查已过期，可重新发起。"));
+        private NotificationReplay.NamedRequest request;
+        private SwingWorker<WindowsNotifications.AppSnapshot, Void> read;
+        private boolean offerSettings;
+        private boolean waitingForSettings;
+        private boolean leftForSettings;
+        private boolean checkingSettings;
+
+        NamedApplicationCheck(SourceCoverage.Named named, JDialog dialog, java.util.function.BiConsumer<String, String> view) {
+            this.named = named;
+            this.dialog = dialog;
+            this.view = view;
+            expiration.setRepeats(false);
+        }
+
+        void start() {
+            if (request == null) {
+                request = NotificationReplay.NamedRequest.begin(named, inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
+                if (request == null) { finish("这个来源的汇入范围已更新。"); return; }
+                expiration.restart();
+            }
+            if (!valid()) return;
+            if (notificationReady()) {
+                read();
+            } else if (offerSettings) {
+                waitingForSettings = true;
+                leftForSettings = false;
+                view.accept("开启权限后回到这里，会自动补查当前应用。", null);
+                if (!openNotificationPermissionSettings()) finish("请在 Windows 设置中搜索「通知访问权限」。");
+            } else {
+                view.accept("连接后会自动补查当前应用。", null);
+                startNotifications(true, false);
+            }
+        }
+
+        void leftWindow() { if (waitingForSettings) leftForSettings = true; }
+
+        void returnedToWindow() {
+            if (!leftForSettings || !waitingForSettings || !valid()) return;
+            leftForSettings = false;
+            waitingForSettings = false;
+            checkingSettings = true;
+            view.accept("正在核对通知权限…", null);
+            if (notificationReady()) read();
+            else startNotifications(false, false);
+        }
+
+        boolean connectionChanged(String code) {
+            if (request == null || !dialog.isShowing() || waitingForSettings) return false;
+            if (code.equals("ALLOWED")) {
+                if (read == null) read();
+            } else if (code.equals("DENIED") || code.equals("NEEDS_PERMISSION")) {
+                offerSettings = true;
+                if (checkingSettings && valid()) {
+                    checkingSettings = false;
+                    waitingForSettings = true;
+                    view.accept("系统通知权限尚未开启。开启后回到这里会继续补查。", "打开系统设置");
+                } else if (request != null) finish("系统通知权限尚未开启。");
+            } else if (code.equals("NEEDS_PACKAGE")) {
+                finish("请从开始菜单打开轻松汇的 Windows 通知版，再发起补查。");
+            } else {
+                finish("系统通知暂未接入，可重试。");
+            }
+            return true;
+        }
+
+        private boolean valid() {
+            if (request == null) return false;
+            if (request.remaining(System.currentTimeMillis()) == 0) finish("这次补查已过期，可重新发起。");
+            else if (!request.matches(inbox.rule(), applicationNotices.bindings())) finish("这个来源的汇入范围已更新。");
+            else return true;
+            return false;
+        }
+
+        private void read() {
+            if (!valid()) return;
+            offerSettings = false;
+            var attempt = request;
+            int connection = notificationAttempt;
+            view.accept("正在补查系统留存通知…", null);
+            read = new SwingWorker<>() {
                 @Override protected WindowsNotifications.AppSnapshot doInBackground() throws Exception {
-                    return WindowsNotifications.snapshotApplication(binding.identity());
+                    return WindowsNotifications.snapshotApplication(named.identity());
                 }
 
                 @Override protected void done() {
-                    if (!frame.isDisplayable()) return;
-                    String result = "本次补查未完成。可重新查看通知连接和汇入范围。";
+                    if (request != attempt || !dialog.isShowing()) return;
+                    read = null;
+                    if (!valid()) return;
+                    String result = "本次补查未完成，可重试。";
                     try {
                         var snapshot = get();
-                        if (attempt == notificationAttempt && notificationAllowed && notifications.running()
-                                && binding.equals(applicationNotices.bindings().get(binding.identity()))
-                                && exclusions.equals(inbox.rule().excludedKeywords()) && snapshot.available()) {
+                        if (connection == notificationAttempt && notificationReady() && snapshot.available()) {
+                            var binding = applicationNotices.bindings().get(named.identity());
                             var count = inbox.replayApplication(binding, snapshot.messages(), named.kind());
                             var outcome = snapshot.partial() ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
                             result = new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, count).describe(Workbench.this::date);
@@ -1749,17 +1854,28 @@ public final class Workbench {
                     } catch (ExecutionException | IOException unavailable) {
                         System.err.println("Could not recheck a named application.");
                     }
-                    if (dialog.isShowing()) {
-                        lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), Workbench.this::date));
-                        summary.setText(String.join("\n", lines) + "\n\n" + result);
-                        summary.setCaretPosition(0);
-                        run.setEnabled(true);
-                    }
+                    finish(result);
                 }
-            }.execute();
-        });
-        dialog.setVisible(true);
-        dialog.dispose();
+            };
+            read.execute();
+        }
+
+        private void finish(String message) {
+            cancel();
+            view.accept(message, notificationReady() ? "补查该应用通知" : offerSettings ? "打开系统设置" : "接入通知并补查");
+        }
+
+        void cancel() {
+            request = null;
+            waitingForSettings = false;
+            leftForSettings = false;
+            checkingSettings = false;
+            expiration.stop();
+            if (read != null) {
+                read.cancel(true);
+                read = null;
+            }
+        }
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {
@@ -3072,19 +3188,24 @@ public final class Workbench {
             notifications.stop();
             apply(() -> Files.deleteIfExists(inbox.directory().resolve("notifications.enabled")));
             setNotificationStatus("采集暂停", false);
+            if (namedApplicationCheck != null) namedApplicationCheck.connectionChanged("PAUSED");
             return;
         }
         startNotifications(true);
     }
 
     private void startNotifications(boolean ask) {
+        startNotifications(ask, true);
+    }
+
+    private void startNotifications(boolean ask, boolean includeRetained) {
         if (notifications.running()) return;
         int attempt = ++notificationAttempt;
         notificationAllowed = false;
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
-            notifications.start(ask, applicationNotices.bindings().keySet(), state -> SwingUtilities.invokeLater(() -> {
+            notifications.start(ask, includeRetained, applicationNotices.bindings().keySet(), state -> SwingUtilities.invokeLater(() -> {
                 if (attempt != notificationAttempt || !frame.isDisplayable()) return;
                 notificationAllowed = state.code().equals("ALLOWED") && notifications.running();
                 if (!notificationAllowed) waitingNotificationReplay.clear();
@@ -3106,15 +3227,12 @@ public final class Workbench {
                     }
                     default -> setNotificationStatus("通知接入失败，可重试", false);
                 }
+                if (namedApplicationCheck != null && namedApplicationCheck.connectionChanged(state.code())) return;
                 if (ask && state.code().equals("NEEDS_PACKAGE")) {
                     JOptionPane.showMessageDialog(frame, "请安装轻松汇的 Windows 通知版 MSIX，再从开始菜单打开轻松汇开启采集。",
                             "Windows 通知采集", JOptionPane.INFORMATION_MESSAGE);
                 } else if (ask && state.code().equals("DENIED") && ask("Windows 通知权限", "系统未授予通知访问权限。", "打开系统设置")) {
-                    try {
-                        Desktop.getDesktop().browse(URI.create("ms-settings:privacy-notifications"));
-                    } catch (IOException | RuntimeException unavailable) {
-                        error("请在 Windows 设置中搜索「通知访问权限」。");
-                    }
+                    if (!openNotificationPermissionSettings()) error("请在 Windows 设置中搜索「通知访问权限」。");
                 }
             }), message -> SwingUtilities.invokeLater(() -> {
                 if (attempt == notificationAttempt) receiveNotification(message);
@@ -3123,6 +3241,16 @@ public final class Workbench {
             }));
         } catch (IOException failure) {
             setNotificationStatus("无法加载通知接入组件", false);
+            if (namedApplicationCheck != null) namedApplicationCheck.connectionChanged("ERROR");
+        }
+    }
+
+    private static boolean openNotificationPermissionSettings() {
+        try {
+            Desktop.getDesktop().browse(URI.create("ms-settings:privacy-notifications"));
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
         }
     }
 

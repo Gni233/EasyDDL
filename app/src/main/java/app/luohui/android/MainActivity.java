@@ -111,6 +111,7 @@ public final class MainActivity extends Activity {
     private static final int AXIS_DAY = 68;
     private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
+    private static final int NAMED_NOTIFICATION_PERMISSION = 24;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Paper ui;
@@ -124,6 +125,8 @@ public final class MainActivity extends Activity {
     private String returnedAssignment;
     private int returnedLookup;
     private boolean resolvingReturned;
+    private NamedNotificationCheck namedNotificationCheck;
+    private boolean resumed;
     private LinearLayout root;
     private ScrollView scroll;
     private LinearLayout timeline;
@@ -163,6 +166,7 @@ public final class MainActivity extends Activity {
         if (!isDestroyed() && !isFinishing()) {
             if (!settingsOpen && openedId < 0 && timeline != null) renderTimeline();
             else render(true);
+            if (namedNotificationCheck != null) namedNotificationCheck.resume();
             courseAnswersChanged.run();
             learnHomework();
         }
@@ -207,6 +211,14 @@ public final class MainActivity extends Activity {
             axisScroll = saved.getInt("axisScroll", -1);
             String savedDay = saved.getString("dayFilter");
             if (savedDay != null) dayFilter = LocalDate.parse(savedDay);
+            var notification = saved.getBundle("namedNotification");
+            if (notification != null) {
+                String kind = notification.getString("kind");
+                var named = new SourceCoverage.Named(Intake.Source.valueOf(notification.getString("source")),
+                        notification.getString("identity"), notification.getString("label"), kind == null ? null : Intake.Kind.valueOf(kind));
+                showNamedSourceCoverage(named, new NotificationReplay.NamedRequest(named, notification.getString("scope"),
+                        notification.getLong("startedAt")), notification.getBoolean("waitingForSettings"));
+            }
         } else {
             handleIntent(getIntent());
         }
@@ -228,12 +240,15 @@ public final class MainActivity extends Activity {
         out.putInt("inboxScroll", inboxScroll);
         out.putInt("axisScroll", axisScroll);
         if (dayFilter != null) out.putString("dayFilter", dayFilter.toString());
+        if (namedNotificationCheck != null) namedNotificationCheck.save(out);
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         if (preferences.capturing() && !NotificationCapture.isConnected()) refreshNotificationConnection();
         render(true);
+        if (namedNotificationCheck != null) namedNotificationCheck.resume();
         courseAnswersChanged.run();
         Reminders.restore(this);
         learnHomework();
@@ -242,8 +257,17 @@ public final class MainActivity extends Activity {
         if (deviceSync != null) deviceSync.restore();
     }
 
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == NAMED_NOTIFICATION_PERMISSION) {
+            if (namedNotificationCheck != null) namedNotificationCheck.permissionReturned();
+            return;
+        }
         if (request != LinkRouter.COURSE_WORK || result != RESULT_OK || data == null) return;
         String address = data.getStringExtra(CoursePageActivity.ADDRESS);
         if (CourseLinks.assignmentKey(address) != null && CourseSync.provider(address) != null) returnedAssignment = address;
@@ -260,6 +284,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
         courses.unobserve(courseStateChanged);
@@ -1864,6 +1889,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showNamedSourceCoverage(SourceCoverage.Named named) {
+        showNamedSourceCoverage(named, null, false);
+    }
+
+    private void showNamedSourceCoverage(SourceCoverage.Named named, NotificationReplay.NamedRequest restored, boolean waitingForSettings) {
         var rule = preferences.rule();
         var apps = preferences.appNotices();
         var lines = new ArrayList<String>();
@@ -1871,8 +1900,8 @@ public final class MainActivity extends Activity {
         boolean connected = granted && preferences.capturing() && NotificationCapture.isConnected();
         String caption;
         Runnable action;
-        boolean needsCapture = false;
         boolean canRecheck = false;
+        int connectionLine = -1;
         if (named.chat()) {
             var routes = SourceCoverage.namedChatRoutes(rule, named);
             lines.add(SourceCoverage.namedChatRange(routes, named));
@@ -1880,20 +1909,22 @@ public final class MainActivity extends Activity {
                 caption = "调整该群范围";
                 action = () -> composeInstruction(null, null, "汇入 " + named.heading() + "的");
             } else {
+                connectionLine = lines.size();
                 lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
-                needsCapture = !connected;
-                canRecheck = connected;
-                caption = "补查该群通知";
+                canRecheck = true;
+                caption = namedNotificationAction(named);
                 action = null;
             }
         } else if (named.source() == Intake.Source.APP) {
             var binding = apps.get(named.identity());
             lines.add(binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
             String name = named.identity().isEmpty() ? named.label() : named.identity();
-            if (binding != null) lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
-            needsCapture = binding != null && !connected;
-            canRecheck = binding != null && connected && (named.kind() == null || binding.scope().kinds().contains(named.kind()));
-            caption = canRecheck ? "补查该应用通知" : binding == null ? "接入该应用通知" : "调整该应用范围";
+            if (binding != null) {
+                connectionLine = lines.size();
+                lines.add(notificationCoverageState(true, granted, preferences.capturing(), NotificationCapture.isConnected()));
+            }
+            canRecheck = binding != null && (named.kind() == null || binding.scope().kinds().contains(named.kind()));
+            caption = canRecheck ? namedNotificationAction(named) : binding == null ? "接入该应用通知" : "调整该应用范围";
             action = () -> composeInstruction(null, null, "汇入应用「" + name + "」的");
         } else {
             if (preferences.webFeeds().contains(named.identity())) lines.addAll(WebFeedJob.checks(this)
@@ -1905,17 +1936,14 @@ public final class MainActivity extends Activity {
         int retainedLine = lines.size();
         lines.add(SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
         var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), rule, apps, named, System.currentTimeMillis());
-        if (needsCapture) {
-            caption = !granted ? "授权采集" : !preferences.capturing() ? "开启采集" : "重新接入通知";
-            action = this::enableCapture;
-        }
-        if (!needsCapture && feedback != null) {
+        if (feedback != null && (!canRecheck || connected)) {
             lines.add(feedback.message());
             if (!canRecheck) {
                 caption = IntakeFeedback.REVIEW;
                 action = () -> reviewIntakeFeedback(feedback);
             }
         }
+        if (restored != null && !canRecheck) lines.add("这个来源的汇入范围已更新。");
         var body = dialogContent();
         var details = ui.text(String.join("\n", lines), 14, Paper.INK, false);
         ui.add(body, details, 0);
@@ -1937,20 +1965,168 @@ public final class MainActivity extends Activity {
         var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         var result = ui.text("", 13, Paper.MUTED, false);
         result.setVisibility(View.GONE);
+        result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(body, result, 8);
-        button.setOnClickListener(view -> {
-            button.setEnabled(false);
+        int connection = connectionLine;
+        var check = new NamedNotificationCheck(named, (message, pending) -> {
             result.setVisibility(View.VISIBLE);
-            result.setText("正在补查系统留存通知…");
-            var finished = (java.util.function.Consumer<NotificationReplay.Check>) check -> main.post(() -> {
-                if (isDestroyed() || !dialog.isShowing()) return;
-                lines.set(retainedLine, SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
-                details.setText(String.join("\n", lines));
-                result.setText(check == null ? "本次补查未完成。可重新查看通知连接和汇入范围。" : check.describe(Reminders::date));
-                button.setEnabled(true);
-            });
-            if (!listenerGranted() || !NotificationCapture.recheckNamed(named, finished)) finished.accept(null);
+            result.setText(message);
+            if (named.chat()) lines.set(0, SourceCoverage.namedChatRange(SourceCoverage.namedChatRoutes(preferences.rule(), named), named));
+            else {
+                var binding = preferences.appNotices().get(named.identity());
+                lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+            }
+            lines.set(connection, notificationCoverageState(true, listenerGranted(), preferences.capturing(), NotificationCapture.isConnected()));
+            lines.set(retainedLine, SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
+            details.setText(String.join("\n", lines));
+            button.setEnabled(!pending);
+            if (!pending) button.setText(namedNotificationAction(named));
         });
+        if (namedNotificationCheck != null) namedNotificationCheck.cancel();
+        namedNotificationCheck = check;
+        button.setOnClickListener(view -> check.start());
+        dialog.setOnDismissListener(ignored -> {
+            check.cancel();
+            if (namedNotificationCheck == check) namedNotificationCheck = null;
+        });
+        if (restored != null) check.restore(restored, waitingForSettings);
+    }
+
+    private String namedNotificationAction(SourceCoverage.Named named) {
+        if (!listenerGranted()) return "授权后补查";
+        if (!preferences.capturing()) return "开启采集并补查";
+        if (!NotificationCapture.isConnected()) return "重新接入并补查";
+        return named.chat() ? "补查该群通知" : "补查该应用通知";
+    }
+
+    private final class NamedNotificationCheck {
+        private final SourceCoverage.Named named;
+        private final java.util.function.BiConsumer<String, Boolean> view;
+        private final Runnable expired = () -> finish("这次补查已过期，可重新发起。");
+        private final Runnable notConnected = () -> finish("暂未连上系统通知，可重试。");
+        private volatile NotificationReplay.NamedRequest request;
+        private boolean waitingForSettings;
+        private boolean reading;
+        private boolean waitingForListener;
+
+        NamedNotificationCheck(SourceCoverage.Named named, java.util.function.BiConsumer<String, Boolean> view) {
+            this.named = named;
+            this.view = view;
+        }
+
+        void start() {
+            var next = NotificationReplay.NamedRequest.begin(named, preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
+            if (next == null) { finish("这个来源的汇入范围已更新。"); return; }
+            arm(next);
+            if (listenerGranted()) {
+                connect();
+                return;
+            }
+            waitingForSettings = true;
+            view.accept("授权后会自动补查当前来源。", true);
+            try { startActivityForResult(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), NAMED_NOTIFICATION_PERMISSION); }
+            catch (android.content.ActivityNotFoundException unavailable) {
+                finish("请在系统设置中搜索「通知使用权」。");
+            }
+        }
+
+        void restore(NotificationReplay.NamedRequest saved, boolean waiting) {
+            arm(saved);
+            if (!valid()) return;
+            waitingForSettings = waiting;
+            view.accept(waiting ? "授权后会自动补查当前来源。" : "正在接入系统通知…", true);
+        }
+
+        private void arm(NotificationReplay.NamedRequest next) {
+            cancel();
+            request = next;
+            if (!listenerGranted() || !preferences.capturing() || !NotificationCapture.isConnected()) {
+                NotificationCapture.beginNamedRecovery(next);
+            }
+            main.postDelayed(expired, next.remaining(System.currentTimeMillis()));
+        }
+
+        void save(Bundle state) {
+            if (request == null || reading) return;
+            var saved = new Bundle();
+            saved.putString("source", named.source().name());
+            saved.putString("identity", named.identity());
+            saved.putString("label", named.label());
+            if (named.kind() != null) saved.putString("kind", named.kind().name());
+            saved.putString("scope", request.scope());
+            saved.putLong("startedAt", request.startedAt());
+            saved.putBoolean("waitingForSettings", waitingForSettings);
+            state.putBundle("namedNotification", saved);
+        }
+
+        void permissionReturned() {
+            if (!waitingForSettings || request == null) return;
+            waitingForSettings = false;
+            if (!listenerGranted()) { finish("系统通知权限尚未开启。"); return; }
+            connect();
+        }
+
+        private void connect() {
+            if (!valid()) return;
+            preferences.setCapturing(true);
+            if (!NotificationCapture.isConnected()) refreshNotificationConnection();
+            view.accept("正在接入系统通知…", true);
+            resume();
+        }
+
+        void resume() {
+            if (request == null || !resumed || reading || !valid()) return;
+            if (waitingForSettings) {
+                if (listenerGranted()) permissionReturned();
+                return;
+            }
+            if (!listenerGranted() || !preferences.capturing()) { finish("系统通知暂未接入，可重试。"); return; }
+            var attempt = request;
+            if (!NotificationCapture.isConnected()) {
+                waitForListener();
+                return;
+            }
+            reading = NotificationCapture.recheckNamed(attempt,
+                    () -> request == attempt && attempt.remaining(System.currentTimeMillis()) > 0,
+                    check -> main.post(() -> {
+                        if (request != attempt || isDestroyed()) return;
+                        finish(check == null ? "本次补查未完成，可重试。" : check.describe(Reminders::date));
+                    }));
+            if (reading) {
+                main.removeCallbacks(notConnected);
+                waitingForListener = false;
+                view.accept("正在补查系统留存通知…", true);
+            } else waitForListener();
+        }
+
+        private void waitForListener() {
+            if (waitingForListener) return;
+            waitingForListener = true;
+            main.postDelayed(notConnected, 12_000L);
+        }
+
+        private boolean valid() {
+            if (request.remaining(System.currentTimeMillis()) == 0) finish("这次补查已过期，可重新发起。");
+            else if (!request.matches(preferences.rule(), preferences.appNotices())) finish("这个来源的汇入范围已更新。");
+            else return true;
+            return false;
+        }
+
+        private void finish(String message) {
+            cancel();
+            view.accept(message, false);
+        }
+
+        void cancel() {
+            var cancelled = request;
+            request = null;
+            if (cancelled != null) NotificationCapture.endNamedRecovery(cancelled);
+            reading = false;
+            waitingForSettings = false;
+            waitingForListener = false;
+            main.removeCallbacks(expired);
+            main.removeCallbacks(notConnected);
+        }
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) {

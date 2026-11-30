@@ -36,6 +36,7 @@ public final class NotificationCapture extends NotificationListenerService {
     private static final Object CONNECTION = new Object();
     private static final int ALL_RETAINED = Integer.MAX_VALUE;
     private static volatile NotificationCapture connected;
+    private static NotificationReplay.NamedRequest namedRecovery;
     private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
@@ -46,7 +47,7 @@ public final class NotificationCapture extends NotificationListenerService {
         synchronized (CONNECTION) {
             if (writer.isShutdown()) return;
             connected = this;
-            enqueue(this::captureAllActive);
+            if (namedRecovery == null || namedRecovery.remaining(System.currentTimeMillis()) == 0) enqueue(this::captureAllActive);
         }
         InboxStore.changed();
     }
@@ -57,6 +58,16 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     static boolean isConnected() { return connected != null; }
+
+    static void beginNamedRecovery(NotificationReplay.NamedRequest request) {
+        synchronized (CONNECTION) { namedRecovery = request; }
+    }
+
+    static void endNamedRecovery(NotificationReplay.NamedRequest request) {
+        synchronized (CONNECTION) {
+            if (namedRecovery == request) namedRecovery = null;
+        }
+    }
 
     static void refreshActive() {
         var listener = connected;
@@ -85,22 +96,26 @@ public final class NotificationCapture extends NotificationListenerService {
         });
     }
 
-    static boolean recheckNamed(SourceCoverage.Named named, Consumer<NotificationReplay.Check> finished) {
+    static boolean recheckNamed(NotificationReplay.NamedRequest request, BooleanSupplier wanted,
+                                Consumer<NotificationReplay.Check> finished) {
         var listener = connected;
         if (listener == null) return false;
-        var preferences = new Preferences(listener);
-        var rule = preferences.rule();
-        var binding = preferences.appNotices().get(named.identity());
         return listener.enqueue(() -> {
             NotificationReplay.Check result = null;
             try {
+                var preferences = new Preferences(listener);
+                var rule = preferences.rule();
+                var apps = preferences.appNotices();
+                if (!wanted.getAsBoolean() || !request.matches(rule, apps)) return;
+                var named = request.named();
                 RankingMap ranking = null;
                 var active = listener.getActiveNotifications();
                 if (named.chat() && active != null) {
                     try { ranking = listener.getCurrentRanking(); }
                     catch (RuntimeException unavailable) { /* Verified shortcut IDs can still be used. */ }
                 }
-                result = replayNamed(listener, named, rule, binding, active, ranking, () -> connected == listener);
+                result = replayNamed(listener, named, rule, apps.get(named.identity()), active, ranking,
+                        () -> connected == listener && wanted.getAsBoolean());
             } catch (RuntimeException unavailable) {
                 Log.w("Luohui", "Could not recheck a named notification source.");
             } finally { finished.accept(result); }

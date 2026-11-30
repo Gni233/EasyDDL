@@ -33,8 +33,10 @@ internal static class LuohuiBridge
                 return ReadKey(args[1]);
             if (args.Length == 2 && args[0] == "key-write")
                 return WriteKey(args[1]);
-            if ((args.Length == 3 || args.Length == 4 && args[3] == "apps") && args[0] == "watch")
-                return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "ask", args.Length == 4 ? ReadWatchedApps() : null);
+            if ((args.Length == 3 || args.Length == 4 && args[3] == "apps") && args[0] == "watch" &&
+                (args[2] == "ask" || args[2] == "quiet" || args[2] == "ask-live" || args[2] == "quiet-live"))
+                return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2].StartsWith("ask", StringComparison.Ordinal),
+                    args.Length == 4 ? ReadWatchedApps() : null, !args[2].EndsWith("-live", StringComparison.Ordinal));
             if (args.Length == 2 && args[0] == "notification-snapshot")
                 return Snapshot(args[1]);
             if (args.Length == 1 && args[0] == "notification-app-snapshot")
@@ -151,7 +153,7 @@ internal static class LuohuiBridge
         return apps;
     }
 
-    private static int Watch(int parentId, bool ask, HashSet<string> apps)
+    private static int Watch(int parentId, bool ask, HashSet<string> apps, bool includeRetained)
     {
         if (!HasPackage())
         {
@@ -160,7 +162,7 @@ internal static class LuohuiBridge
         }
         using (Process parent = Process.GetProcessById(parentId))
         {
-            if (!ask) return RunQuiet(async delegate { await Receive(parent, null, false, apps); return 0; });
+            if (!ask) return RunQuiet(async delegate { await Receive(parent, null, false, apps, includeRetained); return 0; });
             Application.EnableVisualStyles();
             using (var consent = new Form())
             {
@@ -182,7 +184,7 @@ internal static class LuohuiBridge
                 {
                     try
                     {
-                        await Receive(parent, consent, true, apps);
+                        await Receive(parent, consent, true, apps, includeRetained);
                     }
                     catch (Exception error)
                     {
@@ -282,7 +284,7 @@ internal static class LuohuiBridge
         return 0;
     }
 
-    private static async Task Receive(Process parent, Form consent, bool ask, HashSet<string> apps)
+    private static async Task Receive(Process parent, Form consent, bool ask, HashSet<string> apps, bool emit)
     {
         UserNotificationListener listener = UserNotificationListener.Current;
         UserNotificationListenerAccessStatus permission = listener.GetAccessStatus();
@@ -294,6 +296,7 @@ internal static class LuohuiBridge
             Status(permission == UserNotificationListenerAccessStatus.Denied ? "DENIED" : "NEEDS_PERMISSION", "");
             return;
         }
+        long connectedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Status("ALLOWED", "");
         var current = new HashSet<string>(StringComparer.Ordinal);
         while (!parent.HasExited)
@@ -309,9 +312,11 @@ internal static class LuohuiBridge
             {
                 var toast = ReadToast(item, null, apps);
                 if (toast == null) continue;
-                if (upcoming.Add(toast.Key) && !current.Contains(toast.Key)) WriteToast(toast);
+                if (upcoming.Add(toast.Key) && !current.Contains(toast.Key) && (emit || toast.Stamp >= connectedAt))
+                    WriteToast(toast);
             }
             current = upcoming;
+            emit = true;
             await Task.Delay(5500);
         }
     }

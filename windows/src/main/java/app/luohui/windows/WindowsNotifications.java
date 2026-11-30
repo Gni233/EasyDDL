@@ -41,11 +41,11 @@ final class WindowsNotifications {
         return process != null && process.isAlive();
     }
 
-    synchronized void start(boolean ask, Set<String> apps, Consumer<State> status, Consumer<Input> intake,
+    synchronized void start(boolean ask, boolean includeRetained, Set<String> apps, Consumer<State> status, Consumer<Input> intake,
                             Consumer<AppToast> application) throws IOException {
         if (running()) return;
         String parent = Long.toString(ProcessHandle.current().pid());
-        String permission = ask ? "ask" : "quiet";
+        String permission = (ask ? "ask" : "quiet") + (includeRetained ? "" : "-live");
         Process current = apps.isEmpty() ? WindowsBridge.start("watch", parent, permission)
                 : WindowsBridge.start("watch", parent, permission, "apps");
         try (var identifiers = new OutputStreamWriter(current.getOutputStream(), StandardCharsets.UTF_8)) {
