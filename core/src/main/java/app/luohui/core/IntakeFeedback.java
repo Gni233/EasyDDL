@@ -17,8 +17,10 @@ import org.json.JSONArray;
 /** Local observations about a single, explicitly configured keyword rule. */
 public final class IntakeFeedback {
     public static final String REVIEW = "预览任一词匹配";
+    public static final String KEEP = "保持现有规则";
     private static final int MINIMUM = 3;
     private static final int MAX_EVENTS = 256;
+    private static final int MAX_KEPT = 128;
     private static final long WINDOW = Duration.ofDays(7).toMillis();
     private static final String FILE = "intake-feedback.txt";
 
@@ -35,6 +37,8 @@ public final class IntakeFeedback {
     public record Signal(String scope, String item, String missing, long at) {
         String identity() { return scope + item; }
     }
+
+    private record Observations(Map<String, Signal> events, Map<String, Long> kept) {}
 
     public static final class Suggestion {
         private final Target target;
@@ -122,30 +126,48 @@ public final class IntakeFeedback {
 
     public static synchronized void observe(Path directory, List<Signal> incoming, long now) {
         if (incoming.isEmpty()) return;
-        var records = read(directory, now);
+        var state = read(directory, now);
         boolean changed = false;
         for (var signal : incoming) {
-            if (!recent(signal, now)) continue;
-            var old = records.get(signal.identity());
-            if (old != null && (old.at >= signal.at || old.missing.equals(signal.missing))) continue;
-            records.put(signal.identity(), signal);
+            long keptAt = state.kept.getOrDefault(signal.scope, 0L);
+            if (!recent(signal.at, now) || signal.at <= keptAt) continue;
+            var old = state.events.get(signal.identity());
+            if (old != null && (old.at >= signal.at || old.missing.equals(signal.missing)
+                    || old.at <= keptAt && !signal.missing.isEmpty())) continue;
+            state.events.put(signal.identity(), signal);
             changed = true;
         }
-        if (!changed) return;
+        if (changed) write(directory, state);
+    }
+
+    public static synchronized boolean keep(Path directory, Suggestion suggestion, long now) {
+        var state = read(directory, now);
+        state.kept.merge(suggestion.target.signature(), now, Math::max);
+        return write(directory, state);
+    }
+
+    private static boolean write(Path directory, Observations state) {
         try {
             var temporary = Files.createTempFile(directory, "intake-feedback-", ".tmp");
             try {
-                Files.write(temporary, records.values().stream().sorted(Comparator.comparingLong(Signal::at).reversed()).limit(MAX_EVENTS)
-                        .map(row -> row.scope + "\t" + row.item + "\t" + row.missing + "\t" + row.at).toList());
+                var lines = new ArrayList<String>();
+                state.events.values().stream().sorted(Comparator.comparingLong(Signal::at).reversed()).limit(MAX_EVENTS)
+                        .map(row -> row.scope + "\t" + row.item + "\t" + row.missing + "\t" + row.at).forEach(lines::add);
+                state.kept.entrySet().stream().sorted(Map.Entry.<String, Long>comparingByValue().reversed()).limit(MAX_KEPT)
+                        .map(entry -> "keep\t" + entry.getKey() + "\t" + entry.getValue()).forEach(lines::add);
+                Files.write(temporary, lines);
                 var destination = directory.resolve(FILE);
                 try { Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
                 catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING); }
             } finally { Files.deleteIfExists(temporary); }
-        } catch (IOException unavailable) { /* Observations never affect intake. */ }
+            return true;
+        } catch (IOException unavailable) { return false; }
     }
 
     public static synchronized Suggestion suggestion(Path directory, Intake.Rule rules, Map<String, AppNotice.Binding> apps, long now) {
-        var events = read(directory, now).values().stream().sorted(Comparator.comparingLong(Signal::at).reversed()).toList();
+        var state = read(directory, now);
+        var events = state.events.values().stream().filter(row -> row.at > state.kept.getOrDefault(row.scope, 0L))
+                .sorted(Comparator.comparingLong(Signal::at).reversed()).toList();
         if (events.size() < MINIMUM) return null;
         var targets = new LinkedHashMap<Target, AppNotice.Binding>();
         for (var app : apps.values()) if (app.scope().requireAllKeywords()) {
@@ -177,21 +199,31 @@ public final class IntakeFeedback {
         return result;
     }
 
-    private static LinkedHashMap<String, Signal> read(Path directory, long now) {
-        var records = new LinkedHashMap<String, Signal>();
+    private static Observations read(Path directory, long now) {
+        var state = new Observations(new LinkedHashMap<>(), new LinkedHashMap<>());
         var path = directory.resolve(FILE);
         try {
-            if (Files.size(path) > 80_000) return records;
+            if (Files.size(path) > 80_000) return state;
             for (String line : Files.readAllLines(path)) {
                 String[] fields = line.split("\t", -1);
+                if (fields.length == 3 && fields[0].equals("keep") && fields[1].matches("[a-f0-9]{64}")) {
+                    long keptAt = time(fields[2]);
+                    if (recent(keptAt, now)) state.kept.merge(fields[1], keptAt, Math::max);
+                    continue;
+                }
                 if (fields.length != 4 || !fields[0].matches("[a-f0-9]{64}") || !fields[1].matches("[a-f0-9]{64}")
                         || !fields[2].matches("(?:[a-f0-9]{64})?")) continue;
-                var row = new Signal(fields[0], fields[1], fields[2], Long.parseLong(fields[3]));
-                if (recent(row, now)) records.putIfAbsent(row.identity(), row);
+                var row = new Signal(fields[0], fields[1], fields[2], time(fields[3]));
+                if (recent(row.at, now)) state.events.putIfAbsent(row.identity(), row);
             }
-        } catch (IOException | NumberFormatException unavailable) { /* Missing or old observations are optional. */ }
-        return records;
+        } catch (IOException unavailable) { /* Observations are optional. */ }
+        return state;
     }
 
-    private static boolean recent(Signal row, long now) { return row.at <= now && row.at >= now - WINDOW; }
+    private static long time(String value) {
+        try { return Long.parseLong(value); }
+        catch (NumberFormatException invalid) { return 0; }
+    }
+
+    private static boolean recent(long at, long now) { return at > 0 && at <= now && at >= now - WINDOW; }
 }

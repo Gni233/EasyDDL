@@ -46,6 +46,18 @@ public final class IntakeFeedbackCases {
         require(appSuggestion.applicationChange(Map.of(binding.identity(), change.after()), rules) == null
                 && IntakeFeedback.suggestion(directory, rules, Map.of(binding.identity(), change.after()), now) == null,
                 "an already changed binding cannot use the old suggestion");
+        require(!IntakeFeedback.keep(directory.resolve("absent"), appSuggestion, now - 29), "a storage failure does not confirm the choice");
+        require(IntakeFeedback.keep(directory, appSuggestion, now - 29)
+                && IntakeFeedback.suggestion(directory, rules, apps, now) == null,
+                "keeping the rule hides the old suggestion after rereading the persisted state");
+        observeApp(directory, binding, rules, notice("校内讲座", "one"), now - 28, now, zone);
+        observeApp(directory, binding, rules, notice("校内延迟历史", "held-history"), now - 35, now, zone);
+        observeApp(directory, binding, rules, notice("校内会议", "new-one"), now - 26, now, zone);
+        observeApp(directory, binding, rules, notice("校内演示", "new-two"), now - 25, now, zone);
+        require(IntakeFeedback.suggestion(directory, rules, apps, now) == null,
+                "old evidence, replays and duplicates cannot combine with two fresh observations");
+        observeApp(directory, binding, rules, notice("校内报名", "new-three"), now - 24, now, zone);
+        require(IntakeFeedback.suggestion(directory, rules, apps, now) != null, "three fresh observations can raise the same review again");
         observeApp(directory, binding, rules, notice("校内竞赛演示", "matched"), now - 20, now, zone);
         require(IntakeFeedback.suggestion(directory, rules, apps, now) == null, "a current success resets the streak");
 
@@ -70,10 +82,17 @@ public final class IntakeFeedbackCases {
         require(revised.chatRoutes(qq, "活动组").stream().anyMatch(route -> route.accepts(qq, Intake.Kind.EVENT, "活动组", "竞赛报名"))
                 && revised.chatRoutes(qq, "活动组").stream().anyMatch(Intake.Rule::currentQqCourses)
                 && revised.chatRoutes(wx, "活动组").equals(rules.chatRoutes(wx, "活动组")), "only the desired group/category is revised");
+        require(IntakeFeedback.keep(directory, groupSuggestion, now - 9)
+                && IntakeFeedback.suggestion(directory, rules, apps, now) == null, "retaining the QQ rule settles only this group suggestion");
+        String wxText = notice("竞赛分享", "new-wx");
+        var wxCandidate = Intake.parse(wx, "活动组", wxText, now - 8, zone, null);
+        IntakeFeedback.observe(directory, IntakeFeedback.chat(rules, wx, "活动组", wxCandidate, "活动组", wxText, false, now - 8), now);
+        var nextGroup = IntakeFeedback.suggestion(directory, rules, apps, now);
+        require(nextGroup != null && nextGroup.message().contains("微信群「活动组」"), "retaining the QQ scope still leaves WeChat evidence actionable");
         require(IntakeFeedback.suggestion(directory, rules, apps, now + java.time.Duration.ofDays(8).toMillis()) == null,
                 "observations expire after one week");
         String saved = Files.readString(directory.resolve("intake-feedback.txt"));
-        require(!saved.contains("讲座") && !saved.contains("活动组") && !saved.contains("fixture.app") && !saved.contains("https://"),
+        require(saved.contains("keep\t") && !saved.contains("讲座") && !saved.contains("活动组") && !saved.contains("fixture.app") && !saved.contains("https://"),
                 "the evidence file only retains digests and timestamps");
     }
 

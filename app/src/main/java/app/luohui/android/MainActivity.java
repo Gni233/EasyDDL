@@ -1488,11 +1488,22 @@ public final class MainActivity extends Activity {
             if (initial.isBlank()) {
                 var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
                 if (feedback != null) {
-                    ui.add(content, ui.text(feedback.message(), 13, Paper.MUTED, false), 7);
-                    ui.add(content, ui.button(IntakeFeedback.REVIEW, false, () -> {
+                    var detail = ui.text(feedback.message(), 13, Paper.MUTED, false);
+                    var choices = ui.row();
+                    choices.addView(ui.button(IntakeFeedback.REVIEW, false, () -> {
                         dialog.dismiss();
                         reviewIntakeFeedback(feedback);
-                    }), 5);
+                    }));
+                    ui.marginButton(choices, ui.button(IntakeFeedback.KEEP, false, () -> {
+                        if (!IntakeFeedback.keep(getFilesDir().toPath(), feedback, System.currentTimeMillis())) {
+                            toast("无法保存这次选择，可重试。");
+                            return;
+                        }
+                        detail.setVisibility(View.GONE);
+                        choices.setVisibility(View.GONE);
+                    }));
+                    ui.add(content, detail, 7);
+                    ui.add(content, choices, 5);
                 }
             }
         }

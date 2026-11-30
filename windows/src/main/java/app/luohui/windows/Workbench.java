@@ -1422,11 +1422,24 @@ public final class Workbench {
             if (initial.isBlank()) {
                 var feedback = IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
                 if (feedback != null) {
-                    add(form, wrapped(feedback.message(), PAPER), 5);
-                    add(form, button(IntakeFeedback.REVIEW, false, event -> {
+                    var detail = column(PAPER);
+                    add(detail, wrapped(feedback.message(), PAPER), 0);
+                    var choices = row(PAPER, FlowLayout.LEFT);
+                    choices.add(button(IntakeFeedback.REVIEW, false, event -> {
                         SwingUtilities.getWindowAncestor(form).dispose();
                         SwingUtilities.invokeLater(() -> reviewIntakeFeedback(feedback));
-                    }), 4);
+                    }));
+                    choices.add(button(IntakeFeedback.KEEP, false, event -> {
+                        if (!IntakeFeedback.keep(inbox.directory(), feedback, System.currentTimeMillis())) {
+                            error("无法保存这次选择，可重试。");
+                            return;
+                        }
+                        detail.setVisible(false);
+                        var window = SwingUtilities.getWindowAncestor(form);
+                        if (window != null) window.pack();
+                    }));
+                    add(detail, choices, 2);
+                    add(form, detail, 5);
                 }
             }
             add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
