@@ -365,12 +365,35 @@ public final class ApplicationIntakeCases {
         var termPreview = AppNotice.localCombined(requests, term, drafts);
         require(termRule.chatRoutes(qq, "校内活动组").stream().anyMatch(Intake.Rule::currentQqCourses),
                 "the fixture uses automatic semester course verification");
-        try {
-            termPreview.plan().prepare(true);
-            throw new AssertionError("a batch must not discard automatic course verification");
-        } catch (IllegalArgumentException blocked) {
-            require(blocked.getMessage().contains("需要核对本学期课程"), "the entire preview is declined before a narrower route is materialized");
-        }
+        var protectedSetup = termPreview.plan().prepare(true);
+        var protectedRule = protectedSetup.rule();
+        var protectedRoutes = protectedRule.chatRoutes(qq, "校内活动组");
+        require(protectedRoutes.stream().filter(route -> route.kinds().contains(homework)).allMatch(route ->
+                        route.currentQqCourses() && route.groups(qq).equals(List.of("校内活动组")) && route.excludedKeywords().isEmpty())
+                        && protectedRoutes.stream().anyMatch(Intake.Rule::currentQqCourses)
+                        && protectedRule.namedHomeworkGroups(qq).isEmpty()
+                        && termPreview.plan().chatFilterPreview(protectedSetup).contains("作业按本学期课程核对"),
+                "the rewired group preserves automatic homework verification and the stronger proof is visible");
+        require(allows(protectedRule, qq, "校内活动组", signup, "校内报名")
+                        && !allows(protectedRule, qq, "校内活动组", signup, "转发校内报名")
+                        && protectedRule.chatRoutes(qq, "其他群").stream().anyMatch(Intake.Rule::currentQqCourses),
+                "filtering non-homework leaves default course coverage running");
+        var restored = protectedRule.withChatAdditions(ModelRules.decodeChatAdditions(ModelRules.encodeChatAdditions(protectedRule)));
+        require(restored.equals(protectedRule), "the exact course guard survives local settings reload");
+        var groupAddition = restored.chatAdditions().stream().filter(addition -> addition.source() == qq
+                        && addition.groups().equals(List.of("校内活动组")) && addition.scope().kinds().contains(signup))
+                .findFirst().orElseThrow();
+        var changed = new RememberedGroup(qq, "校内活动组", groupAddition.scope(), groupAddition);
+        var adjusted = changed.apply(restored, new Intake.Scope(EnumSet.of(signup), List.of(), List.of("广告")));
+        require(adjusted.chatRoutes(qq, "校内活动组").stream().anyMatch(Intake.Rule::currentQqCourses),
+                "a later edit to the remembered registration scope preserves the independent homework check");
+        verifyCourseProof(restored);
+        verifyCourseScopeSync(protectedRule);
+        var homeworkFilter = ApplicationIntake.input("汇入 QQ 群「校内活动组」的作业和报名，排除广告", List.of());
+        var revised = AppNotice.localCombined(homeworkFilter.local(), term, List.of()).plan().prepare().rule();
+        require(revised.chatRoutes(qq, "校内活动组").stream().anyMatch(route -> route.currentQqCourses()
+                        && route.excludedKeywords().contains("广告") && route.kinds().equals(Set.of(homework))),
+                "a direct edit to the homework filter also keeps its course verification");
 
         String quoted = "QQ 群「校内活动组」和微信群「校内活动组」的报名和资料都收，排除「面试和讲座」以及Ad、ad";
         var standalone = ApplicationIntake.input(quoted, List.of()).local();
@@ -382,6 +405,41 @@ public final class ApplicationIntakeCases {
             throw new AssertionError("a ninth exclusion should not be accepted");
         } catch (IllegalArgumentException rejected) {
             require(rejected.getMessage().contains("8 个排除词"), "saved exclusion limits apply to the whole local list");
+        }
+    }
+
+    private static void verifyCourseProof(Intake.Rule rule) {
+        var source = Intake.Source.QQ;
+        String group = "校内活动组";
+        String body = "程序设计练习作业\n请在明天19:00前提交作业。";
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        long time = java.time.Instant.parse("2026-11-30T03:00:00Z").toEpochMilli();
+        var candidate = Intake.parse(source, group, body, time, zone, Intake.Kind.HOMEWORK);
+        boolean rejectedAsUnverified = false;
+        boolean acceptedAsVerified = false;
+        for (var route : IntakeProbe.notification(rule, source, group, group, body, time, zone, candidate, ignored -> false)) {
+            require(!route.match().included(), "a group title alone is not enough to take a protected assignment");
+            rejectedAsUnverified |= route.match().cause() == IntakeProbe.Cause.COURSE_GROUP;
+        }
+        for (var route : IntakeProbe.notification(rule, source, group, group, body, time, zone, candidate, ignored -> true)) {
+            acceptedAsVerified |= route.match().included() && route.rule().currentQqCourses();
+        }
+        require(rejectedAsUnverified && acceptedAsVerified, "the guarded import distinguishes missing and confirmed course evidence");
+    }
+
+    private static void verifyCourseScopeSync(Intake.Rule rule) throws Exception {
+        var device = java.util.UUID.randomUUID();
+        var workspace = java.util.UUID.randomUUID();
+        String secret = SyncEnvelope.newRecoveryKey();
+        var state = SyncState.empty().edit(device, java.util.Map.of(), Set.of(), new SyncRules(rule, ItemRules.empty()));
+        require(state.encode().getInt("format") == 7, "guarded rules require the upgraded sync format");
+        var received = SyncEnvelope.open(workspace, secret, SyncEnvelope.seal(workspace, secret, state));
+        require(received.rules().intake().equals(rule), "the encrypted sync round trip preserves the course condition");
+        try {
+            SyncState.decode(state.encode().put("format", 1));
+            throw new AssertionError("older formats cannot declare a newer course condition");
+        } catch (IllegalArgumentException rejected) {
+            require(rejected.getMessage().contains("数据不匹配"), "a mismatched format cannot apply the course rule");
         }
     }
 

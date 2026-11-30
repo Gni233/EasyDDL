@@ -28,7 +28,7 @@ final class CourseChatGroups {
         if (observed.isEmpty() || !ChatGroups.supports(source)) return;
         var rule = new Preferences(context).rule();
         var names = namedGroups(rule, source);
-        boolean automatic = source == Source.QQ && rule.currentQqCourses();
+        boolean automatic = source == Source.QQ && rule.usesAutomaticQqCourses();
         if (!automatic && names.isEmpty()) return;
         var roster = roster(context);
         if (roster == null) return;
@@ -91,7 +91,7 @@ final class CourseChatGroups {
     static Map<String, String> verifiedTargets(Context context, Intake.Rule rule, CourseRoster roster) {
         if (roster == null || roster.targets().isEmpty()) return Map.of();
         var targets = new LinkedHashMap<String, String>();
-        if (rule.currentQqCourses()) addTargets(targets, Source.QQ, roster,
+        if (rule.usesAutomaticQqCourses()) addTargets(targets, Source.QQ, roster,
                 knownGroups(automaticQq(context), roster.scope(), roster.names()), Function.identity());
         for (var source : List.of(Source.QQ, Source.WECHAT)) {
             var names = namedGroups(rule, source);

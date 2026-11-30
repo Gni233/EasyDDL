@@ -22,6 +22,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_REDIRECTS = 4;
     private static final int FORMAT_WITH_SAVED_QUERIES = 5;
     private static final int FORMAT_WITH_APPLICATION_QUERIES = 6;
+    private static final int FORMAT_WITH_COURSE_MATCHED_CHAT = 7;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -367,6 +368,9 @@ public final class SyncState {
         if (savedQueries.values().stream().anyMatch(field -> field.value != null && field.value.query().usesApplicationIntents())) {
             format = FORMAT_WITH_APPLICATION_QUERIES;
         }
+        if (intake != null && intake.value.chatAdditions().stream().anyMatch(ChatGroups.Addition::requiresCourseMatch)) {
+            format = FORMAT_WITH_COURSE_MATCHED_CHAT;
+        }
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -400,7 +404,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_APPLICATION_QUERIES) throw new NewerVersion();
+        if (format > FORMAT_WITH_COURSE_MATCHED_CHAT) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -453,7 +457,7 @@ public final class SyncState {
             }
         } else if (data.has("actionRedirects")) throw new IllegalArgumentException("同步格式与数据不匹配。");
         var queries = new LinkedHashMap<String, Field<SavedAgendaQuery>>();
-        if (format >= FORMAT_WITH_SAVED_QUERIES) {
+        if (format >= FORMAT_WITH_SAVED_QUERIES && (format < FORMAT_WITH_COURSE_MATCHED_CHAT || data.has("savedQueries"))) {
             var encoded = data.getJSONObject("savedQueries");
             if (encoded.length() > MAX_SAVED_QUERY_RECORDS) throw new IllegalArgumentException("常用查询同步记录超出范围。");
             for (var keys = encoded.keys(); keys.hasNext(); ) {
@@ -463,8 +467,12 @@ public final class SyncState {
                         : SavedAgendaQuery.readPortable(key, array.getJSONObject(2), format >= FORMAT_WITH_APPLICATION_QUERIES)));
             }
         } else if (data.has("savedQueries")) throw new IllegalArgumentException("同步格式与数据不匹配。");
-        return new SyncState(clock, rows, data.has("intake") ? readField(data, "intake", clock,
-                array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null, data.has("rules") ? readField(data, "rules", clock,
+        var intake = data.has("intake") ? readField(data, "intake", clock, array -> SyncRules.decodeIntake(array.getJSONObject(2))) : null;
+        if (format < FORMAT_WITH_COURSE_MATCHED_CHAT && intake != null
+                && intake.value.chatAdditions().stream().anyMatch(ChatGroups.Addition::requiresCourseMatch)) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
+        return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,
                 array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries);
     }
 

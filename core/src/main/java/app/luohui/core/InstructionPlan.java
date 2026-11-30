@@ -319,10 +319,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var lines = new ArrayList<String>();
         for (var filter : chatFilters) {
             var scopes = new LinkedHashSet<String>();
-            for (var route : setup.rule().chatRoutes(filter.source(), filter.group())) {
+            var routes = setup.rule().chatRoutes(filter.source(), filter.group());
+            for (var route : routes) {
                 var selected = filter.selected(route.kinds());
                 if (!selected.isEmpty()) scopes.add(new Intake.Scope(selected, route.keywords(), route.excludedKeywords(), route.topicKeywords()).summary());
             }
+            if (routes.stream().anyMatch(Intake.Rule::currentQqCourses)) scopes.add("作业按本学期课程核对");
             lines.add(filter.mention() + "\n" + String.join("\n", scopes));
         }
         return String.join("\n\n", lines);

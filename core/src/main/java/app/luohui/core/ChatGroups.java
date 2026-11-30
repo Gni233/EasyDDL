@@ -25,15 +25,25 @@ public final class ChatGroups {
     private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
     static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
 
-    public record Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive) {
-        public Addition(Source source, List<String> groups, Intake.Scope scope) { this(source, groups, scope, false); }
+    public record Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive, boolean requiresCourseMatch) {
+        public Addition(Source source, List<String> groups, Intake.Scope scope) { this(source, groups, scope, false, false); }
+        public Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive) {
+            this(source, groups, scope, exclusive, false);
+        }
 
         public Addition {
             groups = names(groups);
             if (!supports(source) || groups.isEmpty()) throw new IllegalArgumentException("请写明要追加的 QQ 或微信群名。");
             if (exclusive && groups.size() != 1) throw new IllegalArgumentException("专属群聊范围需要一个明确的群名。");
+            if (requiresCourseMatch && (source != Source.QQ || !scope.kinds().contains(Intake.Kind.HOMEWORK))) {
+                throw new IllegalArgumentException("本学期课程核对只适用于 QQ 作业。");
+            }
         }
+
+        String summary() { return scope.summary() + (requiresCourseMatch ? " · 作业按本学期课程核对" : ""); }
     }
+
+    private record FilteredScope(Intake.Scope scope, boolean requiresCourseMatch) {}
 
     record Filter(Source source, String group, EnumSet<Intake.Kind> kinds, List<String> exclusions) {
         Filter {
@@ -63,23 +73,18 @@ public final class ChatGroups {
                 var scope = new Intake.Scope(missing, List.of(), exclusions);
                 return current.appendChat(List.of(new Addition(source, List.of(group), scope)));
             }
-            if (routes.stream().anyMatch(Intake.Rule::currentQqCourses)) {
-                throw new IllegalArgumentException("「" + group + "」的作业需要核对本学期课程，当前无法同时改写这个群的汇入范围。");
-            }
-
-            var replacements = new LinkedHashSet<Intake.Scope>();
+            var replacements = new LinkedHashSet<FilteredScope>();
             for (var route : used) {
                 var excluded = localExclusions(current, route);
                 for (var word : exclusions) if (!containsWord(route.excludedKeywords(), word)) excluded.add(word);
                 if (excluded.size() > 8) throw new IllegalArgumentException("每个范围最多可保存 8 个排除词。");
-                replacements.add(new Intake.Scope(selected(route.kinds()), route.keywords(), List.copyOf(excluded), route.topicKeywords()));
+                addScope(replacements, route, selected(route.kinds()), List.copyOf(excluded));
             }
-            if (!missing.isEmpty()) replacements.add(new Intake.Scope(missing, List.of(), exclusions));
+            if (!missing.isEmpty()) replacements.add(new FilteredScope(new Intake.Scope(missing, List.of(), exclusions), false));
             for (var route : routes) {
                 var remaining = route.kinds();
                 remaining.removeAll(kinds);
-                if (!remaining.isEmpty()) replacements.add(new Intake.Scope(remaining, route.keywords(),
-                        List.copyOf(localExclusions(current, route)), route.topicKeywords()));
+                addScope(replacements, route, remaining, List.copyOf(localExclusions(current, route)));
             }
 
             var additions = new ArrayList<Addition>();
@@ -90,14 +95,22 @@ public final class ChatGroups {
                     continue;
                 }
                 var others = old.groups().stream().filter(name -> !key(name).equals(target)).toList();
-                if (!others.isEmpty()) additions.add(new Addition(source, others, old.scope()));
+                if (!others.isEmpty()) additions.add(new Addition(source, others, old.scope(), false, old.requiresCourseMatch()));
             }
             boolean first = true;
             for (var scope : replacements) {
-                additions.add(new Addition(source, List.of(group), scope, first));
+                additions.add(new Addition(source, List.of(group), scope.scope(), first, scope.requiresCourseMatch()));
                 first = false;
             }
             return current.withChatAdditions(additions);
+        }
+
+        private static void addScope(LinkedHashSet<FilteredScope> scopes, Intake.Rule route,
+                                     EnumSet<Intake.Kind> kinds, List<String> excluded) {
+            if (route.currentQqCourses() && kinds.remove(Intake.Kind.HOMEWORK)) {
+                scopes.add(new FilteredScope(new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), route.keywords(), excluded), true));
+            }
+            if (!kinds.isEmpty()) scopes.add(new FilteredScope(new Intake.Scope(kinds, route.keywords(), excluded, route.topicKeywords()), false));
         }
 
         private static LinkedHashSet<String> localExclusions(Intake.Rule current, Intake.Rule route) {
@@ -124,7 +137,7 @@ public final class ChatGroups {
         }
 
         public String summary() {
-            return addition.source().label + "群「" + group + "」 · " + addition.scope().summary();
+            return addition.source().label + "群「" + group + "」 · " + addition.summary();
         }
 
         @Override public String toString() { return summary(); }
@@ -136,7 +149,7 @@ public final class ChatGroups {
             var remaining = new ArrayList<>(addition.groups());
             remaining.remove(group);
             if (remaining.isEmpty()) additions.remove(index);
-            else additions.set(index, new Addition(addition.source(), remaining, addition.scope()));
+            else additions.set(index, new Addition(addition.source(), remaining, addition.scope(), false, addition.requiresCourseMatch()));
             return current.withChatAdditions(additions);
         }
     }

@@ -32,7 +32,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
                     : source == Intake.Source.CHAOXING ? Intake.Kind.HOMEWORK : Intake.Kind.OTHER;
             Intake.Scope defaultScope = current.kinds().isEmpty() ? new Intake.Scope(EnumSet.of(fallbackKind), List.of())
                     : localScope(rule, current);
-            if (sample.source().chat() && !sample.origin().isEmpty() && !(source == Intake.Source.QQ && rule.currentQqCourses())) {
+            if (sample.source().chat() && !sample.origin().isEmpty() && !(source == Intake.Source.QQ && rule.usesAutomaticQqCourses())) {
                 String group = ChatGroups.names(List.of(sample.origin())).get(0);
                 var scopes = rule.chatRoutes(source, group).stream().filter(route -> !route.kinds().isEmpty())
                         .map(route -> localScope(rule, route)).distinct().collect(java.util.stream.Collectors.toList());
@@ -55,7 +55,7 @@ public record ScopeAdjustment(Target target, Intake.Scope after) {
                 }
             }
             String name = source == Intake.Source.IMPORT ? "网页默认范围" : sample.source().label + "默认范围";
-            if (source == Intake.Source.QQ && rule.currentQqCourses()) name += "（作业沿用本学期课程群核对）";
+            if (source == Intake.Source.QQ && rule.usesAutomaticQqCourses()) name += "（作业沿用本学期课程群核对）";
             return List.of(new Target(source, "", "", List.of(defaultScope), 0, name, !current.kinds().isEmpty()));
         }
 

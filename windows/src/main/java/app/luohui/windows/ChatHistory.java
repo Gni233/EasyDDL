@@ -400,7 +400,7 @@ final class ChatHistory {
         boolean courseScoped = channel == Channel.QQ && rule.currentQqCourses();
         var jobs = automatic ? List.of(terms.get(pass.next())) : terms;
         boolean checksCourseGroups = courseScoped && jobs.stream().anyMatch(Query::homework);
-        List<String> requests = courseScoped ? roster == null ? List.of() : roster.names() : rule.groups(channel.source);
+        List<String> requests = courseScoped ? courseRequests(roster, rule.groups(channel.source)) : rule.groups(channel.source);
         var names = new LinkedHashMap<String, String>();
         for (String request : requests) names.put(ChatGroups.key(request), request);
         var existing = new LinkedHashMap<String, String>();
@@ -445,6 +445,7 @@ final class ChatHistory {
                     String submittedTitle = ChatGroups.key(title);
                     String matchedCourse = courseScoped && roster != null ? roster.courseForGroup(title) : null;
                     boolean titleMatches = courseScoped ? matchedCourse != null && ChatGroups.key(matchedCourse).equals(name)
+                            && ChatGroups.allowsGroup(rule, channel.source, title)
                             : qualified ? submittedTitle.contains(expected) : submittedTitle.equals(expected);
                     if (names.containsKey(name) && validTitle(title) && titleMatches) {
                         String previous = confirmed.putIfAbsent(name, title);
@@ -530,6 +531,12 @@ final class ChatHistory {
         return terms.stream().map(term -> term.homework() ? homeworkStart : "all").collect(java.util.stream.Collectors.joining(","));
     }
 
+    private static List<String> courseRequests(CourseRoster roster, List<String> groups) {
+        if (roster == null) return List.of();
+        if (groups.isEmpty()) return roster.names();
+        return groups.stream().map(roster::courseForGroup).filter(java.util.Objects::nonNull).distinct().toList();
+    }
+
     private static boolean homeworkCovered(List<Query> terms, Pass pass) {
         for (int i = 0; i < terms.size(); i++) {
             if (terms.get(i).homework() && pass.depths().get(i) != -1) return false;
@@ -543,6 +550,7 @@ final class ChatHistory {
             String origin = text(fields[1]).strip();
             String body = text(fields[3]).strip();
             if (origin.isBlank() || origin.length() > 200 || body.isBlank() || body.length() > 12_000) return null;
+            if (rule.currentQqCourses() && !ChatGroups.allowsGroup(rule, channel.source, origin)) return null;
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
             var check = app.luohui.core.IntakeProbe.history(rule, channel.source, origin, body, received, zone, homeworkSince, learned);

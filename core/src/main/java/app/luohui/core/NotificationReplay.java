@@ -65,6 +65,7 @@ public final class NotificationReplay {
                     .append(addition.scope().kinds()).append('\n').append(String.join("\t", addition.scope().keywords())).append('\n')
                     .append(String.join("\t", addition.scope().excludedKeywords())).append('\n')
                     .append(String.join("\t", addition.scope().topicKeywords()));
+            if (addition.requiresCourseMatch()) text.append("\ncurrent-course");
         }
         text.append('\n').append(String.join("\t", rule.excludedKeywords()));
         return CourseProgress.hash(text.toString());

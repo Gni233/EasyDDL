@@ -2752,7 +2752,7 @@ public final class Workbench {
         }
         scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, chat, routes, rule.forSource(chat.source)));
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
-                && inbox.rule().currentQqCourses() && currentCourseRoster(inbox.rule()) == null;
+                && inbox.rule().usesAutomaticQqCourses() && currentCourseRoster(inbox.rule()) == null;
         Provider course = switch (plan.course()) {
             case UCAS -> Provider.UCAS;
             case CHAOXING -> Provider.CHAOXING;
@@ -3596,7 +3596,7 @@ public final class Workbench {
     }
 
     private CourseRoster currentCourseRoster(Rule rule) {
-        return rule.currentQqCourses() ? CourseRoster.read(inbox.directory(), System.currentTimeMillis()) : null;
+        return rule.usesAutomaticQqCourses() ? CourseRoster.read(inbox.directory(), System.currentTimeMillis()) : null;
     }
 
     private record ChatCheck(Rule rule, Path path, ChatHistory.Saved saved, String course, CourseRoster roster) {}

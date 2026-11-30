@@ -212,7 +212,7 @@ public final class SyncStateCases {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Base64.getUrlDecoder().decode(KEY), "AES"), new GCMParameterSpec(128, nonce));
         cipher.updateAAD(header);
-        byte[] encoded = cipher.doFinal("{\"format\":7,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = cipher.doFinal("{\"format\":8,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
         var repo = new MemoryRepository(null);
         repo.payload = ByteBuffer.allocate(header.length + nonce.length + encoded.length).put(header).put(nonce).put(encoded).array();
         try {

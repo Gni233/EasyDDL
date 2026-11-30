@@ -100,22 +100,15 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         if (!configured(current).contains(this)) throw identify();
         var additions = new ArrayList<>(current.chatAdditions());
         var existing = current.chatOverride(source, group);
+        if (existing != null && addition != null && current.chatRoutes(source, group).stream().anyMatch(Rule::currentQqCourses)) {
+            return replaceAddition(current, additions, updated);
+        }
         if (existing != null || overlapping(current)) {
             if (existing != null) additions.remove(existing);
             additions.add(new ChatGroups.Addition(source, List.of(group), updated, true));
             return current.withChatAdditions(additions);
         }
-        if (addition != null) {
-            int index = additions.indexOf(addition);
-            var members = new ArrayList<>(addition.groups());
-            members.remove(group);
-            if (members.isEmpty()) additions.set(index, new ChatGroups.Addition(source, List.of(group), updated));
-            else {
-                additions.set(index, new ChatGroups.Addition(source, members, scope));
-                additions.add(index + 1, new ChatGroups.Addition(source, List.of(group), updated));
-            }
-            return current.withChatAdditions(additions);
-        }
+        if (addition != null) return replaceAddition(current, additions, updated);
         var scopes = new EnumMap<Source, Scope>(Source.class);
         scopes.putAll(current.scopes());
         var groups = current.updatedGroups(current.sources(), java.util.Collections.emptyMap());
@@ -136,6 +129,20 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
         return new Rule(current.sources(), kinds, current.reminderHours(), current.notifyChanges(), current.keywords(),
                 scopes, groups, current.webScopes(), current.verifiedWebsites(), current.currentQqCourses(), current.excludedKeywords(),
                 current.topicKeywords(), additions, current.websiteNames());
+    }
+
+    private Rule replaceAddition(Rule current, ArrayList<ChatGroups.Addition> additions, Scope updated) {
+        int index = additions.indexOf(addition);
+        var members = new ArrayList<>(addition.groups());
+        members.remove(group);
+        var replacement = new ChatGroups.Addition(source, List.of(group), updated, addition.exclusive(),
+                addition.requiresCourseMatch() && updated.kinds().contains(Intake.Kind.HOMEWORK));
+        if (members.isEmpty()) additions.set(index, replacement);
+        else {
+            additions.set(index, new ChatGroups.Addition(source, members, scope, false, addition.requiresCourseMatch()));
+            additions.add(index + 1, replacement);
+        }
+        return current.withChatAdditions(additions);
     }
 
     static List<String> confirmed(ModelRules.Draft draft, String instruction, Rule previous, Rule applied, Change change) {
@@ -168,7 +175,8 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
     private String identity() {
         return CourseProgress.hash("chat-scope\n" + source + "\n" + ChatGroups.key(group) + "\n" + (addition != null)
                 + "\n" + scope.kinds() + "\n" + String.join("\n", scope.keywords()) + "\t" + String.join("\n", scope.excludedKeywords())
-                + "\t" + String.join("\n", scope.topicKeywords()));
+                + "\t" + String.join("\n", scope.topicKeywords())
+                + (addition != null && addition.requiresCourseMatch() ? "\ncurrent-course" : ""));
     }
 
     private static IllegalArgumentException ambiguous() { return new IllegalArgumentException("上次确认了多个群聊范围。请写明 QQ 群或微信群的名称。"); }

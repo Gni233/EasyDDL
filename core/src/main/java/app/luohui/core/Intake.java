@@ -127,8 +127,7 @@ public final class Intake {
             websiteNames = Collections.unmodifiableMap(names);
             courseProviders = Set.copyOf(courseProviders);
             Scope qq = scopes.get(Source.QQ);
-            currentQqCourses &= sources.contains(Source.QQ) && (qq == null ? kinds : qq.kinds).contains(Kind.HOMEWORK)
-                    && !groups.containsKey(Source.QQ);
+            currentQqCourses &= sources.contains(Source.QQ) && (qq == null ? kinds : qq.kinds).contains(Kind.HOMEWORK);
             for (var entry : scopes.entrySet()) {
                 if (!sources.contains(entry.getKey()) || !kinds.containsAll(entry.getValue().kinds)) {
                     throw new IllegalArgumentException("来源专属规则超出汇入范围。");
@@ -274,7 +273,7 @@ public final class Intake {
             Source source = addition.source();
             Scope scope = addition.scope();
             return new Rule(EnumSet.of(source), scope.kinds, reminderHours, notifyChanges, scope.keywords,
-                    Map.of(), Map.of(source, addition.groups()), Map.of(), Set.of(), false,
+                    Map.of(), Map.of(source, addition.groups()), Map.of(), Set.of(), addition.requiresCourseMatch(),
                     exclusions(scope), scope.topicKeywords);
         }
 
@@ -286,7 +285,7 @@ public final class Intake {
                 boolean overridden = addition.groups().stream().anyMatch(group -> chatOverride(addition.source(), group) != null);
                 if (!overridden && route.groups(addition.source()).equals(addition.groups()) && route.kinds.equals(scope.kinds)
                         && route.keywords.equals(scope.keywords) && route.topicKeywords.equals(scope.topicKeywords)
-                        && route.excludedKeywords.equals(exclusions(scope))) continue;
+                        && route.excludedKeywords.equals(exclusions(scope)) && route.currentQqCourses() == addition.requiresCourseMatch()) continue;
                 if (overridden) updated.remove(addition);
                 updated.add(addition);
             }
@@ -420,15 +419,19 @@ public final class Intake {
 
         public boolean courseCatalogOnly(CourseLinks.Provider provider) {
             return provider == CourseLinks.Provider.UCAS && !courseHomework(provider)
-                    && (currentQqCourses || !namedHomeworkGroups(Source.QQ).isEmpty() || !namedHomeworkGroups(Source.WECHAT).isEmpty());
+                    && (usesAutomaticQqCourses() || !namedHomeworkGroups(Source.QQ).isEmpty() || !namedHomeworkGroups(Source.WECHAT).isEmpty());
+        }
+
+        public boolean usesAutomaticQqCourses() {
+            return currentQqCourses || chatRoutes(Source.QQ).stream().anyMatch(Rule::currentQqCourses);
         }
 
         public Set<String> namedHomeworkGroups(Source source) {
             if (!ChatGroups.supports(source)) return Set.of();
             var groups = new LinkedHashSet<String>();
-            for (var route : chatRoutes(source)) if (route.kinds.contains(Kind.HOMEWORK)) groups.addAll(route.groups(source));
+            for (var route : chatRoutes(source)) if (route.kinds.contains(Kind.HOMEWORK) && !route.currentQqCourses()) groups.addAll(route.groups(source));
             groups.removeIf(group -> chatRoutes(source, group).stream()
-                    .noneMatch(route -> route.kinds.contains(Kind.HOMEWORK) && !route.groups(source).isEmpty()));
+                    .noneMatch(route -> route.kinds.contains(Kind.HOMEWORK) && !route.groups(source).isEmpty() && !route.currentQqCourses()));
             return Set.copyOf(groups);
         }
 
@@ -488,7 +491,7 @@ public final class Intake {
             }).collect(Collectors.toList());
             for (var addition : chatAdditions) {
                 lines.add((addition.exclusive() ? "专属 · " : "追加 · ") + addition.source().label
-                        + " · 群聊「" + String.join("」「", addition.groups()) + "」 · " + addition.scope().summary());
+                        + " · 群聊「" + String.join("」「", addition.groups()) + "」 · " + addition.summary());
             }
             return lines;
         }

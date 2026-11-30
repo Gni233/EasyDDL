@@ -309,6 +309,7 @@ public final class ModelRules {
             for (var addition : rule.chatAdditions()) {
                 var value = scopeObject(addition.scope()).put("source", addition.source().name()).put("groups", new JSONArray(addition.groups()));
                 if (addition.exclusive()) value.put("exclusive", true);
+                if (addition.requiresCourseMatch()) value.put("requiresCourseMatch", true);
                 array.put(value);
             }
             return array.toString();
@@ -347,7 +348,8 @@ public final class ModelRules {
                 throw new IllegalArgumentException("请用追加要求中写明的群名。");
             }
             var scope = instruction == null ? readScope(value) : draftScope(value, null, instruction, source, null);
-            result.add(new ChatGroups.Addition(source, groups, scope, instruction == null && value.optBoolean("exclusive")));
+            result.add(new ChatGroups.Addition(source, groups, scope, instruction == null && value.optBoolean("exclusive"),
+                    instruction == null && value.optBoolean("requiresCourseMatch")));
         }
         return List.copyOf(result);
     }
