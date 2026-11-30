@@ -1,10 +1,12 @@
 package app.luohui.windows;
 
 import app.luohui.core.GitHubAuthorization;
+import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
 import app.luohui.core.SyncEnvelope;
 import app.luohui.core.SyncState;
 
+import javax.net.ssl.HttpsURLConnection;
 import javax.swing.JButton;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -53,8 +55,9 @@ final class DesktopSync {
 
     DesktopSync(DesktopInbox inbox, Runnable updated) {
         app = configuration();
-        authorization = app == null ? null : new GitHubAuthorization(app);
-        session = app == null ? null : new GitHubSyncSession(app, authorization, new ProtectedSettings(inbox.directory()));
+        GitHubSync.Connections connections = address -> (HttpsURLConnection) WebFeeds.open(address);
+        authorization = app == null ? null : new GitHubAuthorization(app, connections);
+        session = app == null ? null : new GitHubSyncSession(app, authorization, new ProtectedSettings(inbox.directory()), connections);
         nativeInbox = new GitHubSyncSession.Inbox() {
             @Override public SyncState prepare(UUID workspace) throws Exception {
                 return onUi(() -> inbox.prepareSync(workspace));
