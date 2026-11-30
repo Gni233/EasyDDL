@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseProgress;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -11,6 +12,7 @@ import android.net.Uri;
 
 final class LinkRouter {
     static final int COURSE_WORK = 23;
+    static final int COURSE_RECOVERY = 24;
 
     private LinkRouter() {}
 
@@ -27,6 +29,12 @@ final class LinkRouter {
     static void connect(Context context, CourseLinks.Provider provider) {
         context.startActivity(new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
                 .putExtra(CoursePageActivity.CONNECT, provider.name()));
+    }
+
+    static void recoverCourse(Activity activity, CourseLinks.Provider provider) {
+        String scope = CourseProgress.scope(new Preferences(activity).rule(), provider);
+        activity.startActivityForResult(new Intent(activity, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
+                .putExtra(CoursePageActivity.CONNECT, provider.name()).putExtra(CoursePageActivity.RECOVERY_SCOPE, scope), COURSE_RECOVERY);
     }
 
     static boolean external(Context context, String link) {

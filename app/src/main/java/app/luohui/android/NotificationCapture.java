@@ -147,7 +147,7 @@ public final class NotificationCapture extends NotificationListenerService {
             if (named.chat() && actual == source) {
                 var conversation = chatConversation(posted, ranking);
                 for (var payload : payloads(posted, source, conversation)) {
-                    if (group.equals(ChatGroups.key(payload.group))) retained.add(payload);
+                    if (named.chatPlatform() || group.equals(ChatGroups.key(payload.group))) retained.add(payload);
                 }
             } else if (source == Intake.Source.APP && actual == null && named.identity().equals(posted.getPackageName())) {
                 retained.addAll(payloads(posted, source, null));
@@ -173,7 +173,7 @@ public final class NotificationCapture extends NotificationListenerService {
                         if (named.chat()) {
                             if (payload.conversation != null) CourseChatGroups.observe(context, source, List.of(payload.conversation));
                             result = store.captureNotification(source, payload.origin, payload.group, payload.text, payload.at,
-                                    payload.conversation, named.kind());
+                                    payload.conversation, named.kind(), named.chatPlatform());
                         } else {
                             result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind());
                         }

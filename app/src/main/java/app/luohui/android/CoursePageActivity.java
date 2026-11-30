@@ -2,6 +2,8 @@ package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
+import app.luohui.core.AgendaSelection;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -21,6 +23,8 @@ import android.widget.Toast;
 public final class CoursePageActivity extends Activity {
     static final String ADDRESS = "courseAddress";
     static final String CONNECT = "courseProvider";
+    static final String RECOVERY_SCOPE = "courseRecoveryScope";
+    static final String RECOVERED = "courseRecovered";
     private static final int PICK_FILE = 21;
     private WebView page;
     private ValueCallback<Uri[]> fileRequest;
@@ -37,6 +41,8 @@ public final class CoursePageActivity extends Activity {
     private boolean resolvingDiscovery;
     private boolean visible;
     private CourseDiscovery discovery;
+    private String recoveryScope;
+    private String recovered;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -44,6 +50,12 @@ public final class CoursePageActivity extends Activity {
         if (!CourseLinks.coursePage(address)) { finish(); return; }
         provider = CourseSync.provider(address);
         connecting = provider.name().equals(getIntent().getStringExtra(CONNECT));
+        recoveryScope = getIntent().getStringExtra(RECOVERY_SCOPE);
+        if (saved != null && saved.containsKey(RECOVERED)) {
+            recovered = saved.getString(RECOVERED);
+            setResult(RESULT_OK, new Intent().putExtra(RECOVERED, recovered)
+                    .putExtra(CONNECT, provider.name()).putExtra(RECOVERY_SCOPE, recoveryScope));
+        }
         assignmentKey = CourseLinks.assignmentKey(address);
         if (assignmentKey != null) {
             setResult(RESULT_OK, new Intent().putExtra(ADDRESS, address));
@@ -65,7 +77,7 @@ public final class CoursePageActivity extends Activity {
         String sync = connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
         ui.marginButton(bar, ui.button(sync, true, () -> {
             if (connecting || assignmentKey != null) startDiscovery(true);
-            else importPage(true);
+            else if (recoveryScope == null) importPage(true);
         }));
         ui.add(root, bar, 0);
         ui.line(root, 0);
@@ -101,7 +113,7 @@ public final class CoursePageActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
                 if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
-                importPage(false);
+                if (recoveryScope == null) importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
                         && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
                 if (connecting) discoverAfterLogin(url, 0);
@@ -133,6 +145,7 @@ public final class CoursePageActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
         if (page != null) page.saveState(saved);
+        if (recovered != null) saved.putString(RECOVERED, recovered);
     }
 
     @Override protected void onStart() {
@@ -211,6 +224,10 @@ public final class CoursePageActivity extends Activity {
 
     private void startDiscovery(boolean requested) {
         if (!visible) return;
+        if (!currentRecovery()) {
+            if (requested) toast("课程汇入范围已更新，请返回轻松汇。");
+            return;
+        }
         if (discovery != null || resolvingDiscovery) { if (requested) toast("正在同步课程"); return; }
         automaticStarted = true;
         if (assignmentKey != null) refreshEntry = false;
@@ -232,6 +249,9 @@ public final class CoursePageActivity extends Activity {
                     automaticStarted = false;
                     toast("请在轻松汇内完成课程平台登录");
                     return;
+                }
+                if (recoveryScope != null && currentRecovery() && (report.verified() || !report.refs().isEmpty())) {
+                    recordRecovered(report);
                 }
                 if (assignmentKey != null && !requested) {
                     int generation = pageGeneration;
@@ -258,6 +278,23 @@ public final class CoursePageActivity extends Activity {
             discovery = null;
             toast("无法启动课程同步");
         }
+    }
+
+    private boolean currentRecovery() {
+        if (recoveryScope == null) return true;
+        var rule = new Preferences(this).rule();
+        return CourseSync.needed(rule, provider) && recoveryScope.equals(CourseProgress.scope(rule, provider));
+    }
+
+    private void recordRecovered(CourseSync.Report report) {
+        var refs = new java.util.LinkedHashMap<Long, AgendaSelection.Ref>();
+        var previous = recovered == null ? null : AgendaSelection.stored(recovered);
+        if (previous != null) previous.refs().forEach(ref -> refs.put(ref.id(), ref));
+        report.refs().forEach(ref -> refs.put(ref.id(), ref));
+        try {
+            recovered = new AgendaSelection(refs.values().stream().limit(300).collect(java.util.stream.Collectors.toList())).encoded();
+            setResult(RESULT_OK, new Intent().putExtra(RECOVERED, recovered).putExtra(CONNECT, provider.name()).putExtra(RECOVERY_SCOPE, recoveryScope));
+        } catch (Exception invalid) { toast("课程已检查，本次结果暂不可打开。"); }
     }
 
     private void importPage(boolean requested) {

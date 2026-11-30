@@ -16,6 +16,7 @@ public final class CourseBackfillCases {
     private static final String CHAT = AgendaSource.groupKey(Intake.Source.QQ, GROUP);
 
     public static void main(String[] args) throws Exception {
+        verifyRestoredRows();
         var notice = local(3, "@全体成员作业 2 已发布", null, null, GROUP, CHAT);
         var first = local(1, "期中作业", link(49, 31), null, GROUP, CHAT);
         var second = local(2, "作业5", link(49, 35), null, GROUP, CHAT);
@@ -124,6 +125,22 @@ public final class CourseBackfillCases {
         require(!AgendaSource.conversationKey(Intake.Source.QQ, "same-id").equals(AgendaSource.conversationKey(Intake.Source.WECHAT, "same-id")),
                 "a reused conversation identifier never proves a different source");
         System.out.println("PASS open and closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
+    }
+
+    private static void verifyRestoredRows() {
+        var workspace = java.util.UUID.randomUUID();
+        var rule = Intake.interpret("只汇入国科大在线作业", Intake.Rule.defaults()).withCourseProviders(Set.of(CourseLinks.Provider.UCAS));
+        var submitted = work(49, 82, "第2次作业", "已提交");
+        var otherClass = work(50, 82, "第2次作业", "已提交");
+        String identity = LocalSync.restoredAssignment(workspace, submitted.key());
+        var selected = CourseBackfill.restoredRows(workspace, List.of(submitted, submitted, otherClass), rule);
+        require(selected.size() == 2 && selected.get(identity).equals(submitted),
+                "archived rows retain the exact workspace, provider, course, class and assignment identity");
+        var conflict = work(49, 82, "第2次作业", "待提交");
+        require(CourseBackfill.restoredRows(workspace, List.of(submitted, conflict), rule).isEmpty(),
+                "conflicting reads cannot restore an archived item");
+        require(CourseBackfill.restoredRows(workspace, List.of(submitted), rule.withCourseProviders(Set.of(CourseLinks.Provider.CHAOXING))).isEmpty(),
+                "disabled providers cannot reattach their archived rows");
     }
 
     private static CourseBackfill.Local local(long id, String title, String address, Long due, String group, String chat) {

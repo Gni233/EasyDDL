@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
@@ -34,7 +35,10 @@ import java.util.function.Consumer;
 final class CourseSync {
     enum State { READY, PARTIAL, LOGIN, UNAVAILABLE }
 
-    record Report(State state, String term, int checked, int total, int added) {
+    record Report(State state, String term, int checked, int total, int added, List<AgendaSelection.Ref> refs) {
+        Report(State state, String term, int checked, int total, int added) {
+            this(state, term, checked, total, added, List.of());
+        }
         boolean verified() { return state == State.READY || checked > 0; }
     }
 
@@ -244,7 +248,7 @@ final class CourseSync {
     record Preview(long id, CoursePreviews.Candidate candidate) {}
     record Imported(int added, boolean partial, boolean unresolved, Set<String> completed, Set<String> explicit,
                     Set<String> pending, Set<String> reopened,
-                    List<Preview> previews, Map<Long, String> verified, List<CourseBackfill.Work> backfill) {}
+                    List<Preview> previews, Map<Long, String> verified, List<CourseBackfill.Work> backfill, List<AgendaSelection.Ref> refs) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
@@ -319,28 +323,28 @@ final class CourseSync {
     }
 
     static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                   CourseRoster roster, boolean completeRun, Consumer<Boolean> done) {
+                                   CourseRoster roster, boolean completeRun, Consumer<List<AgendaSelection.Ref>> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
-            boolean saved = false;
+            List<AgendaSelection.Ref> saved = null;
             try (var inbox = new InboxStore(application)) {
                 var preferences = new Preferences(application);
-                java.util.function.Supplier<Boolean> bind = () -> {
-                    int changed = inbox.bindCourseBackfill(rows, provider == Provider.UCAS
+                java.util.function.Supplier<List<AgendaSelection.Ref>> bind = () -> {
+                    var refs = inbox.bindCourseBackfillRefs(rows, provider == Provider.UCAS
                             ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of(), completeRun);
-                    if (changed > 0) {
+                    if (!refs.isEmpty()) {
                         try { inbox.recordCourseChecks(provider, rows, System.currentTimeMillis()); }
-                        catch (IOException unavailable) { return false; }
+                        catch (IOException unavailable) { return null; }
                     }
-                    return true;
+                    return refs;
                 };
-                saved = reviewed.isEmpty() ? preferences.withCurrentCourseScope(provider, scope, bind, false)
-                        : preferences.withCurrentCourseReview(provider, scope, reviewed, bind, false);
+                saved = reviewed.isEmpty() ? preferences.withCurrentCourseScope(provider, scope, bind, null)
+                        : preferences.withCurrentCourseReview(provider, scope, reviewed, bind, null);
             } catch (RuntimeException unavailable) {
                 System.err.println("Course assignment binding unavailable: " + unavailable.getClass().getSimpleName());
             }
-            boolean result = saved;
+            var result = saved;
             main.post(() -> done.accept(result));
         });
     }
@@ -399,7 +403,7 @@ final class CourseSync {
     }
 
     private static Imported emptyImport() {
-        return new Imported(0, true, true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), Map.of(), null);
+        return new Imported(0, true, true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), Map.of(), null, List.of());
     }
 
     private static Imported importAllowedAssignments(Context context, Provider provider, JSONObject page, String courseName,
@@ -425,6 +429,7 @@ final class CourseSync {
         long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
         var backfill = CourseBackfill.page(provider, page, course, observed);
         int added = 0;
+        var refs = new ArrayList<AgendaSelection.Ref>();
         boolean unresolved = !intact || rows.length() > 300 || page.optBoolean("unresolvedPending")
                 || page.optBoolean("more") && page.optString("next").isEmpty();
         boolean partial = page.optInt("skipped") > 0;
@@ -469,6 +474,7 @@ final class CourseSync {
                 String evidence = HomeworkDates.hasCountdown(clock) ? body + "\n" + clock + "（抓取时）" : body;
                 var captured = inbox.captureCourse(course, evidence, observed);
                 if (captured.added()) added++;
+                refs.addAll(captured.refs());
                 if (key != null && captured.id() > 0) verified.put(captured.id(), key);
                 var preview = CoursePreviews.candidate(address, row.optString("previewUrl"));
                 if (preview != null && captured.id() >= 0 && inbox.needsWorkPreview(captured.id(), key)) {
@@ -480,7 +486,8 @@ final class CourseSync {
                     !unresolved && !page.optBoolean("more")), reopened, null, Set.of());
         }
         CourseTargetStore.remember(context, provider, targets, now);
-        return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified), backfill);
+        return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified),
+                backfill, List.copyOf(refs));
     }
 
     private static boolean readAssignmentKeys(JSONObject page, Provider provider, String field, Set<String> target) {

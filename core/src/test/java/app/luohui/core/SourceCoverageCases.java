@@ -87,6 +87,15 @@ public final class SourceCoverageCases {
                 .equals(Set.of(SourceCoverage.Target.WECHAT)), "a local course connection clears that prompt");
         require(SourceCoverage.recoveryTargets(stopped, provider -> false, (source, route) -> false).isEmpty(),
                 "already connected sources need no follow-up");
+        var notify = SourceCoverage.Named.chatNotifications(Intake.Source.WECHAT);
+        var request = NotificationReplay.NamedRequest.begin(notify, stopped, Map.of(), 100);
+        require(request != null && request.matches(stopped, Map.of())
+                && !request.matches(stopped.withChatAdditions(List.of()), Map.of())
+                && !notify.key().equals(new SourceCoverage.Named(Intake.Source.WECHAT, "实验组", "实验组").key()),
+                "an authorized platform retry survives device state changes and expires when its rule is stopped");
+        require(SourceCoverage.restoredCourseProvider(stopped, Set.of(ItemRules.Source.CHAOXING)) == CourseLinks.Provider.CHAOXING
+                && SourceCoverage.restoredCourseProvider(stopped, Set.of(ItemRules.Source.WECHAT)) == null,
+                "only a restored platform receipt plus a known provider offers an in-app course link");
         var unnamedCourse = new Intake.Rule(EnumSet.of(Intake.Source.CHAOXING),
                 EnumSet.of(Intake.Kind.HOMEWORK), 24, true, List.of());
         require(SourceCoverage.recoveryTargets(unnamedCourse, provider -> true, (source, route) -> true)

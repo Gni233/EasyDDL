@@ -1558,12 +1558,18 @@ final class DesktopInbox {
     }
 
     boolean bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) throws IOException {
+        return !bindCourseBackfillRefs(rows, checkedGroups, completeRun).isEmpty();
+    }
+
+    List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                                    boolean completeRun) throws IOException {
         var working = new ArrayList<>(items);
-        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(), checkedGroups, completeRun);
-        if (!result.changed()) return false;
+        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(),
+                checkedGroups, completeRun, syncWorkspace, rule);
+        if (result.refs().isEmpty()) return List.of();
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);
-        return true;
+        return result.refs();
     }
 
     boolean reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider,

@@ -246,7 +246,9 @@ public final class Workbench {
     private JDialog connectionsWindow;
     private CourseRun courseRun;
     private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
-    private Provider queuedCourseWindow;
+    private enum CourseRecovery { NONE, SOURCE, DETAIL }
+    private record CourseWindow(Provider provider, CourseRecovery recovery) {}
+    private CourseWindow queuedCourseWindow;
     private ReturnReview returnReview;
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
 
@@ -1123,6 +1125,11 @@ public final class Workbench {
                 String action = entry == null ? ItemActions.label(item.kind(), item.link()) : entry.label();
                 add(pane, button(action + "  ↗", true, event -> openItemLink(item)), 4);
             } else if (item.kind() == Kind.HOMEWORK) {
+                if (item.link() == null && !item.sample() && item.updated() >= CourseReview.cutoff(System.currentTimeMillis(), zone)) {
+                    var platform = SourceCoverage.restoredCourseProvider(inbox.rule(), inbox.syncedReceipts(item.id()).keySet());
+                    if (platform != null) add(pane, button("从" + platform.label + "补齐作业", false,
+                            event -> launchChaoxing(Provider.valueOf(platform.name()), false, CourseRecovery.DETAIL)), 8);
+                }
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
@@ -1722,7 +1729,7 @@ public final class Workbench {
                 lines.addAll(coverage.lines());
                 if (coverage.recovery() == ChatRecovery.NONE) {
                     caption = "补收该群历史";
-                    action = () -> requestChatHistory(chat, route, named);
+                    action = () -> requestChatHistory(chat, route, named.heading());
                 } else {
                     caption = coverage.recovery().caption(chat);
                     action = () -> openChatClient(chat);
@@ -1826,15 +1833,20 @@ public final class Workbench {
 
     private void showApplicationRecheck(SourceCoverage.Named named, List<String> lines, int connectionLine,
                                          IntakeFeedback.Suggestion feedback, Runnable adjust) {
+        showNotificationRecheck(named, lines, connectionLine, feedback, adjust, false);
+    }
+
+    private void showNotificationRecheck(SourceCoverage.Named named, List<String> lines, int connectionLine,
+                                          IntakeFeedback.Suggestion feedback, Runnable adjust, boolean startCheck) {
         int retainedLine = lines.size() - 1;
         if (feedback != null) lines.add(feedback.message());
         var summary = area(String.join("\n", lines), Math.max(5, lines.size() + 2));
         summary.setEditable(false);
-        var run = new JButton(notificationReady() ? "补查该应用通知" : "接入通知并补查");
+        var run = new JButton(recheckCaption(named));
         var recovered = recoveredButton();
         var close = new JButton("关闭");
         var review = new JButton(feedback == null ? "调整范围" : IntakeFeedback.REVIEW);
-        Object[] options = {run, review, recovered, close};
+        Object[] options = named.chatPlatform() ? new Object[]{run, recovered, close} : new Object[]{run, review, recovered, close};
         var pane = new JOptionPane(scroll(summary), JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, close);
         var dialog = pane.createDialog(frame, named.heading() + " · " + SourceCoverage.HEADING);
         close.addActionListener(event -> dialog.dispose());
@@ -1844,10 +1856,15 @@ public final class Workbench {
             else reviewIntakeFeedback(feedback);
         });
         var check = new NamedApplicationCheck(named, dialog, (message, caption) -> {
-            var binding = applicationNotices.bindings().get(named.identity());
-            lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+            if (named.chatPlatform()) {
+                lines.set(0, SourceCoverage.namedChatRange(SourceCoverage.namedChatRoutes(inbox.rule(), named), named));
+                lines.set(retainedLine, notificationReplayDetail(inbox.rule(), named.source()));
+            } else {
+                var binding = applicationNotices.bindings().get(named.identity());
+                lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
+                lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+            }
             lines.set(connectionLine, notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
-            lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
             summary.setText(String.join("\n", lines) + "\n\n" + message);
             summary.setCaretPosition(0);
             if (caption != null) run.setText(caption);
@@ -1859,6 +1876,7 @@ public final class Workbench {
             @Override public void windowLostFocus(WindowEvent event) { check.leftWindow(); }
             @Override public void windowGainedFocus(WindowEvent event) { check.returnedToWindow(); }
         });
+        if (startCheck) SwingUtilities.invokeLater(() -> { if (dialog.isShowing()) check.start(); });
         try {
             dialog.setVisible(true);
         } finally {
@@ -1870,6 +1888,11 @@ public final class Workbench {
 
     private boolean notificationReady() { return notificationAllowed && notifications.running(); }
 
+    private String recheckCaption(SourceCoverage.Named named) {
+        if (!notificationReady()) return "接入通知并补查";
+        return named.chatPlatform() ? "补查" + named.heading() : "补查该应用通知";
+    }
+
     private final class NamedApplicationCheck {
         private final SourceCoverage.Named named;
         private final JDialog dialog;
@@ -1878,7 +1901,7 @@ public final class Workbench {
         private final Timer expiration = new Timer((int) NotificationReplay.REQUEST_LIFETIME,
                 event -> finish("这次补查已过期，可重新发起。"));
         private NotificationReplay.NamedRequest request;
-        private SwingWorker<WindowsNotifications.AppSnapshot, Void> read;
+        private SwingWorker<java.util.concurrent.Callable<NotificationReplay.Check>, Void> read;
         private boolean offerSettings;
         private boolean waitingForSettings;
         private boolean leftForSettings;
@@ -1948,7 +1971,8 @@ public final class Workbench {
         private boolean valid() {
             if (request == null) return false;
             if (request.remaining(System.currentTimeMillis()) == 0) finish("这次补查已过期，可重新发起。");
-            else if (!request.matches(inbox.rule(), applicationNotices.bindings())) finish("这个来源的汇入范围已更新。");
+            else if (!request.matches(inbox.rule(), applicationNotices.bindings())
+                    || named.chatPlatform() && !toastScope(inbox.rule(), named.source())) finish("这个来源的汇入范围已更新。");
             else return true;
             return false;
         }
@@ -1960,8 +1984,14 @@ public final class Workbench {
             int connection = notificationAttempt;
             view.accept("正在补查系统留存通知…", null);
             read = new SwingWorker<>() {
-                @Override protected WindowsNotifications.AppSnapshot doInBackground() throws Exception {
-                    return WindowsNotifications.snapshotApplication(named.identity());
+                @Override protected java.util.concurrent.Callable<NotificationReplay.Check> doInBackground() throws Exception {
+                    if (named.chatPlatform()) {
+                        var source = named.source();
+                        var snapshot = WindowsNotifications.snapshot(Set.of(source));
+                        return () -> settleNotificationReplay(Map.of(source, NotificationReplay.scope(inbox.rule(), source)), snapshot).get(source);
+                    }
+                    var snapshot = WindowsNotifications.snapshotApplication(named.identity());
+                    return () -> snapshot.available() ? inbox.replayApplication(applicationNotices.bindings().get(named.identity()), snapshot, named) : null;
                 }
 
                 @Override protected void done() {
@@ -1971,10 +2001,9 @@ public final class Workbench {
                     String result = "本次补查未完成，可重试。";
                     List<AgendaSelection.Ref> refs = List.of();
                     try {
-                        var snapshot = get();
-                        if (connection == notificationAttempt && notificationReady() && snapshot.available()) {
-                            var binding = applicationNotices.bindings().get(named.identity());
-                            var check = inbox.replayApplication(binding, snapshot, named);
+                        var save = get();
+                        var check = connection == notificationAttempt && notificationReady() ? save.call() : null;
+                        if (check != null) {
                             result = check.describe(Workbench.this::date);
                             refs = check.refs();
                             if (check.count().added() > 0) {
@@ -1984,8 +2013,8 @@ public final class Workbench {
                         }
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
-                    } catch (ExecutionException | IOException unavailable) {
-                        System.err.println("Could not recheck a named application.");
+                    } catch (Exception unavailable) {
+                        System.err.println("Could not recheck a notification source.");
                     }
                     finish(result);
                     recovered.accept(refs);
@@ -1996,7 +2025,7 @@ public final class Workbench {
 
         private void finish(String message) {
             cancel();
-            view.accept(message, notificationReady() ? "补查该应用通知" : offerSettings ? "打开系统设置" : "接入通知并补查");
+            view.accept(message, !notificationReady() && offerSettings ? "打开系统设置" : recheckCaption(named));
             recovered.accept(List.of());
         }
 
@@ -2067,7 +2096,11 @@ public final class Workbench {
                 actions.add(button("接入系统通知", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
                     SwingUtilities.invokeLater(() -> {
-                        if (sourceRecoveryTargets().contains(target) && toastScope(inbox.rule(), chat.source)) startNotifications(true);
+                        if (!sourceRecoveryTargets().contains(target) || !toastScope(inbox.rule(), chat.source)) return;
+                        var source = SourceCoverage.Named.chatNotifications(chat.source);
+                        showNotificationRecheck(source, new ArrayList<>(List.of(SourceCoverage.namedChatRange(
+                                SourceCoverage.namedChatRoutes(inbox.rule(), source), source), notificationState.getText(),
+                                notificationReplayDetail(inbox.rule(), chat.source))), 1, null, () -> {}, true);
                     });
                 }));
             } else if (!recovering && notificationAllowed && toastScope(rule, chat.source)) {
@@ -2075,7 +2108,8 @@ public final class Workbench {
             } else if (!toastScope(rule, chat.source) && named.isEmpty()) {
                 actions.add(button("补收聊天历史", false, event -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
-                    SwingUtilities.invokeLater(() -> requestChatHistory(chat));
+                    SwingUtilities.invokeLater(() -> requestChatHistory(chat, recovering ? routes.getFirst() : null,
+                            recovering ? chat.label + "群聊" : null));
                 }));
             }
             var base = rule.forSource(chat.source);
@@ -2098,7 +2132,7 @@ public final class Workbench {
             for (var route : named) {
                 add(card, scopedChatButton(chat, route, () -> {
                     SwingUtilities.getWindowAncestor(body).dispose();
-                    SwingUtilities.invokeLater(() -> requestChatHistory(chat, route));
+                    SwingUtilities.invokeLater(() -> requestChatHistory(chat, route, recovering ? chat.label + "群聊" : null));
                 }), 5);
             }
             add(body, card, 8);
@@ -2107,7 +2141,9 @@ public final class Workbench {
             if (recovering) addCoverage(body, "课程平台", "本机尚未连接", "选择课程平台", () -> {
                 if (!sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) return;
                 var provider = chooseCourse("连接课程平台");
-                if (provider != null && sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) launchChaoxing(provider, false);
+                if (provider != null && sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) {
+                    launchChaoxing(provider, false, CourseRecovery.SOURCE);
+                }
             });
             else {
                 boolean tracks = readyCourseProviders().stream().anyMatch(this::tracksCourseAssignments);
@@ -2122,7 +2158,7 @@ public final class Workbench {
                 var saved = courseSync.snapshot(provider);
                 String caption = (saved != null && saved.problem() == ChaoxingConnect.State.LOGIN ? "重新登录" : "连接") + provider.label;
                 addCoverage(body, provider.label, courseStatus(provider), caption, () -> {
-                    if (sourceRecoveryTargets().contains(target)) launchChaoxing(provider, false);
+                    if (sourceRecoveryTargets().contains(target)) launchChaoxing(provider, false, CourseRecovery.SOURCE);
                 });
                 continue;
             }
@@ -3731,35 +3767,43 @@ public final class Workbench {
         }.execute();
     }
 
-    void settleNotificationReplay(Map<Source, String> requested, WindowsNotifications.Snapshot snapshot) throws IOException {
+    Map<Source, NotificationReplay.Check> settleNotificationReplay(Map<Source, String> requested, WindowsNotifications.Snapshot snapshot) throws IOException {
         var live = new EnumMap<Source, String>(Source.class);
         var rule = inbox.rule();
         requested.forEach((source, scope) -> {
             if (toastScope(rule, source) && scope.equals(NotificationReplay.scope(rule, source))) live.put(source, scope);
         });
-        if (live.isEmpty()) return;
+        if (live.isEmpty()) return Map.of();
         var messages = snapshot.available() ? snapshot.messages().stream().filter(message -> live.containsKey(message.channel().source)).toList()
                 : List.<DesktopInbox.Input>of();
         var accepted = messages.stream().filter(this::passesToastContext)
                 .sorted(java.util.Comparator.comparingLong(DesktopInbox.Input::time)).toList();
         var saved = inbox.capture(accepted);
         var added = new EnumMap<Source, Integer>(Source.class);
-        for (int index = 0; index < saved.size(); index++) if (saved.get(index).added()) {
-            added.merge(accepted.get(index).channel().source, 1, Integer::sum);
+        var refs = new EnumMap<Source, List<AgendaSelection.Ref>>(Source.class);
+        for (int index = 0; index < saved.size(); index++) {
+            var result = saved.get(index);
+            var source = accepted.get(index).channel().source;
+            if (result.added()) added.merge(source, 1, Integer::sum);
+            if (!result.refs().isEmpty()) refs.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(result.refs());
         }
         long now = System.currentTimeMillis();
+        var checks = new EnumMap<Source, NotificationReplay.Check>(Source.class);
         for (var entry : live.entrySet()) {
             var source = entry.getKey();
             int readable = (int) messages.stream().filter(message -> message.channel().source == source).count();
             var outcome = !snapshot.available() ? NotificationReplay.Outcome.UNAVAILABLE
                     : snapshot.partial().contains(source) ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
-            NotificationReplay.remember(inbox.directory(), source, new NotificationReplay.Check(entry.getValue(), now, outcome,
-                    new NotificationReplay.Count(readable, added.getOrDefault(source, 0))));
+            var check = new NotificationReplay.Check(entry.getValue(), now, outcome,
+                    new NotificationReplay.Count(readable, added.getOrDefault(source, 0)), refs.getOrDefault(source, List.of()));
+            NotificationReplay.remember(inbox.directory(), source, check);
+            checks.put(source, check);
         }
         if (saved.stream().anyMatch(result -> result.added() || result.changed())) {
             render(selected);
             reminders();
         }
+        return checks;
     }
 
     private void learnHomework() {
@@ -3876,7 +3920,7 @@ public final class Workbench {
         requestChatHistory(chat, selected, null);
     }
 
-    private void requestChatHistory(Channel chat, Rule selected, SourceCoverage.Named named) {
+    private void requestChatHistory(Channel chat, Rule selected, String resultSource) {
         if (selected != null && !inbox.rule().chatRoutes(chat.source).contains(selected)) {
             status.setText("群聊范围已更新，请从汇入状态继续。");
             if (connectionsWindow != null) connectionsWindow.dispose();
@@ -3891,7 +3935,7 @@ public final class Workbench {
         }
         details.add("轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。");
         if (ask(chat.label + "聊天历史", details.toArray(), "开始补收")) {
-            syncChat(chat, true, selected, named);
+            syncChat(chat, true, selected, resultSource);
         }
     }
 
@@ -4058,7 +4102,7 @@ public final class Workbench {
         syncChat(chat, manual, requestedRoute, null);
     }
 
-    private void syncChat(Channel chat, boolean manual, Rule requestedRoute, SourceCoverage.Named named) {
+    private void syncChat(Channel chat, boolean manual, Rule requestedRoute, String resultSource) {
         if (runningChat != null) {
             if (manual) status.setText("群聊补查正在运行…");
             return;
@@ -4116,9 +4160,9 @@ public final class Workbench {
                     };
                     if (manual) status.setText(chat.label + " · " + summary);
                     if (imported > 0) reminders();
-                    if (named != null && imported > 0) {
+                    if (resultSource != null && imported > 0) {
                         var refs = results.stream().flatMap(result -> result.refs().stream()).toList();
-                        if (!refs.isEmpty()) SwingUtilities.invokeLater(() -> showChatRecovery(named, summary, refs));
+                        if (!refs.isEmpty()) SwingUtilities.invokeLater(() -> showRecoveryResults(resultSource, summary, refs));
                     }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
@@ -4132,10 +4176,10 @@ public final class Workbench {
         }.execute();
     }
 
-    private void showChatRecovery(SourceCoverage.Named named, String summary, List<AgendaSelection.Ref> refs) {
+    private void showRecoveryResults(String source, String summary, List<AgendaSelection.Ref> refs) {
         if (!frame.isDisplayable()) return;
         Object[] actions = {AgendaSelection.VIEW_RECOVERED, "关闭"};
-        if (JOptionPane.showOptionDialog(frame, summary, named.heading() + " · " + SourceCoverage.HEADING,
+        if (JOptionPane.showOptionDialog(frame, summary, source + " · " + SourceCoverage.HEADING,
                 JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, actions, actions[1]) == 0 && !showRecovered(refs)) {
             status.setText(AgendaSelection.RECOVERED_MISSING);
         }
@@ -4418,7 +4462,7 @@ public final class Workbench {
         var queued = queuedCourseWindow;
         queuedCourseWindow = null;
         if (queued == null) refreshCourses(false);
-        else launchChaoxing(queued, false);
+        else launchChaoxing(queued.provider(), false, queued.recovery());
         updateCourseStatus();
     }
 
@@ -4443,9 +4487,13 @@ public final class Workbench {
     }
 
     private void launchChaoxing(Provider provider, boolean background) {
+        launchChaoxing(provider, background, CourseRecovery.NONE);
+    }
+
+    private void launchChaoxing(Provider provider, boolean background, CourseRecovery recovery) {
         if (returnReview != null) {
             if (!background) {
-                queuedCourseWindow = provider;
+                queuedCourseWindow = new CourseWindow(provider, recovery);
                 returnReview.cancelled = true;
                 chaoxing.interruptBackground();
             }
@@ -4453,11 +4501,11 @@ public final class Workbench {
         }
         if (courseRun != null) {
             if (!background && courseRun.background) {
-                queuedCourseWindow = provider;
+                queuedCourseWindow = new CourseWindow(provider, recovery);
                 courseRun.cancelled = true;
                 chaoxing.interruptBackground();
             } else if (!background && courseRun.provider != provider) {
-                queuedCourseWindow = provider;
+                queuedCourseWindow = new CourseWindow(provider, recovery);
                 status.setText("关闭当前课程窗口后，将打开" + provider.label + "。");
             } else if (!background) {
                 queuedCourseWindow = null;
@@ -4469,7 +4517,7 @@ public final class Workbench {
         boolean catalogOnly = !inbox.rule().courseHomework(provider.core()) && reviewed.isEmpty();
         var tracked = provider == Provider.UCAS && !catalogOnly && reviewed.isEmpty()
                 ? inbox.reviewCourses(provider.core(), System.currentTimeMillis()) : reviewed;
-        var run = new CourseRun(provider, background, inbox.rule(), reviewed, tracked);
+        var run = new CourseRun(provider, background, recovery, inbox.rule(), reviewed, tracked);
         try {
             var journal = courseSync.progress(provider);
             var checkpoint = background && !catalogOnly ? journal.read(run.retryScope, System.currentTimeMillis()) : null;
@@ -4545,6 +4593,7 @@ public final class Workbench {
                 @Override public void report(ChaoxingConnect.Report report) {
                     onCourseEvent(run, () -> {
                         run.finished = true;
+                        run.reported |= report.confirmsCoverage();
                         run.message = "";
                         boolean partial = report.partial() || run.partial;
                         saveCourseBackfill(run, !partial && !run.backfillIncomplete
@@ -4617,24 +4666,31 @@ public final class Workbench {
         if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
         }
-        Provider queued = queuedCourseWindow;
+        var queued = queuedCourseWindow;
         queuedCourseWindow = null;
-        if (queued != null) launchChaoxing(queued, false);
+        if (queued != null) launchChaoxing(queued.provider(), false, queued.recovery());
         else {
             if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
             else apply(() -> startReturnReview(System.currentTimeMillis()));
             updateCourseStatus();
+            if (run.recovery != CourseRecovery.NONE && run.reported && !run.cancelled && !run.storageFailed
+                    && run.scope.equals(courseScope(run.provider))) {
+                showCourseRecovery(run);
+            }
         }
     }
 
     private void saveCourseBackfill(CourseRun run, boolean completeRun, boolean saveProgress) throws IOException {
         var rows = completeRun ? List.copyOf(run.backfill) : run.classCoverage.rows();
         run.backfill.clear();
-        if (!run.storageFailed && rows.stream().anyMatch(CourseBackfill.Work::canBind)
-                && inbox.bindCourseBackfill(rows, verifiedCourseGroups(run.roster), completeRun)) {
-            inbox.recordCourseChecks(run.provider.core(), rows, System.currentTimeMillis());
-            render(selected);
-            reminders();
+        if (!run.storageFailed && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
+            var refs = inbox.bindCourseBackfillRefs(rows, verifiedCourseGroups(run.roster), completeRun);
+            if (!refs.isEmpty()) {
+                inbox.recordCourseChecks(run.provider.core(), rows, System.currentTimeMillis());
+                if (run.recovery != CourseRecovery.NONE) run.recovered.addAll(refs);
+                render(selected);
+                reminders();
+            }
         }
         if (!run.storageFailed && saveProgress && !run.finishedClasses.isEmpty()
                 && run.retryScope.equals(CourseReview.retryScope(inbox.rule(), run.provider.core(), reviewCourses(run.provider)))) {
@@ -4645,6 +4701,18 @@ public final class Workbench {
         }
         run.finishedClasses.clear();
         run.classCoverage.clear();
+    }
+
+    private void showCourseRecovery(CourseRun run) {
+        var source = run.provider.label;
+        var items = new AgendaSelection(run.recovered).targets(inbox::rememberedItem, Item::id);
+        if (items.isEmpty()) { status.setText(source + " · 已检查，暂无新增"); return; }
+        if (run.recovery == CourseRecovery.DETAIL && selected > 0 && items.stream().anyMatch(item -> item.id() == selected)) {
+            render(selected);
+            status.setText(source + " · 已补齐这项作业的来源");
+            return;
+        }
+        showRecoveryResults(source, "本次补查更新了 " + items.size() + " 项", run.recovered);
     }
 
     private void updateCourseStatus() {
@@ -4736,6 +4804,7 @@ public final class Workbench {
     private static final class CourseRun {
         final Provider provider;
         final boolean background;
+        final CourseRecovery recovery;
         final String scope;
         final String retryScope;
         final Set<String> reviewedCourses;
@@ -4743,19 +4812,21 @@ public final class Workbench {
         Map<String, Long> batchItems = Map.of();
         Map<String, Long> approvedPreviews = Map.of();
         final List<CourseBackfill.Work> backfill = new ArrayList<>();
+        final List<AgendaSelection.Ref> recovered = new ArrayList<>();
         final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
         final Map<String, CourseBackfill.Target> finishedClasses = new LinkedHashMap<>();
         int backfillCourses;
         boolean backfillIncomplete;
         CourseRoster roster;
-        boolean cancelled, finished, partial, storageFailed;
+        boolean cancelled, finished, reported, partial, storageFailed;
         CourseBackfill.Target lastStoredClass;
         String retryCatalog;
         String message = "";
 
-        CourseRun(Provider provider, boolean background, Intake.Rule rule, Set<String> reviewedCourses, Set<String> trackedCourses) {
+        CourseRun(Provider provider, boolean background, CourseRecovery recovery, Intake.Rule rule, Set<String> reviewedCourses, Set<String> trackedCourses) {
             this.provider = provider;
             this.background = background;
+            this.recovery = recovery;
             scope = CourseReview.scope(rule, provider.core(), reviewedCourses);
             retryScope = CourseReview.retryScope(rule, provider.core(), reviewedCourses);
             this.reviewedCourses = reviewedCourses;
@@ -4767,6 +4838,7 @@ public final class Workbench {
         if (!frame.isDisplayable()) return Map.of();
         boolean statusOnly = scan.statusOnly() || !run.reviewedCourses.isEmpty();
         var results = statusOnly ? List.<DesktopInbox.Result>of() : inbox.capture(scan.inputs());
+        if (run.recovery != CourseRecovery.NONE) results.forEach(result -> run.recovered.addAll(result.refs()));
         Item before = inbox.item(selected);
         var reopened = new java.util.HashSet<String>();
         for (var input : scan.inputs()) {

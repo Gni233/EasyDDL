@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
@@ -81,6 +82,7 @@ final class CourseDiscovery {
     private final CourseBackfill.Coverage classCoverage = new CourseBackfill.Coverage();
     private final Map<String, CourseBackfill.Target> finishedClasses = new LinkedHashMap<>();
     private final Map<Long, String> verifiedAssignments = new LinkedHashMap<>();
+    private final Map<Long, AgendaSelection.Ref> recovered = new LinkedHashMap<>();
     private final Runnable check = this::check;
     private final long started = SystemClock.elapsedRealtime();
     private List<Course> courses = new ArrayList<>();
@@ -430,6 +432,7 @@ final class CourseDiscovery {
                 return;
             }
             added += imported.added();
+            for (var ref : imported.refs()) recovered.put(ref.id(), ref);
             if (targeted) receiptPages.add(data);
             else {
                 if (imported.backfill() == null || !courseRead && data.optBoolean("earlier")) {
@@ -610,7 +613,7 @@ final class CourseDiscovery {
             state = State.PARTIAL;
             checked = 0;
         }
-        var report = new Report(state, term, checked, courses.size(), added);
+        var report = new Report(state, term, checked, courses.size(), added, current ? List.copyOf(recovered.values()) : List.of());
         if (current && ((!rosterOnly && state == State.READY) || state == State.LOGIN)) clearJournal();
         close();
         if (current) {
@@ -620,7 +623,11 @@ final class CourseDiscovery {
             var rows = completeRun ? List.copyOf(backfill) : classCoverage.rows();
             if (!rosterOnly && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
                 CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun,
-                        saved -> finishBackfill(report, saved));
+                        refs -> {
+                            if (refs != null) for (var ref : refs) recovered.put(ref.id(), ref);
+                            finishBackfill(new Report(report.state(), report.term(), report.checked(), report.total(), report.added(),
+                                    List.copyOf(recovered.values())), refs != null);
+                        });
                 return;
             }
             if (!rosterOnly) {

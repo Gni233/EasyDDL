@@ -286,9 +286,37 @@ public final class MainActivity extends Activity {
             if (namedNotificationCheck != null) namedNotificationCheck.permissionReturned();
             return;
         }
+        if (request == LinkRouter.COURSE_RECOVERY) {
+            if (result == RESULT_OK && data != null) main.post(() -> showCourseRecovery(data));
+            return;
+        }
         if (request != LinkRouter.COURSE_WORK || result != RESULT_OK || data == null) return;
         String address = data.getStringExtra(CoursePageActivity.ADDRESS);
         if (CourseLinks.assignmentKey(address) != null && CourseSync.provider(address) != null) returnedAssignment = address;
+    }
+
+    private void showCourseRecovery(Intent data) {
+        if (isDestroyed() || isFinishing()) return;
+        var rule = preferences.rule();
+        String providerName = data.getStringExtra(CoursePageActivity.CONNECT);
+        var provider = java.util.Arrays.stream(Provider.values()).filter(value -> value.name().equals(providerName)).findFirst().orElse(null);
+        if (provider == null || !CourseSync.needed(rule, provider)
+                || !CourseProgress.scope(rule, provider).equals(data.getStringExtra(CoursePageActivity.RECOVERY_SCOPE))) return;
+        String recovered = data.getStringExtra(CoursePageActivity.RECOVERED);
+        var result = recovered == null ? null : AgendaSelection.stored(recovered);
+        if (result == null) return;
+        var items = result.targets(store::rememberedEntry, InboxStore.Entry::id);
+        if (items.isEmpty()) { toast(provider.label + " · 已检查，暂无新增"); return; }
+        if (openedId > 0 && items.stream().anyMatch(item -> item.id() == openedId)) {
+            render(true);
+            toast(provider.label + " · 已补齐这项作业的来源");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(provider.label + " · " + SourceCoverage.HEADING)
+                .setMessage("本次补查更新了 " + items.size() + " 项").setNegativeButton("关闭", null)
+                .setPositiveButton(AgendaSelection.VIEW_RECOVERED, (dialog, choice) -> {
+                    if (!showRecovered(result.refs())) toast(AgendaSelection.RECOVERED_MISSING);
+                }).show();
     }
 
     @Override protected void onStop() {
@@ -1096,6 +1124,12 @@ public final class MainActivity extends Activity {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
             ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
+        } else if (!entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && entry.link() == null
+                && entry.updated() >= CourseReview.cutoff(System.currentTimeMillis(), ZoneId.systemDefault())) {
+            var sources = store.syncedReceipts().getOrDefault(entry.id(), Map.of());
+            var provider = SourceCoverage.restoredCourseProvider(preferences.rule(), sources.keySet());
+            if (provider != null) ui.add(body, ui.button("从" + provider.label + "补齐作业", false,
+                    () -> LinkRouter.recoverCourse(this, provider)), 11);
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
         }
@@ -1963,6 +1997,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showNamedSourceCoverage(SourceCoverage.Named named, NotificationReplay.NamedRequest restored, boolean waitingForSettings) {
+        showNamedSourceCoverage(named, restored, waitingForSettings, false);
+    }
+
+    private void showNamedSourceCoverage(SourceCoverage.Named named, NotificationReplay.NamedRequest restored,
+                                         boolean waitingForSettings, boolean startCheck) {
         if (named.source() == Intake.Source.IMPORT) {
             showNamedWebCoverage(named);
             return;
@@ -1980,7 +2019,7 @@ public final class MainActivity extends Activity {
             var routes = SourceCoverage.namedChatRoutes(rule, named);
             lines.add(SourceCoverage.namedChatRange(routes, named));
             if (routes.isEmpty()) {
-                caption = "调整该群范围";
+                caption = named.chatPlatform() ? "调整汇入范围" : "调整该群范围";
                 action = () -> composeInstruction(null, null, "汇入 " + named.heading() + "的");
             } else {
                 connectionLine = lines.size();
@@ -2002,8 +2041,8 @@ public final class MainActivity extends Activity {
             action = () -> composeInstruction(null, null, "汇入应用「" + name + "」的");
         }
         int retainedLine = lines.size();
-        lines.add(SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
-        var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), rule, apps, named, System.currentTimeMillis());
+        lines.add(retainedNotification(named));
+        var feedback = named.chatPlatform() ? null : IntakeFeedback.suggestion(getFilesDir().toPath(), rule, apps, named, System.currentTimeMillis());
         if (feedback != null && (!canRecheck || connected)) {
             lines.add(feedback.message());
             if (!canRecheck) {
@@ -2023,9 +2062,9 @@ public final class MainActivity extends Activity {
             return;
         }
         if (feedback != null) builder.setNeutralButton(IntakeFeedback.REVIEW, (dialog, which) -> reviewIntakeFeedback(feedback));
-        else if (named.chat()) builder.setNeutralButton(IntakeProbe.ACTION, (dialog, which) ->
+        else if (named.chat() && !named.chatPlatform()) builder.setNeutralButton(IntakeProbe.ACTION, (dialog, which) ->
                 editIntakeProbe(new IntakeProbe.Request(IntakeProbe.Source.valueOf(named.source().name()), named.identity(), ""), null));
-        else {
+        else if (!named.chat()) {
             var adjust = action;
             builder.setNeutralButton("调整范围", (dialog, which) -> adjust.run());
         }
@@ -2046,7 +2085,7 @@ public final class MainActivity extends Activity {
                 lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
             }
             lines.set(connection, notificationCoverageState(true, listenerGranted(), preferences.capturing(), NotificationCapture.isConnected()));
-            lines.set(retainedLine, SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date));
+            lines.set(retainedLine, retainedNotification(named));
             details.setText(String.join("\n", lines));
             button.setEnabled(!pending);
             if (!pending) button.setText(namedNotificationAction(named));
@@ -2059,6 +2098,7 @@ public final class MainActivity extends Activity {
             if (namedNotificationCheck == check) namedNotificationCheck = null;
         });
         if (restored != null) check.restore(restored, waitingForSettings);
+        else if (startCheck) check.start();
     }
 
     private void showNamedWebCoverage(SourceCoverage.Named named) {
@@ -2132,7 +2172,12 @@ public final class MainActivity extends Activity {
         if (!listenerGranted()) return "授权后补查";
         if (!preferences.capturing()) return "开启采集并补查";
         if (!NotificationCapture.isConnected()) return "重新接入并补查";
-        return named.chat() ? "补查该群通知" : "补查该应用通知";
+        return named.chatPlatform() ? "补查" + named.heading() : named.chat() ? "补查该群通知" : "补查该应用通知";
+    }
+
+    private String retainedNotification(SourceCoverage.Named named) {
+        return named.chatPlatform() ? notificationSourceCoverage(named.source(), preferences.rule())
+                : SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date);
     }
 
     private final class NamedNotificationCheck {
@@ -2311,18 +2356,17 @@ public final class MainActivity extends Activity {
             addCoverage(content, dialog, "系统通知", String.join("\n", lines),
                     configured ? captureAction : "查看汇入规则", configured ? capture : this::editRule);
         }
-        if (recovering && (query.shows(SourceCoverage.Target.QQ) || query.shows(SourceCoverage.Target.WECHAT))) {
-            String label = query.shows(SourceCoverage.Target.QQ) && query.shows(SourceCoverage.Target.WECHAT) ? "QQ、微信通知"
-                    : query.shows(SourceCoverage.Target.QQ) ? "QQ 通知" : "微信通知";
-            addCoverage(content, dialog, label, notificationCoverageState(true, granted, enabled, connected), captureAction, () -> {
-                var current = sourceRecoveryTargets();
-                if (query.shows(SourceCoverage.Target.QQ) && current.contains(SourceCoverage.Target.QQ)
-                        || query.shows(SourceCoverage.Target.WECHAT) && current.contains(SourceCoverage.Target.WECHAT)) enableCapture();
-            });
-        }
-        for (var source : recovering ? List.<Intake.Source>of() : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
             var target = source == Intake.Source.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
             if (!query.shows(target)) continue;
+            if (recovering) {
+                var named = SourceCoverage.Named.chatNotifications(source);
+                addCoverage(content, dialog, named.heading(), notificationCoverageState(true, granted, enabled, connected),
+                        "恢复" + named.heading(), () -> {
+                            if (sourceRecoveryTargets().contains(target)) showNamedSourceCoverage(named, null, false, true);
+                        });
+                continue;
+            }
             if (!rule.usesSource(source)) {
                 addCoverage(content, dialog, source.label, "未纳入当前汇入规则", "调整汇入范围",
                         () -> composeInstruction(null, null, "汇入" + source.label + "的"));
@@ -2341,7 +2385,7 @@ public final class MainActivity extends Activity {
             addCoverage(content, dialog, "课程平台", "本机尚未连接", "选择课程平台", () -> {
                 if (!sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) return;
                 chooseCourse("连接课程平台", provider -> {
-                    if (sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) LinkRouter.connect(this, provider);
+                    if (sourceRecoveryTargets().contains(SourceCoverage.Target.COURSES)) LinkRouter.recoverCourse(this, provider);
                 });
             });
         }
@@ -2351,7 +2395,7 @@ public final class MainActivity extends Activity {
                 if (query.shows(target)) addCoverage(content, dialog, provider.label,
                         courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)),
                         courses.openLabel(provider) + provider.label, () -> {
-                            if (sourceRecoveryTargets().contains(target)) LinkRouter.connect(this, provider);
+                            if (sourceRecoveryTargets().contains(target)) LinkRouter.recoverCourse(this, provider);
                         });
                 continue;
             }
@@ -2704,7 +2748,11 @@ public final class MainActivity extends Activity {
         if (check == null || check.action() == null || !check.pendingLink() && !courseReviewable(item, check.provider(), now)) return;
         var provider = check.provider();
         if (!courses.tracksAssignments(rule, provider)) return;
-        if (check.action() != CourseChecks.Action.REVIEW) { LinkRouter.connect(this, provider); return; }
+        if (check.action() != CourseChecks.Action.REVIEW) {
+            if (check.pendingLink() && CourseSync.needed(rule, provider)) LinkRouter.recoverCourse(this, provider);
+            else LinkRouter.connect(this, provider);
+            return;
+        }
         if (courseDiscovery != null || resolvingReturned) { toast("正在核对课程，稍后可重试。"); return; }
         CourseSyncJob.beginInteractive(this, this, provider);
         try {

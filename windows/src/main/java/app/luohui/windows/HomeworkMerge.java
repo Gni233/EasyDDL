@@ -2,9 +2,11 @@ package app.luohui.windows;
 
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.AgendaSource;
+import app.luohui.core.AgendaSelection;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseReview;
+import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkPatterns;
@@ -154,7 +156,7 @@ final class HomeworkMerge {
         return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
     }
 
-    record BackfillChange(boolean changed, Map<Long, Long> transfers) {}
+    record BackfillChange(List<AgendaSelection.Ref> refs, Map<Long, Long> transfers) {}
 
     static List<CourseBackfill.Local> backfillLocals(List<Item> items, HomeworkPatterns.Rules learned, long cutoff,
                                                      Map<String, String> checkedGroups) {
@@ -178,15 +180,22 @@ final class HomeworkMerge {
     }
 
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
-                                         ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun) {
+                                         ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun, UUID workspace, Rule rule) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
-                && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(false, Map.of());
+                && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(List.of(), Map.of());
         var current = new LinkedHashMap<Long, Item>();
         items.forEach(item -> current.put(item.id(), item));
-        var candidates = backfillLocals(items, learned, cutoff, checkedGroups);
         var transfers = new LinkedHashMap<Long, Long>();
-        boolean changed = false;
+        var refs = new ArrayList<AgendaSelection.Ref>();
+        var archived = CourseBackfill.restoredRows(workspace, rows, rule);
+        current.replaceAll((id, item) -> {
+            if (!LocalSync.isRestoredIdentity(item.identity()) || item.sample() || item.kind() != Kind.HOMEWORK
+                    || item.updated() < cutoff || item.link() != null) return item;
+            var work = archived.get(item.identity());
+            return work == null ? item : attachCourseRow(item, work, zone, refs);
+        });
+        var candidates = backfillLocals(new ArrayList<>(current.values()), learned, cutoff, checkedGroups);
         for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
             var notice = current.get(binding.getKey());
             if (notice == null) continue;
@@ -201,26 +210,30 @@ final class HomeworkMerge {
                 anchor = combined.get(anchors.getFirst().id());
                 current.remove(notice.id());
             }
-            var originals = new ArrayList<>(anchor.evidence());
-            if (originals.stream().noneMatch(original -> original.key().equals(work.fingerprint()))) {
-                originals.add(new Evidence(Channel.CHAOXING, work.course(), work.body(), work.observedAt(), work.address(), work.fingerprint(), false));
-            }
-            String identity = LocalSync.isRestoredIdentity(anchor.identity()) || official(anchor) ? anchor.identity() : "live:chaoxing:work:" + work.address();
-            String link = CourseLinks.assignmentKey(anchor.link()) == null ? work.address() : anchor.link();
-            boolean submitted = anchor.submitted() || work.submitted();
-            Long completed = anchor.completedAt();
-            if (submitted && completed == null) completed = work.observedAt();
-            current.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), identity,
-                    anchor.due() == null ? work.due(zone) : anchor.due(), link, anchor.updated(), anchor.done() || submitted,
-                    anchor.attention(), false, anchor.amended(), anchor.remindedFor(), List.copyOf(originals), anchor.workDetail(), completed,
-                    submitted, anchor.general(), anchor.reminderOverride(), anchor.localDeadline()));
-            changed = true;
+            current.put(anchor.id(), attachCourseRow(anchor, work, zone, refs));
         }
-        if (changed) {
+        if (!refs.isEmpty()) {
             items.clear();
             items.addAll(current.values());
         }
-        return new BackfillChange(changed, transfers);
+        return new BackfillChange(List.copyOf(refs), transfers);
+    }
+
+    private static Item attachCourseRow(Item anchor, CourseBackfill.Work work, ZoneId zone, List<AgendaSelection.Ref> refs) {
+        var originals = new ArrayList<>(anchor.evidence());
+        String fingerprint = work.fingerprint();
+        if (originals.stream().noneMatch(original -> original.key().equals(fingerprint))) {
+            originals.add(new Evidence(Channel.CHAOXING, work.course(), work.body(), work.observedAt(), work.address(), fingerprint, false));
+        }
+        refs.add(new AgendaSelection.Ref(anchor.id(), fingerprint));
+        String identity = LocalSync.isRestoredIdentity(anchor.identity()) || official(anchor) ? anchor.identity() : "live:chaoxing:work:" + work.address();
+        String link = CourseLinks.assignmentKey(anchor.link()) == null ? work.address() : anchor.link();
+        boolean submitted = anchor.submitted() || work.submitted();
+        Long completed = anchor.completedAt();
+        if (submitted && completed == null) completed = work.observedAt();
+        return new Item(anchor.id(), anchor.kind(), anchor.title(), identity, anchor.due() == null ? work.due(zone) : anchor.due(),
+                link, anchor.updated(), anchor.done() || submitted, anchor.attention(), false, anchor.amended(), anchor.remindedFor(),
+                List.copyOf(originals), anchor.workDetail(), completed, submitted, anchor.general(), anchor.reminderOverride(), anchor.localDeadline());
     }
 
     private record Work(Item item, HomeworkMatch.Proof proof) {}

@@ -80,9 +80,20 @@ public final class SourceCoverage {
 
     public static String recoveryLabel(int sources) { return "恢复来源 · " + sources + " 项"; }
 
+    public static CourseLinks.Provider restoredCourseProvider(Intake.Rule rule, Set<ItemRules.Source> receipts) {
+        if (!receipts.contains(ItemRules.Source.CHAOXING) || !rule.courseHomework() || rule.courseProviders().size() != 1) return null;
+        return rule.courseProviders().iterator().next();
+    }
+
     public record Named(Intake.Source source, String identity, String label, Intake.Kind kind) {
         public Named(Intake.Source source, String identity, String label) { this(source, identity, label, null); }
+        public static Named chatNotifications(Intake.Source source) {
+            if (!ChatGroups.supports(source)) throw new IllegalArgumentException("请选择 QQ 或微信。");
+            return new Named(source, "", source.label);
+        }
+
         public String key() {
+            if (chatPlatform()) return "notification:" + source.name();
             return switch (source) {
                 case APP -> AgendaSource.applicationKey(identity);
                 case IMPORT -> AgendaSource.websiteKey(identity);
@@ -91,8 +102,9 @@ public final class SourceCoverage {
         }
 
         public boolean chat() { return ChatGroups.supports(source); }
+        public boolean chatPlatform() { return chat() && identity.isEmpty(); }
 
-        public String heading() { return chat() ? source.label + "群「" + label + "」" : label; }
+        public String heading() { return chatPlatform() ? source.label + "通知" : chat() ? source.label + "群「" + label + "」" : label; }
     }
 
     private record Mention(int start, int end, List<Named> sources) {}
@@ -239,10 +251,13 @@ public final class SourceCoverage {
     }
 
     public static List<Intake.Rule> namedChatRoutes(Intake.Rule rule, Named named) {
+        if (named.chatPlatform()) return recoveryChatRoutes(rule, named.source);
         return rule.chatRoutes(named.source, named.identity).stream().filter(route -> named.kind == null || route.kinds().contains(named.kind)).toList();
     }
 
     public static String namedChatRange(List<Intake.Rule> routes, Named named) {
+        if (named.chatPlatform()) return routes.isEmpty() ? "当前未汇入" + named.heading() + "。"
+                : routes.stream().map(route -> chatRange(route, named.source)).distinct().collect(java.util.stream.Collectors.joining("\n"));
         if (routes.isEmpty()) return named.kind == null ? "当前规则未涵盖这个群。" : "当前规则未涵盖这个群的" + named.kind.label + "。";
         return routes.stream().map(route -> route.filterScope().summary()
                 + (route.currentQqCourses() ? " · 作业按本学期课程群匹配" : "")).distinct().collect(java.util.stream.Collectors.joining("\n"));

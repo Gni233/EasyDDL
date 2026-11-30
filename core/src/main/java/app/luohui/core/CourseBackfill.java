@@ -11,8 +11,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
-/** Matches newly verified course rows against homework already collected from chat. */
+/** Matches verified course rows against homework already collected or restored. */
 public final class CourseBackfill {
     private static final Set<String> OPEN = Set.of("未交", "未提交", "未完成", "待提交", "待作答", "待完成",
             "去作答", "继续作答", "可补交", "补交", "未作答", "待重做");
@@ -78,6 +79,27 @@ public final class CourseBackfill {
 
     public static boolean openStatus(String status) { return OPEN.contains(status); }
     public static boolean closedStatus(String status) { return SUBMITTED.contains(status) || CLOSED.contains(status); }
+
+    /** Archived rows may restore an existing synced assignment only through its full official identity. */
+    public static Map<String, Work> restoredRows(UUID workspace, List<Work> rows, Intake.Rule rule) {
+        if (workspace == null) return Map.of();
+        var found = new LinkedHashMap<String, Work>();
+        var conflicting = new HashSet<String>();
+        for (var work : rows) {
+            String key = work.key();
+            if (!CourseLinks.fullAssignmentIdentity(key)) continue;
+            String identity = LocalSync.restoredAssignment(workspace, key);
+            var prior = found.putIfAbsent(identity, work);
+            if (prior != null && (!prior.status.equals(work.status) || !prior.course.equals(work.course)
+                    || !prior.title.equals(work.title) || !prior.deadline.equals(work.deadline))) conflicting.add(identity);
+        }
+        found.keySet().removeAll(conflicting);
+        found.values().removeIf(work -> !closedStatus(work.status)
+                || !java.util.Arrays.stream(CourseLinks.Provider.values()).anyMatch(provider ->
+                        provider.accepts(work.address) && rule.courseHomework(provider))
+                || !rule.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, work.course, work.body()));
+        return found;
+    }
 
     /** The established course label and the official identifiers both come from the inspected list. */
     public static Work read(CourseLinks.Provider provider, JSONObject row, String course, long observedAt) {

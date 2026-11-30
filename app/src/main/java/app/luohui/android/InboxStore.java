@@ -12,6 +12,7 @@ import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
 import app.luohui.core.SyncFields;
 import app.luohui.core.SyncRules;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncState;
 import app.luohui.core.ChatGroups;
 import app.luohui.core.CourseLinks;
@@ -614,14 +615,19 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp,
                                CourseChatGroups.Observation conversation, Intake.Kind requiredKind) {
+        return captureNotification(source, origin, group, body, timestamp, conversation, requiredKind, false);
+    }
+
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp,
+                               CourseChatGroups.Observation conversation, Intake.Kind requiredKind, boolean restoring) {
         var zone = ZoneId.systemDefault();
         var parts = ChatNoticeParts.split(source, origin, body, timestamp, zone);
         Result result = parts.isEmpty()
                 ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, null, "", requiredKind)
+                        conversation, null, null, "", requiredKind, restoring)
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
-                                .map(ChatNoticeParts.Part::body).toList(), requiredKind);
+                                .map(ChatNoticeParts.Part::body).toList(), requiredKind, restoring);
         var full = preferences.rule();
         if (parts.isEmpty() && group != null && !group.isBlank()
                 && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
@@ -663,7 +669,8 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
-                                     CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts, Intake.Kind requiredKind) {
+                                     CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts,
+                                     Intake.Kind requiredKind, boolean restoring) {
         if (parts.isEmpty()) return Result.IGNORED;
         var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
@@ -680,7 +687,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             for (String part : parts) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, afterCommit, "", requiredKind);
+                        conversation, null, afterCommit, "", requiredKind, restoring);
                 refs.addAll(saved.refs());
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
@@ -775,13 +782,13 @@ final class InboxStore extends SQLiteOpenHelper {
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage) {
         return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
-                conversation, imported, afterCommit, appPackage, null);
+                conversation, imported, afterCommit, appPackage, null, false);
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage,
-                           Intake.Kind requiredKind) {
+                           Intake.Kind requiredKind, boolean restoring) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -802,7 +809,8 @@ final class InboxStore extends SQLiteOpenHelper {
             candidate = Intake.parse(source, sender, text, timestamp, zone, Intake.Kind.HOMEWORK);
         }
         if (notificationGroup != null && ChatGroups.supports(source)) {
-            var selected = notificationRoute(rule, source, notificationGroup, sender, text, timestamp, zone, conversation, candidate, requiredKind);
+            var selected = notificationRoute(rule, source, notificationGroup, sender, text, timestamp, zone, conversation, candidate,
+                    requiredKind, restoring);
             if (selected == null) return Result.IGNORED;
             rule = selected.rule();
             candidate = selected.candidate();
@@ -989,10 +997,12 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private NotificationRoute notificationRoute(Intake.Rule full, Intake.Source source, String group, String sender, String body,
                                                 long timestamp, ZoneId zone, CourseChatGroups.Observation conversation,
-                                                Intake.Candidate recognized, Intake.Kind requiredKind) {
+                                                Intake.Candidate recognized, Intake.Kind requiredKind, boolean restoring) {
         NotificationRoute related = null;
+        var restored = restoring ? SourceCoverage.recoveryChatRoutes(full, source) : List.<Intake.Rule>of();
         for (var route : IntakeProbe.notification(full, source, group, sender, body, timestamp, zone, recognized,
                 ignored -> conversation != null && CourseChatGroups.verified(context, conversation))) {
+            if (restoring && !restored.contains(route.rule())) continue;
             var match = route.match();
             var candidate = match.candidate();
             if (requiredKind != null && (candidate == null || candidate.kind() != requiredKind)) continue;
@@ -2457,22 +2467,33 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     int bindCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) {
+        return bindCourseBackfillRefs(rows, checkedGroups, completeRun).size();
+    }
+
+    List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) {
         var database = getWritableDatabase();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
         var zone = ZoneId.systemDefault();
         long now = System.currentTimeMillis();
         long cutoff = CourseReview.cutoff(now, zone);
-        int changes = 0;
+        var refs = new ArrayList<AgendaSelection.Ref>();
         database.beginTransaction();
         try {
             var items = query("kind = 'HOMEWORK' AND demo = 0", null, "id");
             if (items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
                 database.setTransactionSuccessful();
-                return 0;
+                return List.of();
             }
             items.forEach(item -> current.put(item.id(), item));
-            var candidates = backfillLocals(items, checkedGroups, cutoff);
+            CourseBackfill.restoredRows(syncWorkspace(database), rows, preferences.rule()).forEach((identity, work) -> {
+                var item = find(database, "item_key", identity);
+                if (item != null && current.containsKey(item.id()) && item.updated() >= cutoff && item.link() == null) {
+                    attachCourseRow(database, item, work, zone, dismissed, refs);
+                    current.put(item.id(), find(database, "id", Long.toString(item.id())));
+                }
+            });
+            var candidates = backfillLocals(new ArrayList<>(current.values()), checkedGroups, cutoff);
             for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
                 var notice = current.get(binding.getKey());
                 if (notice == null) continue;
@@ -2490,28 +2511,35 @@ final class InboxStore extends SQLiteOpenHelper {
                     anchor = find(database, "id", Long.toString(existing.id()));
                 }
                 long id = anchor.id();
-                if (evidence(id).stream().noneMatch(evidence -> evidence.key().equals(work.fingerprint()))) {
-                    insertEvidence(database, id, Intake.Source.CHAOXING, work.course(), work.body(), work.observedAt(),
-                            work.address(), work.fingerprint(), false, null, "", "");
-                }
-                var values = new ContentValues();
-                if (CourseLinks.assignmentKey(anchor.link()) == null) values.put("link", work.address());
-                if (anchor.due() == null) values.put("due", work.due(zone));
-                if (work.submitted()) {
-                    values.put("done", 1);
-                    values.put("submitted", 1);
-                    values.put("completed_at", anchor.completedAt() == null ? work.observedAt() : anchor.completedAt());
-                    dismissed.add(id);
-                }
-                if (values.size() > 0) database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+                attachCourseRow(database, anchor, work, zone, dismissed, refs);
                 current.put(id, find(database, "id", Long.toString(id)));
-                changes++;
             }
             database.setTransactionSuccessful();
         } finally { database.endTransaction(); }
         for (long id : dismissed) Reminders.dismiss(context, id);
-        if (changes > 0) { changed(); Reminders.schedule(context); }
-        return changes;
+        if (!refs.isEmpty()) { changed(); Reminders.schedule(context); }
+        return List.copyOf(refs);
+    }
+
+    private void attachCourseRow(SQLiteDatabase database, Entry anchor, CourseBackfill.Work work, ZoneId zone,
+                                 Set<Long> dismissed, List<AgendaSelection.Ref> refs) {
+        long id = anchor.id();
+        String fingerprint = work.fingerprint();
+        if (evidence(id).stream().noneMatch(evidence -> evidence.key().equals(fingerprint))) {
+            insertEvidence(database, id, Intake.Source.CHAOXING, work.course(), work.body(), work.observedAt(),
+                    work.address(), fingerprint, false, null, "", "");
+        }
+        var values = new ContentValues();
+        if (CourseLinks.assignmentKey(anchor.link()) == null) values.put("link", work.address());
+        if (anchor.due() == null) values.put("due", work.due(zone));
+        if (work.submitted()) {
+            values.put("done", 1);
+            values.put("submitted", 1);
+            values.put("completed_at", anchor.completedAt() == null ? work.observedAt() : anchor.completedAt());
+            dismissed.add(id);
+        }
+        if (values.size() > 0) database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+        refs.add(new AgendaSelection.Ref(id, fingerprint));
     }
 
     private int mergeVerifiedHomework(Preferences preferences, Map<Long, String> verified, long now, Set<Long> dismissed) {
