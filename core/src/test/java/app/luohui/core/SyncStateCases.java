@@ -47,6 +47,7 @@ public final class SyncStateCases {
     }
 
     public static void verify() throws Exception {
+        verifySourceChanges();
         var initial = initial();
         var baseline = initial.items().get(ITEM);
         var due = new SyncState.Deadline(DUE, null, false);
@@ -101,6 +102,29 @@ public final class SyncStateCases {
         verifyFutureVersion();
         verifyActionIdentity();
         verifyLegacyActions();
+    }
+
+    private static void verifySourceChanges() {
+        var kinds = EnumSet.of(Intake.Kind.EVENT, Intake.Kind.HOMEWORK);
+        var off = new Intake.Rule(EnumSet.noneOf(Intake.Source.class), kinds, 24, true, List.of());
+        var on = new Intake.Rule(EnumSet.of(Intake.Source.IMPORT, Intake.Source.CHAOXING, Intake.Source.QQ),
+                kinds, 24, true, List.of()).withCourseProviders(Set.of(CourseLinks.Provider.UCAS));
+        var feeds = List.of(PRIVATE_FEED);
+        var enabled = SyncRules.sourceChanges(off, on, feeds);
+        require(enabled.courses() && enabled.web() && enabled.notifications().keySet().equals(Set.of(Intake.Source.QQ, Intake.Source.CHAOXING)),
+                "new scopes restart only their corresponding readers");
+        var stopped = SyncRules.sourceChanges(on, off, feeds);
+        require(stopped.courses() && stopped.web() && stopped.notifications().isEmpty()
+                && !FeedRefresh.Target.from(on, PRIVATE_FEED).matches(off),
+                "stopped scopes reconcile old schedules without requeuing notifications");
+        var unchanged = SyncRules.sourceChanges(on, Intake.interpret("提前两小时提醒", on), feeds);
+        require(!unchanged.courses() && !unchanged.web() && unchanged.notifications().isEmpty(),
+                "reminder-only edits do not move the reading schedules");
+        var matched = new ChatGroups.Addition(Intake.Source.QQ, List.of("本学期课程群"),
+                new Intake.Scope(EnumSet.of(Intake.Kind.HOMEWORK), List.of()), false, true);
+        var catalog = SyncRules.sourceChanges(off, off.withChatAdditions(List.of(matched)), feeds);
+        require(catalog.courses() && !catalog.web() && catalog.notifications().keySet().equals(Set.of(Intake.Source.QQ)),
+                "a recovered group that matches the current term also wakes the course catalog");
     }
 
     private static void verifyActionIdentity() throws Exception {

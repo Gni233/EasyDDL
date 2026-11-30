@@ -20,6 +20,19 @@ public record SyncRules(Intake.Rule intake, ItemRules items) {
         return withLocalWeb(intake, local.webScopes(), local.verifiedWebsites(), local.websiteNames());
     }
 
+    public record SourceChanges(Map<Intake.Source, String> notifications, boolean courses, boolean web) {
+        public SourceChanges { notifications = Map.copyOf(notifications); }
+    }
+
+    public static SourceChanges sourceChanges(Intake.Rule before, Intake.Rule after, List<String> localFeeds) {
+        if (before.equals(after)) return new SourceChanges(Map.of(), false, false);
+        boolean web = before.sources().contains(Intake.Source.IMPORT) != after.sources().contains(Intake.Source.IMPORT)
+                || localFeeds.stream().anyMatch(address -> before.usesWeb(address) != after.usesWeb(address)
+                        || after.usesWeb(address) && !FeedRefresh.Target.from(before, address).matches(after));
+        boolean courses = !CourseProgress.scope(before).equals(CourseProgress.scope(after));
+        return new SourceChanges(NotificationReplay.changed(before, after), courses, web);
+    }
+
     private static Intake.Rule withLocalWeb(Intake.Rule portable, Map<String, Intake.Scope> web,
                                            Set<String> verified, Map<String, PublicWebSuggestions.WebsiteName> names) {
         return new Intake.Rule(portable.sources(), portable.kinds(), portable.reminderHours(), portable.notifyChanges(),

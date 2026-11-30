@@ -56,8 +56,6 @@ import app.luohui.core.CourseRoster;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.NotificationManager;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
@@ -69,7 +67,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.service.notification.NotificationListenerService;
 import android.text.InputType;
 import android.text.InputFilter;
 import android.text.TextUtils;
@@ -1453,16 +1450,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean listenerGranted() {
-        ComponentName listener = new ComponentName(this, NotificationCapture.class);
-        if (Build.VERSION.SDK_INT >= 27) {
-            return getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(listener);
-        }
-        String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        if (enabled == null) return false;
-        for (String component : enabled.split(":")) {
-            if (listener.equals(ComponentName.unflattenFromString(component))) return true;
-        }
-        return false;
+        return NotificationCapture.granted(this);
     }
 
     private void enableCapture() {
@@ -1477,10 +1465,7 @@ public final class MainActivity extends Activity {
     private void refreshNotificationConnection() {
         if (!preferences.capturing() || !listenerGranted()) return;
         if (NotificationCapture.isConnected()) NotificationCapture.refreshActive();
-        else {
-            try { NotificationListenerService.requestRebind(new ComponentName(this, NotificationCapture.class)); }
-            catch (SecurityException revoked) { /* The next render shows the revoked permission. */ }
-        }
+        else NotificationCapture.reconnect(this);
     }
 
     private void replayNotificationsAfterRules(Intake.Rule previous, Intake.Rule proposed) {
@@ -1493,9 +1478,7 @@ public final class MainActivity extends Activity {
     }
 
     private void replayNotificationScopes(java.util.Map<Intake.Source, String> scopes) {
-        if (!preferences.capturing() || !listenerGranted()) return;
-        NotificationCapture.replayChanges(scopes);
-        if (!NotificationCapture.isConnected()) refreshNotificationConnection();
+        NotificationCapture.replayChanges(this, scopes);
     }
 
     private void openCaptureSettings() {

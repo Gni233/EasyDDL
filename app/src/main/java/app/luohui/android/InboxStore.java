@@ -227,8 +227,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     SyncState applySync(UUID workspace, SyncState incoming) throws Exception {
+        record AppliedSync(SyncState state, SyncRules.SourceChanges sources) {}
         var dismissed = new ArrayList<Long>();
-        SyncState result = preferences.withSyncSettings(() -> {
+        var result = preferences.withSyncSettings(() -> {
+            var previousRule = preferences.rule();
             var database = getWritableDatabase();
             LocalSync savedJournal;
             database.beginTransaction();
@@ -272,7 +274,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     locations.put(entry.getKey(), saved);
                     if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
                 }
-                var rules = new SyncRules(preferences.rule(), preferences.itemRules());
+                var rules = new SyncRules(previousRule, preferences.itemRules());
                 var memory = preferences.instructionMemory();
                 var journal = local.applied(exchanged, locations, syncProjection(rules.items()), rules, memory);
                 if (attachRestored(database, workspace, dismissed)) {
@@ -283,12 +285,16 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.setTransactionSuccessful();
             } finally { database.endTransaction(); }
             preferences.applySyncSettings(savedJournal.state(), savedJournal.agendaReceipt());
-            return savedJournal.state();
+            return new AppliedSync(savedJournal.state(), SyncRules.sourceChanges(previousRule, preferences.rule(), preferences.webFeeds()));
         });
         for (long id : dismissed) Reminders.dismiss(context, id);
+        var sources = result.sources();
+        if (sources.courses()) CourseSyncJob.schedule(context);
+        if (sources.web()) WebFeedJob.schedule(context, false);
+        NotificationCapture.replayChanges(context, sources.notifications());
         changed();
         Reminders.restore(context);
-        return result;
+        return result.state();
     }
 
     private static String readSyncField(SQLiteDatabase database, String field) {

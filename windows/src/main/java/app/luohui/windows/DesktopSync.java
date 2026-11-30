@@ -5,6 +5,7 @@ import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncEnvelope;
+import app.luohui.core.SyncRules;
 import app.luohui.core.SyncState;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -58,7 +59,7 @@ final class DesktopSync {
     private boolean stopped, waitForAuthorization, keyRejected;
     private String activity = "", error = "";
 
-    DesktopSync(DesktopInbox inbox, Runnable updated, IntSupplier missingSources, Runnable openSources) {
+    DesktopSync(DesktopInbox inbox, Consumer<SyncRules.SourceChanges> updated, IntSupplier missingSources, Runnable openSources) {
         app = configuration();
         this.missingSources = missingSources;
         sourceStatus = button("", false, event -> openSources.run());
@@ -71,7 +72,12 @@ final class DesktopSync {
             }
 
             @Override public void apply(UUID workspace, SyncState incoming) throws Exception {
-                onUi(() -> { inbox.applySync(workspace, incoming); updated.run(); return null; });
+                onUi(() -> {
+                    var previous = inbox.rule();
+                    inbox.applySync(workspace, incoming);
+                    updated.accept(SyncRules.sourceChanges(previous, inbox.rule(), inbox.feeds()));
+                    return null;
+                });
             }
         };
         add(content, message, 7);

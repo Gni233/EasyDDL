@@ -13,6 +13,7 @@ import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.SyncRules;
 import app.luohui.core.IntakeExamples;
 import app.luohui.core.IntakeFeedback;
 import app.luohui.core.IntakeProbe;
@@ -258,13 +259,7 @@ public final class Workbench {
         this.applicationNotices = new WindowsApplicationNotices(inbox);
         this.courseSync = new CourseSync(inbox.directory());
         this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
-        this.deviceSync = new DesktopSync(inbox, () -> {
-            render(selected);
-            updateCourseStatus();
-            updateChatStatuses();
-            updateWebStatus();
-            scheduleWebRefresh(3500);
-        }, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
+        this.deviceSync = new DesktopSync(inbox, this::synced, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
@@ -4954,25 +4949,52 @@ public final class Workbench {
         boolean courseScopeChanged = !CourseProgress.scope(previous).equals(CourseProgress.scope(proposal));
         render(selected);
         status.setText(stopping ? "已停止这条群聊汇入。" : "汇入规则已更新。");
-        if (courseScopeChanged) courseRetryAfter = 0;
-        if (courseScopeChanged && courseRun != null && courseRun.background && !courseRun.scope.equals(courseScope(courseRun.provider))) {
-            courseRun.cancelled = true;
-            chaoxing.interruptBackground();
-        }
+        if (courseScopeChanged) invalidateCourseRules();
         updateCourseStatus();
         updateChatStatuses();
         updateWebStatus();
         if (!stopping) checkPendingWebsite();
         reminders();
         if (connected != null) connected.run();
-        if (!stopping) {
-            var changed = NotificationReplay.changed(previous, proposal);
-            if (changed.containsKey(Source.WECHAT) != changed.containsKey(Source.QQ)) nextChat = changed.containsKey(Source.WECHAT) ? 0 : 1;
-            queueNotificationReplay(changed, proposal);
-        }
+        if (!stopping) intakeNotificationsChanged(NotificationReplay.changed(previous, proposal), proposal);
         updateNotificationReplayStatus();
         if (courseScopeChanged) refreshCourses(false);
         scheduleWebRefresh(3500);
+    }
+
+    private void invalidateCourseRules() {
+        courseRetryAfter = 0;
+        if (courseRun != null && courseRun.background && !courseRun.scope.equals(courseScope(courseRun.provider))) {
+            courseRun.cancelled = true;
+            chaoxing.interruptBackground();
+        }
+    }
+
+    private void intakeNotificationsChanged(Map<Source, String> changes, Rule rule) {
+        if (changes.containsKey(Source.WECHAT) != changes.containsKey(Source.QQ)) nextChat = changes.containsKey(Source.WECHAT) ? 0 : 1;
+        queueNotificationReplay(changes, rule);
+    }
+
+    private void synced(SyncRules.SourceChanges changes) {
+        if (!frame.isDisplayable()) return;
+        if (changes.courses()) invalidateCourseRules();
+        render(selected);
+        updateCourseStatus();
+        updateChatStatuses();
+        updateWebStatus();
+        if (changes.web()) scheduleWebRefresh(3500);
+        if (changes.courses()) refreshCourses(false);
+        if (changes.notifications().isEmpty()) return;
+        var rule = inbox.rule();
+        if (!notifications.running() && changes.notifications().keySet().stream().anyMatch(source -> toastScope(rule, source))
+                && Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) {
+            startNotifications(false, false);
+        }
+        intakeNotificationsChanged(changes.notifications(), rule);
+        for (var chat : CHAT_SOURCES) {
+            if (runningChat != null) break;
+            if (changes.notifications().containsKey(chat.source)) syncChat(chat, false);
+        }
     }
 
     private void manageFeeds() {

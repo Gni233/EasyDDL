@@ -9,10 +9,13 @@ import app.luohui.core.NotificationReplay;
 import app.luohui.core.SourceCoverage;
 
 import android.app.Notification;
+import android.app.NotificationManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -60,6 +63,23 @@ public final class NotificationCapture extends NotificationListenerService {
 
     static boolean isConnected() { return connected != null; }
 
+    static boolean granted(Context context) {
+        var listener = new ComponentName(context, NotificationCapture.class);
+        if (Build.VERSION.SDK_INT >= 27) {
+            return context.getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(listener);
+        }
+        String enabled = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
+        if (enabled != null) for (String component : enabled.split(":")) {
+            if (listener.equals(ComponentName.unflattenFromString(component))) return true;
+        }
+        return false;
+    }
+
+    static void reconnect(Context context) {
+        try { requestRebind(new ComponentName(context, NotificationCapture.class)); }
+        catch (SecurityException revoked) { /* A revoked permission remains a local setup action. */ }
+    }
+
     static void beginNamedRecovery(NotificationReplay.NamedRequest request) {
         synchronized (CONNECTION) { namedRecovery = request; }
     }
@@ -80,12 +100,16 @@ public final class NotificationCapture extends NotificationListenerService {
         if (listener != null) listener.enqueue(() -> listener.captureActive(sources));
     }
 
-    static void replayChanges(Map<Intake.Source, String> changed) {
-        if (changed.isEmpty()) return;
+    static void replayChanges(Context context, Map<Intake.Source, String> changed) {
+        if (changed.isEmpty() || !new Preferences(context).capturing() || !granted(context)) return;
         synchronized (CONNECTION) {
             var listener = connected;
-            if (listener != null) listener.enqueue(() -> listener.replay(changed, NotificationReplay.MAX_MESSAGES_PER_SOURCE));
+            if (listener != null) {
+                listener.enqueue(() -> listener.replay(changed, NotificationReplay.MAX_MESSAGES_PER_SOURCE));
+                return;
+            }
         }
+        reconnect(context);
     }
 
     static boolean recheck(Intake.Source source, String scope, Runnable finished) {

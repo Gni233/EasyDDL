@@ -42,11 +42,14 @@ public final class CourseSyncJob extends JobService {
             enqueue(app);
             return;
         }
-        var current = active.selected;
+        if (!current(app, active.selected)) active.finish();
+    }
+
+    private static boolean current(Context app, Check check) {
         var rule = new Preferences(app).rule();
-        var reviewed = new CourseSync(app).reviewCourses(rule, current.provider());
-        if (!CourseSync.needed(rule, current.provider(), reviewed)
-                || !current.scope().equals(CourseReview.scope(rule, current.provider(), reviewed))) active.finish();
+        var reviewed = new CourseSync(app).reviewCourses(rule, check.provider());
+        return CourseSync.needed(rule, check.provider(), reviewed)
+                && check.scope().equals(CourseReview.scope(rule, check.provider(), reviewed));
     }
 
     static void beginInteractive(Context context, Object owner, Provider provider) {
@@ -126,6 +129,7 @@ public final class CourseSyncJob extends JobService {
 
     private void start(JobParameters params, Check due) {
         if (running != params) return;
+        if (!current(this, due)) { finish(); return; }
         try {
             discovery = new CourseDiscovery(getApplicationContext(), due.provider(), report -> finish());
             discovery.start();
