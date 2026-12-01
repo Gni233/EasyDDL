@@ -61,7 +61,37 @@ public final class WebMeetingCases {
                 "a website update cannot replace calendar authority after adoption");
         listingCards(zone, published);
         numberedSignupDeadline(zone, published);
+        distinguishNoticeSection(published);
         System.out.println("PASS meeting articles, direct schedule listings, scoped exclusion, publisher edits and calendar priority");
+    }
+
+    private static void distinguishNoticeSection(long published) throws Exception {
+        String root = "https://faculty.example.org/";
+        String notice = root + "index/tzgg.htm";
+        String news = root + "index/xwdt.htm";
+        String home = "<html><head><title>示例大学商学院</title></head><body><main>"
+                + "<a href='" + news + "'>新闻动态</a><a href='" + notice + "'>通知公告</a></main></body></html>";
+        String date = "<time datetime='" + Instant.ofEpochMilli(published) + "'>11月24日</time>";
+        String items = "<html><head><title>%s - 示例大学商学院</title></head><body><main><ul>"
+                + "<li><a href='/info/article.htm'>学术研讨会报名通知</a>" + date + "</li>"
+                + "<li><a href='/info/another.htm'>关于技术会议的通知</a>" + date + "</li></ul></main></body></html>";
+        var fetched = new ArrayList<String>();
+        FeedDiscovery.Connections routes = address -> {
+            String path = address.toString();
+            fetched.add(path);
+            String content = path.equals(root) ? home : path.equals(notice) ? items.formatted("通知公告") : items.formatted("新闻动态");
+            return fixture(address, content, "text/html; charset=utf-8");
+        };
+        var scope = new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("研讨会"));
+        var selected = PublicWebSuggestions.candidate("示例大学商学院", root, scope, "跟进示例大学商学院官网通知公告里的研讨会报名");
+        require(selected.section() == PublicWebSuggestions.Section.NOTICES
+                        && FeedDiscovery.verifyPublic(selected, routes, System.nanoTime() + 5_000_000_000L).equals(notice)
+                        && fetched.equals(List.of(root, notice)), "announcement route skips the separate news section");
+        fetched.clear();
+        var selectedNews = PublicWebSuggestions.candidate("示例大学商学院", root, scope, "跟进示例大学商学院官网新闻动态");
+        require(selectedNews.section() == PublicWebSuggestions.Section.NEWS
+                        && FeedDiscovery.verifyPublic(selectedNews, routes, System.nanoTime() + 5_000_000_000L).equals(news)
+                        && fetched.equals(List.of(root, news)), "an explicit news request can still follow news");
     }
 
     private static void numberedSignupDeadline(ZoneId zone, long published) {

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.EnumSet;
@@ -103,6 +104,7 @@ public final class SyncStateCases {
         verifyActionIdentity();
         verifyLegacyActions();
         verifyPublicWebsites();
+        verifyOfficialRegistrationIdentity();
         verifyPublicActions();
     }
 
@@ -143,6 +145,37 @@ public final class SyncStateCases {
                 && legacy.actionLayout(upgraded).locations().containsValue(1L), "legacy schedule acquires its portable identity without changing local number");
     }
 
+    private static void verifyOfficialRegistrationIdentity() throws Exception {
+        var zone = ZoneId.of("Asia/Shanghai");
+        var day = java.time.LocalDate.of(2026, 12, 5);
+        long published = day.minusDays(4).atStartOfDay(zone).toInstant().toEpochMilli();
+        String site = "https://faculty.example.org";
+        String article = site + "/info/registration.htm";
+        String original = "关于举办校园学术研讨会的通知\n" + article + "\n请扫码报名。\n报名截止日\n" + day;
+        var kind = Intake.Kind.EVENT;
+        String key = SyncFields.actionKey(kind, original, article, published, zone, site, true);
+        require(key != null && key.equals(SyncFields.actionKey(kind, original.replace(day.toString(), "2026-12-06"), article, published, zone, site, true))
+                        && SyncFields.actionKey(kind, original, article, published, zone, site) == null
+                        && SyncFields.actionKey(kind, original, article, published, zone, "https://elsewhere.example.org", true) == null
+                        && SyncFields.actionKey(kind, original.replace(article, site + "/info/other.htm"), article, published, zone, site, true) == null,
+                "only the genuine verified official original can rediscover an action without a form or exact clock");
+        var date = new HomeworkDates.Date(day, null, false);
+        var nativeItem = SyncFields.project(kind, "校园学术研讨会报名", published, date, null, GeneralItems.State.EMPTY,
+                true, published + 100, false, null, article, Map.of(ItemRules.Source.WEB, published), key);
+        var rules = new SyncRules(Intake.Rule.defaults(), ItemRules.empty());
+        var memory = InstructionMemory.empty();
+        var seeded = LocalSync.open("", WORKSPACE).prepare(Map.of(1L, new LocalSync.NativeItem(nativeItem.item(), null)), id -> id, rules, memory);
+        var legacy = seeded.outgoing().items().keySet().iterator().next();
+        var reassigned = seeded.journal().prepare(Map.of(1L, nativeItem), id -> id, rules, memory).outgoing();
+        var rebound = reassigned.resolvedId(legacy);
+        require(legacy.version() == 4 && rebound.version() == 5 && reassigned.items().size() == 1
+                        && reassigned.items().get(rebound).completion().status() == SyncState.Status.DONE
+                        && LocalSync.restoredAction(WORKSPACE, key).equals(LocalSync.restoredIdentity(rebound))
+                        && reassigned.encode().getInt("format") == 11
+                        && SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, reassigned)).sameRevision(reassigned),
+                "retain the handled record and migrate the old random ID without duplicating the official notice");
+    }
+
     private static void verifyPublicWebsites() throws Exception {
         String school = "https://bkjy.ucas.edu.cn/";
         String go = "https://go.dev/blog/feed.atom";
@@ -169,6 +202,18 @@ public final class SyncStateCases {
         var imported = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, exported));
         require(imported.sameRevision(exported) && imported.encode().getInt("format") == 9
                 && initial().encode().getInt("format") < 9, "public recipes round trip in the latest format and old states retain their format");
+        String faculty = "https://faculty.example.org/";
+        String notices = faculty + "index/tzgg.htm";
+        var noticeScope = new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("研讨会"));
+        var noticeRule = rule.withWebScopes(Map.of(notices, noticeScope)).withWebsiteVerification(Set.of(notices), Map.of(
+                notices, new PublicWebSuggestions.WebsiteName("示例大学商学院", PublicWebSuggestions.Section.NOTICES, faculty)));
+        var noticeState = LocalSync.open("", WORKSPACE).observe(Map.of(), id -> id,
+                SyncRules.capture(noticeRule, ItemRules.empty(), List.of(notices), List.of(), Set.of()), InstructionMemory.empty()).state();
+        var noticeRestored = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, noticeState));
+        require(noticeState.encode().getInt("format") == 11 && noticeRestored.sameRevision(noticeState)
+                        && PublicWebSync.restore(noticeRestored.publicWebsites(), Intake.Rule.defaults(), List.of(), List.of(), Set.of()).pending().get(0)
+                                .candidate().section() == PublicWebSuggestions.Section.NOTICES,
+                "announcements carry exact rediscovery intent while older recipes retain their sync format");
         var before = new java.util.ArrayList<>(List.of(PRIVATE_FEED));
         var nativeRule = Intake.Rule.defaults().withWebScopes(Map.of(PRIVATE_FEED, calendar));
         var restored = PublicWebSync.restore(imported.publicWebsites(), nativeRule, before, List.of(), Set.of());

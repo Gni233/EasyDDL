@@ -426,7 +426,8 @@ final class DesktopInbox {
             String action = SyncFields.actionKind(item.kind) && item.link != null ? SyncFields.confirmedAction(item.kind, item.link,
                     item.evidence.stream().filter(evidence -> !evidence.approximate)
                             .map(evidence -> new SyncFields.ActionOriginal(evidence.body, evidence.link, evidence.time,
-                                    evidence.channel == Channel.WEB ? PublicWebSync.originalOrigin(publishers, evidence.provenance, evidence.time) : ""))
+                                    evidence.channel == Channel.WEB ? PublicWebSync.originalOrigin(publishers, evidence.provenance, evidence.time) : "",
+                                    evidence.channel == Channel.WEB && SignupMatch.inspected(evidence.origin)))
                             .toList(), zone) : null;
             result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.correctedDeadline(),
                     item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts, action));
@@ -1051,7 +1052,8 @@ final class DesktopInbox {
         String publisher = input.channel == Channel.WEB ? PublicWebSync.publicationOrigin(rule, input.webAddress) : "";
         String restoredAction = syncWorkspace == null || input.sample || candidate.isChange() ? null
                 : LocalSync.restoredAction(syncWorkspace, SyncFields.actionKey(candidate.kind(), body,
-                        signupForm == null ? candidate.link() : signupForm, input.time, zone, publisher));
+                        signupForm == null ? candidate.link() : signupForm, input.time, zone, publisher,
+                        input.feed != null && input.feed.article() != null && SignupMatch.inspected(origin)));
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);

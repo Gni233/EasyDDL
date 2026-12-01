@@ -26,6 +26,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_CONJUNCTIVE_KEYWORDS = 8;
     private static final int FORMAT_WITH_PUBLIC_WEBSITES = 9;
     private static final int FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES = 10;
+    private static final int FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES = 11;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -201,6 +202,8 @@ public final class SyncState {
 
     private static boolean actionKind(Row row) { return row != null && (row.deleted != null || SyncFields.actionKind(row.summary.value.kind)); }
 
+    private static boolean stableAction(UUID id) { return id.version() == 3 || id.version() == 5; }
+
     private static boolean hasScheduleIdentities(Map<UUID, Row> rows) {
         return rows.entrySet().stream().anyMatch(entry -> entry.getKey().version() == 3 && entry.getValue().deleted == null
                 && entry.getValue().summary.value.kind == Intake.Kind.SCHEDULE);
@@ -212,7 +215,7 @@ public final class SyncState {
         redirects.forEach((from, to) -> {
             var source = resolved.remove(from);
             var target = resolved.get(to);
-            if (from.version() != 4 || to.version() != 3 || !actionKind(source) || !actionKind(target)
+            if (from.version() != 4 || !stableAction(to) || !actionKind(source) || !actionKind(target)
                     || source.deleted == null && target.deleted == null && source.summary.value.kind != target.summary.value.kind) {
                 throw new IllegalArgumentException("事项归并指向了不匹配的记录。");
             }
@@ -232,7 +235,7 @@ public final class SyncState {
             if (aliases.containsKey(from)) return;
             var source = next.get(from);
             var target = next.get(to);
-            if (from.version() != 4 || to.version() != 3 || !actionKind(source) || source.deleted != null
+            if (from.version() != 4 || !stableAction(to) || !actionKind(source) || source.deleted != null
                     || target != null && (target.deleted != null || target.summary.value.kind != source.summary.value.kind)) return;
             if (target == null) {
                 if (next.size() >= MAX_ITEMS) return;
@@ -411,6 +414,8 @@ public final class SyncState {
         if (intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) format = FORMAT_WITH_CONJUNCTIVE_KEYWORDS;
         if (!publicWebsites.isEmpty()) format = FORMAT_WITH_PUBLIC_WEBSITES;
         if (hasScheduleIdentities(rows)) format = FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES;
+        if (rows.keySet().stream().anyMatch(id -> id.version() == 5) || publicWebsites.values().stream().anyMatch(field -> field.value != null
+                && field.value.section() == PublicWebSuggestions.Section.NOTICES)) format = FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -452,7 +457,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES) throw new NewerVersion();
+        if (format > FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -530,11 +535,18 @@ public final class SyncState {
             for (var keys = encoded.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 if (!PublicWebSync.validKey(key)) throw new IllegalArgumentException("同步的公开网页来源无效。");
-                websites.put(key, readField(encoded, key, clock, array -> array.isNull(2) ? null
-                        : PublicWebSync.decode(key, array.getJSONObject(2))));
+                websites.put(key, readField(encoded, key, clock, array -> {
+                    if (array.isNull(2)) return null;
+                    var candidate = PublicWebSync.decode(key, array.getJSONObject(2));
+                    if (format < FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES && candidate.section() == PublicWebSuggestions.Section.NOTICES) {
+                        throw new IllegalArgumentException("同步格式与数据不匹配。");
+                    }
+                    return candidate;
+                }));
             }
         } else if (data.has("publicWebsites")) throw new IllegalArgumentException("同步格式与数据不匹配。");
-        if (format < FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES && hasScheduleIdentities(rows)) {
+        if (format < FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES && hasScheduleIdentities(rows)
+                || format < FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES && rows.keySet().stream().anyMatch(id -> id.version() == 5)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,

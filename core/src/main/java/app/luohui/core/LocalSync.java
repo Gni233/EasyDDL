@@ -4,7 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -206,8 +209,23 @@ public final class LocalSync {
     }
 
     private static UUID actionId(UUID workspace, String actionKey) {
-        return workspace == null || actionKey == null ? null
-                : UUID.nameUUIDFromBytes((workspace + "\naction\n" + actionKey).getBytes(StandardCharsets.UTF_8));
+        if (workspace == null || actionKey == null) return null;
+        if (!SyncFields.officialRegistrationKey(actionKey)) {
+            return UUID.nameUUIDFromBytes((workspace + "\naction\n" + actionKey).getBytes(StandardCharsets.UTF_8));
+        }
+        var name = actionKey.getBytes(StandardCharsets.UTF_8);
+        byte[] input = ByteBuffer.allocate(16 + name.length).putLong(workspace.getMostSignificantBits())
+                .putLong(workspace.getLeastSignificantBits()).put(name).array();
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-1").digest(input);
+            // Use a version 5 UUID so receivers can distinguish official article identities from legacy form identities.
+            hash[6] = (byte) ((hash[6] & 0x0f) | 0x50);
+            hash[8] = (byte) ((hash[8] & 0x3f) | 0x80);
+            var uuid = ByteBuffer.wrap(hash);
+            return new UUID(uuid.getLong(), uuid.getLong());
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError(unavailable);
+        }
     }
 
     public Prepared prepare(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,

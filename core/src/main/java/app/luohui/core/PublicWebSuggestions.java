@@ -15,7 +15,7 @@ public final class PublicWebSuggestions {
             "(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})");
     private static final Pattern LOCAL_SUFFIX = Pattern.compile("(?i)\\.(?:localhost|local|internal|lan|home|corp|invalid|test|example|onion)$");
 
-    public enum Section { ANY, BLOG, NEWS, RELEASES }
+    public enum Section { ANY, BLOG, NEWS, RELEASES, NOTICES }
     public record WebsiteName(String publisher, Section section, String discoveryAddress) {
         public WebsiteName(String publisher, Section section) { this(publisher, section, ""); }
 
@@ -32,6 +32,7 @@ public final class PublicWebSuggestions {
                 case BLOG -> " 官方博客";
                 case NEWS -> " 公开公告";
                 case RELEASES -> " 版本发布";
+                case NOTICES -> " 通知公告";
             };
         }
     }

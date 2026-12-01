@@ -393,7 +393,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (item.demo()) continue;
             String action = SyncFields.actionKind(item.kind()) && item.link() != null ? SyncFields.confirmedAction(item.kind(), item.link(),
                     evidence(item.id()).stream().map(record -> new SyncFields.ActionOriginal(record.body(), record.link(), record.timestamp(),
-                                    record.web() ? PublicWebSync.originalOrigin(publishers, record.provenance(), record.timestamp()) : ""))
+                                    record.web() ? PublicWebSync.originalOrigin(publishers, record.provenance(), record.timestamp()) : "",
+                                    record.web() && SignupMatch.inspected(record.context())))
                             .collect(java.util.stream.Collectors.toList()), zone) : null;
             result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
                     item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
@@ -1200,7 +1201,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (workspace != null) {
                     String form = GeneralItems.articleSignup(feed);
                     String restored = LocalSync.restoredAction(workspace, SyncFields.actionKey(candidate.kind(), text,
-                            form == null ? candidate.link() : form, timestamp, zone, publicOrigin));
+                            form == null ? candidate.link() : form, timestamp, zone, publicOrigin,
+                            web && feed != null && feed.article() != null && SignupMatch.inspected(sender)));
                     var anchor = restored == null ? null : find(database, "item_key", restored);
                     if (anchor != null && anchor.kind() == candidate.kind() && anchor.link() == null) previous = anchor;
                 }

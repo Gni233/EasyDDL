@@ -10,11 +10,13 @@ import java.util.regex.Pattern;
 public final class SyncFields {
     private static final Pattern DOCUMENT = Pattern.compile("(?i).+\\.(?:pdf|docx?|pptx?|xlsx?|od[stp]|zip|rar|7z|epub|txt|md|csv)");
     private static final Pattern FULL_DATE = Pattern.compile("(?<![0-9])[0-9]{4}[-./年][0-9]{1,2}[-./月][0-9]{1,2}(?![0-9])");
+    private static final String OFFICIAL_REGISTRATION = "EVENT\narticle\n";
 
     public record Applied(Long due, DeadlineEdit.Saved correction, GeneralItems.State general, boolean done,
                           Long completedAt, boolean submitted) {}
-    public record ActionOriginal(String body, String link, long observedAt, String publicOrigin) {
-        public ActionOriginal(String body, String link, long observedAt) { this(body, link, observedAt, ""); }
+    public record ActionOriginal(String body, String link, long observedAt, String publicOrigin, boolean inspectedArticle) {
+        public ActionOriginal(String body, String link, long observedAt, String publicOrigin) { this(body, link, observedAt, publicOrigin, false); }
+        public ActionOriginal(String body, String link, long observedAt) { this(body, link, observedAt, "", false); }
     }
 
     private SyncFields() {}
@@ -28,16 +30,26 @@ public final class SyncFields {
     }
 
     public static String actionKey(Intake.Kind kind, String body, String link, long observedAt, ZoneId zone, String publicOrigin) {
+        return actionKey(kind, body, link, observedAt, zone, publicOrigin, false);
+    }
+
+    public static String actionKey(Intake.Kind kind, String body, String link, long observedAt, ZoneId zone, String publicOrigin,
+                                   boolean inspectedArticle) {
         if (!actionKind(kind) || observedAt <= 0 || body.length() > 12_000) return null;
         String address = GeneralItems.linkKey(link);
         if (address == null) return null;
-        if (kind == Intake.Kind.EVENT) {
-            var occurrence = SignupMatch.linked(body, link, observedAt, zone);
-            return occurrence == null ? null : kind.name() + "\n" + address + "\n" + occurrence.title() + "\n" + occurrence.deadline();
-        }
         var page = URI.create(address);
         boolean official = !publicOrigin.isEmpty() && publicOrigin.equals(GeneralItems.origin(address))
                 && page.getRawFragment() == null && page.getRawQuery() == null;
+        if (kind == Intake.Kind.EVENT) {
+            var occurrence = SignupMatch.linked(body, link, observedAt, zone);
+            if (occurrence != null) return kind.name() + "\n" + address + "\n" + occurrence.title() + "\n" + occurrence.deadline();
+            if (!official || !inspectedArticle) return null;
+            String[] original = body.split("\\R", 3);
+            if (original.length < 3 || !address.equals(GeneralItems.linkKey(original[1]))) return null;
+            String title = SignupMatch.reviewTitle(original[0]);
+            return title == null ? null : OFFICIAL_REGISTRATION + address + "\n" + title;
+        }
         if (kind == Intake.Kind.SCHEDULE) {
             if (!official) return null;
             var timing = FeedReader.withoutLinks(body);
@@ -51,13 +63,15 @@ public final class SyncFields {
         return kind.name() + "\n" + address + "\n" + title;
     }
 
+    static boolean officialRegistrationKey(String key) { return key.startsWith(OFFICIAL_REGISTRATION); }
+
     public static String confirmedAction(Intake.Kind kind, String link, Iterable<ActionOriginal> originals, ZoneId zone) {
         String address = GeneralItems.linkKey(link);
         if (!actionKind(kind) || address == null) return null;
         String match = null;
         for (var original : originals) {
             if (kind != Intake.Kind.EVENT && !address.equals(GeneralItems.linkKey(original.link()))) continue;
-            var key = actionKey(kind, original.body(), link, original.observedAt(), zone, original.publicOrigin());
+            var key = actionKey(kind, original.body(), link, original.observedAt(), zone, original.publicOrigin(), original.inspectedArticle());
             if (key == null) continue;
             if (match != null && !match.equals(key)) return null;
             match = key;

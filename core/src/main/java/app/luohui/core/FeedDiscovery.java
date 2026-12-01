@@ -31,6 +31,7 @@ public final class FeedDiscovery {
     private static final int ARTICLES_PER_REFRESH = 3;
     private static final Pattern BLOG = Pattern.compile("博客|(?i:\\b(?:blogs?|weblog)\\b)");
     private static final Pattern NEWS = Pattern.compile("新闻|公告|资讯|动态|(?i:\\b(?:news|announcements|press)\\b)");
+    private static final Pattern NOTICES = Pattern.compile("公告|通知公示|官网通知|网站通知|(?i:\\b(?:notices?|announcements?)\\b)");
     private static final Pattern RELEASES = Pattern.compile("发布|版本|(?i:\\b(?:releases?|changelog|versions?)\\b)");
     static final int MAX_ARTICLE_CHECKS = 128;
 
@@ -93,6 +94,7 @@ public final class FeedDiscovery {
         Pattern requested = switch (section) {
             case BLOG -> BLOG;
             case NEWS -> NEWS;
+            case NOTICES -> NOTICES;
             case RELEASES -> RELEASES;
             case ANY -> null;
         };
@@ -165,6 +167,7 @@ public final class FeedDiscovery {
 
     static PublicWebSuggestions.Section requestedSection(String request) {
         if (BLOG.matcher(request).find()) return PublicWebSuggestions.Section.BLOG;
+        if (NOTICES.matcher(request).find()) return PublicWebSuggestions.Section.NOTICES;
         if (NEWS.matcher(request).find()) return PublicWebSuggestions.Section.NEWS;
         return RELEASES.matcher(request).find() ? PublicWebSuggestions.Section.RELEASES : PublicWebSuggestions.Section.ANY;
     }
