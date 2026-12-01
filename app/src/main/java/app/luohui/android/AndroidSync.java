@@ -64,7 +64,7 @@ final class AndroidSync {
 
     private GitHubSyncSession.Status status;
     private Work active;
-    private boolean keyRejected;
+    private boolean keyRejected, repositoryPageOpened;
     private String activity = "", error = "", userCode = "";
 
     AndroidSync(Context context, GitHubAuthorization.App app, Routing routing) {
@@ -80,12 +80,13 @@ final class AndroidSync {
 
     ViewState view() { return new ViewState(status, activity, error, userCode, keyRejected); }
     URI installPage() { return app.installPage(); }
+    void repositoryPageOpened() { repositoryPageOpened = true; }
     void subscribe(Runnable observer) { observers.add(observer); }
     void unsubscribe(Runnable observer) { observers.remove(observer); }
 
     void restore() {
         if (status == null) run("正在读取同步设置…", false, false, session::status, this::continueSetup, null);
-        else if (status.repositoryCheckPending()) finishSetup();
+        else if (active == null && (repositoryPageOpened || status.repositoryCheckPending())) finishSetup();
         else GitHubSyncJob.reconcile(context, enabled());
     }
 
@@ -94,6 +95,7 @@ final class AndroidSync {
     }
 
     void connect() {
+        repositoryPageOpened = false;
         run("正在获取 GitHub 验证码…", true, false, authorization::begin, challenge -> {
             userCode = challenge.userCode();
             run("等待 GitHub 授权…", true, false, () -> authorization.await(challenge), token -> {
@@ -108,6 +110,7 @@ final class AndroidSync {
     }
 
     void finishSetup() {
+        repositoryPageOpened = false;
         run("正在核对私有同步仓库…", false, false, session::finishSetup, this::kickOff, null);
     }
 
@@ -123,6 +126,7 @@ final class AndroidSync {
     }
 
     void disconnect() {
+        repositoryPageOpened = false;
         run("正在断开本机…", false, false, session::disconnect, ignored -> keyRejected = false, null);
     }
 

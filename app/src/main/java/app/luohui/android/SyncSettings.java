@@ -52,13 +52,13 @@ final class SyncSettings {
                 switch (state.status().phase()) {
                     case SIGN_IN -> primary.addView(ui.button("连接 GitHub", true, sync::connect));
                     case INSTALL_APP -> {
-                        primary.addView(ui.button("在 GitHub 安装", true, () -> browser(activity, sync.installPage())));
+                        primary.addView(ui.button("在 GitHub 安装", true, () -> openRepositoryPage(activity, sync)));
                         ui.marginButton(primary, ui.button("安装后继续", false, sync::finishSetup));
                     }
                     case FINISH_SETUP -> {
                         String action = state.status().repositoryCheckPending() ? "继续连接" : "重试连接";
                         primary.addView(ui.button(action, true, sync::finishSetup));
-                        ui.marginButton(primary, ui.button("管理 GitHub 仓库授权", false, () -> browser(activity, sync.installPage())));
+                        ui.marginButton(primary, ui.button("管理 GitHub 仓库授权", false, () -> openRepositoryPage(activity, sync)));
                     }
                     case RECOVERY_KEY -> primary.addView(ui.button("输入恢复密钥", true, () -> enterKey(activity, ui, sync)));
                     case CONNECTED -> {
@@ -69,7 +69,7 @@ final class SyncSettings {
                 ui.add(card, primary, 8);
                 if (repositoryAccessRequired && state.status().phase() != GitHubSyncSession.Phase.FINISH_SETUP) {
                     var access = ui.row();
-                    access.addView(ui.button("管理 GitHub 仓库授权", true, () -> browser(activity, sync.installPage())));
+                    access.addView(ui.button("管理 GitHub 仓库授权", true, () -> openRepositoryPage(activity, sync)));
                     ui.add(card, access, 4);
                 }
                 var secondary = ui.row();
@@ -142,10 +142,18 @@ final class SyncSettings {
         clipboard.setPrimaryClip(clip);
     }
 
-    private static void browser(Activity activity, URI address) {
-        try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address.toString())).addCategory(Intent.CATEGORY_BROWSABLE)); }
+    private static void openRepositoryPage(Activity activity, AndroidSync sync) {
+        if (browser(activity, sync.installPage())) sync.repositoryPageOpened();
+    }
+
+    private static boolean browser(Activity activity, URI address) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address.toString())).addCategory(Intent.CATEGORY_BROWSABLE));
+            return true;
+        }
         catch (ActivityNotFoundException unavailable) {
             Toast.makeText(activity, "未找到浏览器 · " + address, Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 }

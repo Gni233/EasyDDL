@@ -381,6 +381,7 @@ public final class Workbench {
 
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        watchGitHubReturn(frame);
         frame.setIconImages(List.of(icon(16), icon(32), icon(48), icon(64), icon(128)));
         frame.setSize(1190, 760);
         frame.setMinimumSize(new Dimension(840, 575));
@@ -394,9 +395,16 @@ public final class Workbench {
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
     }
 
+    private void watchGitHubReturn(java.awt.Window window) {
+        window.addWindowFocusListener(new WindowAdapter() {
+            @Override public void windowGainedFocus(WindowEvent event) { deviceSync.returnedToWindow(); }
+        });
+    }
+
     private void openSettings() {
         if (settingsWindow != null && settingsWindow.isDisplayable()) { settingsWindow.toFront(); return; }
         settingsWindow = new JDialog(frame, "设置");
+        watchGitHubReturn(settingsWindow);
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));

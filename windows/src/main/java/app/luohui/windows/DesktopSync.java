@@ -57,7 +57,7 @@ final class DesktopSync {
     private GitHubSyncSession.Status status;
     private GitHubAuthorization.Challenge challenge;
     private SwingWorker<?, ?> worker;
-    private boolean stopped, waitForAuthorization, keyRejected;
+    private boolean stopped, waitForAuthorization, keyRejected, repositoryPageOpened;
     private String activity = "", error = "";
 
     DesktopSync(DesktopInbox inbox, Consumer<SyncRules.SourceChanges> updated, IntSupplier missingSources, Runnable openSources) {
@@ -102,6 +102,10 @@ final class DesktopSync {
 
     JPanel content() { return content; }
 
+    void returnedToWindow() {
+        if (repositoryPageOpened && worker == null) finishSetup();
+    }
+
     void refreshSources() {
         int count = status != null && status.hasSynced() && !keyRejected ? missingSources.getAsInt() : 0;
         if (count > 0) sourceStatus.setText(SourceCoverage.recoveryLabel(count));
@@ -124,6 +128,7 @@ final class DesktopSync {
 
     private void connect() {
         if (worker != null) return;
+        repositoryPageOpened = false;
         waitForAuthorization = true;
         request("正在向 GitHub 获取验证码…", authorization::begin, next -> {
             if (!content.isShowing()) { waitForAuthorization = false; return; }
@@ -144,6 +149,7 @@ final class DesktopSync {
     }
 
     private void finishSetup() {
+        repositoryPageOpened = false;
         request("正在核对私有同步仓库…", session::finishSetup, checked -> {
             if (checked.phase() == GitHubSyncSession.Phase.CONNECTED) sync();
         });
@@ -178,13 +184,16 @@ final class DesktopSync {
         });
     }
 
-    private void openGitHub(URI page) {
-        try { Desktop.getDesktop().browse(page); }
+    private boolean openGitHub(URI page) {
+        try { Desktop.getDesktop().browse(page); return true; }
         catch (IOException | UnsupportedOperationException unavailable) {
             error = "无法打开浏览器。可在浏览器中打开 " + page;
             render();
+            return false;
         }
     }
+
+    private void openRepositoryPage() { repositoryPageOpened = openGitHub(app.installPage()); }
 
     private void copy(String value) {
         try { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(value), null); }
@@ -213,12 +222,12 @@ final class DesktopSync {
                 switch (status.phase()) {
                     case SIGN_IN -> action("连接 GitHub", true, this::connect);
                     case INSTALL_APP -> {
-                        action("在 GitHub 安装", true, () -> openGitHub(app.installPage()));
+                        action("在 GitHub 安装", true, this::openRepositoryPage);
                         action("安装后继续", false, this::finishSetup);
                     }
                     case FINISH_SETUP -> {
                         action(status.repositoryCheckPending() ? "继续连接" : "重试连接", true, this::finishSetup);
-                        action("管理 GitHub 仓库授权", false, () -> openGitHub(app.installPage()));
+                        action("管理 GitHub 仓库授权", false, this::openRepositoryPage);
                     }
                     case RECOVERY_KEY -> action("输入恢复密钥", true, this::enterRecoveryKey);
                     case CONNECTED -> {
@@ -227,11 +236,13 @@ final class DesktopSync {
                     }
                 }
                 if (status.repositoryAccessRequired() && status.phase() != GitHubSyncSession.Phase.FINISH_SETUP) {
-                    action("管理 GitHub 仓库授权", true, () -> openGitHub(app.installPage()));
+                    action("管理 GitHub 仓库授权", true, this::openRepositoryPage);
                 }
                 if (status.hasRecoveryKey() && !keyRejected) action("恢复密钥", false, this::showRecoveryKey);
-                if (status.phase() != GitHubSyncSession.Phase.SIGN_IN) action("断开本机", false, () ->
-                        request("正在断开本机…", session::disconnect, checked -> keyRejected = false));
+                if (status.phase() != GitHubSyncSession.Phase.SIGN_IN) action("断开本机", false, () -> {
+                    repositoryPageOpened = false;
+                    request("正在断开本机…", session::disconnect, checked -> keyRejected = false);
+                });
             }
         } else if (worker == null && !error.isEmpty()) {
             label = "同步设置暂不可用";
