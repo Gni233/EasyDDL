@@ -1502,7 +1502,8 @@ final class InboxStore extends SQLiteOpenHelper {
         change.put("occurred_at", event.at());
         change.put("before_time", event.before() == null ? null : event.before().encode());
         change.put("after_time", event.after() == null ? null : event.after().encode());
-        if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0) {
+        if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0
+                && event.type() != AgendaActivity.Type.SUBMITTED) {
             database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0 AND done = 0",
                     new Object[]{event.key().encode(), id});
         }
@@ -2649,17 +2650,42 @@ final class InboxStore extends SQLiteOpenHelper {
 
     void recordCourseChecks(CourseLinks.Provider provider, List<CourseBackfill.Work> rows, long now) throws IOException {
         if (rows.isEmpty()) return;
-        CourseChecks.record(context.getFilesDir().toPath(), provider, recentCourseTargets(provider, now, true), rows, now, ZoneId.systemDefault());
+        var zone = ZoneId.systemDefault();
+        var matched = courseEntries(provider, now, Set.of()).stream().filter(entry -> {
+            var observed = CourseChecks.rowReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows);
+            return observed != null && !observed.reopens();
+        }).toList();
+        retainPriorCourseSubmissions(provider, matched, now);
+        var assignments = new HashSet<String>();
+        for (var entry : matched) assignments.add(CourseLinks.assignmentKey(entry.link()));
+        CourseChecks.record(context.getFilesDir().toPath(), provider, assignments, rows, now, zone);
     }
 
     boolean saveAssignmentReceipt(CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt) throws IOException {
         long now = System.currentTimeMillis();
-        if (!CourseLinks.matchesAssignment(key, recentCourseTargets(provider, now, true))
-                || !CourseChecks.recordReceipt(context.getFilesDir().toPath(), provider, key, receipt, now, ZoneId.systemDefault())) return false;
-        boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
-        reconcileCourse(submitted ? Set.of(key) : Set.of(), receipt.reopens() ? Set.of(key) : Set.of());
-        changed();
-        return true;
+        var dismissed = new ArrayList<Long>();
+        var database = getWritableDatabase();
+        boolean saved = false;
+        retainPriorCourseSubmissions(provider, receiptEntries(provider, key, receipt.reopens(), now), now);
+        database.beginTransaction();
+        try {
+            for (var entry : receiptEntries(provider, key, receipt.reopens(), now)) {
+                saved |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        courseReceiptsChanged(dismissed, saved);
+        return saved;
+    }
+
+    private List<Entry> receiptEntries(CourseLinks.Provider provider, String key, boolean reopens, long now) {
+        return courseEntries(provider, now, Set.of()).stream().filter(entry -> {
+            int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(entry.link()));
+            return reopens ? match == 2 && CourseReview.exactClass(CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), 0))
+                    : match > 0;
+        }).toList();
     }
 
     boolean saveUnconfirmedAssignment(CourseLinks.Provider provider, String key, long checkedAt) throws IOException {
@@ -2712,45 +2738,130 @@ final class InboxStore extends SQLiteOpenHelper {
         }
     }
 
-    void reconcileCourse(Set<String> completed, Set<String> reopened) {
-        reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
-    }
-
-    void reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider, Set<String> reviewedCourses) {
-        if (completed.isEmpty() && reopened.isEmpty()) return;
-        long cutoff = CourseReview.cutoff(System.currentTimeMillis(), ZoneId.systemDefault());
-        SQLiteDatabase database = getWritableDatabase();
+    void reconcileCourse(CourseSubmission completed, Set<String> reportedCompleted, CourseLinks.Provider provider,
+                         Set<String> reviewedCourses, List<CourseBackfill.Work> rows, long now) throws IOException {
+        if (completed.isEmpty() && rows.isEmpty()) return;
+        var database = getWritableDatabase();
         var dismissed = new ArrayList<Long>();
         boolean updated = false;
+        if (!rows.isEmpty()) retainPriorCourseSubmissions(provider, courseEntries(provider, now, reviewedCourses).stream()
+                .filter(entry -> entry.submitted() && CourseChecks.reopenReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows) != null)
+                .toList(), now);
         database.beginTransaction();
         try {
-            for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")) {
-                if (provider != null) {
-                    String course = CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), cutoff);
-                    if (!CourseReview.includes(reviewedCourses, course)) continue;
-                }
+            for (var entry : courseEntries(provider, now, reviewedCourses)) {
                 String key = CourseLinks.assignmentKey(entry.link());
-                if (key == null) continue;
-                boolean reopen = completed.canReopen(key, reopened);
-                boolean submitted = !reopen && completed.matches(key);
-                if (!submitted && !(reopen && entry.submitted()) || submitted && entry.submitted()) continue;
-                var values = new ContentValues();
-                values.put("done", submitted ? 1 : 0);
-                values.put("submitted", submitted ? 1 : 0);
-                if (submitted) {
-                    values.put("completed_at", entry.completedAt() == null ? System.currentTimeMillis() : entry.completedAt());
-                    dismissed.add(entry.id());
-                } else {
-                    values.putNull("completed_at");
-                    values.putNull("remind_sent_due");
+                if (entry.submitted() && !CourseLinks.matchesAssignment(key, reportedCompleted)) {
+                    var receipt = CourseChecks.reopenReceipt(provider, key, rows);
+                    if (receipt != null) updated |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
+                } else if (!entry.submitted() && completed.matches(key)) {
+                    var receipt = CourseChecks.rowReceipt(provider, key, rows);
+                    if (receipt != null && receipt.status() == CourseChecks.Status.SUBMITTED) {
+                        updated |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
+                    } else if (lastCourseActivityAt(database, entry.id(), AgendaActivity.Type.REOPENED) == 0
+                            && rows.stream().noneMatch(row -> CourseLinks.assignmentMatch(key, row.key()) > 0)) {
+                        // Keep existing completion support for class lists that have an explicit identifier but no usable archive row.
+                        updateCourseState(database, entry, true, now, now, dismissed);
+                        updated = true;
+                    }
                 }
-                database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
-                updated = true;
             }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
         }
+        courseReceiptsChanged(dismissed, updated);
+    }
+
+    private List<Entry> courseEntries(CourseLinks.Provider provider, long now, Set<String> reviewedCourses) {
+        long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
+        var recent = Long.toString(cutoff);
+        return query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL AND (updated >= ? OR due >= ?)",
+                new String[]{recent, recent}, "id").stream().filter(entry -> {
+            String course = CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), cutoff);
+            return course != null && (reviewedCourses.isEmpty() || CourseReview.includes(reviewedCourses, course));
+        }).toList();
+    }
+
+    private boolean applyCourseReceipt(SQLiteDatabase database, Entry entry, CourseLinks.Provider provider, String key,
+                                       CourseChecks.Receipt receipt, long now, List<Long> dismissed) throws IOException {
+        var directory = context.getFilesDir().toPath();
+        var zone = ZoneId.systemDefault();
+        long previousSubmission = lastCourseActivityAt(database, entry.id(), AgendaActivity.Type.SUBMITTED);
+        long previousReopen = lastCourseActivityAt(database, entry.id(), AgendaActivity.Type.REOPENED);
+        if (entry.submitted()) {
+            var previous = CourseChecks.detail(directory, provider, entry.link(), now, zone, null).receipt();
+            if (previous != null && previous.status() == CourseChecks.Status.SUBMITTED) {
+                previousSubmission = Math.max(previousSubmission, previous.checkedAt());
+            }
+            if (previousSubmission <= previousReopen && entry.completedAt() != null) previousSubmission = entry.completedAt();
+        }
+        boolean reopening = entry.submitted() && receipt.reopens();
+        boolean submitting = !entry.submitted() && receipt.status() == CourseChecks.Status.SUBMITTED;
+        if (reopening && receipt.checkedAt() <= Math.max(previousSubmission, previousReopen)
+                || submitting && receipt.checkedAt() <= previousReopen) return false;
+        if (!CourseChecks.recordReceipt(directory, provider, key, receipt, now, zone)) return false;
+        if (entry.submitted()) retainCourseSubmission(database, entry.id(), previousSubmission);
+        if (reopening || submitting) updateCourseState(database, entry, submitting, receipt.checkedAt(), now, dismissed);
+        return true;
+    }
+
+    private static void retainCourseSubmission(SQLiteDatabase database, long id, long when) {
+        long lastSubmission = lastCourseActivityAt(database, id, AgendaActivity.Type.SUBMITTED);
+        long lastReopen = lastCourseActivityAt(database, id, AgendaActivity.Type.REOPENED);
+        if (when > lastReopen && lastSubmission <= lastReopen) {
+            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.SUBMITTED, ItemRules.Source.CHAOXING, when));
+        }
+    }
+
+    private void retainPriorCourseSubmissions(CourseLinks.Provider provider, List<Entry> entries, long now) {
+        if (entries.stream().noneMatch(Entry::submitted)) return;
+        // Keep the old reading durable before replacing the separate course receipt file.
+        var database = getWritableDatabase();
+        var directory = context.getFilesDir().toPath();
+        var zone = ZoneId.systemDefault();
+        database.beginTransaction();
+        try {
+            for (var entry : entries) {
+                if (!entry.submitted()) continue;
+                var previous = CourseChecks.detail(directory, provider, entry.link(), now, zone, null).receipt();
+                if (previous != null && previous.status() == CourseChecks.Status.SUBMITTED) {
+                    retainCourseSubmission(database, entry.id(), previous.checkedAt());
+                }
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    private static long lastCourseActivityAt(SQLiteDatabase database, long id, AgendaActivity.Type type) {
+        try (var latest = database.compileStatement("SELECT COALESCE(MAX(occurred_at), 0) FROM agenda_activity"
+                + " WHERE entry_id = ? AND kind = ? AND source = 'CHAOXING'")) {
+            latest.bindLong(1, id);
+            latest.bindString(2, type.name());
+            return latest.simpleQueryForLong();
+        }
+    }
+
+    private static void updateCourseState(SQLiteDatabase database, Entry entry, boolean submitted, long checkedAt,
+                                          long now, List<Long> dismissed) {
+        var values = new ContentValues();
+        values.put("done", submitted ? 1 : 0);
+        values.put("submitted", submitted ? 1 : 0);
+        if (submitted) {
+            values.put("completed_at", entry.completedAt() == null ? now : entry.completedAt());
+            dismissed.add(entry.id());
+        } else {
+            values.putNull("completed_at");
+            values.putNull("remind_sent_due");
+        }
+        database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+        var change = submitted ? AgendaActivity.Type.SUBMITTED : AgendaActivity.Type.REOPENED;
+        recordActivity(database, entry.id(), new AgendaActivity(change, ItemRules.Source.CHAOXING, checkedAt));
+    }
+
+    private void courseReceiptsChanged(List<Long> dismissed, boolean updated) {
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (updated) { changed(); Reminders.schedule(context); }
     }
@@ -2912,11 +3023,13 @@ final class InboxStore extends SQLiteOpenHelper {
         var values = new ContentValues();
         if (CourseLinks.assignmentKey(anchor.link()) == null) values.put("link", work.address());
         if (anchor.due() == null) values.put("due", work.due(zone));
-        if (work.submitted()) {
+        if (work.submitted() && !anchor.submitted()
+                && work.observedAt() > lastCourseActivityAt(database, id, AgendaActivity.Type.REOPENED)) {
             values.put("done", 1);
             values.put("submitted", 1);
             values.put("completed_at", anchor.completedAt() == null ? work.observedAt() : anchor.completedAt());
             dismissed.add(id);
+            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.SUBMITTED, ItemRules.Source.CHAOXING, work.observedAt()));
         }
         if (values.size() > 0) database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
         refs.add(new AgendaSelection.Ref(id, fingerprint));

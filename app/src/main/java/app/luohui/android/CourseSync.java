@@ -345,28 +345,24 @@ final class CourseSync {
         });
     }
 
-    static void reconcile(Context context, CourseSubmission completed, Set<String> reopened, Provider provider,
+    static void reconcile(Context context, CourseSubmission completed, Set<String> reportedCompleted, Provider provider,
                           String scope, Set<String> reviewed, boolean reviewOnly, List<CourseBackfill.Work> rows, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             boolean saved;
             try (var inbox = new InboxStore(application)) {
-                if (scope == null) {
-                    inbox.reconcileCourse(completed, reopened, null, Set.of());
-                    saved = true;
-                } else {
-                    var preferences = new Preferences(application);
-                    java.util.function.Supplier<Boolean> write = () -> {
-                        inbox.reconcileCourse(completed, reopened, !reviewOnly && reviewed.isEmpty() ? null : provider, reviewed);
-                        try {
-                            inbox.recordCourseChecks(provider, rows, System.currentTimeMillis());
-                            return true;
-                        } catch (IOException unavailable) { return false; }
-                    };
-                    saved = reviewOnly ? preferences.withCurrentCourseReview(provider, scope, reviewed, write, false)
-                            : preferences.withCurrentCourseScope(provider, scope, write, false);
-                }
+                var preferences = new Preferences(application);
+                java.util.function.Supplier<Boolean> write = () -> {
+                    try {
+                        long now = System.currentTimeMillis();
+                        inbox.reconcileCourse(completed, reportedCompleted, provider, reviewed, rows, now);
+                        inbox.recordCourseChecks(provider, rows, now);
+                        return true;
+                    } catch (IOException unavailable) { return false; }
+                };
+                saved = scope == null ? write.get() : reviewOnly ? preferences.withCurrentCourseReview(provider, scope, reviewed, write, false)
+                        : preferences.withCurrentCourseScope(provider, scope, write, false);
             }
             catch (RuntimeException unavailable) { saved = false; }
             boolean result = saved;
@@ -611,8 +607,18 @@ final class CourseSync {
                 }
             }
             partial |= unresolved;
-            if (reconcile) inbox.reconcileCourse(CourseSubmission.from(completed, explicit, pending, !partial,
-                    !unresolved && !page.optBoolean("more")), reopened, null, Set.of());
+            if (reconcile) {
+                boolean completePage = !partial && !page.optBoolean("more") && !page.optBoolean("earlier")
+                        && page.optString("next").isEmpty();
+                var proof = CourseSubmission.from(completed, explicit, pending, !partial, !unresolved && !page.optBoolean("more"));
+                var verifiedRows = completePage && backfill != null
+                        && backfill.stream().allMatch(work -> CourseLinks.assignmentListFor(work.key(), page.optString("page")))
+                        ? CourseBackfill.confirmed(backfill, proof, pending) : List.<CourseBackfill.Work>of();
+                inbox.reconcileCourse(proof, completed, provider, Set.of(), verifiedRows, now);
+                inbox.recordCourseChecks(provider, verifiedRows, now);
+            }
+        } catch (IOException unavailable) {
+            return emptyImport();
         }
         CourseTargetStore.remember(context, provider, targets, now);
         return new Imported(added, partial, unresolved, completed, explicit, pending, reopened, List.copyOf(previews), Map.copyOf(verified),

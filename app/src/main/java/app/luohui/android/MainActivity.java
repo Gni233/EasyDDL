@@ -107,6 +107,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
     private static final String APP_BODY_MISSING = "最近一条系统通知未提供正文。";
@@ -824,9 +825,14 @@ public final class MainActivity extends Activity {
         if (filtered.isEmpty()) {
             if (recoveredView != null && !completed.isEmpty()) return;
             LinearLayout empty = ui.panel(Paper.SURFACE);
-            String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
-                    : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
-            ui.add(empty, ui.text(message, 15, Paper.MUTED, false), 0);
+            if (recoveredView == null && source == null && needle.isEmpty() && completed.isEmpty()) {
+                ui.add(empty, ui.button(InstructionPlan.TRY_EXAMPLE, false,
+                        () -> composeInstruction(null, null, InstructionPlan.INTAKE_EXAMPLE)), 0);
+            } else {
+                String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
+                        : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
+                ui.add(empty, ui.text(message, 15, Paper.MUTED, false), 0);
+            }
             ui.add(timeline, empty, 8);
             return;
         }
@@ -899,6 +905,7 @@ public final class MainActivity extends Activity {
                                  java.util.Map<LocalDate, List<InboxStore.Entry>> completed, LocalDate today) {
         if (dateScroll == null) return;
         allDates.setVisibility(dayFilter == null ? View.GONE : View.VISIBLE);
+        dateScroll.setVisibility(days.isEmpty() ? View.GONE : View.VISIBLE);
         boolean newStrip = dateStrip.getChildCount() == 0;
         int oldX = newStrip ? axisScroll : dateScroll.getScrollX();
         boolean positionChanged = !newStrip && !days.equals(previousDays);
@@ -907,13 +914,7 @@ public final class MainActivity extends Activity {
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
-        if (days.isEmpty()) {
-            var size = dateScroll.getLayoutParams();
-            size.height = ui.dp(58);
-            dateScroll.setLayoutParams(size);
-            dateStrip.addView(ui.text("暂无事项日期", 12, Paper.MUTED, false));
-            return;
-        }
+        if (days.isEmpty()) return;
         int width = ui.dp(AXIS_DAY);
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
         int rowHeight = Math.round(AXIS_ROW * Math.max(1f, getResources().getConfiguration().fontScale));
@@ -1660,7 +1661,8 @@ public final class MainActivity extends Activity {
             options.addView(itemHint);
             var previous = preferences.recentlyDiscussed();
             var discussed = discussedItem(previous);
-            String idleHint = !modelConfigured ? "可查本周作业，也可说「汇入钉钉的审批通知」。" :
+            String idleHint = initial.equals(InstructionPlan.INTAKE_EXAMPLE) ? InstructionPlan.APPROVAL_EXAMPLE
+                    : !modelConfigured ? "可查本周作业，也可说「汇入钉钉的审批通知」。" :
                     "可直接说「汇入钉钉的审批通知」。复杂范围由模型协助理解。";
             var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
                     12, Paper.MUTED, false);
@@ -3987,7 +3989,8 @@ public final class MainActivity extends Activity {
         EditText url = field("HTTPS 地址，例如 https://服务商域名/v1", config.url(), 1);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText name = field("模型名称", config.model(), 1);
-        EditText key = field(model.hasKey() ? "此地址已有 API Key" : "API Key（如服务端需要）", "", 1);
+        String keyHint = "API Key（如服务端需要）";
+        EditText key = field(model.usesSavedKey(config.url()) ? "此地址已有 API Key" : keyHint, "", 1);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         ui.add(content, url, 0);
         ui.add(content, name, 5);
@@ -3995,46 +3998,75 @@ public final class MainActivity extends Activity {
         ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", 12, Paper.MUTED, false), 6);
         var state = ui.text(ModelConnection.TEST_HINT, 13, Paper.MUTED, false);
         var test = ui.button(ModelConnection.TEST, false, (View.OnClickListener) null);
-        ui.add(content, test, 6);
+        var discover = ui.button("获取模型列表", false, (View.OnClickListener) null);
+        var actions = ui.row();
+        actions.addView(discover);
+        ui.marginButton(actions, test);
+        ui.add(content, actions, 6);
         ui.add(content, state, 3);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("配置模型").setView(scrollDialog(content)).setNegativeButton("取消", null)
                 .setNeutralButton("清除配置", (popup, which) -> {
                     model.clear();
                     render(true);
                 }).setPositiveButton("保存", null).show();
-        if (returnToDraft != null) dialog.setOnDismissListener(ignored -> {
-            if (!isFinishing() && !isDestroyed()) returnToDraft.run();
+        var running = new Future<?>[1];
+        dialog.setOnDismissListener(ignored -> {
+            if (running[0] != null) running[0].cancel(true);
+            if (returnToDraft != null && !isFinishing() && !isDestroyed()) returnToDraft.run();
         });
         var reset = new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { state.setText(ModelConnection.TEST_HINT); }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                state.setText(ModelConnection.TEST_HINT);
+                if (text == url.getText()) key.setHint(model.usesSavedKey(text.toString()) ? "此地址已有 API Key" : keyHint);
+            }
             @Override public void afterTextChanged(android.text.Editable text) {}
         };
         for (var field : List.of(url, name, key)) field.addTextChangedListener(reset);
-        test.setOnClickListener(view -> {
+        java.util.function.Consumer<Boolean> request = listModels -> {
             String address = url.getText().toString();
             String identifier = name.getText().toString();
             String typed = key.getText().toString();
-            var fields = List.of(url, name, key, test, dialog.getButton(AlertDialog.BUTTON_POSITIVE), dialog.getButton(AlertDialog.BUTTON_NEUTRAL));
+            var fields = List.of(url, name, key, discover, test, dialog.getButton(AlertDialog.BUTTON_POSITIVE),
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL));
             fields.forEach(field -> field.setEnabled(false));
-            state.setText(ModelConnection.TESTING);
-            executor.execute(() -> {
+            state.setText(listModels ? "正在获取模型列表…" : ModelConnection.TESTING);
+            running[0] = executor.submit(() -> {
+                List<String> models = List.of();
                 String result;
                 try {
-                    model.testConnection(address, identifier, typed);
-                    result = ModelConnection.READY;
+                    if (listModels) {
+                        models = model.listModels(address, typed);
+                        result = "已获取模型列表。选好后可测试连接。";
+                    } else {
+                        model.testConnection(address, identifier, typed);
+                        result = ModelConnection.READY;
+                    }
                 } catch (Exception invalid) {
                     result = invalid instanceof ModelConnection.Failure || invalid instanceof IllegalArgumentException ? invalid.getMessage()
-                            : "无法完成连接测试，请检查模型设置。";
+                            : listModels ? "无法获取模型列表，请检查模型设置。" : "无法完成连接测试，请检查模型设置。";
                 }
+                var available = models;
                 String message = result;
                 runOnUiThread(() -> {
                     if (!dialog.isShowing() || isDestroyed()) return;
+                    running[0] = null;
                     fields.forEach(field -> field.setEnabled(true));
+                    if (!address.contentEquals(url.getText()) || !identifier.contentEquals(name.getText())
+                            || !typed.contentEquals(key.getText())) return;
                     state.setText(message);
+                    if (!available.isEmpty()) {
+                        new AlertDialog.Builder(this).setTitle("选择模型")
+                                .setSingleChoiceItems(available.toArray(String[]::new), available.indexOf(identifier), (picker, index) -> {
+                                    name.setText(available.get(index));
+                                    picker.dismiss();
+                                }).setNegativeButton("取消", null).show();
+                    }
                 });
             });
-        });
+        };
+        discover.setOnClickListener(view -> request.accept(true));
+        test.setOnClickListener(view -> request.accept(false));
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 model.configure(url.getText().toString(), name.getText().toString(), key.getText().toString());

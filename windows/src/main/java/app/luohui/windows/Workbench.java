@@ -193,6 +193,7 @@ public final class Workbench {
     private final JButton updatesButton = button("", false, event -> showUpdates());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton moreActions = moreButton(event -> showActions());
+    private final JPanel dateAxis = panel(PAPER);
     private final JPanel dateStrip = new JPanel(null) {
         @Override public boolean isOptimizedDrawingEnabled() { return false; }
     };
@@ -569,13 +570,12 @@ public final class Workbench {
             private void changed() { updateReview = null; render(selected); }
         });
 
-        JPanel axis = panel(PAPER);
-        axis.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
+        dateAxis.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
                 BorderFactory.createEmptyBorder(12, 1, 10, 1)));
         JPanel axisTools = column(SURFACE);
         axisTools.setOpaque(false);
         add(axisTools, allDates, 0);
-        axis.add(axisTools, BorderLayout.WEST);
+        dateAxis.add(axisTools, BorderLayout.WEST);
         dateStrip.setBackground(PAPER);
         dateScroll = new JScrollPane(dateStrip, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         dateScroll.setBackground(PAPER);
@@ -599,8 +599,8 @@ public final class Workbench {
                 event.consume();
             }
         });
-        axis.add(dateScroll, BorderLayout.CENTER);
-        add(header, axis, 10);
+        dateAxis.add(dateScroll, BorderLayout.CENTER);
+        add(header, dateAxis, 10);
         page.add(header, BorderLayout.NORTH);
 
         list.setName("inbox-list");
@@ -1008,6 +1008,7 @@ public final class Workbench {
         List<Timeline.Day> days = Timeline.days(items.stream().map(this::point).toList(), completed.keySet(), today);
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         allDates.setVisible(dayFilter != null);
+        dateAxis.setVisible(!days.isEmpty());
         boolean positionChanged = !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
         boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted)
                 || !inbox.itemRules().equals(previousItemRules);
@@ -1024,8 +1025,7 @@ public final class Workbench {
         dateLayout = null;
         if (days.isEmpty()) {
             dateHeight = 70;
-            dateStrip.setPreferredSize(new Dimension(130, 53));
-            addAxisView(label("暂无事项日期", 12, MUTED, false), 0, 0, 130, 40);
+            dateStrip.setPreferredSize(new Dimension(0, 0));
         } else {
             var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, DateCell.WIDTH);
             int axisY = 24 + layout.upperRows() * DateCell.ROW;
@@ -1165,8 +1165,12 @@ public final class Workbench {
         if (item == null) {
             if (recoveredView != null) {
                 if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
+            } else if (!search.getText().isBlank() || channel != null) {
+                add(pane, label("没有匹配的待处理事项", 16, MUTED, false), 0);
+            } else if (inbox.items().isEmpty()) {
+                add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 0);
             } else {
-                add(pane, label(search.getText().isBlank() && channel == null ? "暂无待处理事项" : "没有匹配的待处理事项", 16, MUTED, false), 0);
+                add(pane, label("暂无待处理事项", 16, MUTED, false), 0);
             }
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
@@ -1392,10 +1396,9 @@ public final class Workbench {
         if (!frame.isDisplayable()) return false;
         var item = returnedWork(ref, key, provider);
         if (item == null) return false;
-        String currentKey = CourseLinks.assignmentKey(item.link());
-        if (!CourseChecks.recordReceipt(inbox.directory(), provider.core(), currentKey, receipt, System.currentTimeMillis(), zone)) return false;
+        if (!inbox.saveCourseReceipt(item, provider.core(), receipt, System.currentTimeMillis())) return false;
         boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
-        if (inbox.reconcileCourse(submitted ? Set.of(currentKey) : Set.of(), receipt.reopens() ? Set.of(currentKey) : Set.of())) reminders();
+        if (inbox.item(item.id()) != item) reminders();
         render(selected);
         updateCourseStatus();
         status.setText(submitted ? "课程平台已确认提交。" : receipt.reopens()
@@ -1539,6 +1542,7 @@ public final class Workbench {
         if (scope != null && item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
         JTextArea instruction = area(initial, 4);
         instruction.setBackground(SURFACE);
+        instruction.setCaretPosition(instruction.getDocument().getLength());
         JPanel form = column(PAPER);
         form.setBorder(BorderFactory.createEmptyBorder(4, 3, 1, 3));
         if (target != null) add(form, wrapped(target.title(), PAPER), 5);
@@ -1558,7 +1562,8 @@ public final class Workbench {
             options.add(itemHint);
             var previous = inbox.recentlyDiscussed();
             var discussed = discussedItem(previous);
-            var hint = label(discussed == null ? idleIntakeHint() : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
+            boolean example = initial.equals(InstructionPlan.INTAKE_EXAMPLE);
+            var hint = label(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
             var resume = discussed == null ? null : button(AgendaItemQuery.resumeLabel(title(discussed)), false, event -> {
                 if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
                     ((java.awt.Component) event.getSource()).setVisible(false);
@@ -1571,7 +1576,7 @@ public final class Workbench {
             });
             options.add(button("记忆", false, event -> instructionMemory(() -> {
                 if (resume != null) resume.setVisible(false);
-                hint.setText(idleIntakeHint());
+                hint.setText(idleIntakeHint(example));
             })));
             if (resume != null) {
                 resume.setToolTipText(title(discussed));
@@ -1784,7 +1789,8 @@ public final class Workbench {
         }
     }
 
-    private String idleIntakeHint() {
+    private String idleIntakeHint(boolean example) {
+        if (example) return InstructionPlan.APPROVAL_EXAMPLE;
         return inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT;
     }
 
@@ -5306,34 +5312,36 @@ public final class Workbench {
         var results = statusOnly ? List.<DesktopInbox.Result>of() : inbox.capture(scan.inputs());
         if (run.recovery != CourseRecovery.NONE) results.forEach(result -> run.recovered.addAll(result.refs()));
         Item before = inbox.item(selected);
-        var reopened = new java.util.HashSet<String>();
-        for (var input : scan.inputs()) {
-            var work = input.courseWork();
-            String key = CourseLinks.assignmentKey(work.link());
-            if (!scan.partial() && scan.covered() && key != null && !CourseLinks.matchesAssignment(key, scan.reportedCompleted())
-                    && (work.status().equals("待重做") || work.status().equals("可补交"))) reopened.add(key);
+        long now = System.currentTimeMillis();
+        boolean reconciled = inbox.reconcileCourse(scan, run.provider.core(), run.trackedCourses, statusOnly, now);
+        if (!scan.partial()) {
+            var rows = scan.backfill();
+            if (statusOnly && rows != null) {
+                rows = rows.stream().filter(work -> {
+                    var course = CourseReview.target(run.provider.core(), work.address(), work.observedAt(), null,
+                            CourseReview.cutoff(now, zone));
+                    return CourseReview.includes(run.trackedCourses, course);
+                }).toList();
+            }
+            inbox.recordCourseChecks(run.provider.core(), rows, now);
         }
-        var confirmed = scan.completed();
         if (statusOnly) {
-            boolean changed = inbox.reconcileCourse(confirmed, reopened, run.provider.core(), run.trackedCourses);
-            if (!scan.partial()) inbox.recordCourseChecks(run.provider.core(), scan.backfill(), System.currentTimeMillis());
-            if (changed) {
+            if (reconciled) {
                 Item after = inbox.item(selected);
                 boolean justCompleted = before != null && !before.done() && after != null && after.done();
                 if (justCompleted) dayFilter = null;
                 render(justCompleted ? -1 : selected);
+                reminders();
             }
             return Map.of();
         }
-        boolean completed = inbox.reconcileCourse(confirmed, reopened, null, Set.of());
-        if (!scan.partial()) inbox.recordCourseChecks(run.provider.core(), scan.backfill(), System.currentTimeMillis());
         long added = results.stream().filter(DesktopInbox.Result::added).count();
         long unchanged = results.stream().filter(result -> result.id() >= 0 && !result.added()).count();
         long excluded = results.size() - added - unchanged;
         Item after = inbox.item(selected);
         boolean justCompleted = before != null && !before.done() && after != null && after.done();
         if (justCompleted) dayFilter = null;
-        if (added > 0 || completed || results.stream().anyMatch(DesktopInbox.Result::evidenceChanged)) {
+        if (added > 0 || reconciled || results.stream().anyMatch(DesktopInbox.Result::evidenceChanged)) {
             render(justCompleted ? -1 : selected);
         }
         String source = scan.courses().size() == 1 ? scan.courses().getFirst() : "当前作业页";
@@ -5343,7 +5351,7 @@ public final class Workbench {
         if (inbox.rule().notifyChanges()) {
             for (var result : results) if (result.changed()) notice("截止时间已更新", inbox.item(result.id()).title());
         }
-        if (added > 0) reminders();
+        if (added > 0 || reconciled) reminders();
         var references = new LinkedHashMap<String, Long>();
         for (int i = 0; i < results.size(); i++) {
             var key = CourseLinks.assignmentKey(scan.inputs().get(i).courseWork().link());

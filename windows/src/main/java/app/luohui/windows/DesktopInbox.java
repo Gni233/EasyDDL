@@ -48,7 +48,6 @@ import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
-import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
@@ -1612,12 +1611,21 @@ final class DesktopInbox {
         if (rows == null || rows.isEmpty()) return;
         long cutoff = CourseReview.cutoff(now, zone);
         var assignments = new LinkedHashSet<String>();
+        var events = new HashMap<Long, List<AgendaActivity>>();
         for (var item : items) {
             if (item.sample || item.kind != Kind.HOMEWORK
                     || CourseReview.target(provider, item.link, item.updated, item.due, cutoff) == null) continue;
             String key = CourseLinks.assignmentKey(item.link);
-            if (key != null) assignments.add(key);
+            if (key == null) continue;
+            assignments.add(key);
+            if (item.submitted && !hasCourseSubmission(item) && CourseChecks.rowReceipt(provider, key, rows) != null) {
+                var previous = CourseChecks.detail(directory(), provider, item.link, now, zone, null).receipt();
+                if (previous != null && previous.status() == CourseChecks.Status.SUBMITTED) {
+                    recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, previous.checkedAt());
+                }
+            }
         }
+        if (!events.isEmpty()) commitMerged(items, nextId, Map.of(), events);
         CourseChecks.record(directory(), provider, assignments, rows, now, zone);
     }
 
@@ -1666,10 +1674,6 @@ final class DesktopInbox {
                 + item.updated + '\n' + item.title + '\n' + item.due + '\n' + homeworkPatterns.fingerprint() + '\n' + scope + '\n' + evidence);
     }
 
-    boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
-        return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
-    }
-
     boolean bindCourseBackfill(List<CourseBackfill.Work> rows) throws IOException {
         return bindCourseBackfill(rows, Map.of());
     }
@@ -1709,25 +1713,93 @@ final class DesktopInbox {
         return result;
     }
 
-    boolean reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider,
-                            Set<String> reviewedCourses) throws IOException {
-        if (completed.isEmpty() && reopened.isEmpty()) return false;
-        long now = System.currentTimeMillis();
+    boolean saveCourseReceipt(Item item, CourseLinks.Provider provider, CourseChecks.Receipt receipt, long now) throws IOException {
+        if (receipt.reopens() && !CourseReview.exactClass(CourseReview.target(provider, item.link, item.updated, item.due, 0))) return false;
+        var events = new HashMap<Long, List<AgendaActivity>>();
+        var settled = applyCourseReceipt(item, provider, CourseLinks.assignmentKey(item.link), receipt, now, events);
+        if (settled == null) return false;
+        if (settled != item || !events.isEmpty()) {
+            var updated = items.stream().map(current -> current.id == item.id ? settled : current).toList();
+            commitMerged(updated, nextId, Map.of(), events);
+        }
+        return true;
+    }
+
+    boolean reconcileCourse(ChaoxingConnect.Scan scan, CourseLinks.Provider provider, Set<String> reviewedCourses,
+                            boolean statusOnly, long now) throws IOException {
+        var rows = scan.partial() || !scan.covered() || scan.backfill() == null ? List.<CourseBackfill.Work>of() : scan.backfill();
+        var completed = scan.completed();
+        if (completed.isEmpty() && rows.isEmpty()) return false;
         long cutoff = CourseReview.cutoff(now, zone);
-        var updated = items.stream().map(item -> {
-            if (item.sample || item.kind != Kind.HOMEWORK) return item;
-            if (provider != null) {
+        var updated = new ArrayList<>(items);
+        var events = new HashMap<Long, List<AgendaActivity>>();
+        for (int index = 0; index < updated.size(); index++) {
+            var item = updated.get(index);
+            if (item.sample || item.kind != Kind.HOMEWORK || !provider.accepts(item.link)) continue;
+            if (statusOnly) {
                 String course = CourseReview.target(provider, item.link, item.updated, item.due, cutoff);
-                if (!CourseReview.includes(reviewedCourses, course)) return item;
+                if (!CourseReview.includes(reviewedCourses, course)) continue;
             }
             String key = CourseLinks.assignmentKey(item.link);
-            if (key == null) return item;
-            if (completed.canReopen(key, reopened)) return item.submitted ? withDone(item, false, false, now) : item;
-            return completed.matches(key) ? withDone(item, true, true, now) : item;
-        }).toList();
+            if (key == null) continue;
+            if (item.submitted && !CourseLinks.matchesAssignment(key, scan.reportedCompleted())) {
+                var rework = CourseChecks.reopenReceipt(provider, key, rows);
+                if (rework != null) {
+                    var settled = applyCourseReceipt(item, provider, key, rework, now, events);
+                    if (settled != null) updated.set(index, settled);
+                }
+            } else if (!item.submitted && completed.matches(key)) {
+                var receipt = CourseChecks.rowReceipt(provider, key, rows);
+                if (receipt != null && receipt.status() == CourseChecks.Status.SUBMITTED) {
+                    var settled = applyCourseReceipt(item, provider, key, receipt, now, events);
+                    if (settled != null) updated.set(index, settled);
+                } else {
+                    var settled = withDone(item, true, true, now);
+                    if (settled != item) recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, now);
+                    updated.set(index, settled);
+                }
+            }
+        }
         if (updated.equals(items)) return false;
-        commit(updated, rule, feeds, nextId);
+        commitMerged(updated, nextId, Map.of(), events);
         return true;
+    }
+
+    private Item applyCourseReceipt(Item item, CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt,
+                                    long now, Map<Long, List<AgendaActivity>> events) throws IOException {
+        boolean reopens = item.submitted && receipt.reopens();
+        boolean preserveSubmission = item.submitted && !hasCourseSubmission(item);
+        var previous = reopens || preserveSubmission ? CourseChecks.detail(directory(), provider, item.link, now, zone, null).receipt() : null;
+        Long submittedAt = previous != null && previous.status() == CourseChecks.Status.SUBMITTED ? previous.checkedAt() : null;
+        if (reopens && submittedAt == null) {
+            submittedAt = preserveSubmission ? item.completedAt : activity(item.id).stream().filter(event -> event.type() == AgendaActivity.Type.SUBMITTED)
+                    .map(AgendaActivity::at).max(Long::compareTo).orElse(item.completedAt);
+        }
+        if (reopens && submittedAt != null && receipt.checkedAt() <= submittedAt) return null;
+        if (!CourseChecks.recordReceipt(directory(), provider, key, receipt, now, zone)) return null;
+        if (preserveSubmission && submittedAt != null) recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, submittedAt);
+        if (reopens) {
+            var updated = withDone(item, false, false, now);
+            if (updated != item) {
+                recordCourseActivity(events, item.id, AgendaActivity.Type.REOPENED, receipt.checkedAt());
+            }
+            return updated;
+        }
+        if (receipt.status() != CourseChecks.Status.SUBMITTED) return item;
+        var updated = withDone(item, true, true, now);
+        if (updated != item) recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, receipt.checkedAt());
+        return updated;
+    }
+
+    private boolean hasCourseSubmission(Item item) {
+        var past = activity(item.id);
+        long lastReopen = past.stream().filter(event -> event.type() == AgendaActivity.Type.REOPENED && event.source() == ItemRules.Source.CHAOXING)
+                .mapToLong(AgendaActivity::at).max().orElse(0);
+        return past.stream().anyMatch(event -> event.type() == AgendaActivity.Type.SUBMITTED && event.at() > lastReopen);
+    }
+
+    private static void recordCourseActivity(Map<Long, List<AgendaActivity>> events, long id, AgendaActivity.Type type, long when) {
+        recordActivity(events, id, new AgendaActivity(type, ItemRules.Source.CHAOXING, when));
     }
 
     void setWorkDetail(long id, WorkDetail detail) throws IOException {
@@ -2296,7 +2368,9 @@ final class DesktopInbox {
             if (changed) {
                 var existing = transferredHistory.getOrDefault(item.id, List.of());
                 for (var event : history.getOrDefault(item.id, List.of())) {
-                    if (existing.stream().noneMatch(old -> old.key().equals(event.key()))) mark = new AgendaUpdate(++sequence, item.id, event.key());
+                    if (event.type() != AgendaActivity.Type.SUBMITTED && existing.stream().noneMatch(old -> old.key().equals(event.key()))) {
+                        mark = new AgendaUpdate(++sequence, item.id, event.key());
+                    }
                 }
             }
             if (mark != null) kept.put(item.id, mark);

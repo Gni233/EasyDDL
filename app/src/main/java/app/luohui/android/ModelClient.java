@@ -64,6 +64,13 @@ final class ModelClient {
         return store.contains("encrypted");
     }
 
+    boolean usesSavedKey(String address) {
+        try {
+            String requested = endpoint(address).toString();
+            synchronized (MODEL_SETTINGS) { return hasKey() && configuration().url().equals(requested); }
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
+
     void configure(String url, String model, String suppliedKey) throws Exception {
         var draft = draft(url, model);
         String secret = pastedKey(suppliedKey);
@@ -87,11 +94,38 @@ final class ModelClient {
 
     void testConnection(String url, String model, String suppliedKey) throws Exception {
         var draft = draft(url, model);
+        var endpoint = URI.create(draft.url());
+        ModelConnection.checkTestReply(complete(endpoint, ModelConnection.testRequest(draft.model()).toString(),
+                requestSecret(endpoint, suppliedKey), 4_000, 10_000));
+    }
+
+    List<String> listModels(String url, String suppliedKey) throws Exception {
+        var endpoint = endpoint(url);
+        return fetchModels(ModelConnection.modelsEndpoint(endpoint), requestSecret(endpoint, suppliedKey));
+    }
+
+    private String requestSecret(URI endpoint, String suppliedKey) throws ModelConnection.Failure {
         String secret = pastedKey(suppliedKey);
         if (secret.isEmpty()) synchronized (MODEL_SETTINGS) {
-            if (configuration().url().equals(draft.url())) secret = readSecret();
+            if (configuration().url().equals(endpoint.toString())) secret = readSecret();
         }
-        ModelConnection.checkTestReply(complete(URI.create(draft.url()), ModelConnection.testRequest(draft.model()).toString(), secret, 4_000, 10_000));
+        return secret;
+    }
+
+    private static List<String> fetchModels(URI endpoint, String secret) throws Exception {
+        var connection = connection(endpoint, secret, 4_000, 10_000);
+        try {
+            connection.setRequestMethod("GET");
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) throw ModelConnection.modelListHttp(status);
+            try (InputStream input = connection.getInputStream()) {
+                return ModelConnection.modelIds(readBounded(input, 1_048_576));
+            }
+        } catch (IOException failure) {
+            throw ModelConnection.network(endpoint, failure);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private static Configuration draft(String url, String model) {
@@ -202,19 +236,13 @@ final class ModelClient {
     }
 
     private String complete(URI endpoint, String request, String secret, int connectTimeout, int readTimeout) throws Exception {
-        if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
         byte[] payload = request.getBytes(StandardCharsets.UTF_8);
-        HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection();
-        connection.setConnectTimeout(connectTimeout);
-        connection.setReadTimeout(readTimeout);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestMethod("POST");
-        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        connection.setRequestProperty("Accept", "application/json");
-        if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
-        connection.setDoOutput(true);
-        connection.setFixedLengthStreamingMode(payload.length);
+        HttpsURLConnection connection = connection(endpoint, secret, connectTimeout, readTimeout);
         try {
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(payload.length);
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(payload);
             }
@@ -222,7 +250,7 @@ final class ModelClient {
             if (status < 200 || status >= 300) throw ModelConnection.http(status);
             ModelUsage.Tokens measured = null;
             try (InputStream input = connection.getInputStream()) {
-                String raw = readBounded(input);
+                String raw = readBounded(input, 128_000);
                 measured = ModelUsage.tokens(raw);
                 return ModelConnection.content(raw);
             } finally {
@@ -235,6 +263,17 @@ final class ModelClient {
         }
     }
 
+    private static HttpsURLConnection connection(URI endpoint, String secret, int connectTimeout, int readTimeout) throws IOException {
+        if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
+        var connection = (HttpsURLConnection) endpoint.toURL().openConnection();
+        connection.setConnectTimeout(connectTimeout);
+        connection.setReadTimeout(readTimeout);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Accept", "application/json");
+        if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
+        return connection;
+    }
+
     private static URI endpoint(String raw) {
         URI uri;
         try {
@@ -245,8 +284,8 @@ final class ModelClient {
         if ("http".equalsIgnoreCase(uri.getScheme()) && ModelConnection.loopback(uri)) {
             throw new IllegalArgumentException("此地址指向当前 Android 设备。请填写这台设备可访问的 HTTPS 模型地址。");
         }
-        if ("http".equalsIgnoreCase(uri.getScheme()) && tailscaleAddress(uri.getHost())) {
-            throw new IllegalArgumentException("此地址使用 Tailscale 的 HTTP。请在模型所在设备启用 Tailscale Serve，并填写它提供的 HTTPS 地址。");
+        if ("http".equalsIgnoreCase(uri.getScheme()) && ModelConnection.tailscaleAddress(uri.getHost())) {
+            throw new IllegalArgumentException("此地址使用 Tailscale 的 HTTP。请在模型电脑运行 tailscale serve status，复制完整的 HTTPS 地址（含端口）。尚未配置时，请先启用 Tailscale Serve。");
         }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
                 uri.getRawQuery() != null || uri.getRawFragment() != null) {
@@ -255,13 +294,6 @@ final class ModelClient {
         String address = raw.trim().replaceFirst("/+$", "");
         if (address.endsWith("/chat/completions")) return URI.create(address);
         return URI.create(address + (uri.getPath().isEmpty() || uri.getPath().equals("/") ? "/v1" : "") + "/chat/completions");
-    }
-
-    private static boolean tailscaleAddress(String host) {
-        if (host == null) return false;
-        String name = host.toLowerCase(java.util.Locale.ROOT);
-        return name.endsWith(".ts.net") || name.startsWith("[fd7a:115c:a1e0:")
-                || name.matches("100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\\.\\d{1,3}){2}");
     }
 
     private String readKey() throws Exception {
@@ -284,12 +316,12 @@ final class ModelClient {
         return generator.generateKey();
     }
 
-    private static String readBounded(InputStream input) throws Exception {
+    private static String readBounded(InputStream input, int limit) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[4_096];
         int count;
         while ((count = input.read(buffer)) != -1) {
-            if (output.size() + count > 128_000) throw ModelConnection.tooLong();
+            if (output.size() + count > limit) throw ModelConnection.tooLong();
             output.write(buffer, 0, count);
         }
         return new String(output.toByteArray(), StandardCharsets.UTF_8);

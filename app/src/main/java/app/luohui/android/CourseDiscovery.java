@@ -544,7 +544,9 @@ final class CourseDiscovery {
     private void finishReceipt() {
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, !coursePartial, !courseUnresolved);
         var status = confirmed.status(assignmentKey, submitted, pending, reopened, !coursePartial, !courseUnresolved);
-        if (status == CourseSubmission.Status.PENDING && coursePartial) status = CourseSubmission.Status.UNKNOWN;
+        if (coursePartial && (status == CourseSubmission.Status.PENDING || status == CourseSubmission.Status.REOPENED)) {
+            status = CourseSubmission.Status.UNKNOWN;
+        }
         long now = System.currentTimeMillis();
         var receipt = CourseChecks.targetedReceipt(provider, assignmentKey, status, receiptPages, now);
         long unconfirmedAt = receipt == null && !coursePartial && !courseUnresolved && status == CourseSubmission.Status.UNKNOWN
@@ -578,11 +580,10 @@ final class CourseDiscovery {
         }
         backfill.addAll(verifiedRows);
         var limited = !reviewedCourses.isEmpty() ? reviewedCourses : courseStatusOnly() ? trackedCourses : Set.<String>of();
-        var canReopen = complete && covered ? reopened.stream().filter(key -> !CourseLinks.matchesAssignment(key, submitted))
-                .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
+        var exactRows = classRead != null && classRead.rows() != null ? classRead.rows() : List.<CourseBackfill.Work>of();
         var checkpoint = classRead != null && classRead.rows() != null ? classRead.target() : null;
-        if (confirmed.isEmpty() && canReopen.isEmpty() && verifiedRows.isEmpty()) settleCourse(complete, checkpoint);
-        else CourseSync.reconcile(context, confirmed, canReopen, provider, scope, limited, !reviewedCourses.isEmpty(), verifiedRows, saved -> {
+        if (confirmed.isEmpty() && exactRows.isEmpty()) settleCourse(complete, checkpoint);
+        else CourseSync.reconcile(context, confirmed, Set.copyOf(submitted), provider, scope, limited, !reviewedCourses.isEmpty(), exactRows, saved -> {
             if (!closed) settleCourse(complete && saved, checkpoint);
         });
     }

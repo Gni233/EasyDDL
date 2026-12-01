@@ -206,7 +206,7 @@ final class ChaoxingConnect {
         }
         var status = observed.completed.status(key, observed.reportedCompleted, observed.pending, reopened,
                 !observed.partial, observed.covered);
-        if (status == CourseSubmission.Status.PENDING && observed.partial) return null;
+        if (observed.partial && status != CourseSubmission.Status.SUBMITTED) return null;
         return CourseChecks.targetedReceipt(provider.core(), key, status, pages, now);
     }
 

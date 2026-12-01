@@ -58,6 +58,7 @@ public final class CourseChecksCases {
         require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
                 && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
         targeted(data, later);
+        targetedSubmissionTime(later);
         exactDetail(data, later);
         unconfirmed(data, later);
         noticeCoverage(data, later);
@@ -166,7 +167,8 @@ public final class CourseChecksCases {
         var variant = WORK.replace("clazzId", "classId");
         var key = CourseLinks.assignmentKey(variant);
         var retry = statusRow(WORK, "待重做");
-        var page = new JSONObject().put("capturedAt", now - 100).put("rows", new JSONArray()
+        String list = "https://mooc.mooc.ucas.edu.cn/work/worklist?courseId=543&clazzId=7";
+        var page = new JSONObject().put("page", list).put("capturedAt", now - 100).put("rows", new JSONArray()
                 .put(retry).put(statusRow(OTHER_CLASS, "待提交")));
         var receipt = CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page), now);
         require(receipt != null && receipt.reopens() && receipt.status() == CourseChecks.Status.RETRY && receipt.checkedAt() == now - 100,
@@ -178,12 +180,52 @@ public final class CourseChecksCases {
                 new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, previous), now, ZONE),
                 "late receipt cannot change a newer rework status");
         require(CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page,
-                new JSONObject().put("rows", new JSONArray().put(statusRow(WORK, "可补交")))), now) == null,
+                new JSONObject().put("page", list + "&page=2").put("rows", new JSONArray().put(statusRow(WORK, "可补交")))), now) == null,
                 "conflicting rework statuses leave prior proof in place");
+        var laterPage = new JSONObject().put("page", list + "&page=2").put("capturedAt", now)
+                .put("rows", new JSONArray().put(statusRow(WORK.replace("workId=102", "workId=103"), "待提交")));
+        require(receipt.equals(CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page, laterPage), now)),
+                "a later page without this assignment cannot replace its observed time");
+        laterPage.put("page", list.replace("clazzId=7", "clazzId=8"));
+        require(CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(page, laterPage), now) == null,
+                "the same host and path do not prove a different class list");
+        var compatiblePage = new JSONObject().put("page", list).put("capturedAt", now)
+                .put("rows", new JSONArray().put(statusRow(WORK + "&answerId=19", "待重做")));
+        require(CourseChecks.targetedReceipt(PROVIDER, key, CourseSubmission.Status.REOPENED, List.of(compatiblePage), now) == null,
+                "a merely compatible row cannot reopen a submitted assignment");
+        var exact = row(WORK, "待重做", now);
+        var variantWithAnswer = row(WORK + "&answerId=19", "待重做", now + 1);
+        require(CourseChecks.reopenReceipt(PROVIDER, key, List.of(exact, variantWithAnswer)).equals(new CourseChecks.Receipt(CourseChecks.Status.RETRY, now)),
+                "an exact class observation supplies the rework receipt time");
+        require(CourseChecks.reopenReceipt(PROVIDER, key, List.of(variantWithAnswer)) == null
+                && CourseChecks.reopenReceipt(PROVIDER, key, List.of(exact, row(WORK, "待提交", now))) == null
+                && CourseChecks.reopenReceipt(PROVIDER, key, List.of(row(OTHER_CLASS, "待重做", now))) == null,
+                "an incomplete match, conflicting pending row, or different class cannot reopen the assignment");
     }
 
     private static JSONObject statusRow(String address, String status) {
         return new JSONObject().put("url", address).put("status", status);
+    }
+
+    private static void targetedSubmissionTime(long now) {
+        String key = CourseLinks.assignmentKey(WORK);
+        var exact = new JSONObject().put("capturedAt", now - 2_000).put("explicitCompleted", new JSONArray().put(WORK));
+        var another = new JSONObject().put("capturedAt", now).put("explicitCompleted", new JSONArray().put(OTHER_CLASS));
+        var variant = new JSONObject().put("capturedAt", now - 1_000)
+                .put("explicitCompleted", new JSONArray().put(WORK + "&answerId=19"));
+        var generic = new JSONObject().put("capturedAt", now).put("completed", new JSONArray().put(WORK));
+        var submitted = CourseSubmission.Status.SUBMITTED;
+        var original = new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, now - 2_000);
+        require(original.equals(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(exact, another, generic), now)),
+                "unrelated or generic completion pages cannot advance the explicit submission observation");
+        require(original.equals(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(exact, variant), now)),
+                "only the exact row could have confirmed a partial submission check");
+        require(new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, now - 1_000)
+                .equals(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(variant, another), now)),
+                "an already confirmed compatible submission uses its own observation");
+        require(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(another, generic), now) == null
+                && CourseChecks.targetedReceipt(CourseLinks.Provider.CHAOXING, key, submitted, List.of(exact), now) == null,
+                "no receipt without explicit matching evidence from the accepted provider");
     }
 
     private static CourseBackfill.Work row(String address, String status, long time) {

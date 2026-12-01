@@ -185,25 +185,54 @@ public final class CourseChecks {
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
                                           List<JSONObject> pages, long now) {
         if (key == null || pages.isEmpty() || verified == CourseSubmission.Status.UNKNOWN) return null;
-        long checkedAt = pages.stream().mapToLong(page -> HomeworkDates.observedAt(page.optLong("capturedAt"), now)).max().orElse(now);
-        if (verified == CourseSubmission.Status.SUBMITTED) return new Receipt(Status.SUBMITTED, checkedAt);
+        if (verified == CourseSubmission.Status.SUBMITTED) return targetedSubmission(provider, key, pages, now);
+        boolean reopening = verified == CourseSubmission.Status.REOPENED;
+        long checkedAt = reopening ? 0 : pages.stream()
+                .mapToLong(page -> HomeworkDates.observedAt(page.optLong("capturedAt"), now)).max().orElse(now);
         Status status = null;
         for (var page : pages) {
+            String list = page.optString("page");
+            if (reopening && (!provider.accepts(list) || !CourseLinks.assignmentListFor(key, list))) return null;
             var rows = page.optJSONArray("rows");
             if (rows == null) return null;
             for (int i = 0; i < rows.length(); i++) {
                 var row = rows.optJSONObject(i);
                 if (row == null) continue;
                 var address = row.optString("url");
-                if (!provider.accepts(address) || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address)) == 0) continue;
+                if (!provider.accepts(address)) continue;
+                int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address));
+                if (match == 0) continue;
                 var observed = Status.open(row.optString("status").strip());
                 if (observed == null || status != null && status != observed) return null;
                 status = observed;
+                if (reopening && match == 2) {
+                    checkedAt = Math.max(checkedAt, HomeworkDates.observedAt(page.optLong("capturedAt"), now));
+                }
             }
         }
-        if (status == null) return null;
+        if (status == null || checkedAt == 0) return null;
         var receipt = new Receipt(status, checkedAt);
-        return receipt.reopens() == (verified == CourseSubmission.Status.REOPENED) ? receipt : null;
+        return receipt.reopens() == reopening ? receipt : null;
+    }
+
+    private static Receipt targetedSubmission(CourseLinks.Provider provider, String key, List<JSONObject> pages, long now) {
+        long exactAt = 0;
+        long compatibleAt = 0;
+        for (var page : pages) {
+            var explicit = page.optJSONArray("explicitCompleted");
+            if (explicit == null || explicit.length() > 300) continue;
+            long observed = HomeworkDates.observedAt(page.optLong("capturedAt"), now);
+            for (int index = 0; index < explicit.length(); index++) {
+                String address = explicit.optString(index);
+                if (!provider.accepts(address)) continue;
+                int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address));
+                if (match == 2) exactAt = Math.max(exactAt, observed);
+                else if (match == 1) compatibleAt = Math.max(compatibleAt, observed);
+            }
+        }
+        // A partial scan can only have confirmed the exact match.
+        long observed = exactAt == 0 ? compatibleAt : exactAt;
+        return observed > 0 ? new Receipt(Status.SUBMITTED, observed) : null;
     }
 
     public static synchronized boolean recordReceipt(Path directory, CourseLinks.Provider provider, String assignment,
@@ -291,6 +320,17 @@ public final class CourseChecks {
             latest = Math.max(latest, row.observedAt());
         }
         return status == null ? null : new Receipt(status, latest);
+    }
+
+    /** A complete class can reopen an assignment only with an unopposed, exact rework row. */
+    public static Receipt reopenReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
+        if (!CourseLinks.fullAssignmentIdentity(assignment)) return null;
+        var proof = rowReceipt(provider, assignment, rows);
+        if (proof == null || !proof.reopens()) return null;
+        long exactAt = rows.stream()
+                .filter(row -> provider.accepts(row.address()) && CourseLinks.assignmentMatch(assignment, row.key()) == 2)
+                .mapToLong(CourseBackfill.Work::observedAt).max().orElse(0);
+        return exactAt > 0 ? new Receipt(proof.status(), exactAt) : null;
     }
 
     private static void write(Path file, Saved saved) throws IOException {
