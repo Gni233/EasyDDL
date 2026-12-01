@@ -55,8 +55,25 @@ public final class Timeline {
 
     public record Day(LocalDate date, int count) {}
     public record Slot(Day day, int left, boolean above) {}
+    public record Rows(int upperRows, int lowerRows) {}
 
     public record Layout(List<Slot> slots, int width, int cellWidth, int anchor, int recentStart, int upperRows, int lowerRows) {
+        public Rows visibleRows(int viewportLeft, int viewportWidth) {
+            if (viewportWidth <= 0 || cellWidth <= 0) return new Rows(0, 0);
+            long viewportRight = (long) viewportLeft + viewportWidth;
+            // A branch extends to the right of its date and can remain visible after the date has scrolled away.
+            long branchWidth = 2L * cellWidth;
+            int upper = 0;
+            int lower = 0;
+            for (Slot slot : slots) {
+                if (slot.left >= viewportRight) break;
+                if (slot.day.count <= 0 || slot.left + branchWidth <= viewportLeft) continue;
+                if (slot.above) upper = Math.max(upper, slot.day.count);
+                else lower = Math.max(lower, slot.day.count);
+            }
+            return new Rows(upper, lower);
+        }
+
         public int scrollStart(int viewport, boolean recentOnly) {
             return Math.max(recentOnly ? recentStart : 0, anchor + cellWidth / 2 - viewport / 2);
         }
