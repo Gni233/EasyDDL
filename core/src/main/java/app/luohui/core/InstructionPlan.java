@@ -132,6 +132,18 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         public Snapshot withApplications(Map<String, String> names) {
             return new Snapshot(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, names, implicitIntakeDefaults);
         }
+
+        Snapshot withUnconfiguredIntake() {
+            // Nothing in the built-in source list has been confirmed on this profile.
+            var unset = intake.editCommon(java.util.EnumSet.noneOf(Intake.Source.class), intake.kinds(), intake.reminderHours(),
+                    intake.notifyChanges(), intake.keywords());
+            return new Snapshot(unset, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, applications, false);
+        }
+
+        private Snapshot forNamedIntake(String text) {
+            return implicitIntakeDefaults && ChatGroups.NAMED_GROUP.matcher(FeedReader.withoutLinks(text)).find()
+                    ? withUnconfiguredIntake() : this;
+        }
     }
 
     public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items) {
@@ -163,18 +175,18 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 chatFilters, websiteCorrection, false);
     }
 
-    InstructionPlan withInitialNamedChatIntake() {
-        return new InstructionPlan(before, intake, intakeText, items, requirement, website, group, query, action,
+    InstructionPlan withInitialNamedChatIntake(Snapshot actual) {
+        return new InstructionPlan(actual, intake, intakeText, items, requirement, website, group, query, action,
                 adjustment, memoryProposal, chatFilters, websiteCorrection, true);
     }
 
     InstructionPlan withChatFilters(List<ChatGroups.Filter> filters, String instruction) {
         return new InstructionPlan(before, intake, intakeText, items, instruction, website, group, query, action,
-                adjustment, memoryProposal, filters);
+                adjustment, memoryProposal, filters, websiteCorrection, initialNamedChatIntake);
     }
 
     InstructionPlan retainOtherSources() {
-        if (intake == null || intake.stop() != null) return this;
+        if (initialNamedChatIntake || intake == null || intake.stop() != null) return this;
         return new InstructionPlan(before, retainedIntake(), intakeText, items, requirement, website, group, query, action,
                 adjustment, memoryProposal, chatFilters);
     }
@@ -287,16 +299,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (adjustment != null) return adjustment.prepare(before);
         var verb = INTAKE_VERB.matcher(Intake.normalize(intakeText));
         boolean additional = verb.find() && verb.group("additional") != null;
-        var previous = before.intake;
-        var draft = intake;
-        if (initialNamedChatIntake) {
-            // The built-in sources are placeholders until a new profile confirms a scope.
-            previous = previous.editCommon(java.util.EnumSet.noneOf(Intake.Source.class), previous.kinds(),
-                    previous.reminderHours(), previous.notifyChanges(), previous.keywords());
-            if (draft != null) draft = new ModelRules.Draft(previous.withChatAdditions(draft.rule().chatAdditions()), List.of());
-        } else if ((retainOtherSources || additional) && draft != null && draft.stop() == null) {
-            draft = retainedIntake();
-        }
+        var previous = initialNamedChatIntake ? before.withUnconfiguredIntake().intake : before.intake;
+        var draft = !initialNamedChatIntake && (retainOtherSources || additional) && intake != null && intake.stop() == null
+                ? retainedIntake() : intake;
         var base = draft == null ? null : IntakeConnections.prepare(previous, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
         if (!chatFilters.isEmpty()) {
@@ -518,9 +523,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
                     || SCOPED_REMINDER.matcher(text).find() && !text.contains("默认") && !text.contains("统一")) throw item;
+            var planning = before.forNamedIntake(text);
+            if (planning != before) {
+                var routes = ApplicationIntake.initialConnectorRequests(text);
+                if (routes.stream().anyMatch(AppNotice.Request::namedChat)) {
+                    return AppNotice.localCombined(routes, before, List.of()).plan();
+                }
+            }
             var parts = mixedChatParts(text);
-            var draft = parts == null ? ModelRules.localDraft(text, before.intake) : localMixedChat(before.intake, parts);
-            return new InstructionPlan(before, draft, text, null, original, null, null, null, null);
+            var draft = parts == null ? ModelRules.localDraft(text, planning.intake) : localMixedChat(planning.intake, parts);
+            var plan = new InstructionPlan(planning, draft, text, null, original, null, null, null, null);
+            return planning == before ? plan : plan.withInitialNamedChatIntake(before);
         }
     }
 
@@ -678,7 +691,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                             String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)))
                             .retainingApplications(before.items);
         }
-        ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : modelIntake(name, intakeText, before, complete);
+        var planning = before.forNamedIntake(intakeText);
+        ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : modelIntake(name, intakeText, planning, complete);
         AgendaQuery query = null;
         if (!queryParts.isEmpty()) {
             var queryText = String.join("，", queryParts);
@@ -694,7 +708,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scopedToPrevious(previous);
             }
         }
-        return new InstructionPlan(before, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+        var plan = new InstructionPlan(planning, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+        return planning == before ? plan : plan.withInitialNamedChatIntake(before);
     }
 
     private record ChatParts(List<String> additions, String other) {}
@@ -898,7 +913,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var draft = intake == null ? new ModelRules.Draft(before.intake, List.of()) : intake;
         return new InstructionPlan(before, draft.withCalendar(request), intakeText, items, original, website, group, query, action,
-                adjustment, memoryProposal);
+                adjustment, memoryProposal, chatFilters, websiteCorrection, initialNamedChatIntake);
     }
 
     private record CalendarParts(String other, CalendarFeed.IntakeRequest request) {}
@@ -909,7 +924,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         var draft = intake == null ? new ModelRules.Draft(before.intake, List.of()) : intake;
         return new InstructionPlan(before, draft.withWebAddress(request), intakeText, items, original, website, group, query, action,
-                adjustment, memoryProposal);
+                adjustment, memoryProposal, chatFilters, websiteCorrection, initialNamedChatIntake);
     }
 
     public static InstructionPlan addressFollowUp(String text, Snapshot before) {

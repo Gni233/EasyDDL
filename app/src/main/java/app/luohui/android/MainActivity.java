@@ -1821,7 +1821,7 @@ public final class MainActivity extends Activity {
                         return () -> presentPlan(fallback);
                     }
                     var drafts = applicationDrafts(routed, catalog, bindings);
-                    var combined = AppNotice.combined(routed, drafts, snapshot, instruction -> model.instructionPlan(instruction, snapshot, null),
+                    var combined = AppNotice.combined(routed, drafts, snapshot, (instruction, planning) -> model.instructionPlan(instruction, planning, null),
                             draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()));
                     return () -> presentApplicationDraft(combined);
                 };
@@ -1831,7 +1831,7 @@ public final class MainActivity extends Activity {
         if (drafts.isEmpty()) return null;
         var snapshot = preferences.ruleSnapshot();
         return () -> {
-            var combined = AppNotice.combined(requests, drafts, snapshot, remote ? instruction -> model.instructionPlan(instruction, snapshot, null) : null,
+            var combined = AppNotice.combined(requests, drafts, snapshot, remote ? (instruction, planning) -> model.instructionPlan(instruction, planning, null) : null,
                     remote ? draft -> model.appNoticeScope(draft.requirement(), draft.currentScope(), snapshot.memory()) : null);
             return () -> presentApplicationDraft(combined);
         };

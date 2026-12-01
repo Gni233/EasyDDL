@@ -69,6 +69,7 @@ public final class ApplicationIntakeCases {
         verifySharedKeywords();
         verifyConjunctiveKeywords();
         verifyFirstNamedChatIntake();
+        verifyFirstConnectorIntake();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -110,6 +111,48 @@ public final class ApplicationIntakeCases {
         var explicitBroad = ApplicationIntake.input(broad, List.of(name)).local();
         var broadRule = AppNotice.localCombined(explicitBroad, fresh, drafts).plan().prepare(true).rule();
         require(!broadRule.chatRoutes(Intake.Source.QQ, "其他群").isEmpty(), "an explicit broad source stays available");
+    }
+
+    private static void verifyFirstConnectorIntake() {
+        var defaults = Intake.Rule.defaults();
+        var fresh = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty(),
+                false, List.of(), java.util.Map.of(), true);
+        var existing = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        String separate = "汇入 QQ 群「C 语言」的作业、微信群「物理实验」的作业";
+        String joined = "汇入 QQ 群「C 语言」和微信群「物理实验」的作业";
+        for (String text : List.of(separate, joined, "只" + separate, "只" + joined)) {
+            var preview = connectorPlan(text, fresh);
+            var rule = preview.prepare().rule();
+            require(preview.before().equals(fresh) && rule.sources().isEmpty(), "plan retains the actual unmodified snapshot");
+            require(rule.chatRoutes(qq, "C 语言").size() == 1 && rule.chatRoutes(wechat, "物理实验").size() == 1
+                            && rule.chatRoutes(qq, "").isEmpty() && rule.chatRoutes(wechat, "陌生群").isEmpty(),
+                    "ordinary and exclusive first commands scope local connector intake to the two named groups");
+        }
+        var single = connectorPlan("只汇入指定 QQ 群「C 语言」的作业", fresh).prepare().rule();
+        require(!single.chatRoutes(qq, "C 语言").isEmpty() && single.chatRoutes(qq, "C 语言旁听").isEmpty()
+                        && !single.usesSource(wechat), "a first single-group command keeps only its exact scope");
+        require(!connectorPlan(joined, existing).prepare().rule().chatRoutes(wechat, "已授权的其他群").isEmpty(),
+                "a saved or previously authorized platform scope stays available for an ordinary addition");
+        for (String text : List.of(separate, "只" + separate)) {
+            var course = connectorPlan(text + "和学习通的作业", fresh).prepare();
+            require(course.connections().course() == IntakeConnections.Course.CHAOXING && course.rule().courseHomework()
+                            && course.rule().chatRoutes(wechat, "").isEmpty(), "a separately requested course is kept alongside named groups");
+        }
+        var words = connectorPlan(joined + "，关键词是指针，排除转发", fresh).prepare().rule();
+        require(words.chatRoutes(qq, "C 语言").stream().anyMatch(route -> route.keywords().equals(List.of("指针"))
+                        && route.excludedKeywords().contains("转发")), "named chat keeps specific keywords and exclusions");
+        var term = connectorPlan("汇入本学期 QQ 课程群作业，再收微信群「物理实验」的作业", fresh).prepare().rule();
+        require(term.usesAutomaticQqCourses() && term.chatRoutes(wechat, "").isEmpty(),
+                "the current-term QQ match remains when adding an exact WeChat group");
+    }
+
+    private static InstructionPlan connectorPlan(String instruction, InstructionPlan.Snapshot before) {
+        var input = ApplicationIntake.input(instruction, List.of());
+        var requests = input == null ? List.<AppNotice.Request>of() : input.local();
+        return requests.isEmpty() ? InstructionPlan.local(instruction, before)
+                : AppNotice.localCombined(requests, before, List.of()).plan();
     }
 
     private static void verifyLocal(ApplicationIntake.Input input) {

@@ -3863,7 +3863,7 @@ public final class Workbench {
                         return (Runnable) () -> presentPlan(fallback);
                     }
                     var drafts = applicationDrafts(routed, catalog, bindings);
-                    var combined = AppNotice.combined(routed, drafts, snapshot, instruction -> model.instructionPlan(config, instruction, snapshot, null),
+                    var combined = AppNotice.combined(routed, drafts, snapshot, (instruction, planning) -> model.instructionPlan(config, instruction, planning, null),
                             draft -> model.appNoticeScope(config, draft.requirement(), draft.currentScope(), snapshot.memory()));
                     return (Runnable) () -> presentApplicationDraft(combined);
                 }, Runnable::run, retry);
@@ -3877,7 +3877,7 @@ public final class Workbench {
             var snapshot = inbox.ruleSnapshot();
             if (remote) {
                 startModelDraft(() -> {
-                    var plan = AppNotice.dedicatedPlan(dedicated, snapshot, instruction -> model.instructionPlan(config, instruction, snapshot, null));
+                    var plan = AppNotice.dedicatedPlan(dedicated, snapshot, (instruction, planning) -> model.instructionPlan(config, instruction, planning, null));
                     var changes = AppNotice.preview(drafts, draft -> model.appNoticeScope(config, draft.requirement(), draft.currentScope(), snapshot.memory()));
                     return new AppNotice.Combined(plan, changes);
                 }, combined -> confirmPlan(combined.plan(), null, combined.apps()), retry);

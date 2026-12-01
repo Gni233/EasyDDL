@@ -21,6 +21,7 @@ public final class ApplicationIntake {
     private static final Pattern ADDRESS = Pattern.compile("https?://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern BETWEEN_ROUTES = Pattern.compile("(?:[\\s，,、。；;！!？?]|也|再|和|与|以及|还有|另外|同时|并且?|又|请|帮我|我想|我希望|我需要|希望|想要|需要)*");
     private static final Pattern LOCAL_SEPARATOR = Pattern.compile("[，,、；;\\r\\n]|(?:和|与|及|以及|还有|同时|并且)\\s*$");
+    private static final Pattern INITIAL_ONLY = Pattern.compile("^\\s*(?:只|仅)\\s*(?=汇入)");
     private static final Pattern LOCAL_LEAD = Pattern.compile("(?:\\s|请|帮我|我想|我希望|以后|今后|后续|持续|一直|再|也|一起|汇入|接入|留意|留心|跟进|关注|收录|收集|收一下|盯着|从|把|另外|同时)*");
     private static final Pattern LOCAL_HEAD = Pattern.compile("^\\s*(?:都\\s*(?=有新))?(?:(?:里面|里|上|中)?\\s*(?:的|有(?=新)|发了|发的|发布了|发布的|发来|收到))?\\s*"
             + "(?:新的|新(?=作业|报名|资料|会议|日程))?\\s*");
@@ -62,6 +63,15 @@ public final class ApplicationIntake {
     }
 
     public static Input input(String instruction, Iterable<String> localNames) {
+        return input(instruction, localNames, false);
+    }
+
+    static List<AppNotice.Request> initialConnectorRequests(String instruction) {
+        var input = input(INITIAL_ONLY.matcher(instruction).replaceFirst(""), List.of(), true);
+        return input == null ? List.of() : input.local();
+    }
+
+    private static Input input(String instruction, Iterable<String> localNames, boolean includeIndependentConnectors) {
         if (!mayRoute(instruction)) return null;
         StringBuilder masked = new StringBuilder();
         var links = new ArrayList<Link>();
@@ -103,7 +113,7 @@ public final class ApplicationIntake {
         }
         hints.sort(Comparator.comparingInt(Hint::start));
         var input = new Input(text, List.copyOf(hints), List.copyOf(links));
-        if (!apps.isEmpty()) return input;
+        if (includeIndependentConnectors || !apps.isEmpty()) return input;
         var local = input.local();
         String shared = input.sharedConnectorTail();
         if (!shared.isEmpty()) {

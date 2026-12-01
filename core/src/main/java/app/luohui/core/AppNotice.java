@@ -40,6 +40,10 @@ public final class AppNotice {
             return (builtIn(name) && !name.equals("轻松汇")) || name.matches("网页|网站|日历|我的日历|课程平台")
                     || ChatGroups.startsWithGroup(clause) || STANDARD_CLAUSE.matcher(Intake.normalize(clause)).matches();
         }
+
+        boolean namedChat() {
+            return chatFilter != null || dedicated() && ChatGroups.NAMED_GROUP.matcher(clause).lookingAt();
+        }
     }
 
     public record Settings(Map<String, Binding> bindings, Map<String, String> names) {
@@ -94,16 +98,15 @@ public final class AppNotice {
                                     DedicatedModel dedicatedModel, ScopeModel scopeModel) throws Exception {
         String instruction = dedicatedInstruction(requests);
         var groups = requests.stream().map(Request::chatFilter).filter(Objects::nonNull).collect(Collectors.toList());
-        var plan = instruction.isEmpty() ? null : dedicatedPlan(instruction, before, dedicatedModel);
+        var planning = before.implicitIntakeDefaults() && requests.stream().anyMatch(Request::namedChat)
+                ? before.withUnconfiguredIntake() : before;
+        var plan = instruction.isEmpty() ? null : dedicatedPlan(instruction, planning, dedicatedModel);
         if (!groups.isEmpty()) {
-            if (plan == null) plan = new InstructionPlan(before, null, "", null);
+            if (plan == null) plan = new InstructionPlan(planning, null, "", null);
             plan = plan.withChatFilters(groups, requests.stream().map(Request::clause).collect(Collectors.joining("，")));
         }
         if (plan != null && drafts.isEmpty()) plan = plan.retainOtherSources();
-        else if (plan != null && before.implicitIntakeDefaults() && requests.stream().filter(Request::dedicated)
-                .allMatch(request -> request.chatFilter() != null || ChatGroups.NAMED_GROUP.matcher(request.clause()).lookingAt())) {
-            plan = plan.withInitialNamedChatIntake();
-        }
+        if (plan != null && planning != before) plan = plan.withInitialNamedChatIntake(before);
         return new Combined(plan, preview(drafts, scopeModel));
     }
 
@@ -118,7 +121,7 @@ public final class AppNotice {
     }
 
     @FunctionalInterface public interface DedicatedModel {
-        InstructionPlan plan(String instruction) throws Exception;
+        InstructionPlan plan(String instruction, InstructionPlan.Snapshot before) throws Exception;
     }
 
     public static InstructionPlan dedicatedPlan(String instruction, InstructionPlan.Snapshot before, DedicatedModel model) throws Exception {
@@ -126,7 +129,7 @@ public final class AppNotice {
         try { plan = InstructionPlan.local(instruction, before); }
         catch (IllegalArgumentException unresolved) {
             if (model == null) throw unresolved;
-            plan = model.plan(instruction);
+            plan = model.plan(instruction, before);
         }
         if (plan.prepare(true) == null || plan.stoppingOnly()) throw new IllegalArgumentException("请明确这次要接入的来源和范围。");
         return plan;
