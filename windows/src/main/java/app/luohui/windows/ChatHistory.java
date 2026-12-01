@@ -562,7 +562,7 @@ final class ChatHistory {
             String origin = text(fields[1]).strip();
             String body = text(fields[3]).strip();
             if (origin.isBlank() || origin.length() > 200 || body.isBlank() || body.length() > 12_000) return null;
-            if (rule.currentQqCourses() && !ChatGroups.allowsGroup(rule, channel.source, origin)) return null;
+            if ((channel == Channel.WECHAT || rule.currentQqCourses()) && !ChatGroups.allowsGroup(rule, channel.source, origin)) return null;
             LocalDateTime sentAt = LocalDateTime.parse(text(fields[2]));
             long received = sentAt.atZone(zone).toInstant().toEpochMilli();
             var check = app.luohui.core.IntakeProbe.history(rule, channel.source, origin, body, received, zone, homeworkSince, learned);
@@ -587,6 +587,11 @@ final class ChatHistory {
     }
 
     static String evidenceKey(String protocol, String origin, String body, long time) {
+        return protocol + ":2:" + origin.replaceAll("\\s+", "") + '\n' + time + '\n'
+                + body.strip().replaceAll("\\s+", " ");
+    }
+
+    static String legacyEvidenceKey(String protocol, String origin, String body, long time) {
         return protocol + ':' + origin.replaceAll("\\s+", "") + '\n' + time + '\n' + body.replaceAll("\\s+", "");
     }
 

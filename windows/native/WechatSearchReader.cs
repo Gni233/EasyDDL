@@ -225,7 +225,7 @@ internal sealed class WechatSearchReader : ChatWindowInteraction
 
     private static string Locator(Message message)
     {
-        return ChatHistoryDates.WireTime(message.Time) + "\n" + message.Author + "\n" + Regex.Replace(message.Body, @"\s+", "");
+        return ChatHistoryDates.WireTime(message.Time) + "\n" + message.Author + "\n" + Regex.Replace(message.Body.Trim(), @"\s+", " ");
     }
 
     private async Task<string> CopyOriginal(IntPtr window, Point point, ClipboardBorrow clipboard)

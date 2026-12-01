@@ -280,7 +280,7 @@ public final class Intake {
 
         public boolean acceptsChatRoute(Source source, String confirmedGroup, Rule route) {
             // The base QQ route may already be bound to a longer verified group title.
-            if (route.equals(forSource(source)) && chatOverride(source, confirmedGroup) == null) {
+            if (source == Source.QQ && route.equals(forSource(source)) && chatOverride(source, confirmedGroup) == null) {
                 return chatRoutes(source).contains(route);
             }
             return chatRoutes(source, confirmedGroup).contains(route);

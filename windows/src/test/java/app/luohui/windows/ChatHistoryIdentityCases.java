@@ -1,0 +1,111 @@
+package app.luohui.windows;
+
+import app.luohui.core.ChatNoticeParts;
+import app.luohui.core.CourseLinks;
+import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.InstructionPlan;
+import app.luohui.core.Intake;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Base64;
+import java.util.Set;
+
+public final class ChatHistoryIdentityCases {
+    private static final ZoneId ZONE = ZoneId.systemDefault();
+    private static final String WORK = "https://mooc.mooc.ucas.edu.cn/work/task?courseId=269&clazzId=137&workId=38";
+    private static final String GROUP = "工程制图讨论群";
+    private static final String SIBLING = "工程制图讨论旁听群";
+
+    public static void main(String[] args) throws Exception {
+        var file = Files.createTempDirectory("chat-window-proof-").resolve("inbox.properties");
+        var inbox = new DesktopInbox(file, ZONE);
+        var chat = InstructionPlan.local("汇入微信群「" + GROUP + "」的作业", inbox.ruleSnapshot());
+        require(inbox.applyPlan(chat, chat.prepare()), "apply the confirmed chat rule");
+        var course = InstructionPlan.local("也汇入国科大在线作业", inbox.ruleSnapshot());
+        require(inbox.applyPlan(course, course.prepare()), "add the formal course");
+
+        var time = LocalDateTime.now(ZONE).minusHours(1).withSecond(0).withNano(0);
+        long sent = stamp(time);
+        long officialTime = stamp(time.plusMinutes(10));
+        var lateTime = time.minusMinutes(9);
+        String first = "第3次作业已发布\n配套文件 AB C\n" + WORK;
+        String second = "第3次作业已发布\n配套文件 A BC\n" + WORK;
+        String earlier = "第3次作业已发布\n旧版配套说明\n" + WORK;
+
+        var legacy = legacyOriginal(first, sent).withChatRoute(route(inbox));
+        long originalId = inbox.capture(legacy).id();
+        var reference = inbox.itemRef(originalId);
+        var formal = new DesktopInbox.CourseWork("chaoxing:work:" + WORK, "third", "第3次作业", "待提交", "", WORK);
+        var update = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.CHAOXING, "工程制图",
+                "【工程制图】第3次作业\n待提交\n" + WORK, officialTime, Intake.Kind.HOMEWORK, false, "course-fixture", formal));
+        require(update.id() == originalId && inbox.item(originalId).evidence().size() == 2, "merge the formal source onto the original item");
+        inbox.reconcileCourse(Set.of(CourseLinks.assignmentKey(WORK)), Set.of());
+
+        var reopened = new DesktopInbox(file, ZONE);
+        var range = route(reopened);
+        require(reopened.rememberedItem(reference).submitted(), "keep the receipt and the legacy reference");
+        require(!reopened.capture(history(GROUP, first, time, range)).added(), "reread the legacy original as a duplicate");
+        var distinct = history(GROUP, second, time, range);
+        var added = reopened.capture(distinct);
+        require(added.added() && added.id() == originalId, "keep the second original on the same assignment");
+        var delayed = reopened.capture(history(GROUP, earlier, lateTime, range));
+        require(delayed.added() && delayed.id() == originalId && !reopened.capture(distinct).added(),
+                "attach a late original once");
+        var neighbor = history(SIBLING, first, time, range);
+        require(neighbor == null || reopened.capture(neighbor).id() < 0, "exclude a similarly named group");
+        require(history(GROUP, first, time.minusMonths(4).minusDays(1), range) == null, "enforce the homework window");
+
+        var persisted = new DesktopInbox(file, ZONE);
+        var item = persisted.rememberedItem(reference);
+        long originals = item.evidence().stream().filter(DesktopInbox.Evidence::copiedFromWechat).count();
+        require(persisted.items().size() == 1 && item.id() == originalId && item.submitted() && item.done()
+                && item.updated() == officialTime && originals == 3 && WORK.equals(item.link()),
+                "keep the item, formal link and receipt after restarting");
+        require(item.evidence().stream().anyMatch(evidence -> evidence.body().equals(earlier) && evidence.time() == stamp(lateTime)),
+                "use the original time for the delayed message");
+        legacyMultipart(inbox.rule(), time);
+        System.out.println("PASS chat original identity, legacy replay, delayed messages, group scope and formal receipt");
+    }
+
+    private static void legacyMultipart(Intake.Rule rule, LocalDateTime time) throws Exception {
+        var file = Files.createTempDirectory("legacy-multipart-").resolve("inbox.properties");
+        var inbox = new DesktopInbox(file, ZONE);
+        inbox.saveRule(rule);
+        String body = "第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00";
+        long sent = stamp(time);
+        require(ChatNoticeParts.split(Intake.Source.WECHAT, GROUP, body, sent, ZONE).size() == 2, "expect two message fragments");
+        long original = inbox.capture(legacyOriginal(body, sent)).id();
+        require(original > 0 && inbox.items().size() == 1, "simulate a whole message saved before splitting");
+        var reopened = new DesktopInbox(file, ZONE);
+        require(!reopened.capture(history(GROUP, body, time, route(reopened))).added()
+                && reopened.items().size() == 1 && reopened.item(original).evidence().size() == 1,
+                "keep the whole original when rereading it");
+    }
+
+    private static Intake.Rule route(DesktopInbox inbox) {
+        return inbox.rule().chatRoutes(Intake.Source.WECHAT, GROUP).getFirst();
+    }
+
+    private static DesktopInbox.Input history(String group, String body, LocalDateTime at, Intake.Rule rule) {
+        String[] fields = {"WECHAT_MSG", encode(group), encode(at.toString()), encode(body)};
+        var message = ChatHistory.message(fields, DesktopInbox.Channel.WECHAT, rule, "", ZONE,
+                LocalDate.now(ZONE).minusMonths(4), HomeworkPatterns.Rules.empty());
+        return message == null ? null : message.withChatRoute(rule);
+    }
+
+    private static DesktopInbox.Input legacyOriginal(String body, long sent) {
+        String key = "wechat-copy:" + GROUP + '\n' + sent + '\n' + body.replaceAll("\\s+", "");
+        return new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, GROUP, body, sent, Intake.Kind.HOMEWORK, false, key);
+    }
+
+    private static long stamp(LocalDateTime time) { return time.atZone(ZONE).toInstant().toEpochMilli(); }
+
+    private static String encode(String value) { return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)); }
+
+    private static void require(boolean valid, String detail) {
+        if (!valid) throw new AssertionError(detail);
+    }
+}

@@ -24,6 +24,9 @@ public final class MixedChatIntakeCases {
                 Map.of(QQ, List.of("旧课群"), WECHAT, List.of("旧报名群")), Map.of(), Set.of(), false,
                 List.of("广告"), List.of(), List.of(), Map.of(), Set.of(CourseLinks.Provider.UCAS));
         var before = new InstructionPlan.Snapshot(rule, List.of(OLD_WEB), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var baseWechat = rule.forSource(WECHAT);
+        require(rule.acceptsChatRoute(WECHAT, "旧报名群", baseWechat)
+                && !rule.acceptsChatRoute(WECHAT, "旧报名群的旁听群", baseWechat), "writeback requires the configured WeChat group on the base route");
 
         var local = InstructionPlan.local("再收 QQ 群「算法交流」的作业，微信群「活动讨论」的报名，同时汇入网页资料 " + NEW_WEB, before);
         var setup = local.prepare();

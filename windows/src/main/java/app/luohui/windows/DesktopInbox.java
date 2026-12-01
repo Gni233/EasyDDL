@@ -151,7 +151,7 @@ final class DesktopInbox {
         }
 
         boolean copiedFromWechat() {
-            return channel == Channel.WECHAT && digest("live:" + ChatHistory.evidenceKey("wechat-copy", origin, body, time)).equals(key);
+            return channel == Channel.WECHAT && savedChatIdentity("wechat-copy", origin, body, time, key);
         }
 
         Evidence withSource(String source, long received) {
@@ -964,11 +964,14 @@ final class DesktopInbox {
         if (!notification && !history) return List.of(input);
         var parts = ChatNoticeParts.split(input.channel.source, input.origin, input.body, input.time, zone);
         if (parts.isEmpty()) return List.of(input);
+        String protocol = input.channel == Channel.QQ ? "qq-history" : "wechat-copy";
         String original = digest("live:" + input.key);
-        if (working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)))) {
+        String legacy = history ? digest("live:" + ChatHistory.legacyEvidenceKey(protocol, input.origin, input.body, input.time)) : null;
+        if (working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)
+                || legacy != null && legacy.equals(evidence.key) && evidence.channel == input.channel
+                && input.key.equals(ChatHistory.evidenceKey(protocol, evidence.origin, evidence.body, evidence.time))))) {
             return List.of(input);
         }
-        String protocol = input.channel == Channel.QQ ? "qq-history" : "wechat-copy";
         return parts.stream().map(part -> {
             String prefix = part.kind() == Kind.HOMEWORK ? ":homework-part:" : ":notice-part:";
             String key = notification ? input.key + prefix + digest(part.body())
@@ -1053,9 +1056,12 @@ final class DesktopInbox {
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
         String legacyIdentity = input.courseWork == null ? null : scope + input.courseWork.legacyIdentity;
+        String history = rawKey.startsWith("qq-history:") ? "qq-history" : rawKey.startsWith("wechat-copy:") ? "wechat-copy" : "";
+        String legacyChatKey = !history.isEmpty() && rawKey.equals(ChatHistory.evidenceKey(history, origin, body, input.time))
+                ? digest(scope + ChatHistory.legacyEvidenceKey(history, origin, body, input.time)) : null;
         String sourceKey = input.sample ? "" : input.channel == Channel.APP ? input.applicationSource
                 : input.channel == Channel.WEB ? AgendaSource.websiteKey(input.webAddress)
-                : rawKey.startsWith("qq-history:") || rawKey.startsWith("wechat-copy:") ? AgendaSource.groupKey(input.channel.source, origin) : "";
+                : !history.isEmpty() ? AgendaSource.groupKey(input.channel.source, origin) : "";
         String article = input.channel == Channel.WEB && assignment != null && input.feed != null && input.feed.article() != null
                 ? HomeworkMatch.articleAddress(body) : null;
         Evidence source = new Evidence(input.channel, origin, body, input.time, article == null ? candidate.link() : article,
@@ -1077,6 +1083,8 @@ final class DesktopInbox {
             Item old = working.get(i);
             boolean legacyWeb = general && input.feed != null && old.general.equals(GeneralItems.State.EMPTY);
             var knownEvidence = old.evidence.stream().filter(evidence -> key.equals(evidence.key)
+                    || legacyChatKey != null && legacyChatKey.equals(evidence.key) && evidence.channel == input.channel
+                    && rawKey.equals(ChatHistory.evidenceKey(history, evidence.origin, evidence.body, evidence.time))
                     || legacyWeb && evidence.channel == Channel.WEB && evidence.time == input.time && evidence.body.equals(body)
                     && evidence.origin.equals(origin)).findFirst().orElse(null);
             if (knownEvidence != null) {
@@ -2103,10 +2111,10 @@ final class DesktopInbox {
                     long time = number(values, e + "time");
                     String key = values.getProperty(e + "key");
                     boolean approximate = yes(values, e + "approximate") || channel == Channel.WECHAT && digest("live:"
-                            + ChatHistory.evidenceKey("wechat-history", origin, body, time)).equals(key);
+                            + ChatHistory.legacyEvidenceKey("wechat-history", origin, body, time)).equals(key);
                     String provenance = values.getProperty(e + "provenance", "");
                     if (provenance.isEmpty() && !approximate && ChatGroups.supports(channel.source)
-                            && digest("live:" + ChatHistory.evidenceKey(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, time)).equals(key)) {
+                            && savedChatIdentity(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, time, key)) {
                         provenance = AgendaSource.groupKey(channel.source, origin);
                     }
                     sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate, provenance));
@@ -2450,6 +2458,11 @@ final class DesktopInbox {
     private static String limited(String input, int limit) {
         String clean = input == null ? "" : input.trim();
         return clean.length() <= limit ? clean : clean.substring(0, limit);
+    }
+
+    private static boolean savedChatIdentity(String protocol, String origin, String body, long when, String key) {
+        return digest("live:" + ChatHistory.evidenceKey(protocol, origin, body, when)).equals(key)
+                || digest("live:" + ChatHistory.legacyEvidenceKey(protocol, origin, body, when)).equals(key);
     }
 
     private static String digest(String input) {
