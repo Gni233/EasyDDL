@@ -469,7 +469,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             var draft = before.items;
             for (var request : applicationRules) {
                 draft = AppItemRules.local(request, draft);
-                if (draft == null) throw new IllegalArgumentException("请连接模型理解这条应用事项规则。");
+                if (draft == null) throw new ModelConnection.SetupRequired("请连接模型理解这条应用事项规则。");
             }
             return new InstructionPlan(before, null, "", draft, original, null, null, null, null);
         }

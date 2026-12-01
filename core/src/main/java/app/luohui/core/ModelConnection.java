@@ -25,6 +25,10 @@ public final class ModelConnection {
         private Failure(String message) { super(message); }
     }
 
+    public static final class SetupRequired extends IllegalArgumentException {
+        SetupRequired(String message) { super(message); }
+    }
+
     private ModelConnection() {}
 
     public static JSONObject testRequest(String model) throws Exception {

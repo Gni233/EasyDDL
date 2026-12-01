@@ -1692,6 +1692,10 @@ public final class MainActivity extends Activity {
     private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope) { composeInstruction(target, scope, ""); }
 
     private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial) {
+        composeInstruction(target, scope, initial, null);
+    }
+
+    private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial, String setupMessage) {
         var item = scope == null ? null : store.rememberedEntry(scope);
         if (scope != null && item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         LinearLayout content = dialogContent();
@@ -1709,16 +1713,27 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null).setPositiveButton(modelConfigured ? "继续" : "本地处理", null);
         if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.create();
-        var connectionMessage = ui.text("", 13, Paper.MAROON, false);
+        boolean offerSetup = !modelConfigured && setupMessage != null;
+        var connectionMessage = ui.text(offerSetup ? setupMessage : "", 13, Paper.MAROON, false);
+        connectionMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         var modelSettings = ui.button("配置模型", false, () -> {
             String saved = input.getText().toString();
+            String setup = modelConfigured ? null : connectionMessage.getText().toString();
             dialog.dismiss();
-            showModelSettings(() -> composeInstruction(target, scope, saved));
+            showModelSettings(() -> composeInstruction(target, scope, saved, setup));
         });
-        connectionMessage.setVisibility(View.GONE);
-        modelSettings.setVisibility(View.GONE);
+        connectionMessage.setVisibility(offerSetup ? View.VISIBLE : View.GONE);
+        modelSettings.setVisibility(offerSetup ? View.VISIBLE : View.GONE);
         ui.add(content, connectionMessage, 5);
         ui.add(content, modelSettings, 4);
+        if (!modelConfigured) input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                connectionMessage.setVisibility(View.GONE);
+                modelSettings.setVisibility(View.GONE);
+            }
+            @Override public void afterTextChanged(android.text.Editable text) {}
+        });
         if (target == null && scope == null) {
             var options = ui.row();
             var previous = preferences.recentlyDiscussed();
@@ -1796,7 +1811,12 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 present.run();
             } catch (Exception error) {
-                input.setError(instructionError(error));
+                if (!modelConfigured && error instanceof ModelConnection.SetupRequired) {
+                    input.setError(null);
+                    connectionMessage.setText(error.getMessage());
+                    connectionMessage.setVisibility(View.VISIBLE);
+                    modelSettings.setVisibility(View.VISIBLE);
+                } else input.setError(instructionError(error));
             }
         });
         if (modelConfigured) {

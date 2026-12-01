@@ -711,7 +711,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
         var reminder = localReminder(value);
         if (reminder != null) return current.append(reminder);
-        throw new IllegalArgumentException("请连接模型生成这条规则。");
+        throw new ModelConnection.SetupRequired("请连接模型生成这条规则。");
     }
 
     private static Rule localReminder(String text) {
