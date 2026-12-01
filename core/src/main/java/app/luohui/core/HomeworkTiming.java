@@ -26,12 +26,44 @@ public final class HomeworkTiming {
 
     private HomeworkTiming() {}
 
+    /** The meaning of a checked field, independent of the chat where it was learned. */
+    public record Label(Intake.Kind kind, String marker) {
+        public Label {
+            if (!valid(kind, marker)) throw new IllegalArgumentException("无效的截止标签。");
+        }
+    }
+
+    private static boolean valid(Intake.Kind kind, String marker) {
+        return kind == Intake.Kind.HOMEWORK && MARKERS.contains(marker) || kind == Intake.Kind.EVENT && SIGNUP_MARKERS.contains(marker);
+    }
+
+    public static org.json.JSONArray encodeLabels(Set<Label> labels) throws org.json.JSONException {
+        var ordered = new ArrayList<>(labels);
+        ordered.sort(Comparator.comparing(Label::kind).thenComparing(Label::marker));
+        var encoded = new org.json.JSONArray();
+        for (var label : ordered) encoded.put(new org.json.JSONArray().put(label.kind().name()).put(label.marker()));
+        return encoded;
+    }
+
+    public static Set<Label> decodeLabels(org.json.JSONArray data) throws org.json.JSONException {
+        if (data.length() > MARKERS.size() + SIGNUP_MARKERS.size()) throw new IllegalArgumentException("同步的截止标签超出范围。");
+        var labels = new java.util.LinkedHashSet<Label>();
+        for (int i = 0; i < data.length(); i++) {
+            var row = data.getJSONArray(i);
+            if (row.length() != 2 || !labels.add(new Label(Intake.Kind.valueOf(row.getString(0)), row.getString(1)))) {
+                throw new IllegalArgumentException("同步的截止标签无效。");
+            }
+        }
+        return Set.copyOf(labels);
+    }
+
     public record Rule(Intake.Kind kind, String group, String marker) {
         public Rule(String group, String marker) { this(Intake.Kind.HOMEWORK, group, marker); }
         public Rule {
-            if (!GROUP.matcher(group).matches() || !(kind == Intake.Kind.HOMEWORK && MARKERS.contains(marker)
-                    || kind == Intake.Kind.EVENT && SIGNUP_MARKERS.contains(marker))) throw new IllegalArgumentException("无效的截止样式。");
+            if (!GROUP.matcher(group).matches() || !valid(kind, marker)) throw new IllegalArgumentException("无效的截止样式。");
         }
+
+        public Label label() { return new Label(kind, marker); }
 
         String fingerprint() { return kind == Intake.Kind.HOMEWORK ? "Rule[group=" + group + ", marker=" + marker + "]" : toString(); }
     }
@@ -90,13 +122,21 @@ public final class HomeworkTiming {
         for (var sample : samples) grouped.computeIfAbsent(sample.rule, key -> new ArrayList<>()).add(sample);
         return grouped.entrySet().stream().filter(entry -> {
             var readings = entry.getValue();
-            if (readings.stream().anyMatch(sample -> !sample.reported.day().equals(Instant.ofEpochMilli(sample.reference).atZone(zone).toLocalDate())
-                    || sample.reported.time() != null && sample.reported.time() != sample.reference)) return false;
+            if (readings.stream().anyMatch(sample -> disagrees(sample, zone))) return false;
             var exact = readings.stream().filter(sample -> sample.reported.time() != null).collect(Collectors.toList());
             return exact.stream().map(Sample::assignment).distinct().count() >= 2
                     && exact.stream().mapToLong(Sample::reference).distinct().count() >= 2;
         }).map(java.util.Map.Entry::getKey).sorted(Comparator.comparing(Rule::marker).thenComparing(Rule::group)).limit(LIMIT)
                 .collect(Collectors.toList());
+    }
+
+    static Set<Rule> conflicts(Collection<Sample> samples, ZoneId zone) {
+        return samples.stream().filter(sample -> disagrees(sample, zone)).map(Sample::rule).collect(Collectors.toSet());
+    }
+
+    private static boolean disagrees(Sample sample, ZoneId zone) {
+        return !sample.reported.day().equals(Instant.ofEpochMilli(sample.reference).atZone(zone).toLocalDate())
+                || sample.reported.time() != null && sample.reported.time() != sample.reference;
     }
 
     static List<HomeworkDates.Date> dates(HomeworkDates.Evidence evidence, ZoneId zone, Set<Rule> rules) {

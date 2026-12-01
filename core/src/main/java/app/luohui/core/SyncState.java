@@ -27,6 +27,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_PUBLIC_WEBSITES = 9;
     private static final int FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES = 10;
     private static final int FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES = 11;
+    private static final int FORMAT_WITH_CUTOFF_LABELS = 12;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -170,11 +171,12 @@ public final class SyncState {
     private final Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults;
     private final Map<String, Field<SavedAgendaQuery>> savedQueries;
     private final Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites;
+    private final Set<HomeworkTiming.Label> cutoffLabels;
 
     private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules,
                       Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults, Map<UUID, UUID> redirects,
                       Map<String, Field<SavedAgendaQuery>> savedQueries,
-                      Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites) {
+                      Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites, Set<HomeworkTiming.Label> cutoffLabels) {
         if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
         if (savedQueries.size() > MAX_SAVED_QUERY_RECORDS) throw new IllegalArgumentException("常用查询同步记录超出范围。");
         if (publicWebsites.size() > PublicWebSync.MAX_RECORDS) throw new IllegalArgumentException("公开网页来源超出范围。");
@@ -196,9 +198,23 @@ public final class SyncState {
         this.agendaDefaults = Map.copyOf(agendaDefaults);
         this.savedQueries = Map.copyOf(savedQueries);
         this.publicWebsites = Map.copyOf(publicWebsites);
+        this.cutoffLabels = Set.copyOf(cutoffLabels);
     }
 
-    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of()); }
+    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of(), Set.of()); }
+
+    public Set<HomeworkTiming.Label> cutoffLabels() { return cutoffLabels; }
+
+    SyncState withCutoffLabels(Set<HomeworkTiming.Label> labels) {
+        if (cutoffLabels.containsAll(labels)) return this;
+        return new SyncState(clock, rows, intake, itemRules, agendaDefaults, redirects, savedQueries, publicWebsites, union(cutoffLabels, labels));
+    }
+
+    private static Set<HomeworkTiming.Label> union(Set<HomeworkTiming.Label> a, Set<HomeworkTiming.Label> b) {
+        var labels = new java.util.LinkedHashSet<>(a);
+        labels.addAll(b);
+        return labels;
+    }
 
     private static boolean actionKind(Row row) { return row != null && (row.deleted != null || SyncFields.actionKind(row.summary.value.kind)); }
 
@@ -243,7 +259,7 @@ public final class SyncState {
             }
             aliases.put(from, to);
         });
-        return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases, savedQueries, publicWebsites);
+        return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases, savedQueries, publicWebsites, cutoffLabels);
     }
 
     public Map<UUID, Item> items() {
@@ -347,7 +363,7 @@ public final class SyncState {
         });
         if (next.equals(rows) && collection == intake && processing == itemRules && defaults.equals(agendaDefaults)
                 && queries.equals(savedQueries) && websites.equals(publicWebsites)) return this;
-        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries, websites);
+        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries, websites, cutoffLabels);
     }
 
     private static boolean validQueryKey(String key) {
@@ -370,13 +386,13 @@ public final class SyncState {
             return first;
         }));
         return new SyncState(Math.max(clock, other.clock), combined,
-                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases, queries, websites);
+                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases, queries, websites, union(cutoffLabels, other.cutoffLabels));
     }
 
     boolean sameRevision(SyncState other) {
         return clock == other.clock && rows.equals(other.rows) && Objects.equals(intake, other.intake)
                 && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults) && redirects.equals(other.redirects)
-                && savedQueries.equals(other.savedQueries) && publicWebsites.equals(other.publicWebsites);
+                && savedQueries.equals(other.savedQueries) && publicWebsites.equals(other.publicWebsites) && cutoffLabels.equals(other.cutoffLabels);
     }
 
     JSONObject encode() throws Exception {
@@ -416,8 +432,10 @@ public final class SyncState {
         if (hasScheduleIdentities(rows)) format = FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES;
         if (rows.keySet().stream().anyMatch(id -> id.version() == 5) || publicWebsites.values().stream().anyMatch(field -> field.value != null
                 && field.value.section() == PublicWebSuggestions.Section.NOTICES)) format = FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES;
+        if (!cutoffLabels.isEmpty()) format = FORMAT_WITH_CUTOFF_LABELS;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
+        if (!cutoffLabels.isEmpty()) data.put("cutoffLabels", HomeworkTiming.encodeLabels(cutoffLabels));
         if (intake != null) {
             data.put("intake", encodeField(intake, SyncRules.encodeIntake(intake.value)));
             data.put("rules", encodeField(itemRules, itemRules.value.json()));
@@ -457,7 +475,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES) throw new NewerVersion();
+        if (format > FORMAT_WITH_CUTOFF_LABELS) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -549,8 +567,13 @@ public final class SyncState {
                 || format < FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES && rows.keySet().stream().anyMatch(id -> id.version() == 5)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
+        var cutoffLabels = format == FORMAT_WITH_CUTOFF_LABELS ? HomeworkTiming.decodeLabels(data.getJSONArray("cutoffLabels"))
+                : Set.<HomeworkTiming.Label>of();
+        if (format == FORMAT_WITH_CUTOFF_LABELS && cutoffLabels.isEmpty() || format < FORMAT_WITH_CUTOFF_LABELS && data.has("cutoffLabels")) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,
-                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries, websites);
+                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries, websites, cutoffLabels);
     }
 
     private static Map<ItemRules.Source, Long> readReceipts(JSONObject row, int format) throws JSONException {

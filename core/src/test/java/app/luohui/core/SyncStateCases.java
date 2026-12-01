@@ -104,8 +104,45 @@ public final class SyncStateCases {
         verifyActionIdentity();
         verifyLegacyActions();
         verifyPublicWebsites();
+        verifyCutoffLabels();
         verifyOfficialRegistrationIdentity();
         verifyPublicActions();
+    }
+
+    private static void verifyCutoffLabels() throws Exception {
+        var signup = new HomeworkTiming.Label(Intake.Kind.EVENT, "报名窗口关闭");
+        var homework = new HomeworkTiming.Label(Intake.Kind.HOMEWORK, "平台关闭时间");
+        var senderGroup = new HomeworkTiming.Rule(Intake.Kind.EVENT, "a".repeat(64), signup.marker());
+        var sender = new HomeworkPatterns.Rules("fixture", List.of(), Set.of(senderGroup));
+        var windows = LocalSync.open("", WORKSPACE).withCutoffLabels(sender.cutoffLabels());
+        var android = LocalSync.open("", WORKSPACE).withCutoffLabels(Set.of(homework));
+        var merged = initial().merge(windows.state()).merge(android.state());
+        require(merged.cutoffLabels().equals(Set.of(signup, homework)) && merged.items().equals(initial().items())
+                        && merged.rules().equals(initial().rules()) && merged.merge(windows.state()).sameRevision(merged),
+                "independent typed approvals merge without replacing items or confirmed rules");
+        var data = merged.encode();
+        require(data.getInt("format") == 12 && !data.toString().contains(senderGroup.group()), "the portable state carries types and labels without chat identities");
+        require(SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, merged)).sameRevision(merged), "encrypted cutoff labels round trip");
+        rejectCutoffState(new org.json.JSONObject(data.toString()).put("format", 11));
+        rejectCutoffState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
+
+        var receiver = new HomeworkTiming.Rule(Intake.Kind.EVENT, "b".repeat(64), signup.marker());
+        var onlySynced = HomeworkPatterns.Rules.empty().training(new HomeworkPatterns.Corpus(List.of(), List.of(), List.of()), merged.cutoffLabels());
+        require(onlySynced.local().timing().isEmpty() && !onlySynced.request().usable(), "the synced rule cannot grant source access or recover a local date by itself");
+        var proof = new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(receiver));
+        var read = HomeworkPatterns.Rules.empty().training(proof, merged.cutoffLabels());
+        require(read.local().timing().equals(Set.of(receiver)) && !read.request().usable(), "rebind to successful local corroboration without inference");
+        var unrelated = new HomeworkTiming.Rule(Intake.Kind.EVENT, receiver.group(), "报名通道关闭");
+        var mixed = read.local().training(new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(receiver, unrelated)), merged.cutoffLabels());
+        require(mixed.request().timing().equals(List.of(unrelated)), "only unknown label reaches the model");
+        var conflict = new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(), Set.of(receiver));
+        require(read.local().training(conflict, merged.cutoffLabels()).local().timing().isEmpty(), "conflicting official evidence revokes only the local binding");
+    }
+
+    private static void rejectCutoffState(org.json.JSONObject invalid) throws Exception {
+        try { SyncState.decode(invalid); }
+        catch (IllegalArgumentException expected) { return; }
+        throw new AssertionError("invalid cutoff data must not be adopted");
     }
 
     private static void verifyPublicActions() throws Exception {

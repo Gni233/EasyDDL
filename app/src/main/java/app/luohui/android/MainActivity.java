@@ -1395,33 +1395,30 @@ public final class MainActivity extends Activity {
     }
 
     private void learnHomework() {
-        if (learning || System.currentTimeMillis() < learnAfter) return;
+        if (learning) return;
         learning = true;
         var context = getApplicationContext();
         executor.execute(() -> {
             boolean attempted = false;
             try {
-                if (model.configuration().url().isEmpty()) return;
+                var synced = preferences.syncedCutoffLabels();
+                var previous = preferences.homeworkPatterns();
+                boolean configured = !model.configuration().url().isEmpty();
+                if (!configured && synced.isEmpty() && previous.timing().isEmpty()) return;
                 HomeworkPatterns.Corpus corpus;
                 try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
-                var previous = preferences.homeworkPatterns();
-                if (!corpus.usable() || previous.fingerprint().equals(corpus.fingerprint())) return;
+                var training = previous.training(corpus, synced);
+                applyLearnedPatterns(training.local());
+                if (!configured || !training.request().usable() || System.currentTimeMillis() < learnAfter) return;
                 attempted = true;
-                var learned = model.learnHomework(corpus);
-                boolean timingChanged = !learned.timing().equals(previous.timing());
-                if (timingChanged) try (var evidence = new InboxStore(context)) {
-                    if (!evidence.homeworkCorpus().timing().equals(corpus.timing())) {
+                var learned = model.learnHomework(training.request());
+                try (var evidence = new InboxStore(context)) {
+                    if (!preferences.homeworkPatterns().equals(training.local()) || !evidence.homeworkCorpus().equals(corpus)) {
                         attempted = false;
                         return;
                     }
                 }
-                preferences.saveHomeworkPatterns(learned);
-                var replay = NotificationReplay.learnedHomework(preferences.rule(), previous, learned);
-                if (!replay.isEmpty()) main.post(() -> { if (!isDestroyed()) replayNotificationScopes(replay); });
-                if (timingChanged) {
-                    InboxStore.changed();
-                    Reminders.schedule(context);
-                }
+                applyLearnedPatterns(training.finish(learned));
             } catch (Exception unavailable) {
                 System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName());
             } finally {
@@ -1432,6 +1429,18 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void applyLearnedPatterns(HomeworkPatterns.Rules learned) throws Exception {
+        var previous = preferences.homeworkPatterns();
+        if (previous.equals(learned)) return;
+        preferences.saveHomeworkPatterns(learned);
+        var replay = NotificationReplay.learnedHomework(preferences.rule(), previous, learned);
+        if (!replay.isEmpty()) main.post(() -> { if (!isDestroyed()) replayNotificationScopes(replay); });
+        if (!learned.timing().equals(previous.timing())) {
+            InboxStore.changed();
+            Reminders.schedule(getApplicationContext());
+        }
     }
 
     private void checkReturnedAssignment() {

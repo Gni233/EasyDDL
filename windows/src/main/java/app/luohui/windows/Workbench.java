@@ -4051,29 +4051,26 @@ public final class Workbench {
     }
 
     private void learnHomework() {
-        if (learning || modelBusy || runningChat != null || System.currentTimeMillis() < nextLearning) return;
-        var corpus = inbox.homeworkCorpus();
-        if (!corpus.usable() || corpus.fingerprint().equals(inbox.homeworkPatterns().fingerprint())) return;
+        if (learning || modelBusy || runningChat != null) return;
+        var training = inbox.homeworkPatterns().training(inbox.homeworkCorpus(), inbox.syncedCutoffLabels());
         DesktopModel.Configuration configuration;
-        try { configuration = model.configuration(); } catch (IOException unavailable) { return; }
+        try {
+            applyLearnedPatterns(training.local());
+            if (!training.request().usable() || System.currentTimeMillis() < nextLearning) return;
+            configuration = model.configuration();
+        } catch (Exception unavailable) { return; }
         if (!configuration.configured()) return;
         learning = true;
         new SwingWorker<HomeworkPatterns.Rules, Void>() {
-            @Override protected HomeworkPatterns.Rules doInBackground() throws Exception { return model.learnHomework(configuration, corpus); }
+            @Override protected HomeworkPatterns.Rules doInBackground() throws Exception { return model.learnHomework(configuration, training.request()); }
             @Override protected void done() {
                 learning = false;
                 if (!frame.isDisplayable()) return;
                 try {
                     var learned = get();
-                    var previous = inbox.homeworkPatterns();
-                    boolean timingChanged = !learned.timing().equals(previous.timing());
-                    if (timingChanged && !inbox.homeworkCorpus().timing().equals(corpus.timing())) return;
-                    inbox.saveHomeworkPatterns(learned);
-                    render(selected);
-                    updateLearnedStatus();
-                    updateChatStatuses();
-                    queueNotificationReplay(NotificationReplay.learnedHomework(inbox.rule(), previous, learned), inbox.rule());
-                    if (timingChanged) reminders();
+                    if (inbox.homeworkPatterns().equals(training.local()) && inbox.homeworkCorpus().equals(training.observed())) {
+                        applyLearnedPatterns(training.finish(learned));
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (Exception unavailable) {
@@ -4081,6 +4078,17 @@ public final class Workbench {
                 }
             }
         }.execute();
+    }
+
+    private void applyLearnedPatterns(HomeworkPatterns.Rules learned) throws Exception {
+        var previous = inbox.homeworkPatterns();
+        if (previous.equals(learned)) return;
+        inbox.saveHomeworkPatterns(learned);
+        render(selected);
+        updateLearnedStatus();
+        updateChatStatuses();
+        queueNotificationReplay(NotificationReplay.learnedHomework(inbox.rule(), previous, learned), inbox.rule());
+        if (!learned.timing().equals(previous.timing())) reminders();
     }
 
     private void updateLearnedStatus() {

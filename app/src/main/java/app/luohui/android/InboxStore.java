@@ -334,6 +334,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private LocalSync.Prepared observeSync(SQLiteDatabase database, UUID workspace, List<Long> dismissed) throws Exception {
         var local = LocalSync.open(readSyncField(database, "stored"), workspace)
+                .withCutoffLabels(preferences.homeworkPatterns().cutoffLabels())
                 .acknowledgeAgendaMemory(preferences.syncAgendaReceipt());
         attachRestored(database, workspace, dismissed);
         var rules = preferences.syncRules();

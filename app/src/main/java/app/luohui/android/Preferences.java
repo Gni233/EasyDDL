@@ -11,6 +11,7 @@ import app.luohui.core.AgendaSource;
 import app.luohui.core.FeedReader;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkTiming;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.PublicWebSync;
@@ -100,10 +101,12 @@ final class Preferences {
         var websites = PublicWebSync.restore(state.publicWebsites(), nextRule, feeds, waiting, remembered);
         boolean settingsChanged = !websites.rule().equals(localRule) || !nextItems.equals(itemRules())
                 || !websites.feeds().equals(feeds) || !websites.pending().equals(waiting) || !websites.remembered().equals(remembered);
-        if (!settingsChanged && agendaReceipt.isEmpty()) return;
+        boolean newLabels = !state.cutoffLabels().equals(syncedCutoffLabels());
+        if (!settingsChanged && !newLabels && agendaReceipt.isEmpty()) return;
         var editor = settingsChanged ? ruleEditor(websites.rule(), false, websites.feeds(), websites.pending())
                 .putString("itemRules", nextItems.json().toString())
                 .putString("rememberedPublicWebsites", PublicWebSync.encodeRemembered(websites.remembered())) : store.edit();
+        if (newLabels) editor.putString("syncedCutoffLabels", HomeworkTiming.encodeLabels(state.cutoffLabels()).toString());
         if (!agendaReceipt.isEmpty()) {
             editor.putString("instructionMemory", state.restoreMemory(instructionMemory()).encoded())
                     .putString("syncAgendaReceipt", agendaReceipt);
@@ -111,6 +114,13 @@ final class Preferences {
         if (!editor.commit()) {
             throw new IllegalStateException("无法保存同步的汇入设置。");
         }
+    }
+
+    Set<HomeworkTiming.Label> syncedCutoffLabels() {
+        String saved = store.getString("syncedCutoffLabels", "");
+        if (saved.isEmpty()) return Set.of();
+        try { return HomeworkTiming.decodeLabels(new org.json.JSONArray(saved)); }
+        catch (org.json.JSONException | IllegalArgumentException invalid) { return Set.of(); }
     }
 
     private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean durable) {

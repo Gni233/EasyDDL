@@ -199,6 +199,7 @@ final class DesktopInbox {
     private List<PendingWebAddress.Entry> pendingWebAddresses = List.of();
     private long nextId = 1;
     private String syncJournal = "";
+    private Set<HomeworkTiming.Label> syncedCutoffLabels = Set.of();
     private Map<Long, Map<ItemRules.Source, Long>> syncReceipts = Map.of();
     private Map<Long, Set<String>> syncActionRefs = Map.of();
     private UUID syncWorkspace;
@@ -387,7 +388,7 @@ final class DesktopInbox {
     }
 
     private LocalSync.Prepared observeSync(UUID workspace) throws Exception {
-        var local = LocalSync.open(syncJournal, workspace);
+        var local = LocalSync.open(syncJournal, workspace).withCutoffLabels(homeworkPatterns.cutoffLabels());
         return local.prepare(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
                 id -> transferredId(id, itemTransfers),
                 SyncRules.capture(rule, itemRules, feeds, pendingWebsites, rememberedPublicWebsites), instructionMemory, keptApart);
@@ -480,6 +481,7 @@ final class DesktopInbox {
     Map<ItemRules.Source, Long> syncedReceipts(long id) { return syncReceipts.getOrDefault(id, Map.of()); }
 
     private void indexSyncReferences(LocalSync journal) {
+        syncedCutoffLabels = journal.state().cutoffLabels();
         syncReceipts = journal.receiptIndex();
         var refs = new HashMap<Long, Set<String>>();
         journal.actionReferenceAliases().forEach((id, aliases) -> refs.put(id, aliases.stream()
@@ -599,6 +601,8 @@ final class DesktopInbox {
     }
 
     HomeworkPatterns.Rules homeworkPatterns() { return homeworkPatterns; }
+
+    Set<HomeworkTiming.Label> syncedCutoffLabels() { return syncedCutoffLabels; }
 
     ItemRules itemRules() { return itemRules; }
 

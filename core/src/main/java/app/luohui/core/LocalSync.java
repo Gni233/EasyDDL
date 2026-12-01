@@ -181,6 +181,11 @@ public final class LocalSync {
     }
 
     public SyncState state() { return state; }
+
+    public LocalSync withCutoffLabels(Set<HomeworkTiming.Label> labels) {
+        var updated = state.withCutoffLabels(labels);
+        return updated == state ? this : new LocalSync(workspace, device, updated, links, nativeRules, nativeAgenda, pendingAgenda);
+    }
     public UUID workspace() { return workspace; }
 
     public static UUID savedWorkspace(String stored) {
