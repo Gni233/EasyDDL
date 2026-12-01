@@ -5,6 +5,9 @@ Cold-boots an existing dedicated Android AVD for a test, then closes that sessio
 The test receives the SDK adb path and verified emulator serial. Use that serial
 for every command. Create and remove any isolated Android test user in the test's
 own try/finally. No AVD or system image is provisioned by this script.
+By default Android disk writes are temporary. Place LogDirectory on the desired
+test drive for temporary emulator files. Use -PersistData for tests that need
+their guest data across emulator starts.
 .LINK
 https://developer.android.com/studio/run/emulator-commandline
 #>
@@ -16,7 +19,8 @@ param(
     [Parameter(Mandatory)] [string] $LogDirectory,
     [Parameter(Mandatory)] [scriptblock] $Test,
     [ValidateRange(5554, 5682)] [int] $Port = 5554,
-    [ValidateRange(1, 600)] [int] $BootTimeoutSeconds = 120
+    [ValidateRange(1, 600)] [int] $BootTimeoutSeconds = 120,
+    [switch] $PersistData
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,6 +95,10 @@ if (Get-CimInstance Win32_Process -Filter "Name = 'emulator.exe' OR Name LIKE 'q
 if (Get-NetTCPConnection -State Listen | Where-Object LocalPort -In @($Port, ($Port + 1))) { throw "Emulator port pair already occupied: $Port" }
 
 $envChanges = @{ ANDROID_AVD_HOME = $avds; ANDROID_HOME = $sdk; ANDROID_SDK_ROOT = $sdk; ADB_SERVER_SOCKET = 'tcp:5037'; ANDROID_SERIAL = $serial }
+if (!$PersistData) {
+    $envChanges.TEMP = $logs
+    $envChanges.TMP = $logs
+}
 $savedEnv = @{}
 $logName = Join-Path $logs ('emulator-' + [guid]::NewGuid().ToString('N'))
 $stdout = "$logName.log"
@@ -107,6 +115,7 @@ try {
     $launchTime = Get-Date
     $launchArgs = @('-avd', $AvdName, '-port', $Port, '-no-snapshot', '-no-window', '-gpu', 'swiftshader_indirect', '-no-audio',
         '-sysdir', ('"' + $image + '"'), '-datadir', ('"' + $avd + '"'))
+    if (!$PersistData) { $launchArgs += '-read-only' }
     $launched = Start-Process -FilePath $emulator -ArgumentList $launchArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     Write-Verbose "Emulator output: $stdout and $stderr"
     $deadline = $launchTime.AddSeconds($BootTimeoutSeconds)
