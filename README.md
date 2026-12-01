@@ -325,10 +325,12 @@ Android 可在「汇入」说「汇入钉钉的审批通知」。轻松汇按本
 使用 JDK 17 或兼容版本、Android SDK 35 和 Android SDK Build Tools。设备最低 Android 8.0。
 
 ```powershell
-.\gradlew.bat assembleDebug
+.\app\build.ps1
 ```
 
-输出位于 `app/build/outputs/apk/debug/app-debug.apk`。已启用 USB 调试的设备也可用 ADB 安装。
+设置 `ANDROID_HOME`，或用 `-AndroidSdk` 指定已安装 Build Tools 的 SDK。脚本把验证过的 APK 和构建日志保存到 `out/android/packages` 中当次构建的目录。校验签名和复制后的文件后，自动清理这一轮生成的中间文件，并在日志记录清理的大小。构建失败会保留当次中间文件和日志，可加 `-KeepStaging` 保留成功构建的中间文件。已缓存依赖时可加 `-Offline`。
+
+直接运行 `./gradlew.bat assembleDebug` 时，输出仍在 `app/build/outputs/apk/debug/app-debug.apk`。已启用 USB 调试的设备可用 ADB 安装 APK。
 
 ## 跨设备同步
 

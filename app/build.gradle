@@ -2,6 +2,14 @@ plugins {
     id 'com.android.application'
 }
 
+def localBuildRun = providers.gradleProperty('luohuiLocalBuildRun').getOrNull()
+if (localBuildRun != null) {
+    if (!(localBuildRun ==~ /[0-9]{8}-[0-9]{6}-[a-f0-9]{32}/)) {
+        throw new GradleException('Invalid local Android packaging run identifier.')
+    }
+    layout.buildDirectory = rootProject.layout.projectDirectory.dir("out/android/staging/${localBuildRun}")
+}
+
 def githubClient = providers.gradleProperty('luohuiGithubAppClientId').orElse(providers.environmentVariable('LUOHUI_GITHUB_APP_CLIENT_ID')).getOrElse('')
 def githubSlug = providers.gradleProperty('luohuiGithubAppSlug').orElse(providers.environmentVariable('LUOHUI_GITHUB_APP_SLUG')).getOrElse('')
 if (!githubClient && !githubSlug) {
