@@ -58,7 +58,7 @@ function Read-Adb {
         $output = $query.StandardOutput.ReadToEndAsync()
         $null = $query.StandardError.ReadToEndAsync()
         if (!$query.WaitForExit(5000)) { $query.Kill(); return }
-        if ($query.ExitCode -eq 0 -and $output.Wait(1000)) { $output.Result -split '\r?\n' }
+        if ($query.ExitCode -eq 0 -and $output.Wait(1000)) { $output.Result.Replace("`r", '') -split "`n" }
     } finally { $query.Dispose() }
 }
 
