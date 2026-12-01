@@ -540,7 +540,7 @@ final class DesktopInbox {
         if (item.kind == Kind.HOMEWORK) return homeworkDeadline(item, markers);
         var originals = deadlineEvidence(item);
         var marked = HomeworkDates.explainMarked(originals, zone, markers);
-        if (item.kind == Kind.OTHER && item.due == null && item.correctedDeadline() == null
+        if (item.kind == Kind.OTHER && item.due == null
                 && marked.date() == null && marked.proofs().isEmpty() && rules.hasApplicationDeadlineMarkers()) {
             return HomeworkDates.explainApplicationMarked(applicationDeadlineEvidence(item), zone, rules, item.kind);
         }

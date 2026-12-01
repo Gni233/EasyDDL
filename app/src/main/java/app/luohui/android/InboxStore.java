@@ -2331,7 +2331,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var evidence = deadlineEvidence(originals);
         var zone = ZoneId.systemDefault();
         var marked = HomeworkDates.explainMarked(evidence, zone, markers);
-        if (entry.kind() == Intake.Kind.OTHER && entry.due() == null && entry.correctedDeadline() == null
+        if (entry.kind() == Intake.Kind.OTHER && entry.due() == null
                 && marked.date() == null && marked.proofs().isEmpty() && rules.hasApplicationDeadlineMarkers()) {
             return HomeworkDates.explainApplicationMarked(applicationDeadlineEvidence(originals), zone, rules, entry.kind());
         }
