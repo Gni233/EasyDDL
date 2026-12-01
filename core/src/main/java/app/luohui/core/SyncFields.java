@@ -117,10 +117,10 @@ public final class SyncFields {
                 correction = null;
             }
         }
-        if (!hasEvidence && (change.deadlineChanged() || change.summaryChanged())) {
+        // A synchronized correction carries no update to the underlying source date.
+        if (!hasEvidence && !deadline.corrected() && (change.deadlineChanged() || change.summaryChanged())) {
             due = deadline.approximate() ? null : deadline.time();
-            day = deadline.corrected() ? null : deadline.approximate()
-                    ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
+            day = deadline.approximate() ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
             if (change.incoming().summary().kind() == Intake.Kind.SCHEDULE && day != null) {
                 calendar = new GeneralItems.CalendarSlot(day, 0);
                 day = null;

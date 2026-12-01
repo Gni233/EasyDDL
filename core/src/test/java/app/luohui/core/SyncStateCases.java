@@ -100,6 +100,7 @@ public final class SyncStateCases {
         repo.offline = false;
         require(SyncExchange.exchange(WORKSPACE, KEY, windows, repo).sameRevision(combined), "reconnect does not lose edits");
         verifyLocalJournal(baseline);
+        verifyManualDeadlineSource(baseline);
         verifyAgendaDefaults();
         verifySourceReceipts();
         verifyFutureVersion();
@@ -588,6 +589,42 @@ public final class SyncStateCases {
         var joined = separate.observe(Map.of(23L, formal), id -> 23L, nativeRules, memory);
         require(joined.locations().equals(Map.of(canonical, 23L)) && joined.state().isDeleted(portableId),
                 "moving old evidence into the canonical row retires only the duplicate portable ID");
+    }
+
+    private static void verifyManualDeadlineSource(SyncState.Item baseline) {
+        var day = LocalDate.of(2026, 12, 9);
+        var sourceDay = new GeneralItems.State("", "", 0, GeneralItems.Status.OPEN, false, null, day);
+        var calendar = new GeneralItems.State("", "", 0, GeneralItems.Status.OPEN, false, new GeneralItems.CalendarSlot(day, 0), null);
+        var undated = new SyncState.Item(baseline.summary(), new SyncState.Deadline(null, null, false), baseline.completion(), null);
+        for (var manual : List.of(new SyncState.Deadline(DUE + 60_000, null, false, true),
+                new SyncState.Deadline(null, day.plusDays(1), false, true))) {
+            var corrected = new SyncState.Item(baseline.summary(), manual, baseline.completion(), null);
+            var received = new LocalSync.Change(baseline, corrected);
+            var timed = SyncFields.apply(received, DUE, null, GeneralItems.State.EMPTY,
+                    false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            var dated = SyncFields.apply(received, null, null, sourceDay, false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            var scheduled = SyncFields.apply(received, null, null, calendar, false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            require(timed.due() == DUE && dated.due() == null && dated.general().equals(sourceDay) && scheduled.general().equals(calendar)
+                    && java.util.Objects.equals(timed.correction().edit().time(), manual.time())
+                    && java.util.Objects.equals(dated.correction().edit().time(), manual.time())
+                    && timed.correction().equals(dated.correction()),
+                    "a synced manual value leaves known source clocks, days and calendar state intact");
+            var fresh = SyncFields.apply(new LocalSync.Change(null, corrected), null, null, GeneralItems.State.EMPTY,
+                    false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            require(fresh.due() == null && fresh.general().deadlineDay() == null && fresh.correction().equals(timed.correction()),
+                    "a fresh restore keeps the manual value without inventing an underlying source");
+
+            var withdraw = new LocalSync.Change(corrected, undated);
+            var timeCleared = SyncFields.apply(withdraw, timed.due(), timed.correction(), timed.general(),
+                    false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            var dayCleared = SyncFields.apply(withdraw, dated.due(), dated.correction(), dated.general(),
+                    false, false, null, false, ZoneOffset.UTC, CAPTURED);
+            var withEvidence = SyncFields.apply(withdraw, null, dated.correction(), sourceDay,
+                    true, false, null, false, ZoneOffset.UTC, CAPTURED);
+            require(timeCleared.due() == null && timeCleared.correction() == null && dayCleared.general().deadlineDay() == null
+                    && dayCleared.correction() == null && withEvidence.general().equals(sourceDay) && withEvidence.correction() == null,
+                    "a later uncorrected withdrawal clears a sync-only source and preserves native evidence");
+        }
     }
 
     private static void verifyAgendaDefaults() throws Exception {
