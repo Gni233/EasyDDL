@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseSubmission;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.Intake;
@@ -11,6 +12,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 
 public final class ChatHistoryIdentityCases {
@@ -42,7 +44,10 @@ public final class ChatHistoryIdentityCases {
         var update = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.CHAOXING, "工程制图",
                 "【工程制图】第3次作业\n待提交\n" + WORK, officialTime, Intake.Kind.HOMEWORK, false, "course-fixture", formal));
         require(update.id() == originalId && inbox.item(originalId).evidence().size() == 2, "merge the formal source onto the original item");
-        inbox.reconcileCourse(Set.of(CourseLinks.assignmentKey(WORK)), Set.of());
+        var keys = Set.of(CourseLinks.assignmentKey(WORK));
+        var scan = new ChaoxingConnect.Scan(List.of(), new CourseSubmission(keys), List.of(), 1, 0, false,
+                keys, Set.of(), true, false, List.of(), null);
+        inbox.reconcileCourse(scan, CourseLinks.Provider.UCAS, Set.of(), false, officialTime);
 
         var reopened = new DesktopInbox(file, ZONE);
         var range = route(reopened);
