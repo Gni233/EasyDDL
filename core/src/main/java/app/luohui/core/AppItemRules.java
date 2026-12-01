@@ -210,6 +210,17 @@ final class AppItemRules {
                 .filter(entry -> Intake.normalize(entry.getValue()).equals(normalized)).collect(Collectors.toList()) : ids;
     }
 
+    static AppDeadlineRequest deadlineLearningTarget(String target, Map<String, String> applications) {
+        String suffix = "截止提示语";
+        var request = read(target.strip() + " " + suffix, applications);
+        if (request == null || !request.front.isEmpty()) throw new IllegalArgumentException(AppDeadlineRequest.scopeHelp());
+        String targetPhrase = request.phrase.substring(0, request.phrase.length() - suffix.length());
+        var scope = scope(targetPhrase);
+        if (scope == null || scope.kind != null && scope.kind != Intake.Kind.OTHER || scope.contains.isBlank()
+                || NON_DEADLINE_TOPIC.matcher(scope.contains).find()) throw new IllegalArgumentException(AppDeadlineRequest.scopeHelp());
+        return new AppDeadlineRequest(request.identity, AppAgenda.application(request.identity, request.label), scope.contains);
+    }
+
     static void requireSupported(Request request) {
         deadlineSetting(request);
     }
