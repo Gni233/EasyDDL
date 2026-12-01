@@ -125,6 +125,10 @@ public final class SyncStateCases {
         require(data.getInt("format") == 12 && !data.toString().contains(senderGroup.group()), "the portable state carries types and labels without chat identities");
         require(SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, merged)).sameRevision(merged), "encrypted cutoff labels round trip");
         rejectCutoffState(new org.json.JSONObject(data.toString()).put("format", 11));
+        rejectCutoffState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray()));
+        var withoutLabels = new org.json.JSONObject(data.toString());
+        withoutLabels.remove("cutoffLabels");
+        rejectCutoffState(withoutLabels);
         rejectCutoffState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
 
         var receiver = new HomeworkTiming.Rule(Intake.Kind.EVENT, "b".repeat(64), signup.marker());
@@ -307,10 +311,29 @@ public final class SyncStateCases {
         var rules = general.withApplication(exact, requested);
         var local = initial.edit(WINDOWS, Map.of(), Set.of(), new SyncRules(initial.rules().intake(), rules));
         var raw = local.encode();
-        require(raw.getInt("format") == 13 && !raw.toString().contains(app), "app-bound rule has an explicit format and opaque identity");
+        require(raw.getInt("format") == 13 && !raw.has("cutoffLabels") && !raw.toString().contains(app),
+                "app-bound rule has an explicit format and opaque identity without requiring cutoff labels");
         var restored = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, local));
-        require(rules.equals(restored.rules().items()) && rules.equals(ItemRules.stored(rules.json().toString())),
+        require(rules.equals(restored.rules().items()) && restored.cutoffLabels().isEmpty()
+                        && rules.equals(ItemRules.stored(rules.json().toString())),
                 "encrypted and on-device rule round trips use identical scope");
+        var labels = Set.of(new HomeworkTiming.Label(Intake.Kind.EVENT, "报名窗口关闭"));
+        var both = local.withCutoffLabels(labels);
+        var combined = both.encode();
+        require(combined.getInt("format") == 13 && combined.has("cutoffLabels"), "application rules and cutoff labels share format 13");
+        var decoded = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, both));
+        require(decoded.sameRevision(both) && decoded.cutoffLabels().equals(labels) && decoded.rules().items().equals(rules),
+                "one encrypted state preserves both types of rule");
+        var repo = new MemoryRepository(both);
+        require(SyncExchange.exchange(WORKSPACE, KEY, both, repo).sameRevision(both) && repo.writes == 0,
+                "an unchanged combined state does not rewrite remote data");
+        rejectCutoffState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray()));
+        rejectCutoffState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
+        var settings = new SyncRules(initial.rules().intake(), rules);
+        var memory = InstructionMemory.empty();
+        var journal = LocalSync.open("", WORKSPACE).prepare(Map.of(), id -> id, settings, memory).journal().withCutoffLabels(labels);
+        var reopened = LocalSync.open(journal.encode(), WORKSPACE).prepare(Map.of(), id -> id, settings, memory).outgoing();
+        require(reopened.sameRevision(journal.state()), "restart preserves both settings without new local changes");
         var sources = Set.of(ItemRules.Source.APP);
         var observed = new ItemRules.Facts(Intake.Kind.OTHER, "采购申请", "", sources, null, Map.of(exact.key(), List.of("设备采购审批")));
         var merged = new ItemRules.Facts(Intake.Kind.OTHER, "采购审批", "", sources, null, Map.of(

@@ -569,9 +569,13 @@ public final class SyncState {
                 || format < FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES && rows.keySet().stream().anyMatch(id -> id.version() == 5)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
-        var cutoffLabels = format == FORMAT_WITH_CUTOFF_LABELS ? HomeworkTiming.decodeLabels(data.getJSONArray("cutoffLabels"))
+        boolean hasCutoffLabels = data.has("cutoffLabels");
+        if (hasCutoffLabels && format < FORMAT_WITH_CUTOFF_LABELS) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
+        var cutoffLabels = hasCutoffLabels ? HomeworkTiming.decodeLabels(data.getJSONArray("cutoffLabels"))
                 : Set.<HomeworkTiming.Label>of();
-        if (format == FORMAT_WITH_CUTOFF_LABELS && cutoffLabels.isEmpty() || format < FORMAT_WITH_CUTOFF_LABELS && data.has("cutoffLabels")) {
+        if ((format == FORMAT_WITH_CUTOFF_LABELS || hasCutoffLabels) && cutoffLabels.isEmpty()) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,
