@@ -39,6 +39,15 @@ public final class GitHubSyncCases {
                 "first upload creates only the sealed sync file");
         require(github.exchange(binding, KEY, SyncState.empty()).sameRevision(initial) && api.writes == 1,
                 "a new device can restore without rewriting the repository");
+        require(api.blobReads == 0, "matching inline contents require no second request");
+        api.inconsistentInline = true;
+        require(github.exchange(binding, KEY, SyncState.empty()).sameRevision(initial) && api.blobReads == 1 && api.writes == 1,
+                "inconsistent inline contents recover from the exact blob revision without writing");
+        api.corruptBlob = true;
+        reject(() -> github.exchange(binding, KEY, initial));
+        require(api.blobReads == 2 && api.writes == 1, "an invalid revision body still prevents writes");
+        api.corruptBlob = false;
+        api.inconsistentInline = false;
 
         var earlier = received.edit(A, Map.of(ITEM, item(FIRST + 200000, false)), Set.of(), null);
         api.competition = SyncEnvelope.seal(binding.workspace(), KEY, received.edit(B, Map.of(ITEM, item(FIRST + 60000, true)), Set.of(), null));
@@ -436,7 +445,7 @@ public final class GitHubSyncCases {
         int creates, writes, metadataReads, blobReads, listLaterReads, installationReads;
         int installationStatus = 503, installationTotal;
         long installationAccount;
-        boolean exists, privateRepo, claimOnCreate, raw, corruptBlob, rootDenied, missingFile;
+        boolean exists, privateRepo, claimOnCreate, raw, inconsistentInline, corruptBlob, rootDenied, missingFile;
         boolean replacedDefault, renameOnLaterPage, listLaterDenied, repeatPage, extraMarked;
         boolean metadataHidden, stateReadUnavailable, createDenied;
         String writeError;
@@ -506,16 +515,18 @@ public final class GitHubSyncCases {
             if (path.equals(base + "/contents/" + FILE) && method.equals("GET")) {
                 if (stateReadUnavailable) return status(503);
                 if (encrypted == null || missingFile) return status(404);
+                byte[] inline = inconsistentInline ? "unrelated content".getBytes(StandardCharsets.UTF_8) : encrypted;
                 return json(200, new JSONObject().put("path", FILE).put("type", "file").put("size", encrypted.length)
                         .put("sha", hash(encrypted)).put("encoding", raw ? "none" : "base64")
-                        .put("content", raw ? "" : Base64.getMimeEncoder().encodeToString(encrypted)));
+                        .put("content", raw ? "" : Base64.getMimeEncoder().encodeToString(inline)));
             }
             if (encrypted != null && path.equals(base + "/git/blobs/" + hash(encrypted)) && method.equals("GET")) {
                 blobReads++;
-                require(accept.equals("application/vnd.github.raw+json"), "large reads use the immutable raw blob");
+                require(accept.equals("application/vnd.github+json"), "the fallback uses the immutable blob revision");
                 byte[] payload = encrypted.clone();
                 if (corruptBlob) payload[payload.length - 1] ^= 1;
-                return new GitHubSync.Reply(200, payload);
+                return json(200, new JSONObject().put("size", encrypted.length).put("sha", hash(encrypted))
+                        .put("encoding", "base64").put("content", Base64.getMimeEncoder().encodeToString(payload)));
             }
             if (path.equals(base + "/contents/" + FILE) && method.equals("PUT")) {
                 if (writeError != null) return json(403, new JSONObject().put("message", writeError));

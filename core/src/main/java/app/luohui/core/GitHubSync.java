@@ -26,7 +26,6 @@ public final class GitHubSync {
     private static final String FILE = "qingsonghui.state";
     private static final String JSON = "application/vnd.github+json";
     private static final String CONTENT = "application/vnd.github.object+json";
-    private static final String RAW = "application/vnd.github.raw+json";
     private static final int MAX_METADATA = 96 * 1024;
     private static final int MAX_ERROR = 4096;
     private static final int REPOS_PER_PAGE = 25;
@@ -346,21 +345,37 @@ public final class GitHubSync {
                     || !sha.matches("[0-9a-f]{40}") || size <= 0 || size > SyncEnvelope.MAX_BYTES) {
                 throw new IOException("同步文件元数据无效。");
             }
-            byte[] bytes;
-            switch (data.getString("encoding")) {
-                case "base64" -> bytes = Base64.getDecoder().decode(data.getString("content").replace("\r", "").replace("\n", ""));
-                case "none" -> {
-                    var blob = send("GET", repository.path() + "/git/blobs/" + sha, RAW, null, SyncEnvelope.MAX_BYTES);
-                    if (blob.status != 200) throw failure(blob);
-                    bytes = blob.body;
-                }
+            byte[] bytes = switch (data.getString("encoding")) {
+                case "base64" -> decodeContent(data);
+                case "none" -> null;
                 default -> throw new IOException("同步文件编码不受支持。");
-            }
-            if (bytes.length != size || !gitSha(bytes).equals(sha)) throw new IOException("同步文件与读取的仓库版本不一致。");
+            };
+            if (!matchesBlob(bytes, size, sha)) bytes = readBlob(repository, size, sha);
             return new SyncExchange.Head(sha, bytes);
         } catch (JSONException | IllegalArgumentException invalid) {
             throw new IOException("无法读取 GitHub 同步文件。", invalid);
         }
+    }
+
+    private byte[] readBlob(RepositoryData repository, int size, String sha) throws IOException {
+        var reply = send("GET", repository.path() + "/git/blobs/" + sha, JSON, null, MAX_CONTENT_JSON);
+        if (reply.status != 200) throw failure(reply);
+        var blob = reply.json();
+        byte[] bytes = decodeContent(blob);
+        if (!"base64".equals(blob.optString("encoding")) || blob.optInt("size", -1) != size
+                || !sha.equals(blob.optString("sha")) || !matchesBlob(bytes, size, sha)) {
+            throw new IOException("同步文件与读取的仓库版本不一致。");
+        }
+        return bytes;
+    }
+
+    private static byte[] decodeContent(JSONObject data) {
+        try { return Base64.getDecoder().decode(data.optString("content").replace("\r", "").replace("\n", "")); }
+        catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    private static boolean matchesBlob(byte[] bytes, int size, String sha) throws IOException {
+        return bytes != null && bytes.length == size && gitSha(bytes).equals(sha);
     }
 
     private static String gitSha(byte[] bytes) throws IOException {
