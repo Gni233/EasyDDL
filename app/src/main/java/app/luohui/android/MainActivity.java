@@ -50,6 +50,8 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DuplicateQuestion;
+import app.luohui.core.DuplicateResolution;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
 import app.luohui.core.CourseRoster;
@@ -1853,6 +1855,14 @@ public final class MainActivity extends Activity {
     private java.util.concurrent.Callable<Runnable> prepareInstruction(String text, DeadlineEdit.Target target,
                                                                        AgendaSelection.Ref scope, boolean remote) {
         if (target == null && AgendaSelection.returnRequest(text)) return () -> this::returnToAgenda;
+        if (target == null) {
+            var question = DuplicateQuestion.read(text, scope != null);
+            if (question != null) return () -> () -> reviewDuplicates(question, scope);
+            if (remote && DuplicateQuestion.mightAskModel(text, scope != null)) return () -> {
+                var request = model.duplicateQuestion(text, scope != null);
+                return () -> reviewDuplicates(request, scope);
+            };
+        }
         if (target == null && scope == null) {
             var appDraft = applicationInstruction(text, remote);
             if (appDraft != null) return appDraft;
@@ -2616,6 +2626,144 @@ public final class MainActivity extends Activity {
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
         chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void reviewDuplicates(DuplicateQuestion question, AgendaSelection.Ref scope) {
+        long now = System.currentTimeMillis();
+        try {
+            var selection = question.resolve(scope, preferences.recentlyOpened(), preferences.agendaSelection(), now, store::duplicateTarget);
+            if (selection.other() != null) {
+                var comparison = store.duplicatePreview(selection.first(), selection.other());
+                if (comparison == null) { toast(DuplicateQuestion.STALE); return; }
+                if (selection.action() == DuplicateQuestion.Action.MERGE && comparison.canMerge()) confirmDuplicateMerge(comparison);
+                else if (selection.action() == DuplicateQuestion.Action.KEEP && !comparison.same() && !comparison.separate()) {
+                    new AlertDialog.Builder(this).setTitle(DuplicateResolution.KEEP).setMessage(comparison.summary())
+                            .setNegativeButton("取消", null).setPositiveButton(DuplicateResolution.KEEP, (dialog, which) -> keepDuplicatePair(comparison)).show();
+                } else showDuplicatePair(comparison);
+                return;
+            }
+            executor.execute(() -> {
+                try {
+                    var results = store.duplicateReview(selection.first(), now);
+                    runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showDuplicateResults(results); });
+                } catch (RuntimeException unavailable) {
+                    runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) toast("暂时无法读取重复事项，可重试。"); });
+                }
+            });
+        } catch (IllegalArgumentException unavailable) { toast(unavailable.getMessage()); }
+    }
+
+    private void showDuplicateResults(app.luohui.core.DuplicateReview.Results found) {
+        if (found == null) { toast(DuplicateQuestion.STALE); return; }
+        var panel = dialogContent();
+        if (found.matches().isEmpty()) ui.add(panel, ui.text(DuplicateResolution.EMPTY, 14, Paper.MUTED, false), 0);
+        var dialog = new AlertDialog.Builder(this).setTitle(DuplicateResolution.HEADING).setView(scrollDialog(panel))
+                .setNegativeButton("关闭", null).create();
+        var zone = ZoneId.systemDefault();
+        for (var match : found.matches()) {
+            var target = match.other();
+            ui.add(panel, ui.text(agendaItemTitle(target) + DuplicateResolution.caption(target, zone), 14, Paper.INK, true), 5);
+            ui.add(panel, ui.button("核对", false, () -> {
+                var comparison = store.duplicatePreview(match.first().ref(), target.ref());
+                if (comparison == null) { toast(DuplicateQuestion.STALE); return; }
+                dialog.dismiss();
+                showDuplicatePair(comparison);
+            }), 5);
+        }
+        if (found.limited()) ui.add(panel, ui.text(DuplicateResolution.LIMITED, 12, Paper.MUTED, false), 5);
+        dialog.show();
+    }
+
+    private void showDuplicatePair(DuplicateResolution.Preview comparison) {
+        var panel = dialogContent();
+        var first = comparison.match().first();
+        var other = comparison.match().other();
+        var zone = ZoneId.systemDefault();
+        ui.add(panel, ui.text(agendaItemTitle(first) + DuplicateResolution.caption(first, zone), 14, Paper.INK, true), 0);
+        ui.add(panel, ui.text(agendaItemTitle(other) + DuplicateResolution.caption(other, zone), 14, Paper.INK, true), 4);
+        ui.add(panel, ui.text(comparison.summary(), 14, Paper.INK, false), 8);
+        var builder = new AlertDialog.Builder(this).setTitle(DuplicateResolution.HEADING).setView(scrollDialog(panel))
+                .setNegativeButton("关闭", null);
+        if (comparison.canMerge()) builder.setPositiveButton(DuplicateResolution.MERGE, (dialog, which) -> confirmDuplicateMerge(comparison));
+        if (!comparison.same() && !comparison.separate()) builder.setNeutralButton(DuplicateResolution.KEEP, (dialog, which) -> keepDuplicatePair(comparison));
+        var dialog = builder.create();
+        if (comparison.same()) ui.add(panel, ui.button("查看事项", false, () -> {
+            dialog.dismiss();
+            openAnswerDetails(first.ref(), null);
+        }), 6);
+        else {
+            ui.add(panel, ui.button(DuplicateResolution.ORIGINAL_FIRST, false, () -> showDuplicateOriginal(first.ref())), 6);
+            ui.add(panel, ui.button(DuplicateResolution.ORIGINAL_SECOND, false, () -> showDuplicateOriginal(other.ref())), 4);
+        }
+        if (comparison.canMerge() || !comparison.same() && !comparison.separate()) {
+            ui.add(panel, ui.button("继续说", false, () -> { dialog.dismiss(); replyToDuplicatePair(comparison); }), 4);
+        }
+        dialog.show();
+    }
+
+    private void showDuplicateOriginal(AgendaSelection.Ref ref) {
+        var item = store.rememberedEntry(ref);
+        if (item == null) { toast(DuplicateQuestion.STALE); return; }
+        var panel = dialogContent();
+        var originals = store.evidence(item.id());
+        if (originals.isEmpty()) ui.add(panel, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, Paper.MUTED, false), 0);
+        else fillOriginals(panel, item, originals);
+        new AlertDialog.Builder(this).setTitle(title(item)).setView(scrollDialog(panel))
+                .setPositiveButton(AgendaItemQuery.RETURN_TO_ANSWER, null).show();
+    }
+
+    private void replyToDuplicatePair(DuplicateResolution.Preview comparison) {
+        var panel = dialogContent();
+        var input = field(DuplicateResolution.REPLY, "", 2);
+        ui.add(panel, input, 0);
+        var dialog = new AlertDialog.Builder(this).setTitle("汇入 · 继续说").setView(panel)
+                .setNegativeButton("返回", (window, which) -> showDuplicatePair(comparison)).setPositiveButton("继续", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            var action = DuplicateQuestion.pairReply(input.getText().toString());
+            if (action == DuplicateQuestion.Action.MERGE && comparison.canMerge()) {
+                dialog.dismiss();
+                confirmDuplicateMerge(comparison);
+            } else if (action == DuplicateQuestion.Action.KEEP && !comparison.separate()) {
+                dialog.dismiss();
+                keepDuplicatePair(comparison);
+            } else input.setError(comparison.canMerge() ? DuplicateResolution.REPLY : comparison.summary());
+        });
+    }
+
+    private void keepDuplicatePair(DuplicateResolution.Preview comparison) {
+        try {
+            toast(store.keepDuplicates(comparison) ? DuplicateResolution.KEPT : DuplicateQuestion.STALE);
+        } catch (RuntimeException unavailable) { toast("暂时无法保存这次选择，可重试。"); }
+    }
+
+    private void confirmDuplicateMerge(DuplicateResolution.Preview comparison) {
+        var first = comparison.match().first();
+        var other = comparison.match().other();
+        var zone = ZoneId.systemDefault();
+        String kept = agendaItemTitle(comparison.firstAuthority() ? first : other);
+        var builder = new AlertDialog.Builder(this).setTitle(DuplicateResolution.MERGE)
+                .setMessage("归并到「" + kept + "」，保留两条的原文及已有入口。"
+                        + (comparison.choose() ? "\n\n第一条 · " + comparison.first().describe(zone)
+                        + "\n第二条 · " + comparison.other().describe(zone) : ""));
+        if (comparison.choose()) builder.setNegativeButton("返回", (dialog, which) -> showDuplicatePair(comparison))
+                .setNeutralButton(DuplicateResolution.KEEP_FIRST, (dialog, which) -> applyDuplicateMerge(comparison, 1))
+                .setPositiveButton(DuplicateResolution.KEEP_SECOND, (dialog, which) -> applyDuplicateMerge(comparison, 2));
+        else builder.setNegativeButton("返回", (dialog, which) -> showDuplicatePair(comparison))
+                .setPositiveButton(DuplicateResolution.MERGE, (dialog, which) -> applyDuplicateMerge(comparison, 0));
+        builder.show();
+    }
+
+    private void applyDuplicateMerge(DuplicateResolution.Preview comparison, int preference) {
+        try {
+            var result = store.mergeDuplicates(comparison, preference, System.currentTimeMillis());
+            if (result == null) toast(DuplicateQuestion.STALE);
+            else {
+                if (preferences.agendaSelection() != null) leaveAgenda(comparison.match().first().ref());
+                openAnswerDetails(result, null);
+                toast(DuplicateResolution.MERGED);
+            }
+        } catch (RuntimeException unavailable) { toast("暂时无法归并，可重新核对。"); }
     }
 
     private void showSubmissionAnswers(List<SubmissionQuestion.Match> matches) {

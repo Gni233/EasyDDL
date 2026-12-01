@@ -154,6 +154,12 @@ final class ModelClient {
         return AgendaItemQuery.modelFollowUp(settings.model(), question, previousFields, request -> complete(settings, request.toString()));
     }
 
+    app.luohui.core.DuplicateQuestion duplicateQuestion(String text, boolean scoped) throws Exception {
+        var settings = configuration();
+        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
+        return app.luohui.core.DuplicateQuestion.model(settings.model(), text, scoped, request -> complete(settings, request.toString()));
+    }
+
     SubmissionQuestion submissionQuestion(String question) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");

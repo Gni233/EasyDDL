@@ -55,6 +55,8 @@ import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DuplicateQuestion;
+import app.luohui.core.DuplicateResolution;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.ItemRules;
 import app.luohui.core.Timeline;
@@ -1539,6 +1541,15 @@ public final class Workbench {
             try {
                 boolean remote = config.configured() && choice == 0;
                 if (target == null && AgendaSelection.returnRequest(text)) { returnToAgenda(); return; }
+                if (target == null) {
+                    var duplicate = DuplicateQuestion.read(text, scope != null);
+                    if (duplicate != null) { reviewDuplicates(duplicate, scope); return; }
+                    if (remote && DuplicateQuestion.mightAskModel(text, scope != null)) {
+                        startModelDraft(() -> model.duplicateQuestion(config, text, scope != null),
+                                request -> reviewDuplicates(request, scope), () -> composeDraft(null, scope, text));
+                        return;
+                    }
+                }
                 if (target == null && scope == null) {
                     var course = IntakeConnections.courseAddition(text);
                     if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
@@ -2444,6 +2455,132 @@ public final class Workbench {
 
     private void presentItemQuery(AgendaItemQuery question, AgendaReference.Choices<AgendaItemQuery.Target> targets) {
         chooseItem(targets, AgendaItemQuery.CHOOSE, AgendaItemQuery.Target::caption, target -> showItemAnswer(question, target.ref()));
+    }
+
+    private void reviewDuplicates(DuplicateQuestion question, AgendaSelection.Ref scope) {
+        try {
+            long now = System.currentTimeMillis();
+            var selection = question.resolve(scope, inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::duplicateTarget);
+            if (selection.other() != null) {
+                var comparison = inbox.duplicatePreview(selection.first(), selection.other(), now);
+                if (comparison == null) { error(DuplicateQuestion.STALE); return; }
+                if (selection.action() == DuplicateQuestion.Action.MERGE && comparison.canMerge()) confirmDuplicateMerge(comparison);
+                else if (selection.action() == DuplicateQuestion.Action.KEEP && !comparison.same() && !comparison.separate()) {
+                    if (ask(DuplicateResolution.KEEP, comparison.summary(), DuplicateResolution.KEEP)) keepDuplicatePair(comparison);
+                }
+                else showDuplicatePair(comparison);
+                return;
+            }
+            var found = inbox.duplicateReview(selection.first(), now);
+            if (found == null) { error(DuplicateQuestion.STALE); return; }
+            var panel = column(PAPER);
+            if (found.matches().isEmpty()) add(panel, wrapped(DuplicateResolution.EMPTY, PAPER), 0);
+            for (var match : found.matches()) {
+                var target = match.other();
+                add(panel, label(agendaItemTitle(target) + DuplicateResolution.caption(target, zone), 13, INK, true), 4);
+                add(panel, button("核对", false, event -> {
+                    var comparison = inbox.duplicatePreview(match.first().ref(), target.ref(), System.currentTimeMillis());
+                    if (comparison == null) { error(DuplicateQuestion.STALE); return; }
+                    showDuplicatePair(comparison);
+                    var current = inbox.duplicatePreview(match.first().ref(), target.ref(), System.currentTimeMillis());
+                    if (current == null || current.same() || current.separate()) {
+                        var window = SwingUtilities.getWindowAncestor(panel);
+                        if (window != null) window.dispose();
+                    }
+                }), 4);
+            }
+            if (found.limited()) add(panel, label(DuplicateResolution.LIMITED, 12, MUTED, false), 8);
+            JOptionPane.showMessageDialog(frame, scroll(panel), DuplicateResolution.HEADING, JOptionPane.PLAIN_MESSAGE);
+        } catch (IllegalArgumentException unavailable) { error(unavailable.getMessage()); }
+    }
+
+    private void showDuplicatePair(DuplicateResolution.Preview comparison) {
+        var panel = column(PAPER);
+        var first = comparison.match().first();
+        var other = comparison.match().other();
+        add(panel, wrapped(agendaItemTitle(first) + DuplicateResolution.caption(first, zone)
+                + "\n" + agendaItemTitle(other) + DuplicateResolution.caption(other, zone)
+                + "\n\n" + comparison.summary(), PAPER), 0);
+        if (comparison.same()) {
+            add(panel, button("查看事项", false, event -> {
+                var window = SwingUtilities.getWindowAncestor(panel);
+                if (window != null) window.dispose();
+                openAnswerDetails(first.ref(), null);
+            }), 5);
+        } else {
+            add(panel, button(DuplicateResolution.ORIGINAL_FIRST, false, event -> showDuplicateOriginal(panel, first.ref())), 5);
+            add(panel, button(DuplicateResolution.ORIGINAL_SECOND, false, event -> showDuplicateOriginal(panel, other.ref())), 4);
+        }
+        var options = new ArrayList<>(List.of("关闭"));
+        if (comparison.canMerge()) options.add(DuplicateResolution.MERGE);
+        if (!comparison.same() && !comparison.separate()) options.add(DuplicateResolution.KEEP);
+        if (comparison.canMerge() || !comparison.same() && !comparison.separate()) options.add("继续说");
+        int choice = JOptionPane.showOptionDialog(frame, panel, DuplicateResolution.HEADING, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options.toArray(), options.getFirst());
+        if (choice <= 0) return;
+        switch (options.get(choice)) {
+            case DuplicateResolution.MERGE -> confirmDuplicateMerge(comparison);
+            case DuplicateResolution.KEEP -> keepDuplicatePair(comparison);
+            case "继续说" -> replyToDuplicatePair(comparison);
+        }
+    }
+
+    private void showDuplicateOriginal(Component owner, AgendaSelection.Ref ref) {
+        var item = inbox.rememberedItem(ref);
+        if (item == null) { error(DuplicateQuestion.STALE); return; }
+        var body = column(PAPER);
+        var originals = item.evidence().stream().filter(source -> !source.approximate()).toList();
+        if (originals.isEmpty()) add(body, label(AgendaItemQuery.PROOF_UNAVAILABLE, 13, MUTED, false), 0);
+        else fillOriginals(body, item, null, originals);
+        var content = scroll(body);
+        content.setPreferredSize(new Dimension(440, 300));
+        JOptionPane.showOptionDialog(owner, content, title(item), JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, new Object[]{AgendaItemQuery.RETURN_TO_ANSWER}, AgendaItemQuery.RETURN_TO_ANSWER);
+    }
+
+    private void replyToDuplicatePair(DuplicateResolution.Preview comparison) {
+        var field = new javax.swing.JTextField(27);
+        var panel = column(PAPER);
+        add(panel, label(DuplicateResolution.REPLY, 12, MUTED, false), 0);
+        add(panel, field, 5);
+        if (!ask("汇入 · 继续说", panel, "继续")) { showDuplicatePair(comparison); return; }
+        var action = DuplicateQuestion.pairReply(field.getText());
+        if (action == DuplicateQuestion.Action.MERGE && comparison.canMerge()) confirmDuplicateMerge(comparison);
+        else if (action == DuplicateQuestion.Action.KEEP && !comparison.separate()) keepDuplicatePair(comparison);
+        else {
+            error(comparison.canMerge() ? DuplicateResolution.REPLY : comparison.summary());
+            showDuplicatePair(comparison);
+        }
+    }
+
+    private void keepDuplicatePair(DuplicateResolution.Preview comparison) {
+        apply(() -> {
+            if (inbox.keepDuplicates(comparison, System.currentTimeMillis())) status.setText(DuplicateResolution.KEPT);
+            else error(DuplicateQuestion.STALE);
+        });
+    }
+
+    private void confirmDuplicateMerge(DuplicateResolution.Preview comparison) {
+        var first = comparison.match().first();
+        var other = comparison.match().other();
+        String kept = agendaItemTitle(comparison.firstAuthority() ? first : other);
+        var prompt = wrapped("归并到「" + kept + "」，保留两条的原文及已有入口。"
+                + (comparison.choose() ? "\n\n第一条 · " + comparison.first().describe(zone)
+                + "\n第二条 · " + comparison.other().describe(zone) : ""), PAPER);
+        Object[] options = comparison.choose() ? new Object[]{"返回", DuplicateResolution.KEEP_FIRST, DuplicateResolution.KEEP_SECOND}
+                : new Object[]{"返回", DuplicateResolution.MERGE};
+        int choice = JOptionPane.showOptionDialog(frame, prompt, DuplicateResolution.MERGE, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        if (choice <= 0) { showDuplicatePair(comparison); return; }
+        apply(() -> {
+            var result = inbox.mergeDuplicates(comparison, comparison.choose() ? choice : 0, System.currentTimeMillis());
+            if (result == null) error(DuplicateQuestion.STALE);
+            else {
+                if (inbox.agendaSelection() != null) leaveAgenda(first.ref());
+                openAnswerDetails(result, null);
+                status.setText(DuplicateResolution.MERGED);
+            }
+        });
     }
 
     private void showSubmissionAnswers(SubmissionQuestion question) {

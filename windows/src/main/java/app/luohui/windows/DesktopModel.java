@@ -179,6 +179,10 @@ final class DesktopModel {
         return AgendaItemQuery.modelFollowUp(config.model(), question, previousFields, request -> complete(config, request));
     }
 
+    app.luohui.core.DuplicateQuestion duplicateQuestion(Configuration config, String text, boolean scoped) throws Exception {
+        return app.luohui.core.DuplicateQuestion.model(config.model(), text, scoped, request -> complete(config, request));
+    }
+
     SubmissionQuestion submissionQuestion(Configuration config, String question) throws Exception {
         return SubmissionQuestion.model(config.model(), question, request -> complete(config, request));
     }

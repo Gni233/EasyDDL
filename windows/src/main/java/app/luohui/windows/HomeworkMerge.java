@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.DuplicateResolution;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.CourseBackfill;
@@ -38,7 +39,7 @@ final class HomeworkMerge {
                 && !evidence.approximate() && CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(evidence.link())) > 0);
     }
 
-    static Map<Long, Long> attachRestored(List<Item> items, UUID workspace) {
+    static Map<Long, Long> attachRestored(List<Item> items, UUID workspace, Set<DuplicateResolution.Pair> keptApart) {
         if (workspace == null) return Map.of();
         var restored = new HashMap<String, Item>();
         for (Item item : items) {
@@ -53,7 +54,7 @@ final class HomeworkMerge {
             if (item.sample() || item.kind() != Kind.HOMEWORK || LocalSync.isRestoredIdentity(item.identity())
                     || item.evidence().stream().allMatch(Evidence::approximate)) continue;
             var anchor = restored.get(LocalSync.restoredAssignment(workspace, CourseLinks.assignmentKey(item.link())));
-            if (anchor != null) combine(anchor, item, updates, redirects, true);
+            if (anchor != null && !separated(keptApart, anchor, item, redirects)) combine(anchor, item, updates, redirects, true);
         }
         if (!redirects.isEmpty()) {
             items.removeIf(item -> redirects.containsKey(item.id()));
@@ -62,7 +63,8 @@ final class HomeworkMerge {
         return redirects;
     }
 
-    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers) {
+    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers,
+                                     Set<DuplicateResolution.Pair> keptApart) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         for (Item item : items) {
@@ -75,7 +77,7 @@ final class HomeworkMerge {
         var pending = new ArrayList<Work>();
         for (Work notice : notices) {
             Work anchor = uniqueMatch(notice, assignments);
-            if (anchor != null) {
+            if (anchor != null && !separated(keptApart, anchor.item, notice.item, transfers)) {
                 combine(anchor.item, notice.item, updates, redirects, true);
                 transfers.put(notice.item.id(), anchor.item.id());
             } else if (notice.proof.signatures().size() > 1) {
@@ -83,7 +85,7 @@ final class HomeworkMerge {
                 for (String signature : notice.proof.signatures()) {
                     var single = new Work(notice.item, notice.proof.singleSignature(signature));
                     Work target = uniqueMatch(single, assignments);
-                    if (target != null) targets.add(target);
+                    if (target != null && !separated(keptApart, target.item, notice.item, transfers)) targets.add(target);
                 }
                 if (targets.isEmpty()) pending.add(notice);
                 else for (Work target : targets) combine(target.item, notice.item, updates, redirects, false);
@@ -94,7 +96,7 @@ final class HomeworkMerge {
         pending.sort(Comparator.comparing((Work work) -> work.item.evidence().stream().allMatch(Evidence::approximate)));
         for (Work notice : pending) {
             Work anchor = uniqueMatch(notice, standing);
-            if (anchor == null) standing.add(notice);
+            if (anchor == null || separated(keptApart, anchor.item, notice.item, transfers)) standing.add(notice);
             else {
                 combine(anchor.item, notice.item, updates, redirects, true);
                 transfers.put(notice.item.id(), anchor.item.id());
@@ -105,6 +107,10 @@ final class HomeworkMerge {
             items.replaceAll(item -> updates.getOrDefault(item.id(), item));
         }
         return redirects;
+    }
+
+    private static boolean separated(Set<DuplicateResolution.Pair> keptApart, Item first, Item other, Map<Long, Long> redirects) {
+        return DuplicateResolution.Pair.blocks(keptApart, first.id(), other.id(), id -> DesktopInbox.transferredId(id, redirects));
     }
 
     private static Work uniqueMatch(Work notice, List<Work> choices) {
@@ -180,7 +186,8 @@ final class HomeworkMerge {
     }
 
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
-                                         ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun, UUID workspace, Rule rule) {
+                                         ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun, UUID workspace, Rule rule,
+                                         Set<DuplicateResolution.Pair> keptApart) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
                 && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(List.of(), Map.of());
@@ -205,6 +212,7 @@ final class HomeworkMerge {
             if (anchors.size() > 1) continue;
             var anchor = notice;
             if (!anchors.isEmpty()) {
+                if (separated(keptApart, anchors.getFirst(), notice, transfers)) continue;
                 var combined = new HashMap<Long, Item>();
                 combine(anchors.getFirst(), notice, combined, transfers, true);
                 anchor = combined.get(anchors.getFirst().id());

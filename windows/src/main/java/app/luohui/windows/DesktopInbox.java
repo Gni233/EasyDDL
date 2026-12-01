@@ -34,6 +34,7 @@ import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateReview;
+import app.luohui.core.DuplicateResolution;
 import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
@@ -183,6 +184,8 @@ final class DesktopInbox {
     private AgendaSelection.Opened recentlyOpened;
     private AgendaItemQuery.Discussion discussion;
     private Map<Long, Long> itemTransfers = Map.of();
+    private Map<Long, String> transferredSyncProofs = Map.of();
+    private Set<DuplicateResolution.Pair> keptApart = Set.of();
     private Map<Long, List<AgendaActivity>> activity = Map.of();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private volatile List<Item> items = List.of();
@@ -222,8 +225,8 @@ final class DesktopInbox {
             read();
             var working = new ArrayList<>(items);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
-            var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace));
-            HomeworkMerge.reconcile(working, homeworkPatterns, transfers);
+            var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace, keptApart));
+            HomeworkMerge.reconcile(working, homeworkPatterns, transfers, keptApart);
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             if (!working.equals(items)) commitMerged(working, nextId, transfers);
         }
@@ -359,7 +362,7 @@ final class DesktopInbox {
             var synchronizedRules = new SyncRules(nextRule, nextItems);
             var journal = local.applied(merged, locations, syncProjection(updated, Set.copyOf(locations.values()), nextItems),
                     synchronizedRules, nextMemory);
-            var homeworkTransfers = HomeworkMerge.attachRestored(updated, workspace);
+            var homeworkTransfers = HomeworkMerge.attachRestored(updated, workspace, keptApart);
             if (!homeworkTransfers.isEmpty()) {
                 var targets = Set.copyOf(homeworkTransfers.values());
                 updated.replaceAll(item -> targets.contains(item.id) ? withHomeworkRevision(item, homeworkRevision(item)) : item);
@@ -735,7 +738,7 @@ final class DesktopInbox {
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
         var transfers = new HashMap<Long, Long>();
-        if (!HomeworkMerge.reconcile(working, learned, transfers).isEmpty()) {
+        if (!HomeworkMerge.reconcile(working, learned, transfers, keptApart).isEmpty()) {
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             commitMerged(working, nextId, transfers);
         }
@@ -882,10 +885,10 @@ final class DesktopInbox {
         }
         if (changed || !working.equals(items)) {
             var redirects = new HashMap<>(transfers);
-            var restored = HomeworkMerge.attachRestored(working, syncWorkspace);
+            var restored = HomeworkMerge.attachRestored(working, syncWorkspace, retainedSeparations(working, keptApart, transfers));
             redirects.putAll(restored);
             transfers.putAll(restored);
-            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers));
+            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers, keptApart));
             var before = new HashMap<Long, Item>();
             for (var item : items) before.put(item.id, item);
             var reconciled = new HashMap<Long, HomeworkDates.RevisionDecision>();
@@ -1191,6 +1194,17 @@ final class DesktopInbox {
                         && linklessSignup(peer, published.key())) duplicates.add(peer);
             }
             if (copyReplay) duplicates.addAll(olderNoticeCopies(working, working.get(linkedIndex), candidate, copy));
+            if (!keptApart.isEmpty() && !duplicates.isEmpty()) {
+                var accepted = new ArrayList<Long>();
+                if (linkedIndex >= 0) accepted.add(working.get(linkedIndex).id);
+                duplicates.removeIf(duplicate -> {
+                    if (accepted.stream().anyMatch(idValue -> DuplicateResolution.Pair.blocks(keptApart, idValue, duplicate.id,
+                            old -> transferredId(old, transfers)))) return true;
+                    accepted.add(duplicate.id);
+                    return false;
+                });
+                if (adoption != null && !accepted.contains(working.get(signup.index()).id)) adoption = null;
+            }
             if ((signupReplay || copyReplay) && duplicates.isEmpty()) {
                 return new Result(working.get(linkedIndex).id, false, false, knownProvenanceChanged);
             }
@@ -1581,7 +1595,7 @@ final class DesktopInbox {
                                                     boolean completeRun) throws IOException {
         var working = new ArrayList<>(items);
         var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(),
-                checkedGroups, completeRun, syncWorkspace, rule);
+                checkedGroups, completeRun, syncWorkspace, rule, keptApart);
         if (result.refs().isEmpty()) return List.of();
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);
@@ -1678,6 +1692,7 @@ final class DesktopInbox {
         long since = DuplicateReview.cutoff(item.kind, now, zone);
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var recent = items.stream().filter(other -> other.id != item.id && other.kind == item.kind && !other.sample
+                        && !keptApart.contains(DuplicateResolution.Pair.of(item.id, other.id))
                         && !other.evidence.isEmpty() && (other.updated >= since || other.due != null && other.due >= since) && visible(other))
                 .sorted(Comparator.comparingLong(Item::updated).reversed().thenComparingLong(Item::id))
                 .limit(DuplicateReview.SEARCH_LIMIT + 1L).toList();
@@ -1711,6 +1726,73 @@ final class DesktopInbox {
         var correction = item.correctedDeadline();
         var target = new DuplicateReview.Target(ref.at(item.id), item.title, item.kind, correction == null ? date : correction, sources);
         return new DuplicateReview.Item(target, item.updated, generalItem(item), date, correction, item.submitted, item.reminderOverride, originals);
+    }
+
+    DuplicateReview.Target duplicateTarget(AgendaSelection.Ref ref) {
+        var item = rememberedItem(ref);
+        return item == null || item.sample ? null : new DuplicateReview.Target(ref.at(item.id), item.title, item.kind, null, Set.of());
+    }
+
+    DuplicateResolution.Preview duplicatePreview(AgendaSelection.Ref first, AgendaSelection.Ref other, long now) {
+        var a = rememberedItem(first);
+        var b = rememberedItem(other);
+        if (a == null || b == null || a.sample || b.sample) return null;
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        var left = duplicateItem(a, first, roster);
+        var right = duplicateItem(b, other, roster);
+        return DuplicateResolution.preview(DuplicateReview.compare(left, right, homeworkPatterns, zone), left, right,
+                a.localDeadline, b.localDeadline, keptApart.contains(DuplicateResolution.Pair.of(a.id, b.id)));
+    }
+
+    boolean keepDuplicates(DuplicateResolution.Preview shown, long now) throws IOException {
+        var current = duplicatePreview(shown.match().first().ref(), shown.match().other().ref(), now);
+        if (!shown.equals(current) || current.same()) return false;
+        var pair = DuplicateResolution.Pair.of(current.match().first().ref().id(), current.match().other().ref().id());
+        if (keptApart.contains(pair)) return true;
+        var previous = keptApart;
+        var updated = new java.util.HashSet<>(previous);
+        updated.add(pair);
+        keptApart = Set.copyOf(updated);
+        try { commit(items, rule, feeds, nextId); }
+        catch (IOException unavailable) { keptApart = previous; throw unavailable; }
+        return true;
+    }
+
+    AgendaSelection.Ref mergeDuplicates(DuplicateResolution.Preview shown, int preference, long now) throws IOException {
+        var current = duplicatePreview(shown.match().first().ref(), shown.match().other().ref(), now);
+        if (!shown.equals(current) || !current.canMerge() || current.choose() && preference == 0) return null;
+        var plan = DuplicateResolution.merge(current, preference, now);
+        var first = current.match().first();
+        var other = current.match().other();
+        var keep = item((plan.firstAuthority() ? first : other).ref().id());
+        var loose = item((plan.firstAuthority() ? other : first).ref().id());
+        var combined = mergeSyncedAction(keep, loose);
+        var data = plan.item();
+        var work = combineWorkDetail(keep.workDetail, loose.workDetail);
+        var saved = new Item(keep.id, keep.kind, keep.title, keep.identity, data.due(), data.link(), Math.max(keep.updated, loose.updated),
+                data.done(), data.attention(), false, keep.amended || loose.amended, null, combined.evidence, work,
+                data.completedAt(), plan.submitted(), data.state(), plan.reminder(), plan.correction());
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        Long reminded = DuplicateResolution.reminderReceipt(exactDeadline(saved, roster), keep.remindedFor, loose.remindedFor);
+        if (reminded != null) saved = withReminder(saved, reminded);
+        var records = new ArrayList<>(items);
+        records.set(records.indexOf(keep), saved);
+        records.remove(loose);
+        var proofs = transferredSyncProofs;
+        if (LocalSync.isRestoredIdentity(loose.identity)) {
+            var updated = new HashMap<>(proofs);
+            updated.put(loose.id, digest(loose.identity));
+            transferredSyncProofs = Map.copyOf(updated);
+        }
+        try { commitMerged(records, nextId, Map.of(loose.id, keep.id)); }
+        catch (IOException unavailable) { transferredSyncProofs = proofs; throw unavailable; }
+        return itemRef(keep.id);
+    }
+
+    private static WorkDetail combineWorkDetail(WorkDetail first, WorkDetail other) {
+        if (first == null || other == null) return first == null ? other : first;
+        return new WorkDetail(first.overview.isEmpty() ? other.overview : first.overview,
+                first.prompts.isEmpty() ? other.prompts : first.prompts, first.attachments.isEmpty() ? other.attachments : first.attachments);
     }
 
     AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, long now) {
@@ -1774,6 +1856,7 @@ final class DesktopInbox {
     Item rememberedItem(AgendaSelection.Ref ref) {
         var item = item(itemTransfers.getOrDefault(ref.id(), ref.id()));
         return item != null && visible(item) && (LocalSync.isRestoredIdentity(item.identity) && ref.evidenceKey().equals(digest(item.identity))
+                || ref.evidenceKey().equals(transferredSyncProofs.get(ref.id()))
                 || syncActionRefs.getOrDefault(item.id, Set.of()).contains(ref.evidenceKey())
                 || item.evidence.stream().anyMatch(evidence -> ref.evidenceKey().equals(evidence.key)))
                 ? item : null;
@@ -2001,6 +2084,20 @@ final class DesktopInbox {
                 }
             }
             itemTransfers = remainingTransfers(items, transfers, Map.of());
+            var proofs = new HashMap<Long, String>();
+            itemTransfers.keySet().forEach(id -> {
+                String key = values.getProperty("mergedProof." + id, "");
+                if (key.matches("[0-9a-f]{64}")) proofs.put(id, key);
+            });
+            transferredSyncProofs = Map.copyOf(proofs);
+            var separate = new java.util.HashSet<DuplicateResolution.Pair>();
+            for (String raw : values.getProperty("duplicate.separate", "").split("\\R")) {
+                String[] pair = raw.split(":", -1);
+                if (pair.length != 2) continue;
+                try { separate.add(DuplicateResolution.Pair.of(Long.parseLong(pair[0]), Long.parseLong(pair[1]))); }
+                catch (NumberFormatException invalid) { /* An invalid optional decision can be dropped. */ }
+            }
+            keptApart = retainedSeparations(items, separate, Map.of());
         } catch (RuntimeException invalid) {
             throw new IOException("无法读取本机事项。原文件已保留。", invalid);
         }
@@ -2040,7 +2137,7 @@ final class DesktopInbox {
         return Map.copyOf(retained);
     }
 
-    private static long transferredId(long id, Map<Long, Long> transfers) {
+    static long transferredId(long id, Map<Long, Long> transfers) {
         int remaining = transfers.size();
         Long next;
         while (remaining-- > 0 && (next = transfers.get(id)) != null) id = next;
@@ -2056,6 +2153,15 @@ final class DesktopInbox {
         kept.replaceAll((from, to) -> transferredId(to, transfers));
         kept.entrySet().removeIf(pair -> live.contains(pair.getKey()) || !live.contains(pair.getValue()));
         return Map.copyOf(kept);
+    }
+
+    private static Set<DuplicateResolution.Pair> retainedSeparations(List<Item> updated, Set<DuplicateResolution.Pair> previous,
+                                                                    Map<Long, Long> transfers) {
+        if (previous.isEmpty()) return Set.of();
+        var active = updated.stream().map(Item::id).collect(java.util.stream.Collectors.toSet());
+        return previous.stream().map(pair -> DuplicateResolution.Pair.of(transferredId(pair.first(), transfers), transferredId(pair.other(), transfers)))
+                .filter(pair -> pair.first() != pair.other() && active.contains(pair.first()) && active.contains(pair.other()))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     private record PendingChanges(Map<Long, AgendaUpdate> entries, long sequence) {}
@@ -2120,6 +2226,7 @@ final class DesktopInbox {
                         boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses, AppSettings appSettings) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
+        var separated = retainedSeparations(updated, keptApart, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
         var observed = updateObservations(updated, transfers, updateHistory, !events.isEmpty(), reviewedThrough);
         Properties values = new Properties();
@@ -2130,6 +2237,9 @@ final class DesktopInbox {
         if (!syncJournal.isEmpty()) put(values, "sync.journal", syncJournal);
         if (observed.sequence > 0) put(values, "updates.sequence", observed.sequence);
         updatedTransfers.forEach((from, to) -> put(values, "merged." + from, to));
+        transferredSyncProofs.forEach((from, key) -> { if (updatedTransfers.containsKey(from)) put(values, "mergedProof." + from, key); });
+        if (!separated.isEmpty()) put(values, "duplicate.separate", separated.stream()
+                .map(pair -> pair.first() + ":" + pair.other()).sorted().collect(java.util.stream.Collectors.joining("\n")));
         put(values, "rule.sources", String.join(",", newRule.sources().stream().map(Enum::name).toList()));
         put(values, "rule.kinds", String.join(",", newRule.kinds().stream().map(Enum::name).toList()));
         put(values, "rule.hours", newRule.reminderHours());
@@ -2198,6 +2308,9 @@ final class DesktopInbox {
         recentlyOpened = opened;
         discussion = discussed;
         itemTransfers = updatedTransfers;
+        transferredSyncProofs = transferredSyncProofs.entrySet().stream().filter(entry -> updatedTransfers.containsKey(entry.getKey()))
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+        keptApart = separated;
         activity = updateHistory;
         pendingUpdates = Map.copyOf(observed.entries);
         updateSequence = observed.sequence;

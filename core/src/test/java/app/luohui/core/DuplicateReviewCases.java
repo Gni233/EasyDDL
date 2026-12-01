@@ -25,11 +25,12 @@ public final class DuplicateReviewCases {
     private static final String DOCUMENT_TEXT = "各组参加开放实验时请先登记项目名称。学院会为每个小组安排单独的仪器时间并在周末公布配对情况。"
             + "请准备项目简介、设备清单和小组成员信息。";
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         homework();
         signup();
         notifications();
         referencesAndLimits();
+        decisions();
         System.out.println("PASS duplicate review for formal homework identity, signup evidence, native application sources, conflicts and bounded results");
     }
 
@@ -127,6 +128,55 @@ public final class DuplicateReviewCases {
                 HomeworkDates.fromTime(DUE + 2 * DAY, false, ZONE), false, 15, List.of());
         check(compare(local, remote).differences().containsAll(List.of(CORRECTION, COMPLETION, REMINDER, ORIGINAL_MISSING))
                 && find(local, List.of(remote)).matches().isEmpty(), "data differences are exposed without suggesting records lacking originals");
+    }
+
+    private static void decisions() throws Exception {
+        var a = item(60, HOMEWORK, "第七次作业", TASK, NOW, DUE, original(CHAOXING, "光学", "第七次作业", TASK, NOW));
+        var b = item(61, HOMEWORK, "第七次作业", null, NOW + 1, DUE + DAY, original(WECHAT, "教务提醒", "请提交第七次作业", null, NOW));
+        var c = item(62, HOMEWORK, "第七次作业", TASK.replace("workId=7", "workId=8"), NOW, DUE,
+                original(CHAOXING, "光学", "第七次作业", TASK.replace("workId=7", "workId=8"), NOW));
+        var correction = new DeadlineEdit(TODAY.plusDays(4), DUE + DAY).confirm(null, NOW);
+        var manual = new DuplicateReview.Item(b.target(), b.updated(), new GeneralItems.Item(DUE + DAY, null, true, false, NOW, GeneralItems.State.EMPTY),
+                b.sourceDate(), DeadlineEdit.corrected(correction), false, 30, b.originals());
+        var plan = DuplicateResolution.preview(compare(a, manual), a, manual, null, correction, true);
+        check(plan.canMerge() && plan.choose() && plan.firstAuthority() && plan.separate(), "the formal assignment and manual preferences are separate choices");
+        var merge = DuplicateResolution.merge(plan, 2, NOW + 20);
+        check(merge.item().link().equals(TASK) && merge.item().done() && merge.item().completedAt() == NOW
+                && merge.reminder() == 30 && merge.correction().equals(correction), "selected reminders and completion survive while the official action stays");
+        var firstSettings = DuplicateResolution.merge(plan, 1, NOW + 20);
+        check(!firstSettings.item().done() && DeadlineEdit.corrected(firstSettings.correction()).time() == DUE,
+                "choosing the first record over a conflicting manually corrected second date retains the displayed first time");
+        check(!DuplicateResolution.preview(compare(a, c), a, c, null, null, false).canMerge(), "different formal identifiers cannot be merged");
+        var pair = DuplicateResolution.Pair.of(61, 60);
+        check(DuplicateResolution.Pair.blocks(List.of(pair), 65, 61, id -> id == 60 ? 65 : id), "a confirmed separation survives later aliasing");
+
+        var references = List.of(a.target().ref(), b.target().ref(), c.target().ref());
+        var scope = new AgendaSelection(references);
+        java.util.function.Function<AgendaSelection.Ref, DuplicateReview.Target> find = ref -> List.of(a, b, c).stream()
+                .map(DuplicateReview.Item::target).filter(target -> target.ref().equals(ref)).findFirst().orElse(null);
+        var request = DuplicateQuestion.read("第一条和第三条是同一份作业吗？", false);
+        check(request != null && request.resolve(null, null, scope, NOW, find).other().equals(c.target().ref()), "use the literal query positions");
+        var two = DuplicateQuestion.read("这两条是同一个报名吗？", false);
+        check(two != null && two.resolve(null, null, new AgendaSelection(references.subList(0, 2)), NOW, find).first().equals(a.target().ref()),
+                "two results can be compared without restating their numbers");
+        try {
+            two.resolve(null, null, scope, NOW, find);
+            throw new AssertionError("three records cannot stand in for two");
+        } catch (IllegalArgumentException expected) { check(expected.getMessage().equals(DuplicateQuestion.NEED_PAIR), "ask for specific ordinals"); }
+        var near = DuplicateQuestion.read("刚才那条还有重复的吗？", false);
+        check(near.resolve(null, new AgendaSelection.Opened(b.target().ref(), NOW), scope, NOW, find).first().equals(b.target().ref()),
+                "recently opened records are addressable");
+        check(DuplicateQuestion.pairReply("那就分别保留") == DuplicateQuestion.Action.KEEP
+                && DuplicateQuestion.read("把第一条和第二条归并", false).action() == DuplicateQuestion.Action.MERGE,
+                "local language can request an action with a preview");
+        var natural = DuplicateQuestion.model("fixture", "第一条和第三条看着挺重合，能帮我核对吗", false,
+                body -> "{\"question\":\"第一条和第三条是否重复\"}");
+        check(natural.action() == DuplicateQuestion.Action.REVIEW && natural.other().ordinal() == 3, "free wording is normalized without mutation");
+        try {
+            DuplicateQuestion.model("fixture", "第一条和第三条看着挺重合，能帮我核对吗", false,
+                    body -> "{\"question\":\"第一条和第二条是否重复\"}");
+            throw new AssertionError("model supplied an unmentioned ordinal");
+        } catch (IllegalArgumentException expected) { check(expected.getMessage().equals(DuplicateQuestion.NEED_PAIR), "reject invented references"); }
     }
 
     private static DuplicateReview.Original original(ItemRules.Source source, String context, String body, String link, long at) {

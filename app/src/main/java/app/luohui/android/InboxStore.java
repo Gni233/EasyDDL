@@ -30,6 +30,7 @@ import app.luohui.core.HomeworkTiming;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateReview;
+import app.luohui.core.DuplicateResolution;
 import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
@@ -111,7 +112,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private final Preferences preferences;
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 16);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 17);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -147,10 +148,11 @@ final class InboxStore extends SQLiteOpenHelper {
         createSyncJournal(database);
         createSyncReceipts(database);
         createSyncActionRefs(database);
+        createDuplicateSeparations(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 16) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 17) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -182,6 +184,18 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 15) createSyncReceipts(database);
         if (oldVersion < 16) createSyncActionRefs(database);
+        if (oldVersion < 17) createDuplicateSeparations(database);
+    }
+
+    private static void createDuplicateSeparations(SQLiteDatabase database) {
+        database.execSQL("""
+                CREATE TABLE duplicate_separations (
+                    first_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                    other_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                    CHECK (first_id < other_id), PRIMARY KEY (first_id, other_id)
+                )
+                """);
+        database.execSQL("CREATE INDEX duplicate_separations_other ON duplicate_separations(other_id)");
     }
 
     private static void createSyncJournal(SQLiteDatabase database) {
@@ -406,6 +420,7 @@ final class InboxStore extends SQLiteOpenHelper {
             var anchor = find(database, "item_key", LocalSync.restoredAssignment(workspace, key));
             if (anchor == null || anchor.kind() != Intake.Kind.HOMEWORK) continue;
             var source = find(database, "id", Long.toString(candidate.getKey()));
+            if (source == null || keptApart(database, anchor.id(), source.id())) continue;
             mergeHomework(database, anchor, source, key, true);
             attached.add(anchor.id());
             dismissed.add(source.id());
@@ -955,7 +970,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.update("evidence", clock, "fingerprint = ?", new String[]{fingerprint});
             }
             if (restored != null && result.id() == restored.id() && keyed != null && keyed.id() != restored.id()
-                    && assignment.equals(CourseLinks.assignmentKey(keyed.link()))) {
+                    && assignment.equals(CourseLinks.assignmentKey(keyed.link())) && !keptApart(database, restored.id(), keyed.id())) {
                 mergeHomework(database, find(database, "id", Long.toString(restored.id())), keyed, assignment, true);
                 absorbed.add(keyed.id());
             }
@@ -963,7 +978,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 var detail = HomeworkMatch.describe(candidate.title(), candidate.link(), timestamp,
                         List.of(new HomeworkMatch.Original(sender, text, candidate.link(), false, false, true)), learned);
                 var preview = homeworkPublicationPreview(database, result.id(), detail, learned);
-                if (preview != null) {
+                if (preview != null && !keptApart(database, result.id(), preview.id())) {
                     mergeHomework(database, find(database, "id", Long.toString(result.id())), preview, assignment);
                     absorbed.add(preview.id());
                 }
@@ -1191,6 +1206,7 @@ final class InboxStore extends SQLiteOpenHelper {
             String signup = GeneralItems.linkKey(GeneralItems.articleSignup(feed));
             var duplicates = new ArrayList<Entry>();
             ChatSignupChange.Adoption adoption = null;
+            long adoptionId = -1;
             if (topicArticle && !copyReplay) {
                 var preview = findGeneral(database, Intake.Kind.REFERENCE, demo, action, null);
                 if (preview != null && GeneralItems.sameAnnouncement(preview.general(), preview.link(), feed, candidate.link())) duplicates.add(preview);
@@ -1199,6 +1215,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 var exact = findSignup(database, previous, candidate, demo, signup, publication, signupReplay, zone);
                 if (exact != null) {
                     adoption = exact.adoption();
+                    adoptionId = exact.entry().id();
                     if (previous == null || previous.id() != exact.entry().id()) duplicates.add(exact.entry());
                 }
                 if (previous != null && ChatSignupChange.unboundRevision(previous.general())
@@ -1213,6 +1230,16 @@ final class InboxStore extends SQLiteOpenHelper {
                         && linklessSignup(peer, published.key(), zone)) duplicates.add(peer);
             }
             if (copyReplay) duplicates.addAll(olderNoticeCopies(database, previous, candidate, copy, zone));
+            if (!duplicates.isEmpty()) {
+                var accepted = new ArrayList<Long>();
+                if (previous != null) accepted.add(previous.id());
+                duplicates.removeIf(duplicate -> {
+                    if (accepted.stream().anyMatch(idValue -> keptApart(database, idValue, duplicate.id()))) return true;
+                    accepted.add(duplicate.id());
+                    return false;
+                });
+                if (adoption != null && !accepted.contains(adoptionId)) adoption = null;
+            }
             if ((signupReplay || copyReplay) && duplicates.isEmpty()) {
                 database.setTransactionSuccessful();
                 return new Result(previous.id(), false, false);
@@ -1373,6 +1400,13 @@ final class InboxStore extends SQLiteOpenHelper {
                 SELECT ?, kind, source, occurred_at, before_time, after_time FROM agenda_activity WHERE entry_id = ?
                 """, new Object[]{to, from});
         database.update("evidence", transfer, "entry_id = ?", oldId);
+        database.execSQL("""
+                INSERT OR IGNORE INTO duplicate_separations (first_id, other_id)
+                SELECT MIN(?, other), MAX(?, other) FROM (
+                    SELECT CASE WHEN first_id = ? THEN other_id ELSE first_id END AS other
+                    FROM duplicate_separations WHERE first_id = ? OR other_id = ?
+                ) WHERE other <> ?
+                """, new Object[]{to, to, from, from, from, to});
         database.delete("entries", "id = ?", oldId);
     }
 
@@ -2087,9 +2121,12 @@ final class InboxStore extends SQLiteOpenHelper {
         String since = Long.toString(DuplicateReview.cutoff(item.kind(), now, zone));
         var rules = preferences.itemRules();
         var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        String id = Long.toString(item.id());
         var recent = query("id <> ? AND kind = ? AND demo = 0 AND (updated >= ? OR due >= ?) "
-                        + "AND EXISTS (SELECT 1 FROM evidence WHERE entry_id = entries.id)",
-                new String[]{Long.toString(item.id()), item.kind().name(), since, since},
+                        + "AND EXISTS (SELECT 1 FROM evidence WHERE entry_id = entries.id) "
+                        + "AND NOT EXISTS (SELECT 1 FROM duplicate_separations "
+                        + "WHERE first_id = MIN(CAST(? AS INTEGER), entries.id) AND other_id = MAX(CAST(? AS INTEGER), entries.id))",
+                new String[]{id, item.kind().name(), since, since, id, id},
                 "updated DESC, id ASC LIMIT " + (DuplicateReview.SEARCH_LIMIT + 1));
         var candidates = recent.stream().limit(DuplicateReview.SEARCH_LIMIT)
                 .map(other -> duplicateItem(other, null, rules, roster)).filter(Objects::nonNull)
@@ -2131,6 +2168,117 @@ final class InboxStore extends SQLiteOpenHelper {
         var correction = item.correctedDeadline();
         var target = new DuplicateReview.Target(ref.at(item.id()), item.title(), item.kind(), correction == null ? date : correction, sources);
         return new DuplicateReview.Item(target, item.updated(), generalItem(item), date, correction, item.submitted(), item.reminderOverride(), originals);
+    }
+
+    DuplicateReview.Target duplicateTarget(AgendaSelection.Ref ref) {
+        var item = rememberedEntry(ref);
+        return item == null || item.demo() ? null : new DuplicateReview.Target(ref.at(item.id()), item.title(), item.kind(), null, Set.of());
+    }
+
+    DuplicateResolution.Preview duplicatePreview(AgendaSelection.Ref first, AgendaSelection.Ref other) {
+        var database = getReadableDatabase();
+        var a = rememberedEntry(database, first);
+        var b = rememberedEntry(database, other);
+        if (a == null || b == null || a.demo() || b.demo()) return null;
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var left = duplicateItem(a, first, rules, roster);
+        var right = duplicateItem(b, other, rules, roster);
+        if (left == null || right == null || !a.equals(rememberedEntry(database, first)) || !b.equals(rememberedEntry(database, other))) return null;
+        return DuplicateResolution.preview(DuplicateReview.compare(left, right, preferences.homeworkPatterns(), ZoneId.systemDefault()),
+                left, right, a.localDeadline(), b.localDeadline(), keptApart(database, a.id(), b.id()));
+    }
+
+    private static boolean keptApart(SQLiteDatabase database, long first, long other) {
+        var pair = DuplicateResolution.Pair.of(first, other);
+        try (var statement = database.compileStatement("SELECT COUNT(*) FROM duplicate_separations WHERE first_id = ? AND other_id = ?")) {
+            statement.bindLong(1, pair.first());
+            statement.bindLong(2, pair.other());
+            return statement.simpleQueryForLong() > 0;
+        }
+    }
+
+    boolean keepDuplicates(DuplicateResolution.Preview shown) {
+        var database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            var current = duplicatePreview(shown.match().first().ref(), shown.match().other().ref());
+            if (!shown.equals(current) || current.same()) return false;
+            var pair = DuplicateResolution.Pair.of(current.match().first().ref().id(), current.match().other().ref().id());
+            database.execSQL("INSERT OR IGNORE INTO duplicate_separations(first_id, other_id) VALUES (?, ?)",
+                    new Object[]{pair.first(), pair.other()});
+            database.setTransactionSuccessful();
+            return true;
+        } finally { database.endTransaction(); }
+    }
+
+    AgendaSelection.Ref mergeDuplicates(DuplicateResolution.Preview shown, int preference, long now) {
+        var database = getWritableDatabase();
+        long removed, survivor;
+        boolean dismissSurvivor;
+        database.beginTransaction();
+        try {
+            var current = duplicatePreview(shown.match().first().ref(), shown.match().other().ref());
+            if (!shown.equals(current) || !current.canMerge() || current.choose() && preference == 0) return null;
+            var decision = DuplicateResolution.merge(current, preference, now);
+            var first = current.match().first();
+            var other = current.match().other();
+            var keep = rememberedEntry(database, (decision.firstAuthority() ? first : other).ref());
+            var loose = rememberedEntry(database, (decision.firstAuthority() ? other : first).ref());
+            var rules = preferences.itemRules();
+            var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+            Long priorDeadline = exactDeadline(keep, rules, roster);
+            removed = loose.id();
+            survivor = keep.id();
+            var work = workDetail(keep);
+            var remaining = workDetail(loose);
+            var selected = decision.item();
+            var values = new ContentValues();
+            values.put("due", selected.due());
+            values.put("link", selected.link());
+            values.put("action_key", GeneralItems.linkKey(selected.link()));
+            values.put("general_state", selected.state().encode());
+            values.put("done", selected.done() ? 1 : 0);
+            values.put("attention", selected.attention() ? 1 : 0);
+            values.put("completed_at", selected.completedAt());
+            values.put("submitted", decision.submitted() ? 1 : 0);
+            values.put("local_deadline", decision.correction() == null ? null : decision.correction().encode());
+            values.put("reminder_override", decision.reminder());
+            values.put("changed", keep.changed() || loose.changed() ? 1 : 0);
+            values.put("updated", Math.max(keep.updated(), loose.updated()));
+            database.update("entries", values, "id = ?", new String[]{Long.toString(survivor)});
+            var key = CourseLinks.assignmentKey(selected.link());
+            if (key != null && (work != null || remaining != null)) {
+                var detail = work == null || remaining == null ? work == null ? remaining : work : new WorkDetail(
+                        work.overview().isEmpty() ? remaining.overview() : work.overview(),
+                        work.prompts().isEmpty() ? remaining.prompts() : work.prompts(),
+                        work.attachments().isEmpty() ? remaining.attachments() : work.attachments());
+                writeWorkDetail(database, survivor, key, detail);
+            }
+            rememberSyncAction(database, removed, syncReference(database, removed), survivor);
+            database.execSQL("UPDATE sync_action_refs SET entry_id = ? WHERE entry_id = ?", new Object[]{survivor, removed});
+            database.execSQL("""
+                    INSERT OR IGNORE INTO sync_receipts(entry_id, source, received_at)
+                    SELECT ?, source, received_at FROM sync_receipts WHERE entry_id = ?
+                    """, new Object[]{survivor, removed});
+            database.execSQL("""
+                    UPDATE sync_receipts SET received_at = MIN(received_at, COALESCE((SELECT other.received_at
+                    FROM sync_receipts AS other WHERE other.entry_id = ? AND other.source = sync_receipts.source), received_at))
+                    WHERE entry_id = ?
+                    """, new Object[]{removed, survivor});
+            absorbEvidence(database, removed, survivor);
+            Long effective = exactDeadline(find(database, "id", Long.toString(survivor)), rules, roster);
+            var receipt = new ContentValues();
+            receipt.put("remind_sent_due", DuplicateResolution.reminderReceipt(effective, keep.reminderSentFor(), loose.reminderSentFor()));
+            database.update("entries", receipt, "id = ?", new String[]{Long.toString(survivor)});
+            dismissSurvivor = selected.done() || !Objects.equals(effective, priorDeadline);
+            database.setTransactionSuccessful();
+        } finally { database.endTransaction(); }
+        Reminders.dismiss(context, removed);
+        if (dismissSurvivor) Reminders.dismiss(context, survivor);
+        Reminders.schedule(context);
+        changed();
+        return itemRef(survivor);
     }
 
     AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, Preferences preferences) {
@@ -2580,6 +2728,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 var anchor = notice;
                 if (!anchors.isEmpty()) {
                     var existing = anchors.get(0);
+                    if (keptApart(database, existing.id(), notice.id())) continue;
                     mergeHomework(database, existing, notice, CourseLinks.assignmentKey(existing.link()));
                     current.remove(notice.id());
                     dismissed.add(notice.id());
@@ -2640,7 +2789,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (expected == null) continue;
                 var anchor = find(database, "id", Long.toString(choice.id()));
                 var notice = find(database, "id", Long.toString(candidate.id()));
-                if (anchor == null || notice == null || !expected.equals(CourseLinks.assignmentKey(anchor.link()))) continue;
+                if (anchor == null || notice == null || !expected.equals(CourseLinks.assignmentKey(anchor.link()))
+                        || keptApart(database, anchor.id(), notice.id())) continue;
                 if (evidence(anchor.id()).stream().noneMatch(original -> original.source() == Intake.Source.CHAOXING
                         && expected.equals(CourseLinks.assignmentKey(original.link())) && courseOriginal(original.body())
                         && intake.accepts(Intake.Source.CHAOXING, Intake.Kind.HOMEWORK, original.context(), original.body()))) continue;
