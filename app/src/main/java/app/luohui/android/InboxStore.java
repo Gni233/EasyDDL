@@ -2583,6 +2583,15 @@ final class InboxStore extends SQLiteOpenHelper {
         return true;
     }
 
+    boolean saveUnconfirmedAssignment(CourseLinks.Provider provider, String key, long checkedAt) throws IOException {
+        long now = System.currentTimeMillis();
+        var zone = ZoneId.systemDefault();
+        if (!recentCourseTargets(provider, now, true).contains(key)
+                || !CourseChecks.recordUnconfirmed(context.getFilesDir().toPath(), provider, key, checkedAt, now, zone)) return false;
+        changed();
+        return true;
+    }
+
     private Set<String> recentCourseTargets(CourseLinks.Provider provider, long now, boolean assignments) {
         long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
         var recent = Long.toString(cutoff);

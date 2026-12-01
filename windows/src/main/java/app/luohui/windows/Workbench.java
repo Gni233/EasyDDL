@@ -4679,8 +4679,24 @@ public final class Workbench {
 
     private void saveReturnReview(ReturnReview run) throws IOException {
         if (!currentReturnReview(run) || run.received) return;
-        var proof = CourseChecks.rowReceipt(run.provider.core(), run.request.key(), run.coverage.rows());
-        if (proof == null || proof.checkedAt() < run.request.work().at()) return;
+        var provider = run.provider.core();
+        var rows = run.coverage.rows(new CourseBackfill.Target(provider, run.course));
+        var proof = CourseChecks.rowReceipt(provider, run.request.key(), rows);
+        if (proof == null) {
+            var item = returnedWork(run.request.work().ref(), run.request.key(), run.provider);
+            if (item != null) {
+                long now = System.currentTimeMillis();
+                String key = CourseLinks.assignmentKey(item.link());
+                long checkedAt = CourseChecks.unconfirmedAt(provider, key, rows);
+                if (checkedAt >= run.request.work().at()
+                        && CourseChecks.recordUnconfirmed(inbox.directory(), provider, key, checkedAt, now, zone)) {
+                    render(selected);
+                    status.setText("已核对正式作业列表，平台未提供明确的提交回执。");
+                }
+            }
+            return;
+        }
+        if (proof.checkedAt() < run.request.work().at()) return;
         if (saveWorkReceipt(run.request.work().ref(), run.request.key(), run.provider, proof)) {
             pendingCourseReceipts.finish(run.request, true, System.currentTimeMillis());
             run.received = true;

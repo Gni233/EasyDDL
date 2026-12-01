@@ -330,13 +330,15 @@ final class CourseSync {
         });
     }
 
-    static void saveAssignmentReceipt(Context context, Provider provider, String key, CourseChecks.Receipt receipt, Consumer<Boolean> done) {
+    static void saveAssignmentCheck(Context context, Provider provider, String key, CourseChecks.Receipt receipt,
+                                    long unconfirmedAt, Consumer<Boolean> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
             boolean saved;
             try (var inbox = new InboxStore(application)) {
-                saved = inbox.saveAssignmentReceipt(provider, key, receipt);
+                saved = receipt != null ? inbox.saveAssignmentReceipt(provider, key, receipt)
+                        : inbox.saveUnconfirmedAssignment(provider, key, unconfirmedAt);
             } catch (IOException | RuntimeException unavailable) { saved = false; }
             boolean result = saved;
             main.post(() -> done.accept(result));

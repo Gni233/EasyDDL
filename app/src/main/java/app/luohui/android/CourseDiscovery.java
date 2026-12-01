@@ -545,12 +545,15 @@ final class CourseDiscovery {
         var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, !coursePartial, !courseUnresolved);
         var status = confirmed.status(assignmentKey, submitted, pending, reopened, !coursePartial, !courseUnresolved);
         if (status == CourseSubmission.Status.PENDING && coursePartial) status = CourseSubmission.Status.UNKNOWN;
-        var receipt = CourseChecks.targetedReceipt(provider, assignmentKey, status, receiptPages, System.currentTimeMillis());
-        if (receipt == null) {
+        long now = System.currentTimeMillis();
+        var receipt = CourseChecks.targetedReceipt(provider, assignmentKey, status, receiptPages, now);
+        long unconfirmedAt = receipt == null && !coursePartial && !courseUnresolved && status == CourseSubmission.Status.UNKNOWN
+                ? CourseChecks.targetedUnconfirmedAt(provider, assignmentKey, receiptPages, now) : 0;
+        if (receipt == null && unconfirmedAt == 0) {
             finish(State.UNAVAILABLE);
             return;
         }
-        CourseSync.saveAssignmentReceipt(context, provider, assignmentKey, receipt, saved -> {
+        CourseSync.saveAssignmentCheck(context, provider, assignmentKey, receipt, unconfirmedAt, saved -> {
             if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
         });
     }

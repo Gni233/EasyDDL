@@ -17,9 +17,10 @@ import java.util.Properties;
 import java.util.Set;
 import org.json.JSONObject;
 
-/** Keeps the last verified list result for each assignment collected on this device. */
+/** Keeps the last verified receipt and complete list observation for collected assignments. */
 public final class CourseChecks {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
+    private static final String UNCONFIRMED = "unconfirmed:";
 
     public enum Status {
         SUBMITTED("已提交"), PENDING("待提交"), MAKEUP("可补交"), RETRY("待重做"), CLOSED("已截止");
@@ -61,13 +62,18 @@ public final class CourseChecks {
     }
 
     public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink,
-                         CourseNoticeChecks.Check noticeCheck) {
+                         CourseNoticeChecks.Check noticeCheck, long unconfirmedAt) {
         public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
             this(provider, receipt, condition, false);
         }
 
         public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink) {
             this(provider, receipt, condition, pendingLink, null);
+        }
+
+        public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink,
+                      CourseNoticeChecks.Check noticeCheck) {
+            this(provider, receipt, condition, pendingLink, noticeCheck, 0);
         }
 
         public Action action() {
@@ -118,9 +124,13 @@ public final class CourseChecks {
                 String label = differs ? "上次显示" + receipt.status.label : "核对";
                 lines.add(provider.label + label + " · " + TIME.format(Instant.ofEpochMilli(receipt.checkedAt).atZone(zone)));
             }
+            if (unconfirmedAt > 0) {
+                lines.add("已核对正式作业列表，平台未提供明确的提交回执。");
+                lines.add("核对时间 · " + TIME.format(Instant.ofEpochMilli(unconfirmedAt).atZone(zone)));
+            }
             if (!submitted || differs || condition == Condition.CHECKING) {
                 String note = condition == null ? "" : switch (condition) {
-                    case WAITING -> receipt == null ? "这份作业的状态仍待核对。" : "";
+                    case WAITING -> receipt == null && unconfirmedAt == 0 ? "这份作业的状态仍待核对。" : "";
                     case CONNECT -> "等待连接" + provider.label + "。";
                     case LOGIN -> provider.label + "需要重新登录。";
                     case CHECKING -> "正在核对" + provider.label + "。";
@@ -139,16 +149,18 @@ public final class CourseChecks {
     public static Detail detail(Path directory, CourseLinks.Provider provider, String address, long now, ZoneId zone, Condition condition) {
         String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
         var saved = read(file(directory, provider));
-        var exact = saved.get(key);
+        var exact = saved.receipts.get(key);
         if (exact != null && !recent(exact, now, zone)) exact = null;
         if (exact == null && key != null) {
-            for (var record : saved.entrySet()) {
+            for (var record : saved.receipts.entrySet()) {
                 if (!recent(record.getValue(), now, zone) || CourseLinks.assignmentMatch(key, record.getKey()) == 0) continue;
                 if (exact != null && exact.status != record.getValue().status) return new Detail(provider, null, condition);
                 if (exact == null || exact.checkedAt < record.getValue().checkedAt) exact = record.getValue();
             }
         }
-        return new Detail(provider, exact, condition);
+        long unconfirmedAt = saved.unconfirmed.getOrDefault(key, 0L);
+        if (!recent(unconfirmedAt, now, zone) || exact != null && exact.checkedAt >= unconfirmedAt) unconfirmedAt = 0;
+        return new Detail(provider, exact, condition, false, null, unconfirmedAt);
     }
 
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
@@ -180,16 +192,55 @@ public final class CourseChecks {
         if (assignment == null || !recent(receipt, now, zone)) return false;
         Path file = file(directory, provider);
         var saved = read(file);
-        saved.entrySet().removeIf(entry -> !recent(entry.getValue(), now, zone));
-        for (var entry : saved.entrySet()) {
+        saved.prune(now, zone);
+        for (var entry : saved.receipts.entrySet()) {
             if (CourseLinks.assignmentMatch(assignment, entry.getKey()) == 0) continue;
             var prior = entry.getValue();
             if (prior.checkedAt > receipt.checkedAt || prior.checkedAt == receipt.checkedAt && prior.status != receipt.status) return false;
         }
-        saved.replaceAll((key, prior) -> CourseLinks.assignmentMatch(assignment, key) == 0 ? prior : receipt);
-        saved.put(assignment, receipt);
+        saved.receipts.replaceAll((key, prior) -> CourseLinks.assignmentMatch(assignment, key) == 0 ? prior : receipt);
+        saved.receipts.put(assignment, receipt);
         write(file, saved);
         return true;
+    }
+
+    public static synchronized boolean recordUnconfirmed(Path directory, CourseLinks.Provider provider, String assignment,
+                                                         long checkedAt, long now, ZoneId zone) throws IOException {
+        if (!CourseLinks.fullAssignmentIdentity(assignment) || !recent(checkedAt, now, zone)) return false;
+        Path file = file(directory, provider);
+        var saved = read(file);
+        saved.prune(now, zone);
+        if (saved.unconfirmed.getOrDefault(assignment, 0L) >= checkedAt) return false;
+        saved.unconfirmed.put(assignment, checkedAt);
+        write(file, saved);
+        return true;
+    }
+
+    /** Requires an exact assignment in a complete, verified class. */
+    public static long unconfirmedAt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
+        if (!CourseLinks.fullAssignmentIdentity(assignment)) return 0;
+        long latest = 0;
+        for (var row : rows) {
+            if (!provider.accepts(row.address())) continue;
+            int match = CourseLinks.assignmentMatch(assignment, row.key());
+            if (match == 0) continue;
+            if (!row.identityOnly()) return 0;
+            if (match == 2) latest = Math.max(latest, row.observedAt());
+        }
+        return latest;
+    }
+
+    /** For a targeted read whose pages were traversed from start to finish. */
+    public static long targetedUnconfirmedAt(CourseLinks.Provider provider, String assignment, List<JSONObject> pages, long now) {
+        var rows = new ArrayList<CourseBackfill.Work>();
+        for (var page : pages) {
+            String list = page.optString("page");
+            if (!provider.accepts(list) || !CourseLinks.assignmentListFor(assignment, list)) return 0;
+            var verified = CourseBackfill.page(provider, page, provider.label, HomeworkDates.observedAt(page.optLong("capturedAt"), now));
+            if (verified == null) return 0;
+            rows.addAll(verified);
+        }
+        return unconfirmedAt(provider, assignment, rows);
     }
 
     public static synchronized void record(Path directory, CourseLinks.Provider provider, Set<String> assignments,
@@ -197,13 +248,13 @@ public final class CourseChecks {
         if (assignments.isEmpty() || rows == null || rows.isEmpty()) return;
         Path file = file(directory, provider);
         var saved = read(file);
-        boolean changed = saved.entrySet().removeIf(entry -> !recent(entry.getValue(), now, zone));
+        boolean changed = saved.prune(now, zone);
         for (String assignment : assignments) {
             var proof = rowReceipt(provider, assignment, rows);
             if (proof == null) continue;
-            var prior = saved.get(assignment);
+            var prior = saved.receipts.get(assignment);
             if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= proof.checkedAt) continue;
-            saved.put(assignment, proof);
+            saved.receipts.put(assignment, proof);
             changed = true;
         }
         if (changed) write(file, saved);
@@ -223,9 +274,10 @@ public final class CourseChecks {
         return status == null ? null : new Receipt(status, latest);
     }
 
-    private static void write(Path file, Map<String, Receipt> saved) throws IOException {
+    private static void write(Path file, Saved saved) throws IOException {
         var values = new Properties();
-        saved.forEach((key, receipt) -> values.setProperty(key, receipt.status.name() + "\t" + receipt.checkedAt));
+        saved.receipts.forEach((key, receipt) -> values.setProperty(key, receipt.status.name() + "\t" + receipt.checkedAt));
+        saved.unconfirmed.forEach((key, at) -> values.setProperty(UNCONFIRMED + key, Long.toString(at)));
         Path temporary = Files.createTempFile(file.getParent(), "course-checks-", ".tmp");
         try {
             try (var output = Files.newOutputStream(temporary)) { values.store(output, null); }
@@ -235,25 +287,44 @@ public final class CourseChecks {
     }
 
     private static boolean recent(Receipt receipt, long now, ZoneId zone) {
-        return receipt.checkedAt > 0 && receipt.checkedAt >= CourseReview.cutoff(now, zone) && receipt.checkedAt <= now;
+        return recent(receipt.checkedAt, now, zone);
+    }
+
+    private static boolean recent(long at, long now, ZoneId zone) {
+        return at > 0 && at >= CourseReview.cutoff(now, zone) && at <= now;
     }
 
     private static Path file(Path directory, CourseLinks.Provider provider) {
         return directory.resolve("course-checks-" + provider.name().toLowerCase(Locale.ROOT) + ".properties");
     }
 
-    private static Map<String, Receipt> read(Path path) {
-        var results = new HashMap<String, Receipt>();
+    private static Saved read(Path path) {
+        var results = new Saved(new HashMap<>(), new HashMap<>());
         try (var input = Files.newInputStream(path)) {
             var values = new Properties();
             values.load(input);
-            for (String key : values.stringPropertyNames()) {
-                String[] fields = values.getProperty(key).split("\t", 2);
-                if (fields.length != 2 || !key.contains("|") || key.length() > 1024) continue;
-                try { results.put(key, new Receipt(Status.valueOf(fields[0]), Long.parseLong(fields[1]))); }
-                catch (IllegalArgumentException ignored) { }
+            for (String property : values.stringPropertyNames()) {
+                boolean unconfirmed = property.startsWith(UNCONFIRMED);
+                String key = unconfirmed ? property.substring(UNCONFIRMED.length()) : property;
+                if (!key.contains("|") || key.length() > 1024) continue;
+                String value = values.getProperty(property);
+                try {
+                    if (unconfirmed) {
+                        if (CourseLinks.fullAssignmentIdentity(key)) results.unconfirmed.put(key, Long.parseLong(value));
+                    } else {
+                        String[] fields = value.split("\t", 2);
+                        if (fields.length == 2) results.receipts.put(key, new Receipt(Status.valueOf(fields[0]), Long.parseLong(fields[1])));
+                    }
+                } catch (IllegalArgumentException ignored) { }
             }
         } catch (IOException | IllegalArgumentException unavailable) { }
         return results;
+    }
+
+    private record Saved(Map<String, Receipt> receipts, Map<String, Long> unconfirmed) {
+        boolean prune(long now, ZoneId zone) {
+            boolean removed = receipts.values().removeIf(receipt -> !recent(receipt, now, zone));
+            return unconfirmed.values().removeIf(at -> !recent(at, now, zone)) || removed;
+        }
     }
 }

@@ -58,8 +58,54 @@ public final class CourseChecksCases {
         require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
                 && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
         targeted(data, later);
+        unconfirmed(data, later);
         noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void unconfirmed(java.nio.file.Path directory, long previous) throws Exception {
+        long observed = previous + 120_000;
+        String address = WORK.replace("workId=102", "workId=103");
+        String key = CourseLinks.assignmentKey(address);
+        String list = "https://mooc.mooc.ucas.edu.cn/work/worklist?courseId=543&clazzId=7";
+        var ambiguous = row(address, "已完成", observed);
+        require(CourseChecks.rowReceipt(PROVIDER, key, List.of(ambiguous)) == null
+                && CourseChecks.unconfirmedAt(PROVIDER, key, List.of(ambiguous)) == observed,
+                "only the exact row establishes a complete check without a receipt");
+        require(CourseChecks.unconfirmedAt(PROVIDER, key, List.of(row(OTHER_CLASS, "已完成", observed))) == 0
+                && CourseChecks.unconfirmedAt(PROVIDER, key, List.of(ambiguous, row(address, "待提交", observed))) == 0,
+                "unrelated and contradictory rows do not establish an observation");
+        var page = new JSONObject().put("page", list).put("capturedAt", observed).put("rows", new JSONArray())
+                .put("closedRows", new JSONArray().put(statusRow(address, "已完成").put("title", "作业")));
+        require(CourseChecks.targetedUnconfirmedAt(PROVIDER, key, List.of(page), observed) == observed,
+                "targeted read accepts complete rows from the exact list");
+        require(CourseChecks.targetedUnconfirmedAt(PROVIDER, key, List.of(page.put("unresolvedClosed", true)), observed) == 0,
+                "targeted read rejects incomplete closed rows");
+        page.put("unresolvedClosed", false).put("page", list.replace("clazzId=7", "clazzId=8"));
+        require(CourseChecks.targetedUnconfirmedAt(PROVIDER, key, List.of(page), observed) == 0,
+                "targeted read rejects a different list even when a row has the matching link");
+
+        require(CourseChecks.recordUnconfirmed(directory, PROVIDER, key, observed, observed, ZONE)
+                && !CourseChecks.recordUnconfirmed(directory, PROVIDER, key, observed - 1, observed, ZONE),
+                "save the latest complete check");
+        var initial = CourseChecks.detail(directory, PROVIDER, address, observed, ZONE, CourseChecks.Condition.WAITING);
+        var description = initial.describe(false, false, ZONE);
+        require(initial.receipt() == null && initial.unconfirmedAt() == observed
+                && description.contains("平台未提供明确的提交回执") && description.contains("2026-11-29 09:07")
+                && !description.contains("状态仍待核对"), "after reopening show the actual check and its time");
+        require(CourseChecks.recordReceipt(directory, PROVIDER, key, new CourseChecks.Receipt(CourseChecks.Status.PENDING, observed - 1), observed, ZONE)
+                && CourseChecks.detail(directory, PROVIDER, address, observed, ZONE, null).unconfirmedAt() == observed,
+                "a late receipt with an earlier observation preserves the newer check");
+        var receipt = new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, observed + 1);
+        require(CourseChecks.recordReceipt(directory, PROVIDER, key, receipt, observed + 1, ZONE), "store a later explicit receipt");
+        var confirmed = CourseChecks.detail(directory, PROVIDER, address, observed + 1, ZONE, CourseChecks.Condition.WAITING);
+        require(confirmed.receipt().equals(receipt) && confirmed.unconfirmedAt() == 0, "later explicit receipt supersedes the ambiguous check");
+        require(CourseChecks.recordUnconfirmed(directory, PROVIDER, key, observed + 2, observed + 2, ZONE), "store another complete check");
+        var reopened = CourseChecks.detail(directory, PROVIDER, address, observed + 2, ZONE, CourseChecks.Condition.WAITING);
+        require(reopened.receipt().equals(receipt) && reopened.unconfirmedAt() == observed + 2,
+                "later generic status preserves the last confirmed receipt");
+        require(CourseChecks.detail(directory, PROVIDER, address, Instant.parse("2027-05-01T00:00:00Z").toEpochMilli(), ZONE,
+                CourseChecks.Condition.OUTSIDE).unconfirmedAt() == 0, "observations expire with the four-month course window");
     }
 
     private static void noticeCoverage(java.nio.file.Path directory, long now) throws Exception {
