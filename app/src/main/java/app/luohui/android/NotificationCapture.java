@@ -478,7 +478,9 @@ public final class NotificationCapture extends NotificationListenerService {
             if (lines != null && lines.length == 1) body = text(lines[0]);
         }
         if (body.isEmpty()) return List.of();
-        boolean approvalEnvelope = source == Intake.Source.APP && !posted.isGroup() && conversation.isEmpty()
+        boolean directChild = notification.getGroup() == null && notification.getSortKey() == null
+                && (!posted.isGroup() || posted.getOverrideGroupKey() != null);
+        boolean approvalEnvelope = source == Intake.Source.APP && directChild && conversation.isEmpty()
                 && (Build.VERSION.SDK_INT < 29 || posted.getPackageName().equals(posted.getOpPkg()))
                 && !extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
                 && !Notification.CATEGORY_MESSAGE.equals(notification.category)
