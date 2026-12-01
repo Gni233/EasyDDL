@@ -1618,6 +1618,10 @@ public final class Workbench {
     private void draft(DeadlineEdit.Target target) { composeDraft(target, null, ""); }
 
     private void composeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial) {
+        composeDraft(target, scope, initial, null);
+    }
+
+    private void composeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial, String setupMessage) {
         if (modelBusy) {
             status.setText("正在理解要求…");
             return;
@@ -1639,6 +1643,7 @@ public final class Workbench {
         if (target != null) add(form, wrapped(target.title(), PAPER), 5);
         else if (item != null) add(form, wrapped(title(item), PAPER), 5);
         add(form, scroll(instruction), 5);
+        var modelStatus = label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false);
         if (scope != null) add(form, label(AgendaItemQuery.CONTINUE_HINT, 12, MUTED, false), 4);
         else if (target == null) {
             var options = row(PAPER, FlowLayout.LEFT);
@@ -1699,9 +1704,36 @@ public final class Workbench {
                     add(form, detail, 5);
                 }
             }
-            add(form, label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false), 4);
+            add(form, modelStatus, 4);
             if (config.configured()) add(form, label("常见查询和基本规则在本机处理。复杂要求使用模型。", 12, MUTED, false), 0);
         } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
+        var setup = row(PAPER, FlowLayout.LEFT);
+        var setupReason = label(setupMessage == null ? "" : setupMessage, 12, MAROON, false);
+        setup.add(setupReason);
+        setup.add(button("配置模型", false, event -> {
+            String saved = instruction.getText();
+            String reason = setupReason.getText();
+            SwingUtilities.getWindowAncestor(form).dispose();
+            SwingUtilities.invokeLater(() -> {
+                configureModel();
+                composeDraft(target, scope, saved, reason);
+            });
+        }));
+        setup.setVisible(!config.configured() && setupMessage != null);
+        modelStatus.setVisible(!setup.isVisible());
+        add(form, setup, 0);
+        if (!config.configured()) instruction.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent event) { edited(); }
+            @Override public void removeUpdate(DocumentEvent event) { edited(); }
+            @Override public void changedUpdate(DocumentEvent event) { edited(); }
+            private void edited() {
+                if (!setup.isVisible()) return;
+                setup.setVisible(false);
+                modelStatus.setVisible(true);
+                var window = SwingUtilities.getWindowAncestor(form);
+                if (window != null) window.pack();
+            }
+        });
         String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
         String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
         var composer = new Theme.RevealPanel();
@@ -1882,7 +1914,11 @@ public final class Workbench {
                 }
                 return;
             } catch (IllegalArgumentException invalid) {
-                error(invalid.getMessage());
+                if (!config.configured() && invalid instanceof ModelConnection.SetupRequired) {
+                    setupReason.setText(invalid.getMessage());
+                    setup.setVisible(true);
+                    modelStatus.setVisible(false);
+                } else error(invalid.getMessage());
             }
         }
     }
