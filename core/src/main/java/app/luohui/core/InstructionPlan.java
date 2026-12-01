@@ -632,6 +632,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             if (ItemRules.recognizesLocal(text)) {
                 return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null, null);
             }
+        } else if (parts.clauses.size() == 2 && groups.isEmpty()) {
+            var query = AgendaQuery.pausedLocal(text, parts.clauses.get(0), parts.clauses.get(1));
+            if (query != null) return queryOnly(before, query, original);
         }
         var common = CommonIntake.draft(text, before.intake);
         if (common != null) return new InstructionPlan(before, common, text, null, original, null, null, null, null);

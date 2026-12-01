@@ -36,6 +36,10 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final Pattern STATUSES = Pattern.compile(STATUS_WORDS);
     private static final String MODEL_QUERY = "这条查询包含更具体的条件，请用模型查询。";
     private static final Pattern SEARCH = Pattern.compile("^\\s*(?:请|帮我|我想|现在)?\\s*(?:查(?:一下|一查|查|看)|看看|列出|给我看|查看)");
+    private static final Pattern PAUSED_TOPIC = Pattern.compile("^(?:(?:" + PERIOD_WORDS + "|" + STATUS_WORDS
+            + "|qq|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*){0,3}(?:作业|报名|资料|日程|事项)$");
+    private static final Pattern PAUSED_QUESTION = Pattern.compile("^(?:(?:看看|查看)\\s*)?(?:(?:" + PERIOD_WORDS
+            + ")\\s*)?(?:还有多少|有多少|还剩多少|有哪些|还有哪些|有几(?:条|项|个))[?？!！。]*$");
     private static final Pattern MUTATION = Pattern.compile("^\\s*(?:(?:请|帮我|我想)\\s*)?(?:把|将|汇入|收录|只收|停止|暂停|开启|关闭|设置|修改|调整|删除)");
     private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(那就|那么|那|换成|改查|只看|再看)?\\s*"
@@ -400,6 +404,13 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         if (!reads(text)) return null;
         try { return local(text); }
         catch (IllegalArgumentException specific) { return null; }
+    }
+
+    static AgendaQuery pausedLocal(String text, String topic, String question) {
+        String head = Intake.normalize(topic);
+        if (!SEARCH.matcher(head).find() && !PAUSED_TOPIC.matcher(head).matches()) return null;
+        if (!PAUSED_QUESTION.matcher(Intake.normalize(question)).matches()) return null;
+        return completeLocal(text);
     }
 
     AgendaQuery withKeyword(String keyword) {
