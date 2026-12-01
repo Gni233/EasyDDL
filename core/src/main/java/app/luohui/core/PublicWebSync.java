@@ -106,6 +106,30 @@ public final class PublicWebSync {
                 && (uri.getPort() == -1 || uri.getPort() == 443);
     }
 
+    public static String publicationOrigin(Intake.Rule rule, String address) {
+        return address == null || recorded(rule, address) == null ? "" : GeneralItems.origin(address);
+    }
+
+    public static Map<String, String> publicationOrigins(Intake.Rule rule, List<String> feeds) {
+        var origins = new LinkedHashMap<String, String>();
+        for (String address : feeds) {
+            String origin = publicationOrigin(rule, address);
+            if (!origin.isEmpty()) origins.put(AgendaSource.websiteKey(address), origin);
+        }
+        return Map.copyOf(origins);
+    }
+
+    public static String originalOrigin(Map<String, String> origins, String provenance, long time) {
+        String match = "";
+        for (String key : AgendaSource.receipts(provenance, time).keySet()) {
+            String site = origins.get(key);
+            if (site == null) continue;
+            if (!match.isEmpty() && !site.equals(match)) return "";
+            match = site;
+        }
+        return match;
+    }
+
     static Observation capture(Intake.Rule rule, List<String> feeds, List<PendingWebsites.Pending> waiting, Set<String> remembered) {
         var confirmed = confirmed(rule, feeds);
         var records = new LinkedHashMap<String, Candidate>();

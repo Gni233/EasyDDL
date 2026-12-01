@@ -9,16 +9,25 @@ import java.util.regex.Pattern;
 /** Converts the data owned by sync without using the source fields to reconstruct local evidence. */
 public final class SyncFields {
     private static final Pattern DOCUMENT = Pattern.compile("(?i).+\\.(?:pdf|docx?|pptx?|xlsx?|od[stp]|zip|rar|7z|epub|txt|md|csv)");
+    private static final Pattern FULL_DATE = Pattern.compile("(?<![0-9])[0-9]{4}[-./年][0-9]{1,2}[-./月][0-9]{1,2}(?![0-9])");
 
     public record Applied(Long due, DeadlineEdit.Saved correction, GeneralItems.State general, boolean done,
                           Long completedAt, boolean submitted) {}
-    public record ActionOriginal(String body, String link, long observedAt) {}
+    public record ActionOriginal(String body, String link, long observedAt, String publicOrigin) {
+        public ActionOriginal(String body, String link, long observedAt) { this(body, link, observedAt, ""); }
+    }
 
     private SyncFields() {}
 
-    public static boolean actionKind(Intake.Kind kind) { return kind == Intake.Kind.EVENT || kind == Intake.Kind.REFERENCE; }
+    public static boolean actionKind(Intake.Kind kind) {
+        return kind == Intake.Kind.EVENT || kind == Intake.Kind.REFERENCE || kind == Intake.Kind.SCHEDULE;
+    }
 
     public static String actionKey(Intake.Kind kind, String body, String link, long observedAt, ZoneId zone) {
+        return actionKey(kind, body, link, observedAt, zone, "");
+    }
+
+    public static String actionKey(Intake.Kind kind, String body, String link, long observedAt, ZoneId zone, String publicOrigin) {
         if (!actionKind(kind) || observedAt <= 0 || body.length() > 12_000) return null;
         String address = GeneralItems.linkKey(link);
         if (address == null) return null;
@@ -26,7 +35,17 @@ public final class SyncFields {
             var occurrence = SignupMatch.linked(body, link, observedAt, zone);
             return occurrence == null ? null : kind.name() + "\n" + address + "\n" + occurrence.title() + "\n" + occurrence.deadline();
         }
-        if (!DOCUMENT.matcher(URI.create(address).getRawPath()).matches()) return null;
+        var page = URI.create(address);
+        boolean official = !publicOrigin.isEmpty() && publicOrigin.equals(GeneralItems.origin(address))
+                && page.getRawFragment() == null && page.getRawQuery() == null;
+        if (kind == Intake.Kind.SCHEDULE) {
+            if (!official) return null;
+            var timing = FeedReader.withoutLinks(body);
+            String title = ScheduleMatch.headline(body, Intake.itemTitle(timing));
+            var key = ScheduleMatch.key(title, address, ScheduleMatch.announcedStart(title, timing, observedAt, zone, FULL_DATE));
+            return key == null ? null : kind.name() + "\n" + key.address() + "\n" + key.title() + "\n" + key.begins();
+        }
+        if (!official && !DOCUMENT.matcher(page.getRawPath()).matches()) return null;
         String title = Intake.normalize(Intake.itemTitle(body));
         if (title.endsWith("…") || title.codePoints().filter(Character::isLetterOrDigit).count() < 5 || title.equals("分享的链接")) return null;
         return kind.name() + "\n" + address + "\n" + title;
@@ -37,8 +56,8 @@ public final class SyncFields {
         if (!actionKind(kind) || address == null) return null;
         String match = null;
         for (var original : originals) {
-            if (kind == Intake.Kind.REFERENCE && !address.equals(GeneralItems.linkKey(original.link()))) continue;
-            var key = actionKey(kind, original.body(), link, original.observedAt(), zone);
+            if (kind != Intake.Kind.EVENT && !address.equals(GeneralItems.linkKey(original.link()))) continue;
+            var key = actionKey(kind, original.body(), link, original.observedAt(), zone, original.publicOrigin());
             if (key == null) continue;
             if (match != null && !match.equals(key)) return null;
             match = key;

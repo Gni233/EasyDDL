@@ -11,6 +11,7 @@ import app.luohui.core.IntakeFeedback;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
 import app.luohui.core.SyncFields;
+import app.luohui.core.PublicWebSync;
 import app.luohui.core.SyncRules;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncState;
@@ -384,13 +385,15 @@ final class InboxStore extends SQLiteOpenHelper {
     private Map<Long, LocalSync.NativeItem> syncProjection(ItemRules rules) {
         var result = new HashMap<Long, LocalSync.NativeItem>();
         var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var publishers = PublicWebSync.publicationOrigins(preferences.rule(), preferences.webFeeds());
         var receipts = readReceipts(getReadableDatabase(),
                 "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 AND source != 'APP' GROUP BY entry_id, source");
         var zone = ZoneId.systemDefault();
         for (var item : all()) {
             if (item.demo()) continue;
             String action = SyncFields.actionKind(item.kind()) && item.link() != null ? SyncFields.confirmedAction(item.kind(), item.link(),
-                    evidence(item.id()).stream().map(record -> new SyncFields.ActionOriginal(record.body(), record.link(), record.timestamp()))
+                    evidence(item.id()).stream().map(record -> new SyncFields.ActionOriginal(record.body(), record.link(), record.timestamp(),
+                                    record.web() ? PublicWebSync.originalOrigin(publishers, record.provenance(), record.timestamp()) : ""))
                             .collect(java.util.stream.Collectors.toList()), zone) : null;
             result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
                     item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
@@ -853,6 +856,7 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         Preferences preferences = new Preferences(context);
         var rule = preferences.rule();
+        String publicOrigin = feedKey == null ? "" : PublicWebSync.publicationOrigin(rule, webAddress);
         if (webAddress != null) rule = rule.forWeb(webAddress);
         var learned = preferences.homeworkPatterns();
         boolean learnedNotice = chosen == null && learned.recognizes(text) && !HomeworkPatterns.question(text);
@@ -902,7 +906,7 @@ final class InboxStore extends SQLiteOpenHelper {
             String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
                     ? AgendaSource.conversationKey(source, conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
-                    sourceKey, conversationKey, imported != null, afterCommit).withEvidence(fingerprint);
+                    sourceKey, conversationKey, publicOrigin, imported != null, afterCommit).withEvidence(fingerprint);
         }
         Result result;
         var absorbed = new ArrayList<Long>();
@@ -1121,7 +1125,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureGeneral(SQLiteDatabase database, Intake.Candidate candidate, Intake.Source source, String sender,
                                   String text, long timestamp, boolean demo, boolean web, String fingerprint, GeneralItems.Feed feed,
-                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey, boolean explicitImport,
+                                  Intake.Rule rule, ZoneId zone, String sourceKey, String conversationKey, String publicOrigin, boolean explicitImport,
                                   List<Runnable> afterCommit) {
         Result result;
         boolean cancelled;
@@ -1195,7 +1199,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (workspace != null) {
                     String form = GeneralItems.articleSignup(feed);
                     String restored = LocalSync.restoredAction(workspace, SyncFields.actionKey(candidate.kind(), text,
-                            form == null ? candidate.link() : form, timestamp, zone));
+                            form == null ? candidate.link() : form, timestamp, zone, publicOrigin));
                     var anchor = restored == null ? null : find(database, "item_key", restored);
                     if (anchor != null && anchor.kind() == candidate.kind() && anchor.link() == null) previous = anchor;
                 }

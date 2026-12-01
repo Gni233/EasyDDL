@@ -413,6 +413,7 @@ final class DesktopInbox {
     private Map<Long, LocalSync.NativeItem> syncProjection(List<Item> values, Set<Long> tracked, ItemRules rules) {
         var result = new HashMap<Long, LocalSync.NativeItem>();
         var roster = rules.rules().isEmpty() ? null : CourseRoster.read(directory(), System.currentTimeMillis());
+        var publishers = PublicWebSync.publicationOrigins(rule, feeds);
         for (var item : values) {
             if (item.sample || !visible(item) && !tracked.contains(item.id)) continue;
             var date = DeadlineBasis.source(item.due, zone, () -> recoveredDeadline(item, rules, roster));
@@ -424,7 +425,9 @@ final class DesktopInbox {
             }
             String action = SyncFields.actionKind(item.kind) && item.link != null ? SyncFields.confirmedAction(item.kind, item.link,
                     item.evidence.stream().filter(evidence -> !evidence.approximate)
-                            .map(evidence -> new SyncFields.ActionOriginal(evidence.body, evidence.link, evidence.time)).toList(), zone) : null;
+                            .map(evidence -> new SyncFields.ActionOriginal(evidence.body, evidence.link, evidence.time,
+                                    evidence.channel == Channel.WEB ? PublicWebSync.originalOrigin(publishers, evidence.provenance, evidence.time) : ""))
+                            .toList(), zone) : null;
             result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.correctedDeadline(),
                     item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts, action));
         }
@@ -1042,9 +1045,10 @@ final class DesktopInbox {
         boolean general = GeneralItems.supported(candidate.kind()) || topicArticle || webTopic;
         String actionKey = general && !calendar ? GeneralItems.linkKey(candidate.link()) : null;
         String signupForm = GeneralItems.articleSignup(input.feed);
+        String publisher = input.channel == Channel.WEB ? PublicWebSync.publicationOrigin(rule, input.webAddress) : "";
         String restoredAction = syncWorkspace == null || input.sample || candidate.isChange() ? null
                 : LocalSync.restoredAction(syncWorkspace, SyncFields.actionKey(candidate.kind(), body,
-                        signupForm == null ? candidate.link() : signupForm, input.time, zone));
+                        signupForm == null ? candidate.link() : signupForm, input.time, zone, publisher));
         boolean topicPreview = candidate.kind() == Kind.REFERENCE && input.feed != null && input.feed.article() == null
                 && actionKey != null && !routingRule.forSource(Source.IMPORT).topicKeywords().isEmpty();
         String noticeIdentity = input.courseWork == null ? null : scopedNoticeIdentity(scope, origin, body, input);
@@ -1126,7 +1130,13 @@ final class DesktopInbox {
             if (general) {
                 if (candidate.kind() == Kind.SCHEDULE) {
                     if ((schedulePublication || calendar && old.general.calendar() != null) && old.general.matches(input.feed)
-                            && old.general.publisher().equals(input.feed.publisher())) linkedIndex = i;
+                            && old.general.publisher().equals(input.feed.publisher())) {
+                        linkedIndex = i;
+                        matchStrength = 2;
+                    } else if (matchStrength == 0 && restoredAction != null && restoredAction.equals(old.identity) && syncOnly(old)) {
+                        linkedIndex = i;
+                        matchStrength = 1;
+                    }
                     continue;
                 }
                 boolean sameReference = webTopic || topicPreview ? GeneralItems.sameAnnouncement(old.general, old.link, input.feed, candidate.link())

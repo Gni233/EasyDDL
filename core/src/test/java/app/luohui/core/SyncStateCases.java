@@ -103,6 +103,44 @@ public final class SyncStateCases {
         verifyActionIdentity();
         verifyLegacyActions();
         verifyPublicWebsites();
+        verifyPublicActions();
+    }
+
+    private static void verifyPublicActions() throws Exception {
+        long now = java.time.Instant.parse("2026-12-01T02:00:00Z").toEpochMilli();
+        String page = "https://bkjy.ucas.edu.cn/index.php/jzyg/8070-12-64";
+        String publisher = "https://bkjy.ucas.edu.cn";
+        String body = "讲座预告12-03\n" + page + "\n开始时间 2026-12-03 18:30 至 20:05";
+        var key = SyncFields.actionKey(Intake.Kind.SCHEDULE, body, page, now, ZoneOffset.UTC, publisher);
+        require(key != null && SyncFields.actionKey(Intake.Kind.SCHEDULE, body, page, now, ZoneOffset.UTC) == null,
+                "schedule identity needs evidence from a confirmed public source");
+        require(!key.equals(SyncFields.actionKey(Intake.Kind.SCHEDULE, body.replace("18:30", "16:30"), page, now, ZoneOffset.UTC, publisher))
+                && SyncFields.actionKey(Intake.Kind.SCHEDULE, body.replace("2026-12-03", "明天"), page, now, ZoneOffset.UTC, publisher) == null,
+                "recurring pages and time without an explicit date cannot take that identity");
+        String blog = "https://go.dev/blog/slog";
+        String title = "Structured Logging with slog";
+        require(SyncFields.actionKey(Intake.Kind.REFERENCE, title, blog, now, ZoneOffset.UTC, "https://go.dev") != null
+                && SyncFields.actionKey(Intake.Kind.REFERENCE, title, blog, now, ZoneOffset.UTC, publisher) == null
+                && SyncFields.actionKey(Intake.Kind.REFERENCE, title, blog + "?token=fixture", now, ZoneOffset.UTC, "https://go.dev") == null,
+                "HTML articles require the verified publisher's clean original link");
+        var summary = new SyncState.Summary(Intake.Kind.SCHEDULE, "讲座预告12-03", now);
+        var item = new SyncState.Item(summary, new SyncState.Deadline(now + 70_000, null, false),
+                new SyncState.Completion(SyncState.Status.DONE, now), null);
+        var journal = LocalSync.open("", WORKSPACE);
+        var nativeItems = Map.of(1L, new LocalSync.NativeItem(item, null, key));
+        var prepared = journal.prepare(nativeItems, id -> id, new SyncRules(Intake.Rule.defaults(), ItemRules.empty()), InstructionMemory.empty());
+        var authenticated = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, prepared.outgoing()));
+        require(authenticated.encode().getInt("format") == 10 && authenticated.items().size() == 1
+                && LocalSync.restoredAction(WORKSPACE, key).equals(LocalSync.restoredIdentity(authenticated.items().keySet().iterator().next()))
+                && authenticated.items().values().iterator().next().completion().status() == SyncState.Status.DONE,
+                "authenticated identities retain the same event and handled status without copying its link");
+        require(!authenticated.encode().toString().contains(page), "only the derived schedule identity is portable");
+        var legacy = journal.observe(Map.of(1L, new LocalSync.NativeItem(item, null)), id -> id,
+                new SyncRules(Intake.Rule.defaults(), ItemRules.empty()), InstructionMemory.empty());
+        var oldId = legacy.locations().keySet().iterator().next();
+        var upgraded = legacy.prepare(nativeItems, id -> id, new SyncRules(Intake.Rule.defaults(), ItemRules.empty()), InstructionMemory.empty()).outgoing();
+        require(upgraded.items().size() == 1 && upgraded.resolvedId(oldId).equals(authenticated.items().keySet().iterator().next())
+                && legacy.actionLayout(upgraded).locations().containsValue(1L), "legacy schedule acquires its portable identity without changing local number");
     }
 
     private static void verifyPublicWebsites() throws Exception {

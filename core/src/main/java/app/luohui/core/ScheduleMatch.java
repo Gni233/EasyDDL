@@ -28,17 +28,24 @@ public final class ScheduleMatch {
     }
 
     static Long announcedStart(String title, String text, long observedAt, ZoneId zone) {
-        String name = Intake.normalize(title);
-        if (!SUBJECT.matcher(name).find() || OTHER_CLOCK.matcher(name).find() || UNCONFIRMED.matcher(text).find()) return null;
-        return start(text, observedAt, zone);
+        return announcedStart(title, text, observedAt, zone, null);
     }
 
-    public static Long start(String body, long observedAt, ZoneId zone) {
+    static Long announcedStart(String title, String text, long observedAt, ZoneId zone, Pattern requiredDate) {
+        String name = Intake.normalize(title);
+        if (!SUBJECT.matcher(name).find() || OTHER_CLOCK.matcher(name).find() || UNCONFIRMED.matcher(text).find()) return null;
+        return start(text, observedAt, zone, requiredDate);
+    }
+
+    public static Long start(String body, long observedAt, ZoneId zone) { return start(body, observedAt, zone, null); }
+
+    private static Long start(String body, long observedAt, ZoneId zone, Pattern requiredDate) {
         Long result = null;
         for (String line : Intake.normalize(FeedReader.withoutLinks(body)).split("[\\r\\n,，。；;]+")) {
             var field = ANNOUNCED_START.matcher(line.trim());
             if (!field.matches() || OTHER_CLOCK.matcher(field.group(1)).find() || UNCONFIRMED.matcher(field.group(1)).find()) continue;
             String first = TIME_RANGE.split(field.group(1), 2)[0];
+            if (requiredDate != null && !requiredDate.matcher(first).find()) return null;
             Long time = Intake.deadline(first, observedAt, zone);
             if (time == null || result != null && !result.equals(time)) return null;
             result = time;

@@ -25,6 +25,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_COURSE_MATCHED_CHAT = 7;
     private static final int FORMAT_WITH_CONJUNCTIVE_KEYWORDS = 8;
     private static final int FORMAT_WITH_PUBLIC_WEBSITES = 9;
+    private static final int FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES = 10;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -199,6 +200,11 @@ public final class SyncState {
     public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of()); }
 
     private static boolean actionKind(Row row) { return row != null && (row.deleted != null || SyncFields.actionKind(row.summary.value.kind)); }
+
+    private static boolean hasScheduleIdentities(Map<UUID, Row> rows) {
+        return rows.entrySet().stream().anyMatch(entry -> entry.getKey().version() == 3 && entry.getValue().deleted == null
+                && entry.getValue().summary.value.kind == Intake.Kind.SCHEDULE);
+    }
 
     private static Map<UUID, Row> resolveRows(Map<UUID, Row> rows, Map<UUID, UUID> redirects) {
         if (redirects.isEmpty()) return rows;
@@ -404,6 +410,7 @@ public final class SyncState {
         }
         if (intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) format = FORMAT_WITH_CONJUNCTIVE_KEYWORDS;
         if (!publicWebsites.isEmpty()) format = FORMAT_WITH_PUBLIC_WEBSITES;
+        if (hasScheduleIdentities(rows)) format = FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -445,7 +452,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_PUBLIC_WEBSITES) throw new NewerVersion();
+        if (format > FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -517,7 +524,7 @@ public final class SyncState {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         var websites = new LinkedHashMap<String, Field<PublicWebSuggestions.Candidate>>();
-        if (format == FORMAT_WITH_PUBLIC_WEBSITES) {
+        if (format == FORMAT_WITH_PUBLIC_WEBSITES || format > FORMAT_WITH_PUBLIC_WEBSITES && data.has("publicWebsites")) {
             var encoded = data.getJSONObject("publicWebsites");
             if (encoded.length() == 0 || encoded.length() > PublicWebSync.MAX_RECORDS) throw new IllegalArgumentException("公开网页来源超出范围。");
             for (var keys = encoded.keys(); keys.hasNext(); ) {
@@ -527,6 +534,9 @@ public final class SyncState {
                         : PublicWebSync.decode(key, array.getJSONObject(2))));
             }
         } else if (data.has("publicWebsites")) throw new IllegalArgumentException("同步格式与数据不匹配。");
+        if (format < FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES && hasScheduleIdentities(rows)) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,
                 array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries, websites);
     }
