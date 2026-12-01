@@ -472,7 +472,13 @@ public final class Workbench {
         add(setup, rules, 9);
         if (!inbox.itemRules().rules().isEmpty()) {
             var itemRules = settingsCard("事项规则");
-            add(itemRules, wrapped(inbox.itemRules().summary(), SURFACE), 6);
+            var currentRules = wrapped(inbox.itemRules().summary(), SURFACE);
+            add(itemRules, currentRules, 6);
+            add(itemRules, button(ItemRules.REMOVE_ACTION, false, event -> {
+                removeItemRule();
+                currentRules.setText(inbox.itemRules().summary());
+                itemRules.setVisible(!inbox.itemRules().rules().isEmpty());
+            }), 0);
             add(setup, itemRules, 9);
         }
 
@@ -3518,6 +3524,24 @@ public final class Workbench {
 
     private void confirmPlan(InstructionPlan plan) {
         confirmPlan(plan, null);
+    }
+
+    private void removeItemRule() {
+        var before = inbox.ruleSnapshot();
+        var choices = before.items().removableActions(before.applications());
+        if (choices.isEmpty()) return;
+        var list = new JList<>(choices.stream().map(ItemRules.ActionRemoval::label).toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        list.setCellRenderer(renderer);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setVisibleRowCount(Math.min(8, choices.size()));
+        var picker = scroll(list);
+        picker.setPreferredSize(new Dimension(548, Math.min(230, list.getPreferredScrollableViewportSize().height + 26)));
+        if (JOptionPane.showOptionDialog(settingsWindow, picker, ItemRules.REMOVE_ACTION, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"继续", "取消"}, "继续") == 0 && list.getSelectedIndex() >= 0) {
+            confirmPlan(new InstructionPlan(before, null, "", before.items().remove(choices.get(list.getSelectedIndex()))));
+        }
     }
 
     private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {

@@ -21,6 +21,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public record ItemRules(List<ItemRules.Rule> rules) {
+    public static final String REMOVE_ACTION = "移除一条";
     private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "application", "originalText");
     private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind)\\}");
     private static final int LIMIT = 12;
@@ -194,9 +195,13 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
 
         private String scopeLabel() {
+            return scopeLabel(false, "");
+        }
+
+        private String scopeLabel(boolean exact, String applicationQualifier) {
             var conditions = new ArrayList<String>();
-            if (application != null) conditions.add(application.label());
-            if (kind != null && !(application != null && kind == Intake.Kind.OTHER && !contains.isEmpty())) conditions.add(kind.label);
+            if (application != null) conditions.add(application.label() + applicationQualifier);
+            if (kind != null && (exact || !(application != null && kind == Intake.Kind.OTHER && !contains.isEmpty()))) conditions.add(kind.label);
             if (source != null && application == null) conditions.add(source.label);
             if (originalText != null) conditions.add(originalTextLabel());
             else if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
@@ -258,6 +263,64 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     private record PositionedAction(int position, RuleAction action) {}
+
+    public static final class ActionRemoval {
+        private final int position;
+        private final Rule expected;
+        private final ActionType action;
+        private final String label;
+
+        private ActionRemoval(int position, Rule expected, ActionType action, String label) {
+            this.position = position;
+            this.expected = expected;
+            this.action = action;
+            this.label = label;
+        }
+
+        public String label() { return label; }
+    }
+
+    public List<ActionRemoval> removableActions(Map<String, String> applications) {
+        var choices = new ArrayList<ActionRemoval>();
+        var counts = new LinkedHashMap<String, Integer>();
+        for (int i = 0; i < rules.size(); i++) {
+            var rule = rules.get(i);
+            String scope = rule.scopeLabel(true, removalQualifier(rule.application, applications));
+            for (var action : rule.actions()) {
+                String label = scope + " → " + action.description();
+                counts.merge(label, 1, Integer::sum);
+                choices.add(new ActionRemoval(i, rule, action.type, label));
+            }
+        }
+        for (int i = 0; i < choices.size(); i++) {
+            var choice = choices.get(i);
+            if (counts.get(choice.label) > 1) {
+                choices.set(i, new ActionRemoval(choice.position, choice.expected, choice.action,
+                        choice.label + "（规则 " + (choice.position + 1) + "）"));
+            }
+        }
+        return Collections.unmodifiableList(choices);
+    }
+
+    private String removalQualifier(AgendaSource application, Map<String, String> known) {
+        if (application == null) return "";
+        String label = Intake.normalize(application.label());
+        boolean ambiguous = known.values().stream().filter(name -> Intake.normalize(name).equals(label)).limit(2).count() > 1
+                || rules.stream().anyMatch(rule -> rule.application != null && !rule.application.key().equals(application.key())
+                && Intake.normalize(rule.application.label()).equals(label));
+        if (!ambiguous) return "";
+        String identity = known.keySet().stream().filter(id -> AgendaSource.applicationKey(id).equals(application.key()))
+                .findFirst().orElseGet(() -> application.key().substring(0, 8));
+        return "（" + identity + "）";
+    }
+
+    public ItemRules remove(ActionRemoval choice) {
+        if (choice.position >= rules.size() || !rules.get(choice.position).equals(choice.expected)) return this;
+        var remaining = new ArrayList<>(rules);
+        if (choice.expected.actions().size() == 1) remaining.remove(choice.position);
+        else remaining.set(choice.position, choice.expected.onlyActions(EnumSet.complementOf(EnumSet.of(choice.action))));
+        return new ItemRules(remaining);
+    }
 
     public Display apply(Facts item) {
         String title = item.title;
@@ -690,6 +753,11 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             } else lines.add("新增  " + action.summary());
         }
         remaining.stream().filter(Objects::nonNull).forEach(action -> lines.add("移除  " + action.summary()));
+        if (lines.isEmpty()) {
+            var previousActions = previous.rules.stream().flatMap(rule -> rule.actions().stream()).collect(Collectors.toList());
+            boolean onlyRemoved = rules.stream().flatMap(rule -> rule.actions().stream()).allMatch(previousActions::remove);
+            if (onlyRemoved && previousActions.size() == 1) lines.add("移除  " + previousActions.get(0).summary());
+        }
 
         var sections = new ArrayList<String>();
         if (!lines.isEmpty()) sections.add(String.join("\n", lines));

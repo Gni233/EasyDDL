@@ -1451,6 +1451,7 @@ public final class MainActivity extends Activity {
             var itemSettings = ui.panel(Paper.SURFACE);
             ui.add(itemSettings, ui.text("事项规则", 17, Paper.MAROON, true), 0);
             ui.add(itemSettings, ui.text(itemRules.summary(), 13, Paper.MUTED, false), 5);
+            ui.add(itemSettings, ui.button(ItemRules.REMOVE_ACTION, false, this::removeItemRule), 0);
             ui.add(body, itemSettings, 10);
         }
 
@@ -3670,6 +3671,17 @@ public final class MainActivity extends Activity {
 
     private void confirmPlan(InstructionPlan plan) {
         confirmPlan(plan, null);
+    }
+
+    private void removeItemRule() {
+        var before = preferences.ruleSnapshot();
+        var choices = before.items().removableActions(before.applications());
+        if (choices.isEmpty()) return;
+        String[] labels = choices.stream().map(ItemRules.ActionRemoval::label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(ItemRules.REMOVE_ACTION)
+                .setItems(labels, (dialog, index) -> confirmPlan(new InstructionPlan(before, null, "",
+                        before.items().remove(choices.get(index)))))
+                .setNegativeButton("取消", null).show();
     }
 
     private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
