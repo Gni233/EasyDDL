@@ -100,7 +100,7 @@ public final class IntakeFeedback {
             String searchable = Intake.normalize(context + "\n" + body);
             var absent = target.rule.keywords().stream().filter(word -> !searchable.contains(Intake.normalize(word))).toList();
             if (absent.size() != 1) return null;
-            missing = CourseProgress.hash(Intake.normalize(absent.getFirst()));
+            missing = CourseProgress.hash(Intake.normalize(absent.get(0)));
         }
         String identity = candidate.key() == null ? candidate.title() : candidate.key();
         return new Signal(target.signature(), CourseProgress.hash(Intake.normalize(identity)), missing, time);
@@ -114,7 +114,7 @@ public final class IntakeFeedback {
         if (kind == Intake.Kind.HOMEWORK || !ChatGroups.supports(source)) return null;
         var routes = full.chatRoutes(source, group).stream().filter(route -> route.kinds().contains(kind)).toList();
         if (routes.size() != 1) return null;
-        var route = routes.getFirst();
+        var route = routes.get(0);
         if (!route.requireAllKeywords() || route.groups(source).stream().noneMatch(name -> ChatGroups.key(name).equals(ChatGroups.key(group)))) return null;
         return new Target(source, group, source.label + "群「" + group + "」", kind, route);
     }
@@ -194,12 +194,14 @@ public final class IntakeFeedback {
                     ? ChatGroups.key(named.identity()).equals(ChatGroups.key(target.identity)) : named.identity().equals(target.identity)))) continue;
             String signature = target.signature();
             var last = events.stream().filter(row -> row.scope.equals(signature)).limit(MINIMUM).toList();
-            if (last.size() != MINIMUM || last.getFirst().at <= latest) continue;
-            String missing = last.getFirst().missing;
+            if (last.size() != MINIMUM) continue;
+            var newest = last.get(0);
+            if (newest.at <= latest) continue;
+            String missing = newest.missing;
             if (missing.isEmpty() || last.stream().anyMatch(row -> !row.missing.equals(missing))) continue;
             for (String word : target.rule.keywords()) if (CourseProgress.hash(Intake.normalize(word)).equals(missing)) {
                 result = new Suggestion(target, entry.getValue(), word);
-                latest = last.getFirst().at;
+                latest = newest.at;
                 break;
             }
         }

@@ -216,7 +216,9 @@ public final class SourceCoverage {
         }
         var hits = apps.entrySet().stream().filter(entry -> Intake.normalize(entry.getValue()).equals(Intake.normalize(label))).toList();
         if (hits.size() > 1) throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
-        return hits.isEmpty() ? new Named(Intake.Source.APP, "", label) : new Named(Intake.Source.APP, hits.getFirst().getKey(), hits.getFirst().getValue());
+        if (hits.isEmpty()) return new Named(Intake.Source.APP, "", label);
+        var hit = hits.get(0);
+        return new Named(Intake.Source.APP, hit.getKey(), hit.getValue());
     }
 
     private static Named siteNamed(String label, List<String> feeds, Intake.Rule rule) {
@@ -226,7 +228,9 @@ public final class SourceCoverage {
             return Intake.normalize(websiteLabel(address, rule)).equals(name) || alias != null && Intake.normalize(alias.publisher()).equals(name);
         }).distinct().toList();
         if (hits.size() > 1) throw new IllegalArgumentException("找到同名网页，请写明要核对的网址。");
-        return hits.isEmpty() ? new Named(Intake.Source.IMPORT, "", label) : new Named(Intake.Source.IMPORT, hits.getFirst(), websiteLabel(hits.getFirst(), rule));
+        if (hits.isEmpty()) return new Named(Intake.Source.IMPORT, "", label);
+        var hit = hits.get(0);
+        return new Named(Intake.Source.IMPORT, hit, websiteLabel(hit, rule));
     }
 
     private static String websiteLabel(String address, Intake.Rule rule) {

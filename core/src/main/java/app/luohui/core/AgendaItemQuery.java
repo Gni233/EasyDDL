@@ -304,6 +304,9 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
                 case CHANGE -> List.of(new Answer(change(facts, zone)));
             });
         }
+        if (check != null && check.pendingLink() && !fields.contains(Field.SUBMISSION)) {
+            answers.add(new Answer(check.describeNotice(zone)));
+        }
         return List.copyOf(answers);
     }
 

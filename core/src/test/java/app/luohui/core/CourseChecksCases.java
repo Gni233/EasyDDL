@@ -58,7 +58,30 @@ public final class CourseChecksCases {
         require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
                 && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
         targeted(data, later);
+        noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void noticeCoverage(java.nio.file.Path directory, long now) throws Exception {
+        String key = CourseProgress.hash("notice and class");
+        String changed = CourseProgress.hash("notice with new evidence");
+        var checks = new CourseNoticeChecks(directory, ZONE);
+        checks.record(List.of(key), CourseNoticeChecks.Result.NO_UNIQUE_MATCH, now);
+        var restored = new CourseNoticeChecks(directory, ZONE);
+        var result = restored.get(key, now);
+        require(result != null && restored.get(changed, now) == null, "class coverage persists only for the same evidence");
+        require(restored.get(key, Instant.parse("2027-05-01T00:00:00Z").toEpochMilli()) == null,
+                "expired notice coverage is omitted");
+        var facts = new AgendaItemQuery.Facts(null, "第二次作业", Intake.Kind.HOMEWORK, null, null, false, false,
+                false, false, false, GeneralItems.Status.OPEN, null, List.of(), null);
+        var question = AgendaItemQuery.followUp("截止时间");
+        var check = new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.WAITING, true, result);
+        var answer = question.answer(facts, ZONE, null, check);
+        require(answer.size() == 2 && answer.get(1).text().contains("暂无法唯一对应"), "deadline answer can explain an exact class check");
+        restored.record(List.of(key), CourseNoticeChecks.Result.INCOMPLETE, now + 1);
+        var partial = new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.WAITING, true, restored.get(key, now + 1));
+        require(partial.describeNotice(ZONE).contains("未能完整核对") && !partial.describeNotice(ZONE).contains("无法唯一"),
+                "a cut-off read cannot answer that the verified class has no unique match");
     }
 
     private static void targeted(java.nio.file.Path directory, long previous) throws Exception {

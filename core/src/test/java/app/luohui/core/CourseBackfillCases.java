@@ -29,6 +29,8 @@ public final class CourseBackfillCases {
         var courseTarget = new CourseBackfill.Target(CourseLinks.Provider.UCAS, "882/49");
         require(courseTarget.equals(CourseBackfill.reviewTarget(confirmedGroup, notice.id(), ZoneOffset.UTC, NOW)),
                 "two distinct formal assignments in a verified conversation expose the same class");
+        require(CourseBackfill.reviewTargets(confirmedGroup, ZoneOffset.UTC, NOW).equals(Map.of(notice.id(), courseTarget)),
+                "class review enumerates the unresolved notices without including its formal anchors");
         var independent = List.of(confirmedGroup.get(0), confirmedGroup.get(1), withConversation(notice, "another-chat"));
         require(CourseBackfill.reviewTarget(independent, notice.id(), ZoneOffset.UTC, NOW) == null && match(independent, List.of(submitted)).isEmpty(),
                 "a different identified conversation cannot borrow a matching group's class or ordinal-only assignment");
@@ -65,6 +67,14 @@ public final class CourseBackfillCases {
                 "disagreement about the same assignment also prevents open backfill");
         require(match(group, List.of(work(49, 32, "第2次作业", "待核对"))).isEmpty(),
                 "an unknown state cannot supply an entry on its own");
+        var unsure = CourseBackfill.inspectMatches(confirmedGroup,
+                List.of(work(49, 32, "第2次作业", "待核对"), work(49, 38, "第8次作业", "待核对")), ZoneOffset.UTC, NOW, false);
+        require(unsure.bindings().isEmpty() && unsure.unconfirmed().equals(Set.of(notice.id())),
+                "uncertain status applies only to a notice that could be this assignment");
+        var unrelated = CourseBackfill.inspectMatches(confirmedGroup,
+                List.of(work(49, 38, "第8次作业", "待核对")), ZoneOffset.UTC, NOW, false);
+        require(unrelated.bindings().isEmpty() && unrelated.unconfirmed().isEmpty(),
+                "unrelated history does not prevent reporting a fully read class with no unique match");
         require(match(group, CourseBackfill.confirmed(List.of(submitted), new CourseSubmission(Set.of()), Set.of(submitted.key()))).isEmpty(),
                 "a contradictory submission cannot be attached");
         var closed = work(49, 32, "第2次作业", "已截止");

@@ -24,7 +24,7 @@ public final class CourseReview {
 
     public static boolean currentOnly(String target) { return target.startsWith("@"); }
 
-    static boolean exactClass(String target) {
+    public static boolean exactClass(String target) {
         return target != null && target.matches("[a-zA-Z0-9_-]{1,100}/[a-zA-Z0-9_-]{1,100}");
     }
 

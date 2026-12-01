@@ -162,7 +162,7 @@ final class HomeworkMerge {
         return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
     }
 
-    record BackfillChange(List<AgendaSelection.Ref> refs, Map<Long, Long> transfers) {}
+    record BackfillChange(List<AgendaSelection.Ref> refs, Map<Long, Long> transfers, Set<Long> unconfirmed) {}
 
     static List<CourseBackfill.Local> backfillLocals(List<Item> items, HomeworkPatterns.Rules learned, long cutoff,
                                                      Map<String, String> checkedGroups) {
@@ -187,23 +187,27 @@ final class HomeworkMerge {
 
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
                                          ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun, UUID workspace, Rule rule,
-                                         Set<DuplicateResolution.Pair> keptApart) {
+                                         Set<DuplicateResolution.Pair> keptApart, Set<Long> focusedItems) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
-                && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(List.of(), Map.of());
+                && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(List.of(), Map.of(), Set.of());
         var current = new LinkedHashMap<Long, Item>();
         items.forEach(item -> current.put(item.id(), item));
         var transfers = new LinkedHashMap<Long, Long>();
         var refs = new ArrayList<AgendaSelection.Ref>();
-        var archived = CourseBackfill.restoredRows(workspace, rows, rule);
-        current.replaceAll((id, item) -> {
-            if (!LocalSync.isRestoredIdentity(item.identity()) || item.sample() || item.kind() != Kind.HOMEWORK
-                    || item.updated() < cutoff || item.link() != null) return item;
-            var work = archived.get(item.identity());
-            return work == null ? item : attachCourseRow(item, work, zone, refs);
-        });
+        if (focusedItems == null) {
+            var archived = CourseBackfill.restoredRows(workspace, rows, rule);
+            current.replaceAll((id, item) -> {
+                if (!LocalSync.isRestoredIdentity(item.identity()) || item.sample() || item.kind() != Kind.HOMEWORK
+                        || item.updated() < cutoff || item.link() != null) return item;
+                var work = archived.get(item.identity());
+                return work == null ? item : attachCourseRow(item, work, zone, refs);
+            });
+        }
         var candidates = backfillLocals(new ArrayList<>(current.values()), learned, cutoff, checkedGroups);
-        for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
+        var matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun);
+        for (var binding : matches.bindings().entrySet()) {
+            if (focusedItems != null && !focusedItems.contains(binding.getKey())) continue;
             var notice = current.get(binding.getKey());
             if (notice == null) continue;
             var work = binding.getValue();
@@ -224,7 +228,7 @@ final class HomeworkMerge {
             items.clear();
             items.addAll(current.values());
         }
-        return new BackfillChange(List.copyOf(refs), transfers);
+        return new BackfillChange(List.copyOf(refs), transfers, matches.unconfirmed());
     }
 
     private static Item attachCourseRow(Item anchor, CourseBackfill.Work work, ZoneId zone, List<AgendaSelection.Ref> refs) {

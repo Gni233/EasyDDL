@@ -60,9 +60,14 @@ public final class CourseChecks {
         }
     }
 
-    public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink) {
+    public record Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink,
+                         CourseNoticeChecks.Check noticeCheck) {
         public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition) {
             this(provider, receipt, condition, false);
+        }
+
+        public Detail(CourseLinks.Provider provider, Receipt receipt, Condition condition, boolean pendingLink) {
+            this(provider, receipt, condition, pendingLink, null);
         }
 
         public Action action() {
@@ -80,6 +85,22 @@ public final class CourseChecks {
             return action == null ? "" : pendingLink && action == Action.REVIEW ? "核对正式作业" : action.label(provider);
         }
 
+        public String describeNotice(ZoneId zone) {
+            if (condition == Condition.CHECKING) return "正在核对" + provider.label + "的对应班级。";
+            if (condition == Condition.LOGIN) return provider.label + "需要重新登录。";
+            if (condition == Condition.CONNECT) return "等待连接" + provider.label + "。";
+            if (condition == Condition.PAUSED) return "记住登录已关闭，自动核对已暂停。";
+            if (noticeCheck != null) {
+                String time = TIME.format(Instant.ofEpochMilli(noticeCheck.at()).atZone(zone));
+                return switch (noticeCheck.result()) {
+                    case NO_UNIQUE_MATCH -> provider.label + "已核对该班作业，暂无法唯一对应。\n核对时间 · " + time;
+                    case INCOMPLETE -> "上次未能完整核对" + provider.label + "的该班作业。\n尝试时间 · " + time;
+                    case STATUS_UNCONFIRMED -> provider.label + "有可能对应的作业，平台状态仍待确认。\n核对时间 · " + time;
+                };
+            }
+            return "已定位课程班级，正式作业入口待关联。";
+        }
+
         public String describe(boolean submitted, boolean done, ZoneId zone) {
             var lines = new ArrayList<String>();
             boolean differs = submitted && receipt != null && receipt.status != Status.SUBMITTED;
@@ -89,7 +110,10 @@ public final class CourseChecks {
             else if (receipt != null) lines.add("提交状态 · 上次核对时平台显示" + receipt.status.label);
             else lines.add("提交状态 · 暂未核对到已提交记录");
             if (done && !submitted) lines.set(0, lines.get(0) + " · 本机已处理");
-            if (pendingLink) lines.add("已定位课程班级，正式作业入口待关联。");
+            if (pendingLink) {
+                lines.add(describeNotice(zone));
+                return String.join("\n", lines);
+            }
             if (receipt != null) {
                 String label = differs ? "上次显示" + receipt.status.label : "核对";
                 lines.add(provider.label + label + " · " + TIME.format(Instant.ofEpochMilli(receipt.checkedAt).atZone(zone)));

@@ -10,6 +10,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseNoticeChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
@@ -162,6 +163,7 @@ public final class Workbench {
     private final WindowsApplicationNotices applicationNotices;
     private final ChaoxingConnect chaoxing = new ChaoxingConnect();
     private final CourseSync courseSync;
+    private final CourseNoticeChecks courseNoticeChecks;
     private final PendingCourseReceipts pendingCourseReceipts;
     private final DesktopSync deviceSync;
     private final FeedChecks feedChecks;
@@ -249,6 +251,7 @@ public final class Workbench {
     private JDialog settingsWindow;
     private JDialog connectionsWindow;
     private CourseRun courseRun;
+    private final Map<CourseBackfill.Target, Boolean> queuedNoticeReviews = new LinkedHashMap<>();
     private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
     private enum CourseRecovery { NONE, SOURCE, DETAIL }
     private record CourseWindow(Provider provider, CourseRecovery recovery) {}
@@ -261,6 +264,7 @@ public final class Workbench {
         this.model = new DesktopModel(inbox.directory());
         this.applicationNotices = new WindowsApplicationNotices(inbox);
         this.courseSync = new CourseSync(inbox.directory());
+        this.courseNoticeChecks = new CourseNoticeChecks(inbox.directory(), zone);
         this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
         this.deviceSync = new DesktopSync(inbox, this::synced, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
         this.feedChecks = new FeedChecks(inbox.directory());
@@ -2640,9 +2644,11 @@ public final class Workbench {
         catch (IOException unavailable) { status.setText("暂无法保存这次问答的事项。"); }
         boolean asksEntry = question.asks(AgendaItemQuery.Field.ENTRY);
         boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
-        var item = asksEntry || asksSubmission ? inbox.rememberedItem(facts.ref()) : null;
+        boolean asksCourse = asksEntry || asksSubmission || question.asks(AgendaItemQuery.Field.TIME) || question.asksTimeBasis();
+        var item = asksCourse ? inbox.rememberedItem(facts.ref()) : null;
         var entry = asksEntry && item != null ? itemEntry(item) : null;
-        var check = asksSubmission ? courseCheckDetail(item, now) : null;
+        var check = asksCourse && (asksSubmission || CourseLinks.assignmentKey(facts.link()) == null)
+                ? courseCheckDetail(item, now) : null;
         boolean fromQuery = question.reference() != null && question.reference().query();
         var answers = question.answer(facts, zone, entry, check);
         var message = itemAnswerText(facts, answers);
@@ -2656,48 +2662,49 @@ public final class Workbench {
             text.setRows(Math.min(16, message.split("\\R").length + 2));
             content = scroll(text);
         }
-        JPanel courseAction = asksSubmission ? column(PAPER) : null;
+        JPanel answerActions = asksCourse ? column(PAPER) : null;
         JPanel proofActions = question.asksTimeBasis() ? column(PAPER) : null;
-        if (entry != null || courseAction != null || proofActions != null) {
+        if (answerActions != null || proofActions != null) {
             var body = column(PAPER);
             add(body, content, 0);
             if (proofActions != null) {
                 add(body, proofActions, 3);
                 fillTimeProofActions(proofActions, question, facts, answers);
             }
-            if (courseAction != null) {
-                add(body, courseAction, 3);
-                var action = courseAnswerAction(facts.ref(), check, now);
-                if (action != null) add(courseAction, action, 0);
+            if (answerActions != null) {
+                add(body, answerActions, 3);
+                fillAnswerActions(answerActions, facts.ref(), entry, check, now, fromQuery);
             }
-            if (entry != null) add(body, button(entry.label(), false, event -> {
-                var window = SwingUtilities.getWindowAncestor(body);
-                if (window != null) window.dispose();
-                openItemEntry(facts.ref(), entry, fromQuery);
-            }), 6);
             content = body;
         }
         Runnable refresh = () -> {
             long currentTime = System.currentTimeMillis();
             var current = inbox.answer(question, facts.ref(), currentTime);
-            if (courseAction != null) courseAction.removeAll();
+            if (answerActions != null) answerActions.removeAll();
             if (proofActions != null) proofActions.removeAll();
             if (current == null) text.setText(AgendaItemQuery.UNAVAILABLE);
             else {
-                var latest = asksSubmission ? courseCheckDetail(inbox.rememberedItem(current.ref()), currentTime) : null;
-                var currentAnswers = question.answer(current, zone, entry, latest);
+                var currentItem = asksCourse ? inbox.rememberedItem(current.ref()) : null;
+                var latest = asksCourse && (asksSubmission || CourseLinks.assignmentKey(current.link()) == null)
+                        ? courseCheckDetail(currentItem, currentTime) : null;
+                var currentEntry = asksEntry && currentItem != null ? itemEntry(currentItem) : null;
+                var currentAnswers = question.answer(current, zone, currentEntry, latest);
                 String refreshed = itemAnswerText(current, currentAnswers);
                 if (!text.getText().equals(refreshed)) text.setText(refreshed);
                 if (proofActions != null) fillTimeProofActions(proofActions, question, current, currentAnswers);
-                if (courseAction != null) {
-                    var action = courseAnswerAction(current.ref(), latest, currentTime);
-                    if (action != null) add(courseAction, action, 0);
-                }
+                if (answerActions != null) fillAnswerActions(answerActions, current.ref(), currentEntry, latest, currentTime, fromQuery);
             }
-            if (courseAction != null) { courseAction.revalidate(); courseAction.repaint(); }
+            if (answerActions != null) { answerActions.revalidate(); answerActions.repaint(); }
             if (proofActions != null) { proofActions.revalidate(); proofActions.repaint(); }
         };
-        if (courseAction != null || proofActions != null) itemAnswerUpdates.add(refresh);
+        if (answerActions != null || proofActions != null) itemAnswerUpdates.add(refresh);
+        if (check != null && check.pendingLink() && check.noticeCheck() == null && check.action() == CourseChecks.Action.REVIEW) {
+            SwingUtilities.invokeLater(() -> {
+                if (!text.isShowing()) return;
+                var target = pendingCourseTarget(inbox.rememberedItem(facts.ref()), System.currentTimeMillis());
+                if (target != null && courseSync.canResume(Provider.valueOf(target.provider().name()))) requestNoticeReview(target, false);
+            });
+        }
         int selection;
         try {
             selection = JOptionPane.showOptionDialog(frame, content, AgendaItemQuery.HEADING,
@@ -2709,6 +2716,17 @@ public final class Workbench {
             if (fromQuery) leaveAgenda(facts.ref());
             openAnswerDetails(facts.ref(), selection == 1 ? null : sections.get(selection - 3));
         }
+    }
+
+    private void fillAnswerActions(JPanel pane, AgendaSelection.Ref ref, ItemActions.Entry entry, CourseChecks.Detail check,
+                                   long now, boolean fromQuery) {
+        var action = courseAnswerAction(ref, check, now);
+        if (action != null) add(pane, action, 0);
+        if (entry != null) add(pane, button(entry.label(), false, event -> {
+            var window = SwingUtilities.getWindowAncestor(pane);
+            if (window != null) window.dispose();
+            openItemEntry(ref, entry, fromQuery);
+        }), 6);
     }
 
     private void fillTimeProofActions(JPanel pane, AgendaItemQuery question, AgendaItemQuery.Facts facts,
@@ -2764,6 +2782,11 @@ public final class Workbench {
         var check = courseCheckDetail(item, now);
         if (check == null || check.action() == null || !check.pendingLink() && !courseReviewable(item, check.provider(), now)) return;
         var provider = Provider.valueOf(check.provider().name());
+        if (check.pendingLink()) {
+            var target = pendingCourseTarget(item, now);
+            if (target != null) requestNoticeReview(target, !courseSync.canResume(provider));
+            return;
+        }
         if (!tracksCourseAssignments(provider)) return;
         launchChaoxing(provider, check.action() == CourseChecks.Action.REVIEW && courseRun == null);
     }
@@ -2771,13 +2794,14 @@ public final class Workbench {
     private CourseChecks.Detail courseCheckDetail(Item item, long now) {
         if (item == null || item.sample() || item.kind() != Kind.HOMEWORK) return null;
         boolean pendingLink = CourseLinks.assignmentKey(item.link()) == null;
-        var provider = pendingLink ? pendingCourseProvider(item, now) : Provider.forAssignment(item.link());
+        if (pendingLink) return noticeCheckDetail(item, now);
+        var provider = Provider.forAssignment(item.link());
         if (provider == null) return null;
         var saved = courseSync.snapshot(provider);
         CourseChecks.Condition condition;
-        if (!pendingLink && !inbox.rule().courseHomework(provider.core()) && !courseReviewable(item, provider.core(), now)) {
+        if (!inbox.rule().courseHomework(provider.core()) && !courseReviewable(item, provider.core(), now)) {
             condition = CourseChecks.Condition.OUTSIDE;
-        } else if (courseRun != null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled
+        } else if (courseRun != null && courseRun.notice == null && courseRun.provider == provider && !courseRun.finished && !courseRun.cancelled
                 || returnReview != null && returnReview.provider == provider && !returnReview.cancelled
                 && CourseLinks.assignmentMatch(returnReview.request.key(), CourseLinks.assignmentKey(item.link())) != 0) {
             condition = CourseChecks.Condition.CHECKING;
@@ -2786,18 +2810,33 @@ public final class Workbench {
         else if (!courseSync.rememberLogin()) condition = CourseChecks.Condition.PAUSED;
         else if (saved.problem() != null || saved.report() != null && saved.report().partial()) condition = CourseChecks.Condition.UNAVAILABLE;
         else condition = CourseChecks.Condition.WAITING;
-        return pendingLink ? new CourseChecks.Detail(provider.core(), null, condition, true)
-                : CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, condition);
+        return CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, condition);
     }
 
-    private Provider pendingCourseProvider(Item item, long now) {
-        if (item.updated() < CourseReview.cutoff(now, zone)) return null;
-        var roster = CourseRoster.read(inbox.directory(), now);
-        var target = inbox.courseBackfillTarget(item.id(), verifiedCourseGroups(roster), now);
+    private CourseChecks.Detail noticeCheckDetail(Item item, long now) {
+        var target = pendingCourseTarget(item, now);
         if (target == null) return null;
         var provider = Provider.valueOf(target.provider().name());
+        var saved = courseSync.snapshot(provider);
+        var check = courseNoticeChecks.get(inbox.courseNoticeKey(item, target, courseScope(provider)), now);
+        CourseChecks.Condition condition;
+        if (courseRun != null && courseRun.notice != null && target.equals(courseRun.notice.target())
+                && !courseRun.finished && !courseRun.cancelled) condition = CourseChecks.Condition.CHECKING;
+        else if (saved == null) condition = CourseChecks.Condition.CONNECT;
+        else if (saved.problem() == ChaoxingConnect.State.LOGIN) condition = CourseChecks.Condition.LOGIN;
+        else if (!courseSync.rememberLogin()) condition = CourseChecks.Condition.PAUSED;
+        else condition = CourseChecks.Condition.WAITING;
+        return new CourseChecks.Detail(target.provider(), null, condition, true, check);
+    }
+
+    private CourseBackfill.Target pendingCourseTarget(Item item, long now) {
+        if (item == null || item.updated() < CourseReview.cutoff(now, zone)) return null;
+        var roster = CourseRoster.read(inbox.directory(), now);
+        var target = inbox.courseBackfillTarget(item.id(), verifiedCourseGroups(roster), now);
+        if (target == null || !CourseReview.exactClass(target.course())) return null;
+        var provider = Provider.valueOf(target.provider().name());
         return inbox.rule().courseHomework(target.provider()) || CourseReview.includes(reviewCourses(provider), target.course())
-                ? provider : null;
+                ? target : null;
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
@@ -4646,6 +4685,113 @@ public final class Workbench {
         updateCourseStatus();
     }
 
+    private void requestNoticeReview(CourseBackfill.Target target, boolean interactive) {
+        if (courseRun != null && courseRun.notice != null && target.equals(courseRun.notice.target())
+                && !courseRun.finished && !courseRun.cancelled) return;
+        queuedNoticeReviews.merge(target, interactive, (first, second) -> first || second);
+        startNoticeReview(System.currentTimeMillis());
+    }
+
+    private boolean startNoticeReview(long now) {
+        if (courseRun != null || returnReview != null) return false;
+        var queue = queuedNoticeReviews.entrySet().iterator();
+        while (queue.hasNext()) {
+            var next = queue.next();
+            var target = next.getKey();
+            var provider = Provider.valueOf(target.provider().name());
+            boolean interactive = next.getValue();
+            if (chaoxing.assignmentOpen(provider)) continue;
+            queue.remove();
+            var reviewed = reviewCourses(provider);
+            if (!inbox.rule().courseHomework(target.provider()) && !CourseReview.includes(reviewed, target.course())
+                    || !interactive && !courseSync.canResume(provider)) continue;
+            var scope = CourseReview.scope(inbox.rule(), target.provider(), reviewed);
+            var keys = inbox.courseNoticeKeys(target, verifiedCourseGroups(CourseRoster.read(inbox.directory(), now)), scope, now);
+            if (keys.isEmpty()) continue;
+            // A current-term target requires the exact course and class in the native course picker.
+            var classes = Set.of("@" + target.course());
+            var run = new CourseRun(provider, !interactive, CourseRecovery.NONE, inbox.rule(), reviewed, classes, new NoticeReview(target, keys));
+            try {
+                if (!chaoxing.open(inbox.directory(), provider, !interactive, false, true, classes, null, noticeObserver(run))) continue;
+            } catch (IOException unavailable) {
+                apply(() -> courseNoticeChecks.record(keys.values(), CourseNoticeChecks.Result.INCOMPLETE, now));
+                updateCourseStatus();
+                continue;
+            }
+            courseRun = run;
+            updateCourseStatus();
+            return true;
+        }
+        return false;
+    }
+
+    private ChaoxingConnect.Observer noticeObserver(CourseRun run) {
+        return new ChaoxingConnect.Observer() {
+            @Override public void scan(ChaoxingConnect.Scan scan) {
+                onCourseEvent(run, () -> {
+                    var read = scan.classRead();
+                    if (!scan.statusOnly() || scan.partial() || read == null || !read.target().equals(run.notice.target())) {
+                        run.partial = true;
+                    } else run.classCoverage.add(read);
+                });
+            }
+
+            @Override public void report(ChaoxingConnect.Report report) {
+                onCourseEvent(run, () -> {
+                    run.finished = true;
+                    long now = System.currentTimeMillis();
+                    if (report.scanned() > 0) courseSync.connected(run.provider, run.scope, now);
+                    saveNoticeReview(run, report.scanned() == 1 && report.total() == 1 && !report.partial() && !run.partial
+                            && run.classCoverage.complete(run.notice.target()), now);
+                    updateCourseStatus();
+                });
+            }
+
+            @Override public void state(ChaoxingConnect.State state) {
+                onCourseEvent(run, () -> {
+                    run.finished = state != ChaoxingConnect.State.SCANNING;
+                    if (!run.finished) {
+                        run.noticeSettled = false;
+                        run.partial = false;
+                        run.storageFailed = false;
+                        run.classCoverage.clear();
+                    } else if (state == ChaoxingConnect.State.LOGIN) {
+                        courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
+                    }
+                    updateCourseStatus();
+                });
+            }
+
+            @Override public void closed() { SwingUtilities.invokeLater(() -> courseClosed(run)); }
+        };
+    }
+
+    private void saveNoticeReview(CourseRun run, boolean complete, long now) throws IOException {
+        if (run.storageFailed || run.noticeSettled) return;
+        var target = run.notice.target();
+        var groups = verifiedCourseGroups(CourseRoster.read(inbox.directory(), now));
+        var keys = inbox.courseNoticeKeys(target, groups, run.scope, now);
+        keys.entrySet().removeIf(entry -> !entry.getValue().equals(run.notice.keys().get(entry.getKey())));
+        if (!complete || keys.isEmpty()) {
+            courseNoticeChecks.record(keys.values(), CourseNoticeChecks.Result.INCOMPLETE, now);
+        } else {
+            var rows = run.classCoverage.rows();
+            var checked = inbox.reviewCourseNotices(rows, groups, keys.keySet());
+            if (!checked.refs().isEmpty()) {
+                inbox.recordCourseChecks(target.provider(), rows, now);
+                var unbound = inbox.courseNoticeKeys(target, groups, run.scope, now);
+                keys.keySet().retainAll(unbound.keySet());
+                render(selected);
+                reminders();
+            }
+            var outcomes = new LinkedHashMap<String, CourseNoticeChecks.Result>();
+            keys.forEach((id, key) -> outcomes.put(key, checked.unconfirmed().contains(id)
+                    ? CourseNoticeChecks.Result.STATUS_UNCONFIRMED : CourseNoticeChecks.Result.NO_UNIQUE_MATCH));
+            courseNoticeChecks.record(outcomes, now);
+        }
+        run.noticeSettled = true;
+    }
+
     private void refreshCourses(boolean requested) {
         if (courseRun != null || returnReview != null) return;
         long now = System.currentTimeMillis();
@@ -4658,6 +4804,7 @@ public final class Workbench {
             return;
         }
         if (now < courseRetryAfter) return;
+        if (startNoticeReview(now)) return;
         try { if (startReturnReview(now)) return; }
         catch (IOException unavailable) { status.setText("待核对作业暂时无法保存。"); }
         var next = available.stream().filter(provider -> !chaoxing.assignmentOpen(provider)
@@ -4697,7 +4844,7 @@ public final class Workbench {
         boolean catalogOnly = !inbox.rule().courseHomework(provider.core()) && reviewed.isEmpty();
         var tracked = provider == Provider.UCAS && !catalogOnly && reviewed.isEmpty()
                 ? inbox.reviewCourses(provider.core(), System.currentTimeMillis()) : reviewed;
-        var run = new CourseRun(provider, background, recovery, inbox.rule(), reviewed, tracked);
+        var run = new CourseRun(provider, background, recovery, inbox.rule(), reviewed, tracked, null);
         try {
             var journal = courseSync.progress(provider);
             var checkpoint = background && !catalogOnly ? journal.read(run.retryScope, System.currentTimeMillis()) : null;
@@ -4842,6 +4989,15 @@ public final class Workbench {
         if (courseRun != run) return;
         courseRun = null;
         if (!frame.isDisplayable()) return;
+        if (run.notice != null) {
+            if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveNoticeReview(run, false, System.currentTimeMillis()));
+            var queued = queuedCourseWindow;
+            queuedCourseWindow = null;
+            if (queued == null) refreshCourses(false);
+            else launchChaoxing(queued.provider(), false, queued.recovery());
+            updateCourseStatus();
+            return;
+        }
         if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveCourseBackfill(run, false, true));
         if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
@@ -4851,7 +5007,7 @@ public final class Workbench {
         if (queued != null) launchChaoxing(queued.provider(), false, queued.recovery());
         else {
             if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
-            else apply(() -> startReturnReview(System.currentTimeMillis()));
+            else if (!startNoticeReview(System.currentTimeMillis())) apply(() -> startReturnReview(System.currentTimeMillis()));
             updateCourseStatus();
             if (run.recovery != CourseRecovery.NONE && run.reported && !run.cancelled && !run.storageFailed
                     && run.scope.equals(courseScope(run.provider))) {
@@ -4921,6 +5077,7 @@ public final class Workbench {
         String activity;
         if (!enabled) activity = "课程作业未纳入当前汇入规则";
         else if (run != null && !run.message.isEmpty()) activity = run.message;
+        else if (run != null && run.notice != null) activity = "正在核对群作业对应的班级";
         else if (run != null) activity = run.background ? "正在后台检查课程" : "课程窗口已打开";
         else if (returnReview != null && returnReview.provider == provider) activity = "正在核对作答回执";
         else if (saved == null) activity = "课程平台尚未连接";
@@ -4981,6 +5138,8 @@ public final class Workbench {
         }
     }
 
+    private record NoticeReview(CourseBackfill.Target target, Map<Long, String> keys) {}
+
     private static final class CourseRun {
         final Provider provider;
         final boolean background;
@@ -4998,12 +5157,15 @@ public final class Workbench {
         int backfillCourses;
         boolean backfillIncomplete;
         CourseRoster roster;
+        final NoticeReview notice;
+        boolean noticeSettled;
         boolean cancelled, finished, reported, partial, storageFailed;
         CourseBackfill.Target lastStoredClass;
         String retryCatalog;
         String message = "";
 
-        CourseRun(Provider provider, boolean background, CourseRecovery recovery, Intake.Rule rule, Set<String> reviewedCourses, Set<String> trackedCourses) {
+        CourseRun(Provider provider, boolean background, CourseRecovery recovery, Intake.Rule rule,
+                  Set<String> reviewedCourses, Set<String> trackedCourses, NoticeReview notice) {
             this.provider = provider;
             this.background = background;
             this.recovery = recovery;
@@ -5011,6 +5173,7 @@ public final class Workbench {
             retryScope = CourseReview.retryScope(rule, provider.core(), reviewedCourses);
             this.reviewedCourses = reviewedCourses;
             this.trackedCourses = trackedCourses;
+            this.notice = notice;
         }
     }
 
@@ -5149,9 +5312,10 @@ public final class Workbench {
 
     private void invalidateCourseRules() {
         courseRetryAfter = 0;
-        if (courseRun != null && courseRun.background && !courseRun.scope.equals(courseScope(courseRun.provider))) {
+        if (courseRun != null && (courseRun.background || courseRun.notice != null)
+                && !courseRun.scope.equals(courseScope(courseRun.provider))) {
             courseRun.cancelled = true;
-            chaoxing.interruptBackground();
+            if (courseRun.background) chaoxing.interruptBackground();
         }
     }
 

@@ -105,6 +105,16 @@ final class CourseSync {
         save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now + RETRY, problem, CourseProgress.hash(scope), snapshot.reportScope));
     }
 
+    void connected(Provider provider, String scope, long now) throws IOException {
+        var prior = snapshot(provider);
+        if (prior == null) {
+            save(new Snapshot(provider, null, 0, now + INTERVAL, null, CourseProgress.hash(scope), ""));
+        } else if (prior.problem == State.LOGIN) {
+            save(new Snapshot(provider, prior.report, prior.lastCheckedAt, Math.max(prior.nextAttemptAt, now + RETRY),
+                    null, CourseProgress.hash(scope), prior.reportScope));
+        }
+    }
+
     private static Snapshot read(Path file) {
         var values = new Properties();
         try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {

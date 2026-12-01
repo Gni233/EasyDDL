@@ -53,6 +53,7 @@ public final class CourseBackfill {
 
     public record Target(CourseLinks.Provider provider, String course) {}
     public record ClassRead(Target target, List<Work> rows, boolean conflicting) {}
+    public record Matches(Map<Long, Work> bindings, Set<Long> unconfirmed) {}
 
     public static final class Coverage {
         private final Map<Target, List<Work>> complete = new LinkedHashMap<>();
@@ -201,10 +202,32 @@ public final class CourseBackfill {
     public static Target reviewTarget(List<Local> local, long id, ZoneId zone, long now) {
         long cutoff = CourseReview.cutoff(now, zone);
         var item = local.stream().filter(candidate -> candidate.id == id).findFirst().orElse(null);
-        if (item == null || !linkless(item, cutoff) || !item.proof.links().isEmpty() || !HomeworkMatch.identifiesWork(item.proof)) return null;
-        var broad = classEvidence(item, anchors(local, cutoff, false), item.chats);
+        if (item == null || !reviewable(item, cutoff)) return null;
+        return reviewTarget(item, anchors(local, cutoff, false), anchors(local, cutoff, true));
+    }
+
+    public static Map<Long, Target> reviewTargets(List<Local> local, ZoneId zone, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var broad = anchors(local, cutoff, false);
+        var confirmed = anchors(local, cutoff, true);
+        var targets = new LinkedHashMap<Long, Target>();
+        for (var item : local) {
+            if (!reviewable(item, cutoff)) continue;
+            var target = reviewTarget(item, broad, confirmed);
+            if (target != null) targets.put(item.id, target);
+        }
+        return targets;
+    }
+
+    private static boolean reviewable(Local item, long cutoff) {
+        return linkless(item, cutoff) && item.proof.links().isEmpty() && HomeworkMatch.identifiesWork(item.proof);
+    }
+
+    private static Target reviewTarget(Local item, Map<String, Map<Target, Set<String>>> all,
+                                       Map<String, Map<Target, Set<String>>> verified) {
+        var broad = classEvidence(item, all, item.chats);
         if (broad.target == null || broad.conflict) return null;
-        var confirmed = classEvidence(item, anchors(local, cutoff, true), item.confirmedChats);
+        var confirmed = classEvidence(item, verified, item.confirmedChats);
         return broad.target.equals(confirmed.target) ? confirmed.target : null;
     }
 
@@ -213,6 +236,10 @@ public final class CourseBackfill {
     }
 
     public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
+        return inspectMatches(local, rows, zone, now, completeRun).bindings();
+    }
+
+    public static Matches inspectMatches(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
         long cutoff = CourseReview.cutoff(now, zone);
         var byChat = anchors(local, cutoff, false);
         var byConfirmedChat = anchors(local, cutoff, true);
@@ -227,6 +254,7 @@ public final class CourseBackfill {
             candidates.add(new Candidate(row, proof, scope, due));
         }
         var result = new LinkedHashMap<Long, Work>();
+        var unconfirmed = new HashSet<Long>();
         for (var item : local) {
             if (!linkless(item, cutoff)) continue;
             var evidence = classEvidence(item, byChat, item.chats);
@@ -237,7 +265,8 @@ public final class CourseBackfill {
                 if (confirmed.conflict || confirmed.target != null && scope != null && !confirmed.target.equals(scope)) continue;
                 scope = confirmed.target;
             }
-            Work match = null;
+            Candidate match = null;
+            boolean disagreement = false;
             for (var candidate : candidates) {
                 boolean sameDay = item.due != null && candidate.due != null
                         && Instant.ofEpochMilli(item.due).atZone(zone).toLocalDate()
@@ -248,15 +277,18 @@ public final class CourseBackfill {
                         ? completeRun && sameDay && HomeworkMatch.score(item.proof, candidate.proof) >= 45
                         : scope.equals(candidate.scope) && HomeworkMatch.sameWork(item.proof, candidate.proof));
                 if (!(exactLink || text)) continue;
-                if (match != null && (!CourseLinks.matchesAssignment(candidate.work.key(), Set.of(match.key()))
-                        || match.disposition() != candidate.work.disposition())) {
+                if (match != null && !CourseLinks.matchesAssignment(candidate.work.key(), Set.of(match.work.key()))) {
                     match = null;
                     break;
                 }
-                match = candidate.work;
+                if (match != null && (match.work.disposition() != candidate.work.disposition()
+                        || match.due != null && candidate.due != null && !match.due.equals(candidate.due))) disagreement = true;
+                if (match == null || candidate.due != null) match = candidate;
             }
-            if (match != null && match.canBind()) result.put(item.id, match);
+            if (match == null) continue;
+            if (disagreement || !match.work.canBind()) unconfirmed.add(item.id);
+            else result.put(item.id, match.work);
         }
-        return result;
+        return new Matches(result, unconfirmed);
     }
 }

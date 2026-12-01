@@ -45,6 +45,7 @@ import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.CourseSubmission;
@@ -1580,6 +1581,23 @@ final class DesktopInbox {
         return CourseBackfill.reviewTarget(HomeworkMerge.backfillLocals(items, homeworkPatterns, cutoff, checkedGroups), id, zone, now);
     }
 
+    Map<Long, String> courseNoticeKeys(CourseBackfill.Target target, Map<String, String> checkedGroups, String scope, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var targets = CourseBackfill.reviewTargets(HomeworkMerge.backfillLocals(items, homeworkPatterns, cutoff, checkedGroups), zone, now);
+        var keys = new LinkedHashMap<Long, String>();
+        for (var item : items) {
+            if (target.equals(targets.get(item.id)) && visible(item)) keys.put(item.id, courseNoticeKey(item, target, scope));
+        }
+        return keys;
+    }
+
+    String courseNoticeKey(Item item, CourseBackfill.Target target, String scope) {
+        String evidence = item.evidence.stream().map(source -> source.key + '\t' + source.provenance)
+                .sorted().collect(java.util.stream.Collectors.joining("\n"));
+        return CourseProgress.hash(target.provider().name() + '\n' + target.course() + '\n' + item.id + '\n'
+                + item.updated + '\n' + item.title + '\n' + item.due + '\n' + homeworkPatterns.fingerprint() + '\n' + scope + '\n' + evidence);
+    }
+
     boolean reconcileCourse(Set<String> completed, Set<String> reopened) throws IOException {
         return reconcileCourse(new CourseSubmission(completed), reopened, null, Set.of());
     }
@@ -1598,13 +1616,23 @@ final class DesktopInbox {
 
     List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
                                                     boolean completeRun) throws IOException {
+        return saveCourseBackfill(rows, checkedGroups, completeRun, null).refs();
+    }
+
+    HomeworkMerge.BackfillChange reviewCourseNotices(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                                     Set<Long> focusedItems) throws IOException {
+        return saveCourseBackfill(rows, checkedGroups, false, focusedItems);
+    }
+
+    private HomeworkMerge.BackfillChange saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                                           boolean completeRun, Set<Long> focusedItems) throws IOException {
         var working = new ArrayList<>(items);
         var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(),
-                checkedGroups, completeRun, syncWorkspace, rule, keptApart);
-        if (result.refs().isEmpty()) return List.of();
+                checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems);
+        if (result.refs().isEmpty()) return result;
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);
-        return result.refs();
+        return result;
     }
 
     boolean reconcileCourse(CourseSubmission completed, Set<String> reopened, CourseLinks.Provider provider,
