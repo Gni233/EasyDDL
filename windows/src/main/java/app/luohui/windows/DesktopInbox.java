@@ -1347,47 +1347,71 @@ final class DesktopInbox {
         return reobservedCourse ? result : result.withEvidence(key);
     }
 
-    private Result reconcileApproval(List<Item> working, Evidence receipt, String applicationKey, Rule intakeRoute,
+    private Result reconcileApproval(List<Item> working, Evidence incoming, String applicationKey, Rule intakeRoute,
                                      Map<Long, List<AgendaActivity>> events) {
-        if (receipt.channel != Channel.APP || applicationKey.isEmpty() || intakeRoute == null) return null;
-        var approved = ApprovalReceipts.approved(receipt.body, receipt.time, zone);
-        if (approved == null) return null;
+        if (incoming.channel != Channel.APP || applicationKey.isEmpty() || intakeRoute == null) return null;
+        var approved = ApprovalReceipts.approved(incoming.body, incoming.time, zone);
+        boolean recovering = approved == null;
+        if (recovering && !ApprovalReceipts.pending(incoming.body, zone)) return null;
         var settings = applicationSettings.decoded();
         if (settings == null) return null;
         var binding = settings.bindings().values().stream().filter(app -> AgendaSource.applicationKey(app.identity()).equals(applicationKey))
                 .findFirst().orElse(null);
-        if (binding == null || !binding.route(rule.excludedKeywords()).equals(intakeRoute) || !hasVisualTitle(binding, receipt)) return null;
+        if (binding == null || !binding.route(rule.excludedKeywords()).equals(intakeRoute)
+                || !hasVisualTitle(binding.label(), incoming)) return null;
         var bound = Set.of(binding.identity());
         var originals = new ArrayList<ApprovalReceipts.Original>();
         for (var item : working) {
             for (var original : item.evidence) {
-                if (receipt.key.equals(original.key)) return null;
+                if (incoming.key.equals(original.key)) return null;
                 if (!item.sample && item.kind == Kind.OTHER && !item.general.status().sourceClosed()
                         && original.channel == Channel.APP && !original.approximate
-                        && agendaReceipts(original, bound).containsKey(applicationKey) && hasVisualTitle(binding, original)) {
+                        && agendaReceipts(original, bound).containsKey(applicationKey) && hasVisualTitle(binding.label(), original)) {
                     originals.add(new ApprovalReceipts.Original(item.id, applicationKey, original.body, original.time));
                 }
             }
         }
-        var match = ApprovalReceipts.match(applicationKey, approved, originals, zone);
+        // A late original can be associated with a protected item without changing its status.
+        var match = recovering ? ApprovalReceipts.recover(applicationKey, incoming.body, incoming.time, originals, Set.of(), zone)
+                : ApprovalReceipts.match(applicationKey, approved, originals, zone);
         if (match == null) return null;
         for (int index = 0; index < working.size(); index++) {
             var item = working.get(index);
             if (item.id != match.itemId()) continue;
             if (!match.settle()) return new Result(item.id, false, false);
             var sources = new ArrayList<>(item.evidence);
-            sources.add(receipt);
-            working.set(index, withEvidence(withDone(item, true, item.submitted, match.completedAt()), sources));
-            recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, match.completedAt()));
-            return new Result(item.id, true, false).withEvidence(receipt.key);
+            sources.add(incoming);
+            boolean preserveStatus = recovering && (activity(item.id).stream().anyMatch(DesktopInbox::approvalHistory)
+                    || events.getOrDefault(item.id, List.of()).stream().anyMatch(DesktopInbox::approvalHistory));
+            var settled = preserveStatus ? item : withDone(item, true, item.submitted, match.completedAt());
+            working.set(index, withEvidence(settled, sources));
+            if (!preserveStatus) {
+                recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, match.completedAt()));
+            }
+            return new Result(item.id, true, false).withEvidence(incoming.key);
         }
         return null;
     }
 
-    private static boolean hasVisualTitle(AppNotice.Binding binding, Evidence original) {
+    private static boolean hasVisualTitle(String appLabel, Evidence original) {
         // Application input preserves the native title separately in its context.
         return original.body.lines().findFirst().filter(title -> !title.isBlank())
-                .map(title -> original.origin.equals(binding.context(title))).orElse(false);
+                .map(title -> original.origin.equals(appLabel + " · " + title)).orElse(false);
+    }
+
+    private static boolean approvalHistory(AgendaActivity event) {
+        return event.type().protectsApproval();
+    }
+
+    private boolean approvalItem(Item item) {
+        if (item.sample || item.kind != Kind.OTHER) return false;
+        if (activity(item.id).stream().anyMatch(DesktopInbox::approvalHistory)) return true;
+        var settings = applicationSettings.decoded();
+        if (settings == null) return false;
+        return item.evidence.stream().anyMatch(original -> original.channel == Channel.APP && !original.approximate
+                && (ApprovalReceipts.pending(original.body, zone) || ApprovalReceipts.approved(original.body, original.time, zone) != null)
+                && settings.names().entrySet().stream().anyMatch(entry -> hasVisualTitle(entry.getValue(), original)
+                        && agendaReceipts(original, Set.of(entry.getKey())).containsKey(AgendaSource.applicationKey(entry.getKey()))));
     }
 
     private static Item withEvidence(Item item, List<Evidence> sources) {
@@ -1645,7 +1669,21 @@ final class DesktopInbox {
     void setDone(long id, boolean done) throws IOException {
         var item = item(id);
         if (item == null || item.submitted || item.done == done || item.general.status().sourceClosed()) return;
-        replace(id, previous -> withDone(previous, done, false, System.currentTimeMillis()));
+        setManualStatus(Set.of(id), done);
+    }
+
+    private void setManualStatus(Set<Long> ids, boolean done) throws IOException {
+        long now = System.currentTimeMillis();
+        var events = new HashMap<Long, List<AgendaActivity>>();
+        var updated = items.stream().map(item -> {
+            if (!ids.contains(item.id)) return item;
+            var result = withDone(item, done, false, now);
+            if (item.done && !result.done && approvalItem(item)) {
+                recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.MANUAL_REOPENED_APPROVAL, ItemRules.Source.APP, now));
+            }
+            return result;
+        }).toList();
+        commitMerged(updated, nextId, Map.of(), events);
     }
 
     private static Item withDone(Item item, boolean done, boolean submitted, long now) {
@@ -2141,9 +2179,7 @@ final class DesktopInbox {
             if (!edit.applies(target) || !target.equals(statusTarget(target.ref()))) return false;
             ids.add(target.ref().id());
         }
-        long now = System.currentTimeMillis();
-        var updated = items.stream().map(item -> ids.contains(item.id) ? withDone(item, edit.done(), false, now) : item).toList();
-        commit(updated, rule, feeds, nextId);
+        setManualStatus(ids, edit.done());
         return true;
     }
 
@@ -2429,7 +2465,7 @@ final class DesktopInbox {
             if (changed) {
                 var existing = transferredHistory.getOrDefault(item.id, List.of());
                 for (var event : history.getOrDefault(item.id, List.of())) {
-                    if (event.type() != AgendaActivity.Type.SUBMITTED && existing.stream().noneMatch(old -> old.key().equals(event.key()))) {
+                    if (event.type().appearsInUpdates() && existing.stream().noneMatch(old -> old.key().equals(event.key()))) {
                         mark = new AgendaUpdate(++sequence, item.id, event.key());
                     }
                 }

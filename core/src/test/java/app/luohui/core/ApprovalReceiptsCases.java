@@ -3,6 +3,7 @@ package app.luohui.core;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Set;
 
 public final class ApprovalReceiptsCases {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -26,6 +27,7 @@ public final class ApprovalReceiptsCases {
         identities();
         notices();
         matches();
+        lateOriginals();
         System.out.println("PASS documented approval detail identity and precise same-application terminal evidence");
     }
 
@@ -109,6 +111,42 @@ public final class ApprovalReceiptsCases {
 
     private static String pending(String link) {
         return "飞书审批通知\n审批事项：设备采购\n审批实例状态：PENDING\n审批详情：" + link;
+    }
+
+    private static void lateOriginals() {
+        String originalBody = pending(MOBILE);
+        long originalTime = COMPLETED - 10_000;
+        var receipt = original(401, APP, terminal(DESKTOP, CLOCK), SENT);
+        var sameReceipt = original(401, APP, terminal(MOBILE, Long.toString(COMPLETED)), SENT + 1000);
+        var olderOpen = original(401, APP, pending(MOBILE), originalTime + 1000);
+        var unrelated = original(402, APP, terminal(OTHER_ACTION, CLOCK), SENT);
+        var otherApp = original(403, OTHER_APP, terminal(DESKTOP, CLOCK), SENT);
+        var lark = original(404, APP, terminal(LARK_LINK, CLOCK).replace("飞书审批通知", "Lark 审批通知"), SENT);
+        var expected = new ApprovalReceipts.Match(401, COMPLETED, true);
+        require(ApprovalReceipts.pending(originalBody, SHANGHAI) && !ApprovalReceipts.pending(receipt.body(), SHANGHAI)
+                && !ApprovalReceipts.pending("转发\n" + originalBody, SHANGHAI), "only a strict pending envelope starts late matching");
+        require(expected.equals(ApprovalReceipts.recover(APP, originalBody, originalTime,
+                List.of(receipt), Set.of(), SHANGHAI)), "a late mobile original adopts the stored desktop receipt item");
+        require(expected.equals(ApprovalReceipts.recover(APP, originalBody, originalTime,
+                List.of(otherApp, sameReceipt, unrelated, olderOpen, lark, receipt), Set.of(), SHANGHAI)),
+                "duplicate equivalent receipts are harmless, older opens associate once, other brands and apps remain independent");
+        require(ApprovalReceipts.recover(APP, originalBody, originalTime, List.of(receipt), Set.of(401L), SHANGHAI) == null
+                && ApprovalReceipts.recover(APP, originalBody, COMPLETED, List.of(receipt), Set.of(), SHANGHAI) == null
+                && ApprovalReceipts.recover(APP, originalBody, originalTime, List.of(otherApp, lark), Set.of(), SHANGHAI) == null
+                && ApprovalReceipts.recover(APP, "转发\n" + originalBody, originalTime, List.of(receipt), Set.of(), SHANGHAI) == null,
+                "processed history, equal business time, another source and a forwarded original cannot close");
+        for (var conflict : List.of(
+                original(405, APP, pending(MOBILE), originalTime),
+                original(405, APP, terminal(MOBILE, CLOCK), SENT),
+                original(401, APP, pending(OTHER_ACTION), originalTime),
+                original(401, APP, pending(MOBILE), COMPLETED + 1000),
+                original(401, APP, "普通审批结果\n审批详情：" + MOBILE, originalTime),
+                original(401, APP, pending(MOBILE).replace("PENDING", "REJECTED"), originalTime),
+                original(401, APP, terminal(MOBILE, "2026-12-02T00:09:59+08:00"), SENT),
+                original(401, APP, terminal(MOBILE, CLOCK), COMPLETED - 1))) {
+            require(ApprovalReceipts.recover(APP, originalBody, originalTime, List.of(receipt, conflict), Set.of(), SHANGHAI) == null,
+                    "multiple rows, competing instance, unstructured state, conflicting completion or impossible time reject recovery");
+        }
     }
 
     private static String terminal(String link, String time) {

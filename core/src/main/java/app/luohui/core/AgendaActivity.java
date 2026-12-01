@@ -14,10 +14,16 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
 
     public enum Type {
         RECEIVED("新收录"), RESCHEDULED("改期"), CANCELLED("取消"), REOPENED("恢复"), SOURCE_MISSING("日历未显示"),
-        SUBMITTED("已提交"), APPROVAL_CONFIRMED("审批通过");
+        SUBMITTED("已提交"), APPROVAL_CONFIRMED("审批通过"), MANUAL_REOPENED_APPROVAL("已恢复待办");
 
         public final String label;
         Type(String label) { this.label = label; }
+
+        public boolean appearsInUpdates() {
+            return this != SUBMITTED && this != APPROVAL_CONFIRMED && this != MANUAL_REOPENED_APPROVAL;
+        }
+
+        public boolean protectsApproval() { return this == APPROVAL_CONFIRMED || this == MANUAL_REOPENED_APPROVAL; }
     }
 
     public record Key(Type type, ItemRules.Source source, long at) {

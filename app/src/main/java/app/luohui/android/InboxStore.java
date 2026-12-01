@@ -773,10 +773,16 @@ final class InboxStore extends SQLiteOpenHelper {
         String envelope = approvalEnvelope && original.length() <= 12_000 && candidate.kind() == Intake.Kind.OTHER && preferences.capturing()
                 && binding.equals(preferences.appNotices().get(binding.identity()))
                 ? CourseProgress.hash("direct-approval-envelope\n" + binding.identity()) : "";
-        var approval = envelope.isEmpty() ? null : ApprovalReceipts.approved(text, timestamp, zone);
-        Result saved = approval == null ? null : captureApproval(binding, origin, text, timestamp, approval, envelope, zone);
+        Result saved = null;
+        if (!envelope.isEmpty()) {
+            var approval = ApprovalReceipts.approved(text, timestamp, zone);
+            if (approval != null) saved = captureApproval(binding, origin, text, timestamp, approval, envelope, zone);
+            else if (ApprovalReceipts.pending(text, zone)) {
+                saved = recoverApproval(binding, origin, text, timestamp, candidate.link(), envelope, zone);
+            }
+        }
         if (saved == null) saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
-                null, null, null, candidate, null, binding.identity(), null, false, approval == null ? envelope : "");
+                null, null, null, candidate, null, binding.identity(), null, false, envelope);
         if (saved.added()) {
             preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
             changed();
@@ -792,42 +798,128 @@ final class InboxStore extends SQLiteOpenHelper {
         long id;
         database.beginTransaction();
         try {
-            var originals = new ArrayList<ApprovalReceipts.Original>();
-            try (var rows = database.rawQuery("""
-                    SELECT v.entry_id, v.body, v.timestamp, v.provenance
-                    FROM evidence v JOIN entries e ON e.id = v.entry_id
-                    WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND instr(v.provenance, ?) > 0
-                    """, new String[]{envelopePrefix(envelope)})) {
-                while (rows.moveToNext()) {
-                    String proof = rows.getString(3);
-                    long observed = approvalEnvelopeAt(proof, envelope);
-                    if (observed > 0 && AgendaSource.receipts(proof, rows.getLong(2)).containsKey(appKey)) {
-                        originals.add(new ApprovalReceipts.Original(rows.getLong(0), appKey, rows.getString(1), observed));
-                    }
-                }
-            }
-            var match = ApprovalReceipts.match(appKey, approval, originals, zone);
+            var match = ApprovalReceipts.match(appKey, approval, approvalOriginals(database, appKey, envelope), zone);
             if (match == null) return null;
             id = match.itemId();
-            if (!match.settle() || hasOriginal(database, fingerprint)) return new Result(id, false, false);
+            if (!match.settle() || hasOriginal(database, fingerprint) || protectedApprovals(database).contains(id)) {
+                return new Result(id, false, false);
+            }
             var entry = find(database, "id", Long.toString(id));
             if (entry == null || entry.general().status().sourceClosed()) return null;
             insertEvidence(database, id, Intake.Source.APP, trim(origin, 240), text, timestamp, entry.link(),
                     fingerprint, false, null, appKey, "", envelope);
-            if (!entry.done()) {
-                var values = new ContentValues();
-                values.put("done", 1);
-                values.put("completed_at", match.completedAt());
-                database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
-            }
-            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, match.completedAt()));
+            settleApproval(database, entry, match.completedAt());
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
         }
+        return afterApproval(id, true);
+    }
+
+    private Result recoverApproval(app.luohui.core.AppNotice.Binding binding, String origin, String text, long timestamp,
+                                   String originalLink, String envelope, ZoneId zone) {
+        String identity = ApprovalReceipts.identityForLink(originalLink);
+        if (identity == null) return null;
+        String appKey = AgendaSource.applicationKey(binding.identity());
+        String day = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
+        String fingerprint = messageFingerprint("live:", Intake.Source.APP, binding.identity(), day + '\n', text);
+        var database = getWritableDatabase();
+        long id;
+        boolean added;
+        boolean settle;
+        database.beginTransaction();
+        try {
+            var originals = approvalOriginals(database, appKey, envelope);
+            var protectedItems = protectedApprovals(database);
+            var match = ApprovalReceipts.recover(appKey, text, timestamp, originals, protectedItems, zone);
+            settle = match != null;
+            // A proven late original still belongs to the protected item and cannot create another pending card.
+            if (!settle && !protectedItems.isEmpty()) match = ApprovalReceipts.recover(appKey, text, timestamp, originals, Set.of(), zone);
+            if (match == null) return null;
+            id = match.itemId();
+            var entry = find(database, "id", Long.toString(id));
+            if (entry == null || entry.general().status().sourceClosed() || !identity.equals(ApprovalReceipts.identityForLink(entry.link()))
+                    || separateApproval(database, id, appKey, identity)) return null;
+
+            try (var rows = database.rawQuery("SELECT entry_id, timestamp, provenance FROM evidence WHERE fingerprint = ?",
+                    new String[]{fingerprint})) {
+                added = !rows.moveToFirst();
+                if (!added) {
+                    if (rows.getLong(0) != id) return null;
+                    attachSource(database, fingerprint, rows.getString(2), rows.getLong(1), appKey, "", timestamp, envelope);
+                }
+            }
+            if (added) insertEvidence(database, id, Intake.Source.APP, trim(origin, 240), text, timestamp, originalLink,
+                    fingerprint, false, null, appKey, "", envelope);
+            if (settle) settleApproval(database, entry, match.completedAt());
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        if (settle) {
+            if (!added) changed();
+            return afterApproval(id, added);
+        }
+        return new Result(id, added, false);
+    }
+
+    private static List<ApprovalReceipts.Original> approvalOriginals(SQLiteDatabase database, String appKey, String envelope) {
+        var originals = new ArrayList<ApprovalReceipts.Original>();
+        try (var rows = database.rawQuery("""
+                SELECT v.entry_id, v.body, v.timestamp, v.provenance
+                FROM evidence v JOIN entries e ON e.id = v.entry_id
+                WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND instr(v.provenance, ?) > 0
+                """, new String[]{envelopePrefix(envelope)})) {
+            while (rows.moveToNext()) {
+                String proof = rows.getString(3);
+                long observed = approvalEnvelopeAt(proof, envelope);
+                if (observed > 0 && AgendaSource.receipts(proof, rows.getLong(2)).containsKey(appKey)) {
+                    originals.add(new ApprovalReceipts.Original(rows.getLong(0), appKey, rows.getString(1), observed));
+                }
+            }
+        }
+        return originals;
+    }
+
+    private static boolean separateApproval(SQLiteDatabase database, long id, String appKey, String identity) {
+        try (var rows = database.rawQuery("""
+                SELECT e.link, v.link, v.provenance, v.timestamp FROM evidence v JOIN entries e ON e.id = v.entry_id
+                WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND e.id <> ? AND instr(v.provenance, ?) > 0
+                """, new String[]{Long.toString(id), appKey})) {
+            while (rows.moveToNext()) {
+                if (AgendaSource.receipts(rows.getString(2), rows.getLong(3)).containsKey(appKey)
+                        && (identity.equals(ApprovalReceipts.identityForLink(rows.getString(0)))
+                        || identity.equals(ApprovalReceipts.identityForLink(rows.getString(1))))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Set<Long> protectedApprovals(SQLiteDatabase database) {
+        var result = new HashSet<Long>();
+        try (var rows = database.rawQuery("""
+                SELECT DISTINCT entry_id FROM agenda_activity WHERE source = 'APP'
+                    AND kind IN (?, ?)
+                """, new String[]{AgendaActivity.Type.APPROVAL_CONFIRMED.name(), AgendaActivity.Type.MANUAL_REOPENED_APPROVAL.name()})) {
+            while (rows.moveToNext()) result.add(rows.getLong(0));
+        }
+        return result;
+    }
+
+    private static void settleApproval(SQLiteDatabase database, Entry entry, long completedAt) {
+        if (!entry.done()) {
+            var values = new ContentValues();
+            values.put("done", 1);
+            values.put("completed_at", completedAt);
+            database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+        }
+        recordActivity(database, entry.id(), new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, completedAt));
+    }
+
+    private Result afterApproval(long id, boolean added) {
         Reminders.dismiss(context, id);
         Reminders.schedule(context);
-        return new Result(id, true, false);
+        return new Result(id, added, false);
     }
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
@@ -1588,7 +1680,7 @@ final class InboxStore extends SQLiteOpenHelper {
         change.put("before_time", event.before() == null ? null : event.before().encode());
         change.put("after_time", event.after() == null ? null : event.after().encode());
         if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0
-                && event.type() != AgendaActivity.Type.SUBMITTED && event.type() != AgendaActivity.Type.APPROVAL_CONFIRMED) {
+                && event.type().appearsInUpdates()) {
             database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0 AND done = 0",
                     new Object[]{event.key().encode(), id});
         }
@@ -2590,7 +2682,12 @@ final class InboxStore extends SQLiteOpenHelper {
         try {
             for (var target : targets) if (!edit.applies(target) || !target.equals(statusTarget(database, target.ref()))) return false;
             var values = manualStatus(edit.done());
-            for (var target : targets) database.update("entries", values, "id = ?", new String[]{Long.toString(target.ref().id())});
+            long restoredAt = System.currentTimeMillis();
+            for (var target : targets) {
+                long id = target.ref().id();
+                database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+                if (!edit.done()) recordManualApprovalReopen(database, id, restoredAt);
+            }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
@@ -2634,13 +2731,32 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void setDone(long id, boolean done) {
-        int updated = getWritableDatabase().update("entries", manualStatus(done),
-                "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR (general_state NOT LIKE ? AND general_state NOT LIKE ?))",
-                new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED", "%\tSOURCE_MISSING"});
+        var database = getWritableDatabase();
+        int updated;
+        database.beginTransaction();
+        try {
+            updated = database.update("entries", manualStatus(done),
+                    "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR (general_state NOT LIKE ? AND general_state NOT LIKE ?))",
+                    new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED", "%\tSOURCE_MISSING"});
+            if (updated > 0 && !done) recordManualApprovalReopen(database, id, System.currentTimeMillis());
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
         if (updated == 0) return;
         if (done) Reminders.dismiss(context, id);
         changed();
         Reminders.schedule(context);
+    }
+
+    private void recordManualApprovalReopen(SQLiteDatabase database, long id, long restoredAt) {
+        var item = find(database, "id", Long.toString(id));
+        if (item == null || item.demo() || item.kind() != Intake.Kind.OTHER) return;
+        String identity = ApprovalReceipts.identityForLink(item.link());
+        if (identity != null && evidence(database, id).stream().anyMatch(original -> original.source() == Intake.Source.APP
+                && identity.equals(ApprovalReceipts.identityForLink(original.link())))) {
+            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.MANUAL_REOPENED_APPROVAL, ItemRules.Source.APP, restoredAt));
+        }
     }
 
     private static ContentValues manualStatus(boolean done) {

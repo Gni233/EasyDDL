@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -84,13 +85,62 @@ public final class ApprovalReceipts {
                 ? null : new Approval(notice.identity, notice.completedAt);
     }
 
+    public static boolean pending(String body, ZoneId zone) {
+        var notice = notice(body, zone);
+        return notice != null && notice.status == Status.PENDING;
+    }
+
     /**
      * A null result means there is no uniquely proven pending item. A match with settle=false
      * is stale or already recorded and must not reopen or close the item again.
      * Callers supply application keys from verified local notification origins.
      */
     public static Match match(String applicationKey, Approval approval, Collection<Original> originals, ZoneId zone) {
-        if (applicationKey == null || !APP_KEY.matcher(applicationKey).matches() || approval == null || approval.completedAt <= 0) return null;
+        if (approval == null || approval.completedAt <= 0) return null;
+        var item = exactItem(applicationKey, approval.identity, originals, zone);
+        if (item == null) return null;
+
+        boolean pending = false;
+        boolean priorApproval = false;
+        long latestRelated = 0;
+        for (var observation : item.observations) {
+            latestRelated = Math.max(latestRelated, observation.observedAt);
+            var proof = observation.notice;
+            if (proof == null) continue;
+            if (proof.status == Status.PENDING) pending = true;
+            // A recorded terminal envelope stays consumed after a time zone change.
+            else if (proof.completedAt > 0) priorApproval = true;
+        }
+        return pending ? new Match(item.id, approval.completedAt, !priorApproval && approval.completedAt > latestRelated) : null;
+    }
+
+    /** The pending original arrived late. Only one existing, still usable receipt item may be selected. */
+    public static Match recover(String applicationKey, String pendingBody, long pendingObservedAt,
+                                Collection<Original> trustedOriginals, Set<Long> settledOrManuallyRestoredItems, ZoneId zone) {
+        if (pendingObservedAt <= 0) return null;
+        var pending = notice(pendingBody, zone);
+        if (pending == null || pending.status != Status.PENDING) return null;
+        var item = exactItem(applicationKey, pending.identity, trustedOriginals, zone);
+        if (item == null || settledOrManuallyRestoredItems.contains(item.id)) return null;
+
+        long lastPending = pendingObservedAt;
+        long completion = 0;
+        for (var observation : item.observations) {
+            var proof = observation.notice;
+            if (proof == null) return null;
+            if (proof.status == Status.PENDING) {
+                lastPending = Math.max(lastPending, observation.observedAt);
+            } else {
+                long completedAt = proof.completedAt;
+                if (completedAt <= 0 || completedAt > observation.observedAt || completion != 0 && completion != completedAt) return null;
+                completion = completedAt;
+            }
+        }
+        return completion > lastPending ? new Match(item.id, completion, true) : null;
+    }
+
+    private static ExactItem exactItem(String applicationKey, String wanted, Collection<Original> originals, ZoneId zone) {
+        if (applicationKey == null || !APP_KEY.matcher(applicationKey).matches() || wanted == null) return null;
         var items = new HashMap<Long, ItemProof>();
         for (var original : originals) {
             if (!applicationKey.equals(original.applicationKey) || original.itemId <= 0 || original.observedAt <= 0
@@ -102,36 +152,26 @@ public final class ApprovalReceipts {
             }
             if (identities.isEmpty()) continue;
             var item = items.computeIfAbsent(original.itemId, ignored -> new ItemProof());
-            if (identities.size() != 1 || !identities.contains(approval.identity)) item.competingIdentity = true;
-            if (!identities.contains(approval.identity)) continue;
-            item.related = true;
-            item.latestRelated = Math.max(item.latestRelated, original.observedAt);
+            if (identities.size() != 1 || !identities.contains(wanted)) item.competingIdentity = true;
+            if (!identities.contains(wanted)) continue;
             var proof = notice(original.body, zone);
-            if (proof == null || !approval.identity.equals(proof.identity)) continue;
-            if (proof.status == Status.PENDING) {
-                item.pending = true;
-            } else if (proof.completedAt > 0) {
-                // An already recorded terminal envelope stays consumed after a time zone change.
-                item.priorApproval = true;
-            }
+            item.observations.add(new Observation(original.observedAt, proof != null && wanted.equals(proof.identity) ? proof : null));
         }
         Map.Entry<Long, ItemProof> target = null;
         for (var row : items.entrySet()) {
-            if (!row.getValue().related) continue;
-            if (target != null) return null;
+            if (row.getValue().observations.isEmpty()) continue;
+            if (target != null || row.getValue().competingIdentity) return null;
             target = row;
         }
-        if (target == null || !target.getValue().pending || target.getValue().competingIdentity) return null;
-        var proof = target.getValue();
-        return new Match(target.getKey(), approval.completedAt, !proof.priorApproval && approval.completedAt > proof.latestRelated);
+        return target == null ? null : new ExactItem(target.getKey(), target.getValue().observations);
     }
 
+    private record ExactItem(long id, List<Observation> observations) {}
+    private record Observation(long observedAt, Notice notice) {}
+
     private static final class ItemProof {
-        private boolean related;
-        private boolean pending;
-        private boolean priorApproval;
+        private final ArrayList<Observation> observations = new ArrayList<>();
         private boolean competingIdentity;
-        private long latestRelated;
     }
 
     private static Notice notice(String body, ZoneId zone) {
