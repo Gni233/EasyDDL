@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Binds an explicit application name before compiling its item behavior. */
 final class AppItemRules {
@@ -130,9 +131,9 @@ final class AppItemRules {
     private static List<Map.Entry<String, String>> matches(String text, Map<String, String> applications) {
         if (applications.containsKey(text)) return List.of(Map.entry(text, applications.get(text)));
         String normalized = Intake.normalize(text);
-        var ids = applications.entrySet().stream().filter(entry -> Intake.normalize(entry.getKey()).equals(normalized)).toList();
+        var ids = applications.entrySet().stream().filter(entry -> Intake.normalize(entry.getKey()).equals(normalized)).collect(Collectors.toList());
         return ids.isEmpty() ? applications.entrySet().stream()
-                .filter(entry -> Intake.normalize(entry.getValue()).equals(normalized)).toList() : ids;
+                .filter(entry -> Intake.normalize(entry.getValue()).equals(normalized)).collect(Collectors.toList()) : ids;
     }
 
     static ItemRules local(Request request, ItemRules current) {

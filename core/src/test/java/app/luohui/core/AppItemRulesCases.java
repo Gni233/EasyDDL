@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.json.JSONObject;
 
 public final class AppItemRulesCases {
@@ -113,7 +114,56 @@ public final class AppItemRulesCases {
         }).items();
         require(separateRequests[0] == 2 && newTitles.apply(item(DING, "审批")).title().startsWith(DAY.toString())
                 && newTitles.apply(item(OTHER, "报销")).title().startsWith(DAY.toString()), "combine two private model results in one preview");
-        System.out.println("PASS app-specific local rules, ambiguous and absent targets, scoped model fallback, protected settings");
+        preservesUnchangedAppOrder();
+        System.out.println("PASS app-specific local rules, ambiguous and absent targets, scoped model fallback, protected settings and order");
+    }
+
+    private static void preservesUnchangedAppOrder() {
+        var initial = snapshot(ItemRules.empty(), APPS);
+        var high = InstructionPlan.local("把钉钉的审批放前面", initial).items();
+        var order = InstructionPlan.local("把 " + OTHER + " 的审批放后面", snapshot(high, APPS)).items();
+        var joined = new ItemRules.Facts(Intake.Kind.OTHER, "合并的审批", "", Set.of(ItemRules.Source.APP), DAY,
+                Map.of(AgendaSource.applicationKey(DING), List.of("原应用审批"), AgendaSource.applicationKey(OTHER), List.of("另一应用审批")));
+        require(order.apply(joined).priority() == ItemRules.Priority.LOW, "the later application rule has precedence on the merged item");
+
+        var reminded = InstructionPlan.local("把钉钉的审批通知提前半小时提醒", snapshot(order, APPS)).items();
+        require(reminded.rules().subList(0, 2).equals(order.rules()) && reminded.apply(joined).priority() == ItemRules.Priority.LOW
+                && reminded.reminderMinutes(joined, 60) == 30, "adding a reminder preserves both original priority actions and their sequence");
+        String preview = reminded.preview(order, Stream.of(new ItemRules.PreviewItem(joined, joined, null)));
+        require(preview.startsWith("新增  钉钉 · 包含「审批」 → 提前 30 分钟提醒") && !preview.contains("执行顺序")
+                && !preview.contains("协作样例") && preview.contains("默认提醒 → 提前 30 分钟提醒"), "preview describes only the actual added reminder");
+        var restored = InstructionPlan.local("恢复钉钉的审批默认提醒", snapshot(reminded, APPS)).items();
+        require(restored.equals(order) && restored.reminderMinutes(joined, 60) == 60, "deletion restores prior actions and fallback");
+
+        var otherReminder = InstructionPlan.local("把协作样例的审批通知提前两小时提醒", snapshot(order, APPS)).items();
+        var newReminder = InstructionPlan.local("把钉钉的审批通知提前半小时提醒", snapshot(otherReminder, APPS)).items();
+        require(newReminder.rules().subList(0, otherReminder.rules().size()).equals(otherReminder.rules())
+                && newReminder.reminderMinutes(joined, 60) == 30, "a new overlapping action keeps its intended later precedence");
+        var previousReminder = InstructionPlan.local("恢复钉钉的审批默认提醒", snapshot(newReminder, APPS)).items();
+        require(previousReminder.equals(otherReminder) && previousReminder.reminderMinutes(joined, 60) == 120,
+                "deletion reveals the preceding independent action again");
+
+        var modified = InstructionPlan.local("把钉钉的审批改为普通排序", snapshot(restored, APPS)).items();
+        require(modified.rules().get(1).equals(order.rules().get(1)) && modified.apply(joined).priority() == ItemRules.Priority.LOW
+                && modified.apply(item(DING, "审批")).priority() == ItemRules.Priority.NORMAL, "unambiguous existing action is corrected in place");
+
+        var ding = order.rules().get(0).application();
+        var other = order.rules().get(1).application();
+        var combined = new ItemRules.Rule(null, ItemRules.Source.APP, "审批", null, "本应用 · {title}", ItemRules.Priority.HIGH, "", null, ding);
+        var separate = new ItemRules.Rule(null, ItemRules.Source.APP, "审批", null, "另一应用 · {title}", ItemRules.Priority.LOW, "", null, other);
+        var old = new ItemRules(List.of(combined, separate));
+        var split = InstructionPlan.local("把钉钉的审批放后面", snapshot(old, APPS)).items();
+        require(split.apply(joined).title().equals("另一应用 · 合并的审批")
+                && split.apply(item(DING, "审批")).title().equals("本应用 · 一条事项") && split.rules().size() == 2,
+                "splitting a changed priority from an unchanged title retains the title position and rule budget");
+
+        var general = new ItemRules.Rule(null, ItemRules.Source.APP, "", null, "", ItemRules.Priority.NORMAL, "", null, ding);
+        var interleaved = new ItemRules(List.of(combined, separate, general));
+        var local = interleaved.forApplication(DING).rules();
+        var reordered = interleaved.withApplication(ding, new ItemRules(List.of(local.get(1), local.get(0))));
+        require(interleaved.apply(item(DING, "审批")).priority() == ItemRules.Priority.NORMAL
+                && reordered.apply(item(DING, "审批")).priority() == ItemRules.Priority.HIGH && reordered.rules().contains(separate),
+                "explicit reordered conflicts still apply in the projected application's order");
     }
 
     private static InstructionPlan.Snapshot snapshot(ItemRules items, Map<String, String> apps) {

@@ -5,13 +5,17 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -78,8 +82,15 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
 
         public Facts {
-            if (!applicationTexts.isEmpty()) applicationTexts = applicationTexts.entrySet().stream()
-                    .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+            if (!applicationTexts.isEmpty()) {
+                var originals = new LinkedHashMap<String, List<String>>();
+                applicationTexts.forEach((key, texts) -> {
+                    var copy = new ArrayList<>(texts);
+                    copy.forEach(Objects::requireNonNull);
+                    originals.put(Objects.requireNonNull(key), Collections.unmodifiableList(copy));
+                });
+                applicationTexts = Collections.unmodifiableMap(originals);
+            }
         }
     }
     public record Display(String title, Priority priority, Integer reminderMinutes) {
@@ -119,6 +130,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
         private Rule withApplication(AgendaSource target) {
             return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker, reminderMinutes, target);
+        }
+
+        private Rule onlyActions(Set<ActionType> keep) {
+            return new Rule(kind, source, contains, timing, keep.contains(ActionType.TITLE) ? title : "",
+                    keep.contains(ActionType.PRIORITY) ? priority : null, keep.contains(ActionType.DEADLINE) ? deadlineMarker : "",
+                    keep.contains(ActionType.REMINDER) ? reminderMinutes : null, application);
+        }
+
+        private Rule addingActions(Rule more) {
+            return new Rule(kind, source, contains, timing, more.title.isEmpty() ? title : more.title,
+                    more.priority == null ? priority : more.priority, more.deadlineMarker.isEmpty() ? deadlineMarker : more.deadlineMarker,
+                    more.reminderMinutes == null ? reminderMinutes : more.reminderMinutes, application);
         }
 
         private String scopeLabel() {
@@ -172,6 +195,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
     }
 
+    private record PositionedAction(int position, RuleAction action) {}
+
     public Display apply(Facts item) {
         String title = item.title;
         Priority priority = Priority.NORMAL;
@@ -191,24 +216,103 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
 
     public ItemRules withoutApplications() {
-        return hasApplicationRules() ? new ItemRules(rules.stream().filter(rule -> rule.application == null).toList()) : this;
+        return hasApplicationRules() ? new ItemRules(rules.stream().filter(rule -> rule.application == null).collect(Collectors.toList())) : this;
     }
 
     ItemRules forApplication(String identity) {
         String key = AgendaSource.applicationKey(identity);
         return new ItemRules(rules.stream().filter(rule -> rule.application != null && key.equals(rule.application.key()))
-                .map(rule -> rule.withApplication(null)).toList());
+                .map(rule -> rule.withApplication(null)).collect(Collectors.toList()));
     }
 
     ItemRules withApplication(AgendaSource application, ItemRules projected) {
-        var next = new ArrayList<>(rules.stream().filter(rule -> rule.application == null || !rule.application.key().equals(application.key())).toList());
+        var requested = new ArrayList<Rule>();
         for (var rule : projected.rules) {
             if (rule.source != null || !rule.deadlineMarker.isEmpty()) {
                 throw new IllegalArgumentException("这条规则只能调整所选应用的标题、排序或提醒。");
             }
-            next.add(rule.withApplication(application));
+            requested.add(rule.withApplication(application));
         }
+        var existingActions = applicationActions(rules, application.key());
+        var requestedActions = applicationActions(requested, application.key());
+        int[][] anchors = new int[requested.size()][ActionType.values().length];
+        for (int[] row : anchors) Arrays.fill(row, -1);
+        for (var type : ActionType.values()) {
+            var old = existingActions.stream().filter(action -> action.action.type == type).collect(Collectors.toList());
+            var next = requestedActions.stream().filter(action -> action.action.type == type).collect(Collectors.toList());
+            alignActions(old, next, anchors);
+        }
+
+        var retained = new Rule[rules.size()];
+        var insertions = new LinkedHashMap<Integer, List<Rule>>();
+        for (int i = 0; i < requested.size(); i++) {
+            var rule = requested.get(i);
+            var newActions = new LinkedHashMap<Integer, EnumSet<ActionType>>();
+            for (var action : rule.actions()) {
+                int type = action.type.ordinal();
+                int anchor = anchors[i][type];
+                if (anchor >= 0) {
+                    var part = rule.onlyActions(EnumSet.of(action.type));
+                    retained[anchor] = retained[anchor] == null ? part : retained[anchor].addingActions(part);
+                } else {
+                    // Insert before the following anchored action to preserve the requested order for this field.
+                    int position = rules.size();
+                    for (int following = i + 1; following < requested.size(); following++) if (anchors[following][type] >= 0) {
+                        position = anchors[following][type];
+                        break;
+                    }
+                    newActions.computeIfAbsent(position, unused -> EnumSet.noneOf(ActionType.class)).add(action.type);
+                }
+            }
+            for (var entry : newActions.entrySet()) {
+                insertions.computeIfAbsent(entry.getKey(), unused -> new ArrayList<>()).add(rule.onlyActions(entry.getValue()));
+            }
+        }
+        var next = new ArrayList<Rule>();
+        for (int i = 0; i < rules.size(); i++) {
+            next.addAll(insertions.getOrDefault(i, Collections.emptyList()));
+            var rule = rules.get(i);
+            if (rule.application == null || !rule.application.key().equals(application.key())) next.add(rule);
+            else if (retained[i] != null) next.add(retained[i]);
+        }
+        next.addAll(insertions.getOrDefault(rules.size(), Collections.emptyList()));
         return checked(next);
+    }
+
+    private static List<PositionedAction> applicationActions(List<Rule> rules, String key) {
+        var actions = new ArrayList<PositionedAction>();
+        for (int i = 0; i < rules.size(); i++) {
+            var rule = rules.get(i);
+            if (rule.application != null && rule.application.key().equals(key)) {
+                for (var action : rule.actions()) actions.add(new PositionedAction(i, action));
+            }
+        }
+        return actions;
+    }
+
+    private static void alignActions(List<PositionedAction> old, List<PositionedAction> next, int[][] anchors) {
+        int[][] weights = new int[old.size()][next.size()];
+        int[][] scores = new int[old.size() + 1][next.size() + 1];
+        // Find an ordered alignment. Every retained action takes precedence over aligning ambiguous edits.
+        for (int i = old.size() - 1; i >= 0; i--) for (int j = next.size() - 1; j >= 0; j--) {
+            var before = old.get(i).action;
+            var after = next.get(j).action;
+            if (before.sameScope(after)) {
+                if (before.value.equals(after.value)) weights[i][j] = next.size() + 1;
+                else if (old.stream().filter(slot -> slot.action.sameScope(before)).count() == 1
+                        && next.stream().filter(slot -> slot.action.sameScope(after)).count() == 1) weights[i][j] = 1;
+            }
+            scores[i][j] = Math.max(Math.max(scores[i + 1][j], scores[i][j + 1]), weights[i][j] + scores[i + 1][j + 1]);
+        }
+        for (int i = 0, j = 0; i < old.size() && j < next.size();) {
+            if (weights[i][j] > 0 && scores[i][j] == weights[i][j] + scores[i + 1][j + 1]) {
+                var action = next.get(j);
+                anchors[action.position][action.action.type.ordinal()] = old.get(i).position;
+                i++;
+                j++;
+            } else if (scores[i + 1][j] >= scores[i][j + 1]) i++;
+            else j++;
+        }
     }
 
     ItemRules retainingApplications(ItemRules previous) {
@@ -448,7 +552,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     public String preview(ItemRules previous, Stream<PreviewItem> pending) {
         var sections = describeChanges(previous);
-        var samples = pending.sequential().map(item -> sampleChange(previous, item)).filter(Objects::nonNull).limit(4).toList();
+        var samples = pending.sequential().map(item -> sampleChange(previous, item)).filter(Objects::nonNull).limit(4).collect(Collectors.toList());
         sections.add(samples.isEmpty() ? "后续事项按确认后的规则处理。" : "待办示例\n" + String.join("\n", samples));
         return String.join("\n\n", sections);
     }
@@ -460,7 +564,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             ordered.remove(action);
             ordered.add(action);
         }
-        return List.copyOf(ordered);
+        return new ArrayList<>(ordered);
     }
 
     private List<String> describeChanges(ItemRules previous) {
@@ -479,7 +583,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         for (int i = 0; i < after.size(); i++) {
             if (prior[i] >= 0) continue;
             var action = after.get(i);
-            var candidates = remaining.stream().filter(Objects::nonNull).filter(action::sameScope).toList();
+            var candidates = remaining.stream().filter(Objects::nonNull).filter(action::sameScope).collect(Collectors.toList());
             if (candidates.size() == 1 && added.stream().filter(action::sameScope).count() == 1) {
                 var old = candidates.get(0);
                 prior[i] = remaining.indexOf(old);
