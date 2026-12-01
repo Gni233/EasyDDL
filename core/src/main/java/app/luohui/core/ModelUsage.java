@@ -30,12 +30,20 @@ public final class ModelUsage {
 
     public record Snapshot(Summary today, Summary week, Tokens latest) {
         public String describe() {
-            if (week.measured == 0 && week.unreported == 0 && latest == null) return "本机暂无模型用量记录。";
-            var text = new StringBuilder("仅统计本机收到的模型响应。\n\n今天 · ").append(describe(today.tokens))
-                    .append("\n近 7 天 · ").append(describe(week.tokens));
-            text.append("\n最近一次 · ").append(latest == null ? "服务未提供用量" : describe(latest));
-            if (week.unreported > 0) text.append("\n近 7 天有 ").append(week.unreported).append(" 次响应未提供用量，合计仅含已计量请求。");
+            var text = new StringBuilder("仅统计本机收到的模型响应。\n\n今天 · ").append(describe(today))
+                    .append("\n近 7 天 · ").append(describe(week));
+            if (latest != null || week.measured > 0 || week.unreported > 0) {
+                text.append("\n最近一次 · ").append(latest == null ? "服务未提供用量" : describe(latest));
+            }
             return text.toString();
+        }
+
+        private static String describe(Summary summary) {
+            if (summary.measured == 0 && summary.unreported == 0) return "暂无模型响应";
+            String unreported = NumberFormat.getIntegerInstance().format(summary.unreported) + " 次响应";
+            if (summary.measured == 0) return "服务未提供用量（" + unreported + "）";
+            if (summary.unreported == 0) return describe(summary.tokens);
+            return "已计量 " + describe(summary.tokens) + "，另有 " + unreported + "未提供用量";
         }
 
         private static String describe(Tokens tokens) {
