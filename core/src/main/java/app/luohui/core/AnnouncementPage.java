@@ -172,9 +172,10 @@ final class AnnouncementPage {
             }
         }
         conflicts.forEach(found::remove);
-        return found.values().stream().filter(entry -> entry.feed().article().candidate().due() >= now)
+        var schedules = found.values().stream().filter(entry -> entry.feed().article().candidate().due() >= now)
                 .sorted(Comparator.comparingLong(entry -> entry.feed().article().candidate().due()))
-                .limit(MAX_ROWS).collect(java.util.stream.Collectors.toUnmodifiableList());
+                .limit(MAX_ROWS).collect(java.util.stream.Collectors.toList());
+        return List.copyOf(schedules);
     }
 
     private static LocalDate advertisedDate(Element row) {
