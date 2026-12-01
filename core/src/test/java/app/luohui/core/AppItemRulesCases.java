@@ -296,34 +296,68 @@ public final class AppItemRulesCases {
     }
 
     private static void keepsDeadlineRequestsWithTheirApplication() throws Exception {
-        var prior = InstructionPlan.local("把协作样例的审批排前面", snapshot(ItemRules.empty(), APPS)).items();
+        var other = InstructionPlan.local("把协作样例的审批排前面", snapshot(ItemRules.empty(), APPS)).items();
+        var prior = other.withApplication(AppAgenda.application(DING, "钉钉"), ItemRules.response("""
+                {"rules":[{"contains":"审批","title":"审批 · {title}","priority":"HIGH","reminderMinutes":30}]}
+                """));
         var before = snapshot(prior, APPS);
-        String message = "暂不支持从指定应用的原文中提取截止时间";
         String natural = "钉钉的审批通知中『有效期至』后是截止时间";
-        for (String request : List.of(natural, "事项规则：" + natural,
-                "钉钉的审批通知中，『有效期至』后是截止时间", "钉钉签到通知在『有效期至』后找截止",
-                "钉钉的审批通知的截止提示语是『有效期至』", "钉钉的审批截止时间取自原文的『有效期至』",
-                "钉钉审批原文含『校内』且不含『广告』时从『有效期至』提取截止时间")) {
+        String appKey = AgendaSource.applicationKey(DING);
+        for (String request : List.of(natural, "事项规则：" + natural, natural + "，其它仍按原规则",
+                "钉钉的审批通知中，『有效期至』后是截止时间", "钉钉的审批通知的截止提示语是『有效期至』",
+                "钉钉的审批截止时间取自原文的『有效期至』", "钉钉的审批通知里‘有效期至’后面的日期作为截止时间")) {
             require(InstructionPlan.applicationItemRule(request, before), "composer selects the already-bound application path");
-            rejected(message, () -> InstructionPlan.local(request, before));
-            var requests = new int[1];
-            rejected(message, () -> InstructionPlan.model("fixture", request, before, ignored -> {
-                if (requests[0]++ == 0) return "{\"routes\":[\"ITEMS\"]}";
-                return "{\"rules\":[{\"kind\":\"OTHER\",\"contains\":\"审批\",\"deadlineMarker\":\"有效期至\"}]}";
-            }));
-            require(requests[0] == 0 && before.items().equals(prior), "no generic model routing or replacement of existing rules");
+            var plan = InstructionPlan.local(request, before);
+            var items = plan.items();
+            require(plan.changesItems() && plan.intake() == null && plan.query() == null && items.rules().subList(0, prior.rules().size()).equals(prior.rules()),
+                    "a new marker leaves existing assignments, titles, priority and reminders in place");
+            require(items.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "审批：有效期至 12月3日 16:00")
+                            .equals(List.of(new ItemRules.DeadlineMarker(ItemRules.Source.APP, "有效期至")))
+                    && items.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "签到：有效期至 12月3日 16:00").isEmpty()
+                    && items.applicationDeadlineMarkers(Intake.Kind.OTHER, AgendaSource.applicationKey(OTHER), "审批：有效期至 12月3日 16:00").isEmpty(),
+                    "only the selected application and notification topic see the label");
+            require(InstructionPlan.model("fixture", request, before, ignored -> {
+                throw new AssertionError("a confirmed literal does not use the model");
+            }).items().equals(items), "configured and unconfigured model paths yield the same draft");
         }
+        var approved = InstructionPlan.local(natural, before).items();
+        var next = InstructionPlan.local("钉钉的签到通知，在「确认到期」后提取截止时间", snapshot(approved, APPS)).items();
+        require(next.rules().getLast().contains().equals("签到") && next.rules().getLast().deadlineMarker().equals("确认到期"),
+                "a comma before the literal extraction keeps the app and topic together");
+        require(InstructionPlan.local("钉钉签到通知在『确认到期』后找截止", snapshot(approved, APPS)).items().equals(next),
+                "attached app shorthand uses the same scope");
+        var overwrite = InstructionPlan.local(natural.replace("有效期至", "截止日为"), snapshot(next, APPS)).items();
+        require(overwrite.rules().size() == next.rules().size()
+                && overwrite.rules().get(prior.rules().size()).deadlineMarker().equals("截止日为")
+                && overwrite.rules().getLast().equals(next.rules().getLast()), "editing the same scope replaces the marker in place");
+        var everyNotice = InstructionPlan.local("钉钉的通知中「办结日期」后是截止时间", before).items();
+        require(everyNotice.rules().getLast().contains().isEmpty() && everyNotice.rules().getLast().application().key().equals(appKey),
+                "an explicit application-wide notification rule still has an exact application");
+        var filtered = InstructionPlan.local("钉钉审批原文含『校内』且不含『广告』时从『有效期至』提取截止时间", before).items();
+        require(filtered.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "校内审批 有效期至 12月3日 16:00").size() == 1
+                && filtered.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "审批 有效期至 12月3日 16:00").isEmpty()
+                && filtered.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "校内审批 广告 有效期至 12月3日 16:00").isEmpty(),
+                "existing compound original conditions guard the selected literal");
         var direct = AppItemRules.read(natural, APPS);
         require(direct != null && direct.identity().equals(DING), "application compilation keeps the exact identity");
-        rejected(message, () -> AppItemRules.local(direct, prior));
-        rejected(message, () -> AppItemRules.model("fixture", direct, prior, ignored -> {
-            throw new AssertionError("no direct model call for the unsupported action");
-        }));
         rejected("同名", () -> InstructionPlan.applicationItemRule(natural, snapshot(prior, Map.of(DING, "钉钉", OTHER, "钉钉"))));
         rejected("还没有确认", () -> InstructionPlan.applicationItemRule(natural, snapshot(prior, Map.of())));
         rejected("还没有确认", () -> InstructionPlan.applicationItemRule("钉钉审批企业版的通知里『有效期至』后是截止时间", before));
-        rejected(message, () -> InstructionPlan.model("fixture", "把协作样例的审批标题加日期，" + natural, before, ignored -> {
-            throw new AssertionError("unsupported action is detected before any adjacent scoped model edits");
+        rejected("还没有确认", () -> InstructionPlan.model("fixture", natural, snapshot(prior, Map.of()), ignored -> {
+            throw new AssertionError("an unconfirmed app cannot reach model routing");
+        }));
+        rejected("其他事项", () -> InstructionPlan.local(natural.replace("审批", "作业"), before));
+        for (String unclear : List.of("钉钉的审批通知，提取截止时间", "钉钉的审批通知中有效期至后是截止时间",
+                "钉钉的审批通知中不要在『有效期至』后提取截止时间",
+                "钉钉的审批或签到通知中『有效期至』后是截止时间", "钉钉的审批通知中『有效期至』或『最后办理』后是截止时间",
+                "钉钉的审批通知中『期』后是截止时间", "钉钉的审批通知中『有效期至』是截止时间")) {
+            rejected("引号", () -> InstructionPlan.model("fixture", unclear, before, ignored -> {
+                throw new AssertionError("an unclear application label cannot reach model routing");
+            }));
+        }
+        rejected("引号", () -> InstructionPlan.model("fixture", "把协作样例的审批标题加日期，钉钉的审批通知中有效期至后是截止时间",
+                before, ignored -> {
+            throw new AssertionError("unclear date action is rejected before any adjacent scoped model edits");
         }));
 
         String homework = "QQ 作业中『交卷最晚』后是截止时间";
@@ -347,9 +381,13 @@ public final class AppItemRulesCases {
         require(queryCalls[0] == 2 && query.query() != null && !query.changesItems(), "model deadline questions do not alter rules");
         String title = "把钉钉的审批标题写成『截止时间 · {title}』";
         var titled = InstructionPlan.model("fixture", title, before, ignored ->
-                "{\"rules\":[{\"contains\":\"审批\",\"title\":\"截止时间 · {title}\"}]}");
+                "{\"rules\":[{\"contains\":\"审批\",\"title\":\"截止时间 · {title}\",\"priority\":\"HIGH\",\"reminderMinutes\":30}]}");
         require(titled.items().apply(item(DING, "审批")).title().equals("截止时间 · 一条事项")
                 && !titled.items().hasDeadlineMarker(Intake.Kind.OTHER), "a quoted title remains literal text");
+        var changedPriority = InstructionPlan.local("把钉钉的审批排后面", snapshot(approved, APPS)).items();
+        require(changedPriority.applicationDeadlineMarkers(Intake.Kind.OTHER, appKey, "审批 有效期至").size() == 1
+                && changedPriority.apply(item(DING, "审批")).priority() == ItemRules.Priority.LOW
+                && changedPriority.reminderMinutes(item(DING, "审批"), 90) == 30, "later application edits retain the existing local marker");
     }
 
     private static void rejected(String text, Throwing action) throws Exception {

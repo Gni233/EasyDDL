@@ -61,13 +61,30 @@ final class AppItemRules {
     private static final Pattern QUOTED_TEXT = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"");
     private static final String QUOTED_FIELD = "⟦引用字段⟧";
     private static final String DEADLINE = "截止(?:时间|日期|时刻)?";
-    private static final Pattern DEADLINE_RULE = Pattern.compile("截止提示语|(?:(?:后面|之后|后)\\s*(?:的?\\s*(?:日期|时间|时刻|值)\\s*)?|"
-            + QUOTED_FIELD + "\\s*)(?:就是|是|为|作为|当作|设为|取作|提取|读取|查找|找|识别|解析)\\s*" + DEADLINE
+    private static final String READ_FIELD = "(?:提取|读取|查找|找|识别|解析)";
+    private static final String USE_FIELD = "(?:就是|是|为|作为|当作|设为|取作|" + READ_FIELD + ")";
+    private static final String AFTER_FIELD = "(?:后面|之后|后)\\s*(?:的?\\s*(?:日期|时间|时刻|值)\\s*)?";
+    private static final Pattern DEADLINE_RULE = Pattern.compile("截止提示语|(?:" + AFTER_FIELD + "|" + QUOTED_FIELD + "\\s*)"
+            + USE_FIELD + "\\s*" + DEADLINE
+            + "|" + READ_FIELD + "\\s*" + DEADLINE + "(?=\\s*(?:[，,；;。.!！?？]|(?:吧|一下)?$))"
             + "|" + DEADLINE + "\\s*(?:取自|读取自|提取自|从|按|根据)\\s*(?:原文(?:中|里)?的?\\s*)?" + QUOTED_FIELD);
     private static final Pattern DEADLINE_CONTINUATION = Pattern.compile("^(?:并|再|请|把|将|从|在|按|根据)?\\s*(?:原文(?:中|里)?\\s*)?"
-            + "(?:" + TERM + "|(?:设置|修改|使用)?截止提示语)");
+            + "(?:" + TERM + "|(?:设置|修改|使用)?截止提示语|" + READ_FIELD + "\\s*" + DEADLINE + ")");
     private static final Pattern ATTACHED_DEADLINE = Pattern.compile("^(?:" + ATTACHED_TOPIC + "|签到(?:提醒|通知|事项)?)\\s*"
             + "(?=中|里|原文|的?截止提示语|(?:在|从|按|根据)?\\s*" + TERM + ")");
+    private static final String DEADLINE_TOPIC = "(?<topic>.*?)\\s*";
+    private static final String FIELD_TEXT = "(?<marker>" + TERM + ")";
+    private static final String ORIGINAL_LOCATION = "(?:原文(?:中|里)?的?\\s*)?";
+    private static final Pattern POSITIONED_FIELD = Pattern.compile("^" + DEADLINE_TOPIC
+            + "(?:中|里|原文(?:中|里)?)?\\s*(?:[，,]\\s*)?(?:在|从)?\\s*" + ORIGINAL_LOCATION
+            + FIELD_TEXT + "\\s*" + AFTER_FIELD + USE_FIELD + "\\s*" + DEADLINE + "$");
+    private static final Pattern FIELD_WITH_ACTION = Pattern.compile("^" + DEADLINE_TOPIC
+            + "(?:[，,]\\s*)?从\\s*" + ORIGINAL_LOCATION + FIELD_TEXT + "\\s*" + READ_FIELD + "\\s*" + DEADLINE + "$");
+    private static final Pattern NAMED_FIELD = Pattern.compile("^" + DEADLINE_TOPIC
+            + "(?:的)?(?:设置|修改|使用)?截止提示语\\s*(?:就是|是|为|设为|改为|用|使用|[:：])?\\s*" + FIELD_TEXT + "$");
+    private static final Pattern FIELD_SOURCE = Pattern.compile("^" + DEADLINE_TOPIC + "(?:的)?" + DEADLINE
+            + "\\s*(?:取自|读取自|提取自|从|按|根据)\\s*" + ORIGINAL_LOCATION + FIELD_TEXT + "$");
+    private static final Pattern NON_DEADLINE_TOPIC = Pattern.compile("标题|不要|不再|不用|不必|别再|无需|停止|取消|停用|例如|比如|如果|假如");
     private static final Pattern TOPIC = Pattern.compile("[\\p{L}\\p{N}_· -]{1,40}");
     private static final Pattern MULTIPLE_TOPICS = Pattern.compile(".*(?:以及|或者|同时|除了|或|和|与|的|都|只|通常|暂时).*");
 
@@ -85,10 +102,11 @@ final class AppItemRules {
     }
     private record Reminder(Scope scope, AgendaReminder change) {}
     private record Compound(Scope scope, String action) {}
+    private record DeadlineSetting(String topic, String marker, ItemRules.OriginalText condition) {}
     private enum Action { TITLE, PRIORITY, REMINDER }
 
     static boolean asksForRule(String text) { return CUE.matcher(text).find() || deadlineRule(text); }
-    private static boolean deadlineRule(String text) { return DEADLINE_RULE.matcher(QUOTED_TEXT.matcher(text).replaceAll(QUOTED_FIELD)).find(); }
+    static boolean deadlineRule(String text) { return DEADLINE_RULE.matcher(QUOTED_TEXT.matcher(text).replaceAll(QUOTED_FIELD)).find(); }
     static boolean continuesDeadline(String text) { return DEADLINE_CONTINUATION.matcher(text).find() && deadlineRule(text); }
     static boolean mentionsOriginal(String text) { return ORIGINAL_CUE.matcher(QUOTED_TEXT.matcher(text).replaceAll(" ")).find(); }
     static boolean continuesOriginal(String text) { return ORIGINAL_EXCLUSION.matcher(text).find(); }
@@ -193,11 +211,15 @@ final class AppItemRules {
     }
 
     static void requireSupported(Request request) {
-        if (deadlineRule(request.phrase)) throw new IllegalArgumentException("暂不支持从指定应用的原文中提取截止时间。");
+        deadlineSetting(request);
     }
 
     static ItemRules local(Request request, ItemRules current) {
-        requireSupported(request);
+        var deadline = deadlineSetting(request);
+        if (deadline != null) {
+            var app = AppAgenda.application(request.identity, request.label);
+            return current.withApplicationDeadlineMarker(app, deadline.topic, deadline.marker, deadline.condition);
+        }
         var scoped = current.forApplication(request.identity);
         String phrase = phrase(request);
         var compound = compound(phrase);
@@ -225,6 +247,30 @@ final class AppItemRules {
 
     private static String phrase(Request request) {
         return request.phrase.strip().replaceFirst("[。.!！?？]+$", "").replaceFirst("(?:吧|一下)$", "").strip();
+    }
+
+    private static DeadlineSetting deadlineSetting(Request request) {
+        String text = phrase(request);
+        if (!deadlineRule(text)) return null;
+        var conditional = compound(text);
+        String action = conditional == null ? text : conditional.action;
+        for (var pattern : List.of(POSITIONED_FIELD, FIELD_WITH_ACTION, NAMED_FIELD, FIELD_SOURCE)) {
+            var found = pattern.matcher(action);
+            if (!found.matches() || !request.front.isEmpty()) continue;
+            String topic = found.group("topic").strip();
+            if (conditional != null && !topic.isEmpty()) break;
+            var scope = conditional == null ? scope(topic) : conditional.scope;
+            if (scope == null || NON_DEADLINE_TOPIC.matcher(scope.contains).find()) break;
+            if (scope.kind != null && scope.kind != Intake.Kind.OTHER) {
+                throw new IllegalArgumentException("应用原文的截止提示语目前适用于其他事项，例如该应用的审批或签到通知。");
+            }
+            String literal = found.group("marker");
+            String marker = literal.substring(1, literal.length() - 1).strip();
+            if (marker.length() < 2 || marker.codePoints().anyMatch(Character::isISOControl)
+                    || Intake.normalize(marker).replaceFirst("\\s*:$", "").isBlank()) break;
+            return new DeadlineSetting(scope.contains, marker, scope.originalText);
+        }
+        throw new IllegalArgumentException("请写明应用通知范围，并用引号标出原文中紧接截止时间的提示语。");
     }
 
     private static ItemRules.Priority priority(String text) {

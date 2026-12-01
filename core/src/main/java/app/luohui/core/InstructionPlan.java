@@ -422,7 +422,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     private static List<AppItemRules.Request> applicationRules(String text, Snapshot before) {
         if (!AppItemRules.asksForRule(text)) return List.of();
-        var parts = split(AppItemRules.mentionsOriginal(text) ? AppItemRules.withoutPreserveTail(text) : text);
+        var parts = split(AppItemRules.mentionsOriginal(text) || AppItemRules.deadlineRule(text)
+                ? AppItemRules.withoutPreserveTail(text) : text);
         var requested = new ArrayList<AppItemRules.Request>();
         int clauses = 0;
         for (int i = 0; i < parts.clauses.size(); i++) {
