@@ -51,6 +51,7 @@ public final class SyncStateCases {
         verifySourceChanges();
         var initial = initial();
         verifyApplicationItemRules(initial);
+        verifyApplicationOriginalText(initial);
         var baseline = initial.items().get(ITEM);
         var due = new SyncState.Deadline(DUE, null, false);
         var windows = initial.edit(WINDOWS, Map.of(ITEM, new SyncState.Item(baseline.summary(), due, baseline.completion(), 80)), Set.of(), null);
@@ -124,12 +125,12 @@ public final class SyncStateCases {
         var data = merged.encode();
         require(data.getInt("format") == 12 && !data.toString().contains(senderGroup.group()), "the portable state carries types and labels without chat identities");
         require(SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, merged)).sameRevision(merged), "encrypted cutoff labels round trip");
-        rejectCutoffState(new org.json.JSONObject(data.toString()).put("format", 11));
-        rejectCutoffState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray()));
+        rejectSyncState(new org.json.JSONObject(data.toString()).put("format", 11));
+        rejectSyncState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray()));
         var withoutLabels = new org.json.JSONObject(data.toString());
         withoutLabels.remove("cutoffLabels");
-        rejectCutoffState(withoutLabels);
-        rejectCutoffState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
+        rejectSyncState(withoutLabels);
+        rejectSyncState(new org.json.JSONObject(data.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
 
         var receiver = new HomeworkTiming.Rule(Intake.Kind.EVENT, "b".repeat(64), signup.marker());
         var onlySynced = HomeworkPatterns.Rules.empty().training(new HomeworkPatterns.Corpus(List.of(), List.of(), List.of()), merged.cutoffLabels());
@@ -144,10 +145,37 @@ public final class SyncStateCases {
         require(read.local().training(conflict, merged.cutoffLabels()).local().timing().isEmpty(), "conflicting official evidence revokes only the local binding");
     }
 
-    private static void rejectCutoffState(org.json.JSONObject invalid) throws Exception {
+    private static void verifyApplicationOriginalText(SyncState initial) throws Exception {
+        var local = initial.rules();
+        var app = AppAgenda.application("dev.example.approvals", "事务审批");
+        var originalText = new ItemRules.OriginalText(List.of("校园", "竞赛"), List.of("广告"));
+        var condition = new ItemRules.Rule(Intake.Kind.OTHER, ItemRules.Source.APP, "审批", null, "", ItemRules.Priority.HIGH,
+                "", null, app, originalText);
+        var rules = new ItemRules(List.of(condition));
+        var labels = Set.of(new HomeworkTiming.Label(Intake.Kind.EVENT, "报名窗口关闭"));
+        var combined = initial.edit(WINDOWS, Map.of(), Set.of(), new SyncRules(local.intake(), rules)).withCutoffLabels(labels);
+        var encoded = combined.encode();
+        require(encoded.getInt("format") == 14 && encoded.has("cutoffLabels"), "format 14 is selected only for original-text conditions");
+        var restored = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, combined));
+        require(restored.sameRevision(combined) && restored.rules().items().equals(rules) && restored.cutoffLabels().equals(labels),
+                "encrypted original-text conditions, cutoff labels and remaining state all round trip");
+        var repo = new MemoryRepository(combined);
+        require(SyncExchange.exchange(WORKSPACE, KEY, restored, repo).sameRevision(combined) && repo.writes == 0,
+                "reopening the same encrypted rule does not publish a change");
+        rejectSyncState(new org.json.JSONObject(encoded.toString()).put("format", 13));
+        rejectSyncState(initial.encode().put("format", 14));
+
+        var old = new ItemRules.Rule(condition.kind(), condition.source(), condition.contains(), condition.timing(), condition.title(),
+                condition.priority(), condition.deadlineMarker(), condition.reminderMinutes(), condition.application());
+        var downgradedScope = combined.edit(ANDROID, Map.of(), Set.of(), new SyncRules(local.intake(), new ItemRules(List.of(old))));
+        require(downgradedScope.encode().getInt("format") == 13 && SyncState.decode(downgradedScope.encode()).sameRevision(downgradedScope),
+                "without a compound scope the existing app rule and cutoff label still use format 13");
+    }
+
+    private static void rejectSyncState(org.json.JSONObject invalid) throws Exception {
         try { SyncState.decode(invalid); }
         catch (IllegalArgumentException expected) { return; }
-        throw new AssertionError("invalid cutoff data must not be adopted");
+        throw new AssertionError("invalid sync data must not be adopted");
     }
 
     private static void verifyPublicActions() throws Exception {
@@ -327,8 +355,8 @@ public final class SyncStateCases {
         var repo = new MemoryRepository(both);
         require(SyncExchange.exchange(WORKSPACE, KEY, both, repo).sameRevision(both) && repo.writes == 0,
                 "an unchanged combined state does not rewrite remote data");
-        rejectCutoffState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray()));
-        rejectCutoffState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
+        rejectSyncState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray()));
+        rejectSyncState(new org.json.JSONObject(combined.toString()).put("cutoffLabels", new org.json.JSONArray("[[\"EVENT\",\"开场时间\"]]")));
         var settings = new SyncRules(initial.rules().intake(), rules);
         var memory = InstructionMemory.empty();
         var journal = LocalSync.open("", WORKSPACE).prepare(Map.of(), id -> id, settings, memory).journal().withCutoffLabels(labels);

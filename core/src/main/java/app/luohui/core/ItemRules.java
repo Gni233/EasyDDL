@@ -21,7 +21,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public record ItemRules(List<ItemRules.Rule> rules) {
-    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "application");
+    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "application", "originalText");
     private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind)\\}");
     private static final int LIMIT = 12;
     private static final String GUIDANCE = """
@@ -98,17 +98,59 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
     public record DeadlineMarker(Source source, String text) {}
 
+    public record OriginalText(List<String> all, List<String> none) {
+        public OriginalText {
+            all = checkedWords(all);
+            none = checkedWords(none);
+            if (all.isEmpty() && none.isEmpty() || !Collections.disjoint(keys(all), keys(none))) {
+                throw new IllegalArgumentException("原文条件需要至少一个关键词，同一个词不能同时要求和排除。");
+            }
+        }
+
+        private static List<String> checkedWords(List<String> words) {
+            if (words.size() > 8) throw new IllegalArgumentException("原文的必含词和排除词各最多可设置 8 个。");
+            var terms = new LinkedHashMap<String, String>();
+            for (String word : words) {
+                if (word == null || word.length() > 24 || word.codePoints().anyMatch(Character::isISOControl)) {
+                    throw new IllegalArgumentException("每个原文关键词需要 1 至 24 字。");
+                }
+                String key = Intake.normalize(word);
+                if (key.isEmpty()) throw new IllegalArgumentException("每个原文关键词需要 1 至 24 字。");
+                terms.putIfAbsent(key, word.trim());
+            }
+            return Collections.unmodifiableList(new ArrayList<>(terms.values()));
+        }
+
+        private static Set<String> keys(List<String> words) {
+            return words.stream().map(Intake::normalize).collect(Collectors.toSet());
+        }
+
+        private OriginalScope scope() { return new OriginalScope(keys(all), keys(none)); }
+
+        private boolean matches(String normalized) {
+            return Intake.missingWord(all, normalized) == null && !Intake.matchesAny(none, normalized);
+        }
+    }
+
     public record Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
-                       String deadlineMarker, Integer reminderMinutes, AgendaSource application) {
+                       String deadlineMarker, Integer reminderMinutes, AgendaSource application, OriginalText originalText) {
         public Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
                     String deadlineMarker, Integer reminderMinutes) {
-            this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, null);
+            this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, null, null);
+        }
+
+        public Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
+                    String deadlineMarker, Integer reminderMinutes, AgendaSource application) {
+            this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, application, null);
         }
 
         public Rule {
             if (application == null && source == Source.APP || application != null && (source != Source.APP
                     || application.platform() != Source.APP || application.isApplicationIntent() || !deadlineMarker.isEmpty())) {
                 throw new IllegalArgumentException("应用事项规则需要明确的应用身份，可设置标题、排序和提醒。");
+            }
+            if (originalText != null && (source != null && source != Source.APP || !deadlineMarker.isEmpty())) {
+                throw new IllegalArgumentException("组合原文条件只能用于应用事项的标题、排序和提醒。");
             }
         }
 
@@ -120,28 +162,33 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
 
         private boolean matchesText(Facts item) {
-            if (application == null) return contains.isEmpty() || Intake.normalize(item.title + "\n" + item.course).contains(Intake.normalize(contains));
+            if (application == null) return originalText == null
+                    && (contains.isEmpty() || Intake.normalize(item.title + "\n" + item.course).contains(Intake.normalize(contains)));
             var originals = item.applicationTexts.get(application.key());
             if (originals == null || originals.isEmpty()) return false;
-            if (contains.isEmpty()) return true;
+            if (contains.isEmpty() && originalText == null) return true;
             String topic = Intake.normalize(contains);
-            return originals.stream().anyMatch(original -> Intake.normalize(original).contains(topic));
+            return originals.stream().anyMatch(original -> {
+                String text = Intake.normalize(original);
+                return text.contains(topic) && (originalText == null || originalText.matches(text));
+            });
         }
 
         private Rule withApplication(AgendaSource target) {
-            return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker, reminderMinutes, target);
+            return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker,
+                    reminderMinutes, target, originalText);
         }
 
         private Rule onlyActions(Set<ActionType> keep) {
             return new Rule(kind, source, contains, timing, keep.contains(ActionType.TITLE) ? title : "",
                     keep.contains(ActionType.PRIORITY) ? priority : null, keep.contains(ActionType.DEADLINE) ? deadlineMarker : "",
-                    keep.contains(ActionType.REMINDER) ? reminderMinutes : null, application);
+                    keep.contains(ActionType.REMINDER) ? reminderMinutes : null, application, originalText);
         }
 
         private Rule addingActions(Rule more) {
             return new Rule(kind, source, contains, timing, more.title.isEmpty() ? title : more.title,
                     more.priority == null ? priority : more.priority, more.deadlineMarker.isEmpty() ? deadlineMarker : more.deadlineMarker,
-                    more.reminderMinutes == null ? reminderMinutes : more.reminderMinutes, application);
+                    more.reminderMinutes == null ? reminderMinutes : more.reminderMinutes, application, originalText);
         }
 
         private String scopeLabel() {
@@ -149,13 +196,25 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (application != null) conditions.add(application.label());
             if (kind != null && !(application != null && kind == Intake.Kind.OTHER && !contains.isEmpty())) conditions.add(kind.label);
             if (source != null && application == null) conditions.add(source.label);
-            if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
+            if (originalText != null) conditions.add(originalTextLabel());
+            else if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
             if (timing != null) conditions.add(timing == Timing.DATED ? "有日期" : "日期待确认");
             return conditions.isEmpty() ? "所有事项" : String.join(" · ", conditions);
         }
 
+        private String originalTextLabel() {
+            var required = new LinkedHashSet<String>();
+            if (!contains.isEmpty()) required.add(contains);
+            required.addAll(originalText.all);
+            var phrases = new ArrayList<String>(2);
+            if (!required.isEmpty()) phrases.add((required.size() == 1 ? "包含「" : "同时包含「") + String.join("」「", required) + "」");
+            if (!originalText.none.isEmpty()) phrases.add("不含「" + String.join("」「", originalText.none) + "」");
+            return "同一条原文" + String.join("，", phrases);
+        }
+
         private List<RuleAction> actions() {
-            var scope = new RuleScope(kind, source, Intake.normalize(contains), timing, application == null ? "" : application.key());
+            var scope = new RuleScope(kind, source, Intake.normalize(contains), timing, application == null ? "" : application.key(),
+                    originalText == null ? null : originalText.scope());
             String label = scopeLabel();
             var actions = new ArrayList<RuleAction>(4);
             if (!title.isEmpty()) actions.add(new RuleAction(scope, label, ActionType.TITLE, title));
@@ -170,7 +229,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
     }
 
-    private record RuleScope(Intake.Kind kind, Source source, String contains, Timing timing, String applicationKey) {}
+    private record OriginalScope(Set<String> all, Set<String> none) {}
+    private record RuleScope(Intake.Kind kind, Source source, String contains, Timing timing, String applicationKey, OriginalScope original) {}
     private enum ActionType { TITLE, PRIORITY, DEADLINE, REMINDER }
 
     private record RuleAction(RuleScope scope, String label, ActionType type, String value) {
@@ -214,6 +274,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
     public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
+    boolean hasOriginalTextRules() { return rules.stream().anyMatch(rule -> rule.originalText != null); }
 
     public ItemRules withoutApplications() {
         return hasApplicationRules() ? new ItemRules(rules.stream().filter(rule -> rule.application == null).collect(Collectors.toList())) : this;
@@ -385,6 +446,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (rule.reminderMinutes != null) data.put("reminderMinutes", rule.reminderMinutes);
             if (rule.application != null) data.put("application", new JSONObject()
                     .put("key", rule.application.key()).put("label", rule.application.label()));
+            if (rule.originalText != null) data.put("originalText", new JSONObject()
+                    .put("all", new JSONArray(rule.originalText.all)).put("none", new JSONArray(rule.originalText.none)));
             array.put(data);
         }
         return new JSONObject().put("rules", array);
@@ -407,6 +470,14 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     public static ItemRules response(String raw) throws Exception {
+        return response(raw, false);
+    }
+
+    static ItemRules applicationResponse(String raw) throws Exception {
+        return response(raw, true);
+    }
+
+    private static ItemRules response(String raw, boolean projection) throws Exception {
         JSONObject data = ModelRules.object(raw);
         if (data.has("unsupported")) throw new IllegalArgumentException("当前无法表达整条规则。可设置标题、排序、提醒和截止提示语。");
         var rows = data.getJSONArray("rules");
@@ -440,12 +511,36 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             var source = value(Source.class, text(row, "source", 12));
             var scope = row.has("application") ? row.getJSONObject("application") : null;
             var application = scope == null ? null : new AgendaSource(Source.APP, scope.getString("key"), scope.getString("label"));
+            var original = row.has("originalText") ? originalText(row.getJSONObject("originalText")) : null;
+            if (projection ? application != null : original != null && application == null) {
+                throw new IllegalArgumentException("组合原文条件需要绑定明确的应用。");
+            }
             var rule = new Rule(kind, source,
-                    text(row, "contains", 40), timing, title, priority, marker, reminder, application);
+                    text(row, "contains", 40), timing, title, priority, marker, reminder, application, original);
             rules.remove(rule);
             rules.add(rule);
         }
         return new ItemRules(rules);
+    }
+
+    private static OriginalText originalText(JSONObject data) throws Exception {
+        for (var keys = data.keys(); keys.hasNext(); ) {
+            String name = keys.next();
+            if (!name.equals("all") && !name.equals("none")) throw new IllegalArgumentException("无法识别原文条件。");
+        }
+        return new OriginalText(originalWords(data, "all"), originalWords(data, "none"));
+    }
+
+    private static List<String> originalWords(JSONObject data, String name) throws Exception {
+        if (!data.has(name)) return List.of();
+        var array = data.getJSONArray(name);
+        if (array.length() > 8) throw new IllegalArgumentException("原文的必含词和排除词各最多可设置 8 个。");
+        var words = new ArrayList<String>();
+        for (int i = 0; i < array.length(); i++) {
+            if (!(array.get(i) instanceof String word)) throw new IllegalArgumentException("原文关键词需要使用文字。");
+            words.add(word);
+        }
+        return words;
     }
 
     public static ItemRules stored(String raw) {

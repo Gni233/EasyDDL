@@ -115,6 +115,7 @@ public final class AppItemRulesCases {
         require(separateRequests[0] == 2 && newTitles.apply(item(DING, "审批")).title().startsWith(DAY.toString())
                 && newTitles.apply(item(OTHER, "报销")).title().startsWith(DAY.toString()), "combine two private model results in one preview");
         preservesUnchangedAppOrder();
+        matchesOneVerifiedOriginal();
         System.out.println("PASS app-specific local rules, ambiguous and absent targets, scoped model fallback, protected settings and order");
     }
 
@@ -169,6 +170,55 @@ public final class AppItemRulesCases {
     private static InstructionPlan.Snapshot snapshot(ItemRules items, Map<String, String> apps) {
         return new InstructionPlan.Snapshot(Intake.Rule.defaults(), List.of(), List.of(), items,
                 InstructionMemory.empty().remember("私有记忆样例", "已设置")).withApplications(apps);
+    }
+
+    private static void matchesOneVerifiedOriginal() throws Exception {
+        var previous = InstructionPlan.local("把钉钉的审批排后面，把协作样例的审批排后面", snapshot(ItemRules.empty(), APPS)).items();
+        var ding = AppAgenda.application(DING, "钉钉");
+        var filter = new ItemRules.OriginalText(List.of("校内", "竞赛"), List.of("广告"));
+        var compound = new ItemRules.Rule(Intake.Kind.OTHER, null, "审批", null, "核对：{title}", ItemRules.Priority.HIGH, "", 30, null, filter);
+        var rules = previous.withApplication(ding, new ItemRules(List.of(previous.forApplication(DING).rules().getFirst(), compound)));
+        require(rules.rules().subList(0, 2).equals(previous.rules()) && rules.rules().getLast().originalText().equals(filter),
+                "add a compound action without moving existing application actions");
+        var allowed = item(DING, "请处理校内竞赛审批");
+        var partial = item(DING, "请处理校内审批");
+        var blocked = item(DING, "校内竞赛审批中含广告");
+        var split = new ItemRules.Facts(Intake.Kind.OTHER, "合并事项", "竞赛", Set.of(ItemRules.Source.APP), DAY,
+                Map.of(ding.key(), List.of("校内审批", "竞赛审批")));
+        var differentTopic = new ItemRules.Facts(Intake.Kind.OTHER, "审批", "", Set.of(ItemRules.Source.APP), DAY,
+                Map.of(ding.key(), List.of("校内竞赛", "审批")));
+        var otherApp = new ItemRules.Facts(Intake.Kind.OTHER, "审批", "竞赛", Set.of(ItemRules.Source.APP), DAY,
+                Map.of(ding.key(), List.of("校内审批"), AgendaSource.applicationKey(OTHER), List.of("校内竞赛审批")));
+        var remoteSummary = new ItemRules.Facts(Intake.Kind.OTHER, "校内竞赛审批", "", Set.of(ItemRules.Source.APP), DAY);
+        var positiveAndAd = new ItemRules.Facts(Intake.Kind.OTHER, "审批", "", Set.of(ItemRules.Source.APP), DAY,
+                Map.of(ding.key(), List.of("校内竞赛审批", "另一条含广告")));
+        for (var rejected : List.of(partial, blocked, split, differentTopic, otherApp, remoteSummary)) {
+            require(rules.apply(rejected).equals(previous.apply(rejected)), "other originals and merged item fields cannot supply the condition");
+        }
+        require(rules.apply(allowed).equals(new ItemRules.Display("核对：一条事项", ItemRules.Priority.HIGH, 30))
+                        && rules.apply(positiveAndAd).priority() == ItemRules.Priority.HIGH,
+                "the required and excluded words are evaluated within the one original that triggers the actions");
+        String preview = rules.preview(previous, Stream.of(new ItemRules.PreviewItem(allowed, allowed, 90),
+                new ItemRules.PreviewItem(split, split, null)));
+        require(preview.contains("同一条原文同时包含「审批」「校内」「竞赛」，不含「广告」") && preview.contains("待办示例")
+                        && preview.contains("核对：一条事项") && !preview.contains("合并事项") && !preview.contains("默认提醒 →"),
+                "preview gives the complete predicate and sample while retaining a manual reminder");
+
+        var adjusted = InstructionPlan.local("把钉钉的审批放前面", snapshot(rules, APPS)).items();
+        require(adjusted.rules().getLast().originalText().equals(filter) && adjusted.apply(allowed).title().equals("核对：一条事项")
+                        && adjusted.rules().get(1).equals(previous.rules().get(1)), "an edit to a single-word scope preserves the compound rule");
+        var saved = ItemRules.response(rules.json().toString());
+        require(saved.equals(rules), "bound compound rule persists without reinterpretation");
+        var projected = rules.forApplication(DING);
+        require(ItemRules.applicationResponse(projected.json().toString()).equals(projected)
+                        && !projected.rules().getLast().matches(allowed), "application projection alone grants no matching scope");
+        rejected("绑定明确", () -> ItemRules.response(projected.json().toString()));
+        rejected("绑定明确", () -> ItemRules.applicationResponse(rules.json().toString()));
+        rejected("同时要求", () -> new ItemRules.OriginalText(List.of("ＡＰＩ"), List.of("api")));
+        rejected("1 至 24", () -> new ItemRules.OriginalText(List.of(" "), List.of("广告")));
+        rejected("原文关键词", () -> ItemRules.applicationResponse("{\"rules\":[{\"priority\":\"HIGH\",\"originalText\":{\"all\":[1]}}]}"));
+        rejected("保留已确认", () -> InstructionPlan.model("fixture", "把钉钉的审批标题加日期", snapshot(rules, APPS),
+                ignored -> "{\"rules\":[{\"contains\":\"审批\",\"title\":\"{date} {title}\"}]}"));
     }
 
     private static ItemRules.Facts item(String id, String original) {

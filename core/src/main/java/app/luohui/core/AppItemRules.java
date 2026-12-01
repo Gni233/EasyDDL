@@ -195,9 +195,11 @@ final class AppItemRules {
 
     private static ItemRules edit(ItemRules scoped, Scope scope, ItemRules.Priority priority, AgendaReminder reminder) {
         var rows = new ArrayList<ItemRules.Rule>();
+        int position = -1;
         for (var rule : scoped.rules()) {
-            if (rule.kind() == scope.kind && Intake.normalize(rule.contains()).equals(Intake.normalize(scope.contains))
+            if (rule.originalText() == null && rule.kind() == scope.kind && Intake.normalize(rule.contains()).equals(Intake.normalize(scope.contains))
                     && rule.timing() == null) {
+                if (priority != null && rule.priority() != null || reminder != null && rule.reminderMinutes() != null) position = rows.size();
                 var priorPriority = priority == null ? rule.priority() : null;
                 var priorReminder = reminder == null ? rule.reminderMinutes() : null;
                 if (!rule.title().isEmpty() || priorPriority != null || priorReminder != null) {
@@ -207,7 +209,8 @@ final class AppItemRules {
         }
         Integer minutes = reminder == null ? null : reminder.minutes();
         if (priority != null || minutes != null) {
-            rows.add(new ItemRules.Rule(scope.kind, null, scope.contains, null, "", priority, "", minutes));
+            rows.add(position < 0 ? rows.size() : position,
+                    new ItemRules.Rule(scope.kind, null, scope.contains, null, "", priority, "", minutes));
         }
         return new ItemRules(rows);
     }
@@ -225,8 +228,12 @@ final class AppItemRules {
                 Do not output source, application identity, or deadlineMarker. Preserve unrelated current rules for this
                 application. When the user specifies a topic such as 审批 or 报销, retain the literal topic as contains unless
                 a supported kind expresses exactly the same condition. Never expand a named topic to all notifications.
+                Keep any existing rows with originalText unchanged.
                 """);
-        var next = ItemRules.response(complete.run(prompt));
+        var next = ItemRules.applicationResponse(complete.run(prompt));
+        var priorOriginalRules = projected.rules().stream().filter(rule -> rule.originalText() != null).collect(Collectors.toList());
+        var nextOriginalRules = next.rules().stream().filter(rule -> rule.originalText() != null).collect(Collectors.toList());
+        if (!priorOriginalRules.equals(nextOriginalRules)) throw new IllegalArgumentException("未能保留已确认的原文条件，请重新说明要调整的规则。");
         var action = CUE.matcher(request.phrase);
         if (request.front.isEmpty() && action.find()) {
             var topic = scope(request.phrase.substring(0, action.start()).replaceFirst("都$", ""));

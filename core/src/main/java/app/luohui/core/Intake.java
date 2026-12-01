@@ -557,8 +557,8 @@ public final class Intake {
             }
             String searchable = incoming + "\n" + normalize(relatedTitle);
             if (all) {
-                for (var word : words) if (!searchable.contains(normalize(word))) return new Admission(Exclusion.REQUIRED_WORD, word);
-                return Admission.INCLUDED;
+            String missing = missingWord(words, searchable);
+            return missing == null ? Admission.INCLUDED : new Admission(Exclusion.REQUIRED_WORD, missing);
             }
             return words.isEmpty() || matchesAny(words, searchable) ? Admission.INCLUDED
                     : new Admission(Exclusion.REQUIRED_WORD, "");
@@ -583,7 +583,12 @@ public final class Intake {
         return false;
     }
 
-    private static boolean matchesAny(List<String> words, String text) {
+    static String missingWord(List<String> words, String normalizedText) {
+        for (var word : words) if (!normalizedText.contains(normalize(word))) return word;
+        return null;
+    }
+
+    static boolean matchesAny(List<String> words, String text) {
         return matchingWord(words, text) != null;
     }
 
