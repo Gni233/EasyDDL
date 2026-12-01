@@ -524,7 +524,11 @@ final class DesktopInbox {
     }
 
     HomeworkDates.Date recoveredDeadline(Item item, ItemRules rules, CourseRoster roster) {
-        return item.due == null ? observedDeadline(item, rules, roster).date() : null;
+        return recoveredDeadlineBasis(item, rules, roster).date();
+    }
+
+    DeadlineBasis recoveredDeadlineBasis(Item item, ItemRules rules, CourseRoster roster) {
+        return item.due == null ? observedDeadline(item, rules, roster) : DeadlineBasis.empty();
     }
 
     private DeadlineBasis observedDeadline(Item item, ItemRules rules, CourseRoster roster) {

@@ -208,7 +208,7 @@ public final class Workbench {
     private final Timer dateRowsRefresh = new Timer(65, event -> {
         if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition());
     });
-    private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
+    private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
     private CourseRoster itemRoster;
@@ -707,7 +707,7 @@ public final class Workbench {
         for (var item : pending) {
             var point = point(item);
             if (dayFilter != null && !point.day().equals(dayFilter)) continue;
-            (point.needsDeadline(item.kind()) ? waiting : visible).add(item);
+            (waitsForDate(item, point) ? waiting : visible).add(item);
         }
         firstWaitingDate = waiting.isEmpty() ? -1 : visible.size();
         visible.addAll(waiting);
@@ -981,7 +981,11 @@ public final class Workbench {
     }
 
     private HomeworkDates.Date recoveredDate(Item item) {
-        return dates.computeIfAbsent(item.id(), id -> java.util.Optional.ofNullable(recoverDate(item, inbox.itemRules(), itemRoster))).orElse(null);
+        return recoveredBasis(item).date();
+    }
+
+    private DeadlineBasis recoveredBasis(Item item) {
+        return dates.computeIfAbsent(item.id(), id -> inbox.recoveredDeadlineBasis(item, inbox.itemRules(), itemRoster));
     }
 
     private HomeworkDates.Date recoverDate(Item item, ItemRules rules, CourseRoster roster) {
@@ -998,6 +1002,14 @@ public final class Workbench {
     }
 
     private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
+
+    private boolean applicationDeadlineConflict(Item item) {
+        return item.kind() == Kind.OTHER && item.correctedDeadline() == null && recoveredBasis(item).applicationConflict();
+    }
+
+    private boolean waitsForDate(Item item, Timeline.Point point) {
+        return point.needsDeadline(item.kind()) || applicationDeadlineConflict(item);
+    }
 
     private Timeline.Point point(Item item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
@@ -1036,7 +1048,7 @@ public final class Workbench {
         var points = new ArrayList<Timeline.Point>();
         for (Item item : items) {
             var point = point(item);
-            if (point.needsDeadline(item.kind())) continue;
+            if (waitsForDate(item, point)) continue;
             points.add(point);
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
@@ -1224,7 +1236,8 @@ public final class Workbench {
         String state = dateUnconfirmed(item) ? "待确认" : change;
         if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
         add(meta, label(title(item), 15, INK, true), 3);
-        String date = marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
+        String date = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE
+                : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         add(meta, label(caption, 11, important ? MAROON : MUTED, important), 0);
@@ -1286,7 +1299,8 @@ public final class Workbench {
                 add(pane, label(item.kind() == Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, MUTED, false), 7);
             }
             if (item.done() && item.general().status().awaitingDeadline()) add(pane, label(item.general().status().label, 13, MUTED, false), 7);
-            if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
+            if (!cancelled && applicationDeadlineConflict(item)) add(pane, wrapped(Timeline.APP_DEADLINE_CONFLICT, PAPER), 8);
+            else if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
             if (!item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
                 add(pane, button(ItemActions.label(item.kind(), item.link(), item.submitted()), true, event -> openItemLink(item)), 8);

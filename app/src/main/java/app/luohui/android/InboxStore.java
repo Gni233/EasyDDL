@@ -2312,7 +2312,11 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     HomeworkDates.Date recoveredDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
-        return entry.due() == null ? observedDeadline(entry, rules, roster, () -> evidence(entry.id())).date() : null;
+        return recoveredDeadlineBasis(entry, rules, roster).date();
+    }
+
+    DeadlineBasis recoveredDeadlineBasis(Entry entry, ItemRules rules, CourseRoster roster) {
+        return entry.due() == null ? observedDeadline(entry, rules, roster, () -> evidence(entry.id())) : DeadlineBasis.empty();
     }
 
     private DeadlineBasis observedDeadline(Entry entry, ItemRules rules, CourseRoster roster, java.util.function.Supplier<List<Evidence>> read) {

@@ -18,6 +18,9 @@ public record DeadlineBasis(HomeworkDates.Date date, List<Proof> proofs) {
     private static final DeadlineBasis EMPTY = new DeadlineBasis(null, List.of());
 
     public static DeadlineBasis empty() { return EMPTY; }
+    public boolean applicationConflict() {
+        return date == null && proofs.stream().anyMatch(proof -> proof.kind == Kind.CONFLICT && proof.source == ItemRules.Source.APP);
+    }
 
     static DeadlineBasis conflict() { return new DeadlineBasis(null, List.of(new Proof(Kind.CONFLICT, null, null))); }
 

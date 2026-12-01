@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 
 public final class Timeline {
     public static final String WAITING_FOR_DATE = "时间待确认";
+    public static final String CONFLICTING_DEADLINE = "截止时间待核对";
+    public static final String APP_DEADLINE_CONFLICT = "原文给出的截止时间不一致。可展开原文核对。";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private static final Pattern EVENT_NOTICE_TITLE = Pattern.compile("^.{0,40}?关于(?:举办|举行|承办|召开|开展)(.{2,80}?)(?:的通知|的公告)$");

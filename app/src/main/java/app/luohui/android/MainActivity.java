@@ -146,7 +146,7 @@ public final class MainActivity extends Activity {
     private View dateTail;
     private Timeline.Layout dateLayout;
     private Timeline.Rows dateRows;
-    private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
+    private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules itemRules = ItemRules.empty();
     private CourseRoster itemRoster;
@@ -835,7 +835,7 @@ public final class MainActivity extends Activity {
                 continue;
             }
             var point = point(item);
-            if (point.needsDeadline(item.kind())) continue;
+            if (waitsForDate(item, point)) continue;
             points.add(point);
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
@@ -860,7 +860,7 @@ public final class MainActivity extends Activity {
         filtered.sort(itemOrder);
         var visible = new ArrayList<InboxStore.Entry>();
         var waiting = new ArrayList<InboxStore.Entry>();
-        for (var item : filtered) (point(item).needsDeadline(item.kind()) ? waiting : visible).add(item);
+        for (var item : filtered) (waitsForDate(item, point(item)) ? waiting : visible).add(item);
         int firstWaitingDate = waiting.isEmpty() ? -1 : visible.size();
         visible.addAll(waiting);
         int shown = Math.min(itemLimit, visible.size());
@@ -880,7 +880,11 @@ public final class MainActivity extends Activity {
     }
 
     private HomeworkDates.Date recoveredDate(InboxStore.Entry item) {
-        return dates.computeIfAbsent(item.id(), id -> java.util.Optional.ofNullable(recoverDate(item, itemRules, itemRoster))).orElse(null);
+        return recoveredBasis(item).date();
+    }
+
+    private DeadlineBasis recoveredBasis(InboxStore.Entry item) {
+        return dates.computeIfAbsent(item.id(), id -> store.recoveredDeadlineBasis(item, itemRules, itemRoster));
     }
 
     private HomeworkDates.Date recoverDate(InboxStore.Entry item, ItemRules rules, CourseRoster roster) {
@@ -898,6 +902,14 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean dateUnconfirmed(InboxStore.Entry item) { return item.attention() && item.correctedDeadline() == null; }
+
+    private boolean applicationDeadlineConflict(InboxStore.Entry item) {
+        return item.kind() == Intake.Kind.OTHER && item.correctedDeadline() == null && recoveredBasis(item).applicationConflict();
+    }
+
+    private boolean waitsForDate(InboxStore.Entry item, Timeline.Point point) {
+        return point.needsDeadline(item.kind()) || applicationDeadlineConflict(item);
+    }
 
     private Timeline.Point point(InboxStore.Entry item) {
         if (item.general().allDay() != null) return Timeline.allDay(item.general().allDay());
@@ -1203,7 +1215,7 @@ public final class MainActivity extends Activity {
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
-        String time = point.scanTime(item.kind(), today, dayFilter == null);
+        String time = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE : point.scanTime(item.kind(), today, dayFilter == null);
         String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
@@ -1245,7 +1257,8 @@ public final class MainActivity extends Activity {
             ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
         }
         if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.text(entry.general().status().label, 13, Paper.MUTED, false), 6);
-        if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
+        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.text(Timeline.APP_DEADLINE_CONFLICT, 13, Paper.MUTED, false), 6);
+        else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;

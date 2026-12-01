@@ -66,6 +66,9 @@ public final class ApplicationDeadlineCases {
                 new DeadlineBasis.Proof(DeadlineBasis.Kind.CONFLICT, APP, "selected"),
                 new DeadlineBasis.Proof(DeadlineBasis.Kind.CONFLICT, APP, "conflict"))),
                 "incompatible trusted dates stay unresolved and show both originals");
+        require(ambiguous.applicationConflict() && !found.applicationConflict() && !DeadlineBasis.empty().applicationConflict()
+                        && !DeadlineBasis.conflict().applicationConflict(),
+                "only an application conflict with original proof needs the application's unresolved state");
         var oneConflict = original(APPLICATION.key(), APP, "same", "校内竞赛审批\n最晚送签：明天 10:05\n最晚送签：后天 13:05");
         require(marked(rules, oneConflict).proofs().equals(List.of(new DeadlineBasis.Proof(DeadlineBasis.Kind.CONFLICT, APP, "same"))),
                 "two contradictory fields in one original stay unresolved");
@@ -77,6 +80,8 @@ public final class ApplicationDeadlineCases {
         require(DeadlineBasis.source(official, ZoneOffset.UTC, () -> found.date()).exactTime() == official
                 && DeadlineBasis.explain(manual, official, ZoneOffset.UTC, false, () -> found).date().equals(manual),
                 "shared deadline precedence keeps the official field or local correction");
+        require(!DeadlineBasis.explain(manual, null, ZoneOffset.UTC, false, () -> ambiguous).applicationConflict(),
+                "a confirmed correction remains the effective date for an item with contradictory originals");
     }
 
     private static void preservesExistingActions() throws Exception {
