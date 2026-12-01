@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 
 public final class SourceCoverage {
     public static final String HEADING = "汇入状态";
+    public static final String RECOVERY_HINT = "规则已同步。以下来源需要在这台设备接入。";
+    public static final String READABLE_NOTICE = "已读到通知正文";
     public static final String LIMIT = "这里只能核对接入、汇入范围和已有的检查记录。单条消息是否送达或符合规则，需要原通知或原文。";
     private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
     private static final Pattern STATUS = Pattern.compile("(?:汇入|来源|接入|连接|同步|采集)[ ·-]*状态|接通了?[吗没]|是否(?:已)?(?:接入|连接|同步)"
@@ -79,6 +81,17 @@ public final class SourceCoverage {
     }
 
     public static String recoveryLabel(int sources) { return "恢复来源 · " + sources + " 项"; }
+
+    public static boolean recoveryAvailable(GitHubSyncSession.Status status) {
+        return status != null && status.lastSuccess() > 0;
+    }
+
+    public static String notificationEvidence(long lastBody, long admitted, LongFunction<String> date) {
+        if (lastBody < 0 && -lastBody > admitted) return "最近通知没有可读正文";
+        if (admitted > 0) return "最近收录 " + date.apply(admitted);
+        if (lastBody > 0) return READABLE_NOTICE;
+        return "尚未读到可筛选的通知";
+    }
 
     public static CourseLinks.Provider restoredCourseProvider(Intake.Rule rule, Set<ItemRules.Source> receipts) {
         if (!receipts.contains(ItemRules.Source.CHAOXING) || !rule.courseHomework() || rule.courseProviders().size() != 1) return null;

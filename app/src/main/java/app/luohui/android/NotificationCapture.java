@@ -381,6 +381,13 @@ public final class NotificationCapture extends NotificationListenerService {
         var scope = NotificationReplay.scope(preferences.rule(), source);
         if (scope.isEmpty()) return;
         var messages = payloads(posted, source, conversation);
+        if ((posted.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
+            preferences.withNotificationScope(source, scope, () -> {
+                if (attached.getAsBoolean() && preferences.recordNotificationBody(source, posted.getPostTime(), !messages.isEmpty())) {
+                    InboxStore.changed();
+                }
+            });
+        }
         if (messages.isEmpty()) return;
         try (var store = new InboxStore(context)) {
             for (var payload : messages) {

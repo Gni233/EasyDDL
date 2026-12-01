@@ -212,7 +212,7 @@ final class CourseSync {
                     : rosterOnly(rule, provider) && reviewed.isEmpty() ? "学期目录待核对" : "部分课程待核对") + details;
             case "LOGIN" -> "需要在应用内登录" + details;
             case "UNAVAILABLE" -> "课程页暂不可用" + details;
-            default -> "等待连接";
+            default -> hasSession(provider) ? "已连接 · 等待首次课程核对" : "等待连接";
         };
         long now = System.currentTimeMillis();
         long planned = nextCheck(provider, now, scope);

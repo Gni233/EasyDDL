@@ -442,6 +442,17 @@ final class Preferences {
         store.edit().putLong("notification." + source.name(), timestamp).apply();
     }
 
+    long lastNotificationBody(Intake.Source source) {
+        return store.getLong("notificationBody." + source.name(), 0);
+    }
+
+    boolean recordNotificationBody(Intake.Source source, long timestamp, boolean readable) {
+        long previous = lastNotificationBody(source);
+        if (timestamp <= 0 || timestamp <= Math.abs(previous)) return false;
+        store.edit().putLong("notificationBody." + source.name(), readable ? timestamp : -timestamp).apply();
+        return previous == 0 || (previous > 0) != readable;
+    }
+
     boolean appNoticeMissingBody(String identity) {
         return store.getLong("appNoticeBody." + identity, 0) < 0;
     }

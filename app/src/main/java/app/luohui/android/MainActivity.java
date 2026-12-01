@@ -1251,6 +1251,10 @@ public final class MainActivity extends Activity {
     private void settings(LinearLayout body) {
         var rule = preferences.rule();
         ui.add(body, ui.text("汇入状态", 19, Paper.INK, true), 0);
+        if (deviceSync != null && SourceCoverage.recoveryAvailable(deviceSync.view().status())) {
+            int missing = sourceRecoveryTargets().size();
+            if (missing > 0) ui.add(body, ui.button(SourceCoverage.recoveryLabel(missing), false, this::openSourceRecovery), 5);
+        }
         LinearLayout capture = ui.panel(Paper.SURFACE);
         ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
         boolean configured = notificationSourcesConfigured(rule);
@@ -1340,8 +1344,7 @@ public final class MainActivity extends Activity {
             ui.add(body, itemSettings, 10);
         }
 
-        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync,
-                () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
+        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync);
 
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
@@ -1372,7 +1375,7 @@ public final class MainActivity extends Activity {
         if (!configured) return "当前规则未纳入通知来源";
         if (!granted) return "需要系统授权";
         if (!enabled) return "通知采集已暂停";
-        return connected ? "已接入 · 等待系统提供通知正文" : "已授权 · 通知服务等待连接";
+        return connected ? "系统通知已接入" : "已授权 · 通知服务等待连接";
     }
 
     private boolean notificationSourcesConfigured(Intake.Rule rule) {
@@ -1381,8 +1384,8 @@ public final class MainActivity extends Activity {
 
     private String notificationSourceCoverage(Intake.Source source, Intake.Rule rule) {
         if (!rule.usesSource(source)) return "未纳入当前汇入规则";
-        long received = preferences.lastNotification(source);
-        String coverage = received == 0 ? "未记录到匹配通知" : "最近收录 " + Reminders.date(received);
+        String coverage = SourceCoverage.notificationEvidence(preferences.lastNotificationBody(source),
+                preferences.lastNotification(source), Reminders::date);
         if (rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
         if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + CourseChatGroups.coverage(this);
         var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);
@@ -2386,6 +2389,7 @@ public final class MainActivity extends Activity {
         boolean connected = NotificationCapture.isConnected();
         String captureAction = !granted ? "授权采集" : !enabled ? "开启采集" : !connected ? "重新接入通知" : "查看采集设置";
         Runnable capture = granted && enabled && connected ? () -> { settingsOpen = true; render(false); } : this::enableCapture;
+        if (recovering) ui.add(content, ui.text(SourceCoverage.RECOVERY_HINT, 13, Paper.MUTED, false), 0);
         if (query.diagnosing()) ui.add(content, ui.text(SourceCoverage.LIMIT, 13, Paper.MUTED, false), 0);
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
             var sources = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);

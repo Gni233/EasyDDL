@@ -174,6 +174,7 @@ public final class Workbench {
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
     private final JTextArea notificationReplayState = wrapped("", SURFACE);
+    private final Set<Source> notificationBodies = java.util.EnumSet.noneOf(Source.class);
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
@@ -409,6 +410,7 @@ public final class Workbench {
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
         add(setup, label("汇入状态", 18, INK, true), 12);
+        add(setup, deviceSync.sourceActions(), 0);
         var notice = settingsCard("系统通知");
         add(notice, notificationState, 7);
         add(notice, notificationReplayState, 7);
@@ -2098,6 +2100,7 @@ public final class Workbench {
     private void showSourceCoverage(SourceCoverage.Query query, boolean recovering) {
         var body = column(PAPER);
         var rule = inbox.rule();
+        if (recovering) add(body, wrapped(SourceCoverage.RECOVERY_HINT, PAPER), 9);
         if (query.diagnosing()) add(body, wrapped(SourceCoverage.LIMIT, PAPER), 9);
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
             String checks = notificationReplayDetails(rule);
@@ -3665,6 +3668,7 @@ public final class Workbench {
         if (notifications.running()) return;
         int attempt = ++notificationAttempt;
         notificationAllowed = false;
+        notificationBodies.clear();
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
@@ -3675,7 +3679,7 @@ public final class Workbench {
                 switch (state.code()) {
                     case "ALLOWED" -> {
                         if (!notifications.running()) return;
-                        setNotificationStatus("采集中 · 等待 Windows 通知", true);
+                        setNotificationStatus("系统通知已接入", true);
                         apply(() -> Files.writeString(inbox.directory().resolve("notifications.enabled"), "true"));
                         startNotificationReplay();
                     }
@@ -3925,7 +3929,9 @@ public final class Workbench {
     }
 
     private void receiveNotification(DesktopInbox.Input message) {
-        if (!frame.isDisplayable() || !passesToastContext(message)) return;
+        if (!frame.isDisplayable() || !notificationAllowed || !toastScope(inbox.rule(), message.channel().source)) return;
+        if (notificationBodies.add(message.channel().source)) updateNotificationReplayStatus();
+        if (!passesToastContext(message)) return;
         apply(() -> {
             var result = inbox.capture(message);
             if (!result.added()) return;
@@ -4503,7 +4509,11 @@ public final class Workbench {
             return "正在补查系统保留的通知";
         }
         var previous = NotificationReplay.checked(inbox.directory(), rule, source);
-        return previous == null ? "" : previous.describe(this::date);
+        String result = previous == null ? "" : previous.describe(this::date);
+        if (notificationAllowed && toastScope(rule, source) && notificationBodies.contains(source)) {
+            return result.isEmpty() ? SourceCoverage.READABLE_NOTICE : SourceCoverage.READABLE_NOTICE + "\n" + result;
+        }
+        return result;
     }
 
     private String notificationReplayDetails(Rule rule) {

@@ -94,7 +94,7 @@ final class DesktopSync {
         add(content, message, 7);
         add(content, actions, 0);
         sourceActions.add(sourceStatus);
-        add(content, sourceActions, 0);
+        sourceActions.setOpaque(false);
         content.addHierarchyListener(event -> {
             if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !content.isShowing()) cancelAuthorization();
         });
@@ -104,13 +104,14 @@ final class DesktopSync {
     boolean available() { return session != null; }
 
     JPanel content() { return content; }
+    JPanel sourceActions() { return sourceActions; }
 
     void returnedToWindow() {
         if (repositoryPageOpened && worker == null) finishSetup();
     }
 
     void refreshSources() {
-        int count = status != null && status.hasSynced() && !keyRejected ? missingSources.getAsInt() : 0;
+        int count = SourceCoverage.recoveryAvailable(status) ? missingSources.getAsInt() : 0;
         if (count > 0) sourceStatus.setText(SourceCoverage.recoveryLabel(count));
         sourceActions.setVisible(count > 0);
     }

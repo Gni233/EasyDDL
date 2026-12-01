@@ -7,6 +7,15 @@ import java.util.Set;
 
 public final class SourceCoverageCases {
     public static void main(String[] args) {
+        var phase = GitHubSyncSession.Phase.SIGN_IN;
+        require(!SourceCoverage.recoveryAvailable(new GitHubSyncSession.Status(phase, 0, false, false, false))
+                        && SourceCoverage.recoveryAvailable(new GitHubSyncSession.Status(phase, 10, true, false, false)),
+                "local connection recovery remains available after disconnecting a previously restored workspace");
+        require(SourceCoverage.notificationEvidence(0, 0, Long::toString).equals("尚未读到可筛选的通知")
+                        && SourceCoverage.notificationEvidence(10, 0, Long::toString).equals(SourceCoverage.READABLE_NOTICE)
+                        && SourceCoverage.notificationEvidence(-12, 11, Long::toString).equals("最近通知没有可读正文")
+                        && SourceCoverage.notificationEvidence(13, 13, Long::toString).equals("最近收录 13"),
+                "permission, observed payload and admitted items are represented by different evidence");
         var rule = Intake.interpret("汇入 QQ 的报名，微信的报名", Intake.Rule.defaults());
         var before = new InstructionPlan.Snapshot(rule, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
         var input = ApplicationIntake.input("QQ 群「学校活动」和微信群「学校活动」的报名都收，排除广告", List.of());

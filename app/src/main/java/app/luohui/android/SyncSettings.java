@@ -18,15 +18,13 @@ import android.widget.Toast;
 import app.luohui.core.GitHubAuthorization;
 import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
-import app.luohui.core.SourceCoverage;
 
 import java.net.URI;
-import java.util.function.IntSupplier;
 
 final class SyncSettings {
     private SyncSettings() {}
 
-    static void add(Activity activity, Paper ui, LinearLayout body, AndroidSync sync, IntSupplier missingSources, Runnable openSources) {
+    static void add(Activity activity, Paper ui, LinearLayout body, AndroidSync sync) {
         var state = sync.view();
         boolean repositoryAccessRequired = state.status() != null && state.status().repositoryAccessRequired();
         var card = ui.panel(Paper.SURFACE);
@@ -80,10 +78,6 @@ final class SyncSettings {
                 }
                 if (secondary.getChildCount() > 0) ui.add(card, secondary, 4);
             }
-        }
-        if (state.status() != null && state.status().hasSynced() && !state.keyRejected()) {
-            int count = missingSources.getAsInt();
-            if (count > 0) ui.add(card, ui.button(SourceCoverage.recoveryLabel(count), false, openSources), 5);
         }
         ui.add(body, card, 10);
     }
