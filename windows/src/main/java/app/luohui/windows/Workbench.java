@@ -950,6 +950,7 @@ public final class Workbench {
         if (!changed) { dateStrip.repaint(); return; }
         int scroll = dateScroll.getHorizontalScrollBar().getValue();
         int vertical = dateScroll.getVerticalScrollBar().getValue();
+        var previousLayout = dateLayout;
         dateStrip.removeAll();
         dateTail = null;
         dateLayout = null;
@@ -987,8 +988,9 @@ public final class Workbench {
                 if (dateLayout != layout) return;
                 resizeTimelineTail();
                 dateScroll.validate();
-                int center = layout.scrollStart(dateScroll.getViewport().getWidth(), dayFilter == null);
-                dateScroll.getHorizontalScrollBar().setValue(positionChanged ? center : scroll);
+                int offset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll,
+                        dateScroll.getViewport().getWidth(), dayFilter == null) : scroll;
+                dateScroll.getHorizontalScrollBar().setValue(offset);
                 int verticalAnchor = Math.max(0, axisY - dateScroll.getViewport().getHeight() * 2 / 3);
                 dateScroll.getVerticalScrollBar().setValue(positionChanged ? verticalAnchor : vertical);
             });
@@ -1122,7 +1124,7 @@ public final class Workbench {
                 addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
-                String when = found.day().toString() + " " + found.point(zone).axisTime(item.kind());
+                String when = found.point(zone).recoveredCaption(item.kind());
                 add(pane, label(when, 15, INK, true), 5);
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
                 add(pane, label(basis, 12, MUTED, false), 6);
@@ -5883,7 +5885,8 @@ public final class Workbench {
 
     private JButton axisItem(Item item) {
         var stamp = point(item);
-        String timing = (dateUnconfirmed(item) ? "待确认 · " : "") + stamp.axisTime(item.kind());
+        String timing = stamp.axisCaption(item.kind(), dateUnconfirmed(item),
+                item.amended() || item.general().status() == GeneralItems.Status.RESCHEDULED);
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         JButton preview = new JButton() {
             @Override protected void paintComponent(Graphics canvas) {
@@ -5902,10 +5905,11 @@ public final class Workbench {
                 BorderFactory.createEmptyBorder(1, 0, 4, 0)));
         preview.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
         preview.setLayout(new java.awt.GridLayout(2, 1));
-        preview.add(label(title(item), 13, INK, true));
+        String title = title(item);
+        preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, INK, true));
         preview.add(label(timing, 11, important ? MAROON : MUTED, false));
-        preview.getAccessibleContext().setAccessibleName("打开事项 " + title(item) + "，" + timing);
-        preview.setToolTipText(title(item) + " · " + timing);
+        preview.getAccessibleContext().setAccessibleName("打开事项 " + title + "，" + timing);
+        preview.setToolTipText(title + " · " + timing);
         preview.addActionListener(event -> openAxisItem(item));
         return preview;
     }

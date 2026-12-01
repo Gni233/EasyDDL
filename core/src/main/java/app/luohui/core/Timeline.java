@@ -9,10 +9,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 public final class Timeline {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Pattern EVENT_NOTICE_TITLE = Pattern.compile("^.{0,40}?关于(?:举办|举行|承办|召开|开展)(.{2,80}?)(?:的通知|的公告)$");
 
     private Timeline() {}
 
@@ -28,15 +30,26 @@ public final class Timeline {
         public String axisTime(Intake.Kind kind) {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
-            if (time.isEmpty()) return "截止时刻待确认";
+            if (time.isEmpty()) return kind == Intake.Kind.OTHER ? "当天" : "当天" + basis(kind);
             return (approximate ? "约 " : "") + time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
+        }
+
+        public String axisCaption(Intake.Kind kind, boolean review, boolean revised) {
+            return (review ? "待确认 · " : revised ? "已改期 · " : "") + axisTime(kind);
         }
 
         public String scanTime(Intake.Kind kind, LocalDate today, boolean showDay) {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return axisTime(kind);
             if (!deadline) return label(today) + "收录";
+            if (showDay && time.isEmpty()) return label(today) + (kind == Intake.Kind.OTHER ? "" : " " + basis(kind));
             return (showDay ? label(today) + " " : "") + axisTime(kind);
+        }
+
+        public String recoveredCaption(Intake.Kind kind) {
+            if (!time.isEmpty()) return day + " " + axisTime(kind);
+            String heading = kind == Intake.Kind.EVENT ? "报名截止" : kind == Intake.Kind.OTHER ? "事项日期" : basis(kind);
+            return heading + "  " + day;
         }
     }
 
@@ -46,6 +59,26 @@ public final class Timeline {
     public record Layout(List<Slot> slots, int width, int cellWidth, int anchor, int recentStart, int upperRows, int lowerRows) {
         public int scrollStart(int viewport, boolean recentOnly) {
             return Math.max(recentOnly ? recentStart : 0, anchor + cellWidth / 2 - viewport / 2);
+        }
+
+        public int scrollAfterChange(Layout previous, int offset, int viewport, boolean recentOnly) {
+            if (previous == null || offset == previous.scrollStart(viewport, recentOnly)) return scrollStart(viewport, recentOnly);
+            // Keep the day at the leading edge when a user has scrolled away from the default view.
+            var leading = previous.slots.get(0);
+            for (var slot : previous.slots) {
+                if (slot.left > offset) break;
+                leading = slot;
+            }
+            for (int i = 0; i < slots.size(); i++) {
+                var slot = slots.get(i);
+                int compared = slot.day.date.compareTo(leading.day.date);
+                if (compared > 0) return slot.left;
+                if (compared == 0) {
+                    int end = i + 1 < slots.size() ? slots.get(i + 1).left : width;
+                    return Math.min(end - 1, slot.left + Math.max(0, offset - leading.left));
+                }
+            }
+            return slots.get(slots.size() - 1).left;
         }
 
         public int tail(int viewport) {
@@ -65,6 +98,12 @@ public final class Timeline {
     }
 
     public static Point allDay(LocalDate day) { return new Point(day, true, "全天"); }
+
+    public static String previewTitle(Intake.Kind kind, String title, boolean officialOriginal) {
+        if (kind != Intake.Kind.EVENT || !officialOriginal) return title;
+        var notice = EVENT_NOTICE_TITLE.matcher(title);
+        return notice.matches() ? notice.group(1).trim() : title;
+    }
 
     public static String label(LocalDate date, LocalDate today) {
         if (date.equals(today)) return "今天";

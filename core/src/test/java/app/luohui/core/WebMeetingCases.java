@@ -79,6 +79,21 @@ public final class WebMeetingCases {
                 && initial.feed().article().candidate().due() == null && initial.time() == published,
                 "a read-only CMS wrapper and numbered two-line cutoff preserve the first day without a clock");
         var initialState = apply(null, initial, published + 1000);
+        var dateOnly = new HomeworkDates.Date(day, null, false).point(zone);
+        String publishedTitle = "某大学关于举行学术研讨会的通知";
+        require(dateOnly.axisCaption(Intake.Kind.EVENT, false, false).equals("当天截止")
+                        && dateOnly.recoveredCaption(Intake.Kind.EVENT).equals("报名截止  " + day)
+                        && Timeline.previewTitle(Intake.Kind.EVENT, publishedTitle, true).equals("学术研讨会")
+                        && Timeline.previewTitle(Intake.Kind.EVENT, publishedTitle, false).equals(publishedTitle),
+                "timeline scans the date and topic while the official original remains available");
+        var today = day.minusDays(4);
+        var oldDay = today.minusDays(12);
+        var previous = Timeline.layout(Timeline.days(List.of(dateOnly), List.of(oldDay), today), today, today, 80);
+        var moved = new HomeworkDates.Date(day.plusDays(1), null, false).point(zone);
+        var refreshed = Timeline.layout(Timeline.days(List.of(moved), List.of(oldDay.minusDays(2), oldDay), today), today, today, 500);
+        require(refreshed.scrollAfterChange(previous, 4, 400, true) == 504
+                        && refreshed.scrollAfterChange(previous, previous.scrollStart(400, true), 400, true) == refreshed.scrollStart(400, true),
+                "background updates preserve a panned historical day and keep defaults at recent dates");
         var legacy = GeneralItems.apply(null, candidate, initial.body(), listing.feed(), published, published).item();
         require(GeneralItems.refreshEventDateEvidence(legacy.state(), initial.feed())
                 && !GeneralItems.refreshEventDateEvidence(initialState.state(), initial.feed())

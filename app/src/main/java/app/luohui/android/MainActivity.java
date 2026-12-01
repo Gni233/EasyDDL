@@ -450,7 +450,7 @@ public final class MainActivity extends Activity {
             ui.weight(masthead, heading);
         } else if (openedId >= 0) {
             masthead.addView(ui.button("返回", false, this::onBackPressed));
-            ui.weight(masthead, new View(this));
+            masthead.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
             addQueryReturn(masthead);
         } else {
             ImageView logo = new ImageView(this);
@@ -860,7 +860,8 @@ public final class MainActivity extends Activity {
         allDates.setVisibility(dayFilter == null ? View.GONE : View.VISIBLE);
         boolean newStrip = dateStrip.getChildCount() == 0;
         int oldX = newStrip ? axisScroll : dateScroll.getScrollX();
-        boolean recenter = oldX < 0 || !newStrip && !days.equals(previousDays);
+        boolean positionChanged = !newStrip && !days.equals(previousDays);
+        var previousLayout = dateLayout;
         previousDays = days;
         dateStrip.removeAllViews();
         dateTail = null;
@@ -901,7 +902,9 @@ public final class MainActivity extends Activity {
         HorizontalScrollView view = dateScroll;
         view.post(() -> {
             if (dateScroll == view && dateLayout == layout) {
-                view.scrollTo(recenter ? layout.scrollStart(view.getWidth(), dayFilter == null) : oldX, 0);
+                int offset = oldX < 0 ? layout.scrollStart(view.getWidth(), dayFilter == null) : positionChanged
+                        ? layout.scrollAfterChange(previousLayout, oldX, view.getWidth(), dayFilter == null) : oldX;
+                view.scrollTo(offset, 0);
             }
         });
     }
@@ -977,13 +980,15 @@ public final class MainActivity extends Activity {
 
     private void addAxisItem(int left, InboxStore.Entry item, int y, int dayWidth, int rowHeight) {
         var block = ui.column();
-        var text = ui.text(title(item), 13, Paper.INK, true);
+        String title = title(item);
+        var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, Paper.INK, true);
         text.setMaxLines(2);
         text.setIncludeFontPadding(false);
         text.setLineSpacing(0, 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
         var point = point(item);
-        String timing = (dateUnconfirmed(item) ? "待确认 · " : "") + point.axisTime(item.kind());
+        String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
+                item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         var caption = ui.text(timing, 10, important ? Paper.MAROON : Paper.MUTED, false);
         caption.setSingleLine(true);
@@ -993,8 +998,8 @@ public final class MainActivity extends Activity {
         ui.add(block, caption, 2);
         ui.line(block, 3);
         block.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, 5));
-        block.setContentDescription("打开事项 " + title(item) + "，" + timing);
-        block.setTooltipText(title(item));
+        block.setContentDescription("打开事项 " + title + "，" + timing);
+        block.setTooltipText(title);
         block.setFocusable(true);
         block.setOnClickListener(view -> {
             dayFilter = point.day();
@@ -1115,7 +1120,7 @@ public final class MainActivity extends Activity {
             addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
-            String when = found.day().toString() + " " + found.point(ZoneId.systemDefault()).axisTime(entry.kind());
+            String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
             ui.add(body, ui.text(when, 16, Paper.INK, true), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
