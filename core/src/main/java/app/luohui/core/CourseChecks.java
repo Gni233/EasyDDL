@@ -163,6 +163,25 @@ public final class CourseChecks {
         return new Detail(provider, exact, condition, false, null, unconfirmedAt);
     }
 
+    public static Receipt detailReceipt(CourseLinks.Provider provider, String assignment, JSONObject work, long now) {
+        var proof = work.optJSONObject("receipt");
+        if (proof == null || !CourseLinks.fullAssignmentIdentity(assignment)) return null;
+        String page = proof.optString("page");
+        if (!provider.accepts(page) || !CourseLinks.studyPage(page) || !java.net.URI.create(page).getPath()
+                .matches("(?i).*/(?:work|homework)/(?:detail|read|view)/?")) return null;
+        String observed = CourseLinks.assignmentKey(page);
+        if (!CourseLinks.fullAssignmentIdentity(observed) || CourseLinks.assignmentMatch(assignment, observed) != 2
+                && !CourseLinks.issuedAnswerOf(assignment, observed)) return null;
+        var status = switch (proof.optString("status")) {
+            case "已提交" -> Status.SUBMITTED;
+            case "待提交" -> Status.PENDING;
+            case "可补交" -> Status.MAKEUP;
+            case "待重做" -> Status.RETRY;
+            default -> null;
+        };
+        return status == null ? null : new Receipt(status, now);
+    }
+
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
                                           List<JSONObject> pages, long now) {
         if (key == null || pages.isEmpty() || verified == CourseSubmission.Status.UNKNOWN) return null;

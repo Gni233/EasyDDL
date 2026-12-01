@@ -58,9 +58,40 @@ public final class CourseChecksCases {
         require(reading.action() == null && reading.describe(true, true, ZONE).contains("正在核对国科大在线")
                 && new CourseChecks.Detail(PROVIDER, null, CourseChecks.Condition.OUTSIDE).action() == null, "show active reads, omit duplicate or out-of-scope requests");
         targeted(data, later);
+        exactDetail(data, later);
         unconfirmed(data, later);
         noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void exactDetail(java.nio.file.Path directory, long previous) throws Exception {
+        long now = previous + 120_000;
+        String task = WORK.replace("workId=102", "workId=148") + "&answerId=0";
+        String key = CourseLinks.assignmentKey(task);
+        String view = task.replace("/task?", "/view?").replace("clazzId", "classId").replace("answerId=0", "answerId=13");
+        var packet = new JSONObject().put("prompts", "第三题写出‘提交成功’的英文翻译。");
+        require(CourseChecks.detailReceipt(PROVIDER, key, packet, now) == null, "assignment instructions cannot confirm submission");
+        var label = new JSONObject().put("page", view).put("status", "已提交");
+        packet.put("receipt", label);
+        var proof = CourseChecks.detailReceipt(PROVIDER, key, packet, now);
+        require(proof != null && proof.status() == CourseChecks.Status.SUBMITTED
+                && CourseChecks.recordReceipt(directory, PROVIDER, key, proof, now, ZONE), "the exact issued answer provides a receipt for the original task");
+        require(CourseChecks.detail(directory, PROVIDER, task, now, ZONE, CourseChecks.Condition.WAITING).receipt().equals(proof),
+                "reopening reads the receipt on the original task");
+        require(CourseChecks.detailReceipt(PROVIDER, key, packet, now + 1).status() == CourseChecks.Status.SUBMITTED, "matching official view");
+        label.put("status", "待重做");
+        var retry = CourseChecks.detailReceipt(PROVIDER, key, packet, now + 2);
+        require(retry != null && retry.reopens() && CourseChecks.recordReceipt(directory, PROVIDER, key, retry, now + 2, ZONE)
+                && !CourseChecks.recordReceipt(directory, PROVIDER, key, proof, now + 2, ZONE), "a later official retry wins over stale success");
+        for (String wrong : List.of(view.replace("classId=7", "classId=8"), view.replace("workId=148", "workId=149"),
+                view.replace("/view?", "/task?"), view.replace("mooc.mooc.ucas.edu.cn", "chaoxing.com"))) {
+            label.put("page", wrong);
+            require(CourseChecks.detailReceipt(PROVIDER, key, packet, now) == null, "reject unrelated page, class or provider");
+        }
+        label.put("page", view.replace("answerId=13", "answerId=12"));
+        require(CourseChecks.detailReceipt(PROVIDER, CourseLinks.assignmentKey(view), packet, now) == null, "reject another already assigned answer");
+        label.put("page", view).put("status", "已完成");
+        require(CourseChecks.detailReceipt(PROVIDER, key, packet, now) == null, "generic completion remains unconfirmed");
     }
 
     private static void unconfirmed(java.nio.file.Path directory, long previous) throws Exception {

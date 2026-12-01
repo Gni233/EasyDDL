@@ -159,6 +159,10 @@ final class ChaoxingConnect {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
                     details.accept(new WorkDetail(multiline(detail, "overview", 3000), multiline(detail, "prompts", 18_000),
                             multiline(detail, "attachments", 3000)));
+                    var provider = Provider.forAssignment(link);
+                    var result = provider == null ? null : CourseChecks.detailReceipt(provider.core(), CourseLinks.assignmentKey(link),
+                            detail, System.currentTimeMillis());
+                    if (result != null) receipt.accept(result);
                 }
             }
         } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) {

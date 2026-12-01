@@ -291,7 +291,7 @@ public final class CoursePageActivity extends Activity {
                 if (isDestroyed() || isFinishing() || generation != pageGeneration || !url.equals(page.getUrl())) return;
                 if (raw != null && !raw.equals(lastWorkDetail)) {
                     lastWorkDetail = raw;
-                    CourseSync.saveWorkDetail(this, assignmentKey, raw);
+                    CourseSync.saveWorkDetail(this, provider, assignmentKey, raw);
                 }
                 if (attempt < 3) readWorkDetail(url, generation, attempt + 1);
             });

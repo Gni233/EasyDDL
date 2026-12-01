@@ -475,14 +475,16 @@ final class CourseSync {
             return List.of();
         }
     }
-    static void saveWorkDetail(Context context, String key, String raw) {
+    static void saveWorkDetail(Context context, Provider provider, String key, String raw) {
         var detail = CourseDiscovery.object(raw);
         if (detail == null) return;
+        var receipt = CourseChecks.detailReceipt(provider, key, detail, System.currentTimeMillis());
         var application = context.getApplicationContext();
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
                 inbox.saveWorkDetail(key, detail.optString("overview"), detail.optString("prompts"), detail.optString("attachments"));
-            } catch (RuntimeException unavailable) {
+                if (receipt != null) inbox.saveAssignmentReceipt(provider, key, receipt);
+            } catch (IOException | RuntimeException unavailable) {
                 System.err.println("Course detail unavailable: " + unavailable.getClass().getSimpleName());
             }
         });

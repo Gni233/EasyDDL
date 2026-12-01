@@ -41,5 +41,31 @@
         [...container.querySelectorAll('a[href]')].filter(link => visible(link) &&
             (link.hasAttribute('download') || /附件|下载|\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|txt)$/i.test(text(link))))
             .map(text).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
-    return {overview, prompts: sections, attachments};
+    const work = {overview, prompts: sections, attachments};
+    if (preview || !/\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(path)) return work;
+
+    const header = shell?.querySelector(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status');
+    if (!header || !visible(header)) return work;
+    const labels = new Map([
+        ['已提交', '已提交'], ['已交', '已提交'], ['提交成功', '已提交'], ['待批阅', '已提交'], ['已批阅', '已提交'], ['待互评', '已提交'],
+        ['未交', '待提交'], ['未提交', '待提交'], ['待提交', '待提交'], ['可补交', '可补交'], ['待重做', '待重做'], ['退回重做', '待重做']
+    ]);
+    const statuses = new Set();
+    for (const field of [header, ...header.querySelectorAll('p, li, td, .submit-status, .submitStatus, [data-submission-status]')].slice(0, 30)) {
+        if (!visible(field)) continue;
+        const value = text(field).replace(/\s+/g, ' ').trim();
+        const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value)?.[1];
+        const submissionField = field.matches('.submit-status, .submitStatus, [data-submission-status]');
+        const status = labels.get(label || (submissionField ? value : ''));
+        if (status) statuses.add(status);
+    }
+    if (statuses.size !== 1) return work;
+    const current = new URL(location.href);
+    const page = new URL(current.origin + current.pathname);
+    const ids = /^(courseid|clazzid|classid|workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
+    for (const [name, value] of current.searchParams) {
+        if (ids.test(name) && /^[A-Za-z0-9_-]{1,100}$/.test(value)) page.searchParams.append(name, value);
+    }
+    work.receipt = {page: page.href, status: [...statuses][0]};
+    return work;
 })()
