@@ -3,7 +3,7 @@ package app.luohui.core;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** A complete scan can reconcile known link variants. A noisy list requires an exact, explicit confirmation. */
+/** Explicit receipts may reconcile compatible links only when the scan is complete. */
 public record CourseSubmission(Set<String> compatible, Set<String> exact, Set<String> pending) {
     public enum Status { SUBMITTED, REOPENED, PENDING, UNKNOWN }
 
@@ -18,9 +18,9 @@ public record CourseSubmission(Set<String> compatible, Set<String> exact, Set<St
     public static CourseSubmission from(Set<String> completed, Set<String> explicit, Set<String> pending,
                                         boolean complete, boolean allPagesAccountedFor) {
         if (!allPagesAccountedFor) return new CourseSubmission(Set.of());
-        var accepted = complete ? completed : explicit;
-        var unopposed = accepted.stream().filter(key -> !CourseLinks.matchesAssignment(key, pending))
-                .filter(key -> complete || completed.contains(key) && CourseLinks.fullAssignmentIdentity(key)).collect(Collectors.toSet());
+        var unopposed = explicit.stream().filter(completed::contains)
+                .filter(key -> !CourseLinks.matchesAssignment(key, pending))
+                .filter(key -> complete || CourseLinks.fullAssignmentIdentity(key)).collect(Collectors.toSet());
         return complete ? new CourseSubmission(unopposed, Set.of(), pending) : new CourseSubmission(Set.of(), unopposed, pending);
     }
 

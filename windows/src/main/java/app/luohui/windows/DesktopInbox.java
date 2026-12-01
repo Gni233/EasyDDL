@@ -1616,19 +1616,25 @@ final class DesktopInbox {
 
     List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
                                                     boolean completeRun) throws IOException {
-        return saveCourseBackfill(rows, checkedGroups, completeRun, null).refs();
+        return bindCourseBackfillRefs(rows, checkedGroups, completeRun, Set.of());
+    }
+
+    List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                                    boolean completeRun, Set<CourseBackfill.Work> exactClassRows) throws IOException {
+        return saveCourseBackfill(rows, checkedGroups, completeRun, null, exactClassRows).refs();
     }
 
     HomeworkMerge.BackfillChange reviewCourseNotices(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
                                                      Set<Long> focusedItems) throws IOException {
-        return saveCourseBackfill(rows, checkedGroups, false, focusedItems);
+        return saveCourseBackfill(rows, checkedGroups, false, focusedItems, Set.copyOf(rows));
     }
 
     private HomeworkMerge.BackfillChange saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
-                                                           boolean completeRun, Set<Long> focusedItems) throws IOException {
+                                                           boolean completeRun, Set<Long> focusedItems,
+                                                           Set<CourseBackfill.Work> exactClassRows) throws IOException {
         var working = new ArrayList<>(items);
         var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(),
-                checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems);
+                checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems, exactClassRows);
         if (result.refs().isEmpty()) return result;
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
                 agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);

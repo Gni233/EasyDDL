@@ -25,6 +25,7 @@ public final class CourseBackfill {
         public String key() { return CourseLinks.assignmentKey(address); }
         public boolean submitted() { return SUBMITTED.contains(status); }
         public boolean canBind() { return disposition() != Disposition.UNKNOWN; }
+        public boolean identityOnly() { return status.equals("已完成"); }
         private Disposition disposition() {
             if (OPEN.contains(status)) return Disposition.OPEN;
             if (SUBMITTED.contains(status)) return Disposition.SUBMITTED;
@@ -241,6 +242,12 @@ public final class CourseBackfill {
     }
 
     public static Matches inspectMatches(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
+        return inspectMatches(local, rows, zone, now, completeRun, Set.of());
+    }
+
+    /** Rows from a complete, exact class list can establish the link independently of a receipt. */
+    public static Matches inspectMatches(List<Local> local, List<Work> rows, ZoneId zone, long now,
+                                         boolean completeRun, Set<Work> exactClassRows) {
         long cutoff = CourseReview.cutoff(now, zone);
         var byChat = anchors(local, cutoff, false);
         var byConfirmedChat = anchors(local, cutoff, true);
@@ -287,8 +294,12 @@ public final class CourseBackfill {
                 if (match == null || candidate.due != null) match = candidate;
             }
             if (match == null) continue;
-            if (disagreement || !match.work.canBind()) unconfirmed.add(item.id);
-            else result.put(item.id, match.work);
+            boolean confirmedIdentity = match.work.identityOnly() && exactClassRows.contains(match.work)
+                    && (match.scope.equals(reviewTarget(item, byChat, byConfirmedChat))
+                    || item.proof.links().size() == 1
+                    && CourseLinks.assignmentMatch(match.work.key(), item.proof.links().iterator().next()) == 2);
+            if (!disagreement && (match.work.canBind() || confirmedIdentity)) result.put(item.id, match.work);
+            else unconfirmed.add(item.id);
         }
         return new Matches(result, unconfirmed);
     }

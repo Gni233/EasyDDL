@@ -31,8 +31,12 @@ public final class CourseSubmissionCases {
                 "missing coverage always blocks auto-completion");
         require(CourseSubmission.from(explicit, explicit, Set.of(alias), false, true).isEmpty(),
                 "a compatible pending row defeats simultaneous explicit completion");
-        require(CourseSubmission.from(Set.of(target), Set.of(), Set.of(), true, true).matches(alias),
-                "complete scans still match compatible assignment link variants");
+        var generic = CourseSubmission.from(Set.of(target), Set.of(), Set.of(), true, true);
+        require(!generic.matches(target) && !generic.matches(alias)
+                        && generic.status(target, Set.of(target), Set.of(), Set.of(), true, true) == CourseSubmission.Status.UNKNOWN,
+                "a general completed label cannot write back or produce a direct receipt even with full coverage");
+        require(CourseSubmission.from(Set.of(target), Set.of(target), Set.of(), true, true).matches(alias),
+                "a complete scan still matches compatible link variants for an explicit receipt");
         var completion = Set.of(target);
         var complete = CourseSubmission.from(completion, completion, Set.of(), true, true);
         require(complete.status(target, completion, Set.of(), Set.of(), true, true) == CourseSubmission.Status.SUBMITTED

@@ -2924,10 +2924,40 @@ public final class MainActivity extends Activity {
         }
         if (courseDiscovery != null || resolvingReturned) { toast("正在核对课程，稍后可重试。"); return; }
         CourseSyncJob.beginInteractive(this, this, provider);
+        if (notice != null) {
+            beginAnswerCheck(provider, notice, null, null);
+            return;
+        }
+        resolvingReturned = true;
+        checkingCourse = provider;
+        courseAnswersChanged.run();
+        String key = CourseLinks.assignmentKey(item.link());
+        int lookup = ++returnedLookup;
+        CourseSync.resolveTarget(this, item.link(), resolved -> {
+            if (lookup != returnedLookup || isDestroyed() || isFinishing()) return;
+            resolvingReturned = false;
+            var current = store.rememberedEntry(ref);
+            if (!courseReviewable(current, provider, System.currentTimeMillis()) || !courses.tracksAssignments(preferences.rule(), provider)
+                    || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(current.link())) == 0) {
+                finishAnswerCheck();
+                return;
+            }
+            String list = CourseLinks.assignmentListFor(key, resolved.list()) ? resolved.list() : null;
+            beginAnswerCheck(provider, null, list, key);
+        });
+    }
+
+    private void beginAnswerCheck(Provider provider, CourseSync.NoticeReview notice, String list, String key) {
         try {
-            courseDiscovery = new CourseDiscovery(this, provider, notice, report -> finishAnswerCheck());
+            courseDiscovery = new CourseDiscovery(this, provider, notice, report -> {
+                if (list != null && report.state() == CourseSync.State.LOGIN) {
+                    courses.record(provider, report, CourseProgress.scope(preferences.rule(), provider));
+                }
+                finishAnswerCheck();
+            });
             checkingCourse = provider;
-            courseDiscovery.start();
+            if (list == null) courseDiscovery.start();
+            else courseDiscovery.startAssignmentList(list, key);
             courseAnswersChanged.run();
         } catch (java.io.IOException | RuntimeException unavailable) {
             if (courseDiscovery != null) courseDiscovery.close();

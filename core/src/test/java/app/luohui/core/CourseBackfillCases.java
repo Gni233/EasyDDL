@@ -75,6 +75,7 @@ public final class CourseBackfillCases {
                 List.of(work(49, 38, "第8次作业", "待核对")), ZoneOffset.UTC, NOW, false);
         require(unrelated.bindings().isEmpty() && unrelated.unconfirmed().isEmpty(),
                 "unrelated history does not prevent reporting a fully read class with no unique match");
+        verifyIdentityWithoutReceipt(confirmedGroup, group, notice);
         require(match(group, CourseBackfill.confirmed(List.of(submitted), new CourseSubmission(Set.of()), Set.of(submitted.key()))).isEmpty(),
                 "a contradictory submission cannot be attached");
         var closed = work(49, 32, "第2次作业", "已截止");
@@ -158,6 +159,27 @@ public final class CourseBackfillCases {
         originals.add(new HomeworkMatch.Original(group, title, null, false, false));
         if (address != null) originals.add(new HomeworkMatch.Original(COURSE, title, address, true, false));
         return new CourseBackfill.Local(id, address, due, HomeworkMatch.describe(title, address, NOW, originals, HomeworkPatterns.Rules.empty()), Set.of(chat));
+    }
+
+    private static void verifyIdentityWithoutReceipt(List<CourseBackfill.Local> confirmed, List<CourseBackfill.Local> unverified,
+                                                     CourseBackfill.Local notice) {
+        var historical = work(49, 32, "第2次作业", "已完成");
+        var rows = List.of(historical);
+        var trusted = Set.of(historical);
+        require(match(confirmed, rows).isEmpty(), "provider-wide rows alone do not establish a link for a general completed label");
+        var result = CourseBackfill.inspectMatches(confirmed, rows, ZoneOffset.UTC, NOW, false, trusted);
+        require(result.bindings().get(notice.id()).equals(historical) && !historical.submitted()
+                        && CourseChecks.rowReceipt(CourseLinks.Provider.UCAS, historical.key(), rows) == null,
+                "a complete exact class can establish a link and date independently of submission");
+        require(CourseBackfill.inspectMatches(unverified, rows, ZoneOffset.UTC, NOW, true, trusted).bindings().isEmpty(),
+                "a similar group name and old forwarded links cannot turn a general row into a trusted match");
+        var competing = work(49, 42, "第2次作业", "已完成");
+        require(CourseBackfill.inspectMatches(confirmed, List.of(historical, competing), ZoneOffset.UTC, NOW, false,
+                        Set.of(historical, competing)).bindings().isEmpty(), "two records with the same number have no unique identity");
+        var conflicting = new CourseBackfill.Work(historical.course(), historical.title(), historical.address(),
+                "待提交", "2026-11-30 11:00", NOW);
+        require(CourseBackfill.inspectMatches(confirmed, List.of(historical, conflicting), ZoneOffset.UTC, NOW, false,
+                        Set.of(historical, conflicting)).bindings().isEmpty(), "conflicting snapshots do not supply a receipt or date");
     }
 
     private static void verifyPartialCoverage(List<CourseBackfill.Local> confirmed, CourseBackfill.Local byDate,

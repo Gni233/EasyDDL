@@ -2788,6 +2788,13 @@ public final class Workbench {
             return;
         }
         if (!tracksCourseAssignments(provider)) return;
+        if (check.action() == CourseChecks.Action.REVIEW && courseSync.canResume(provider) && returnReviewClass(item, provider, now) != null) {
+            apply(() -> {
+                pendingCourseReceipts.add(ref, CourseLinks.assignmentKey(item.link()), now, false);
+                refreshCourses(false);
+            });
+            return;
+        }
         launchChaoxing(provider, check.action() == CourseChecks.Action.REVIEW && courseRun == null);
     }
 
@@ -4594,7 +4601,7 @@ public final class Workbench {
         var item = returnedWork(ref, key, provider);
         long now = System.currentTimeMillis();
         if (item == null || returnReviewClass(item, provider, now) == null) return;
-        pendingCourseReceipts.add(ref, key, now);
+        pendingCourseReceipts.add(ref, key, now, true);
         refreshCourses(false);
     }
 
@@ -5018,9 +5025,11 @@ public final class Workbench {
 
     private void saveCourseBackfill(CourseRun run, boolean completeRun, boolean saveProgress) throws IOException {
         var rows = completeRun ? List.copyOf(run.backfill) : run.classCoverage.rows();
+        var exactIdentities = run.classCoverage.rows().stream().filter(CourseBackfill.Work::identityOnly)
+                .collect(java.util.stream.Collectors.toSet());
         run.backfill.clear();
-        if (!run.storageFailed && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
-            var refs = inbox.bindCourseBackfillRefs(rows, verifiedCourseGroups(run.roster), completeRun);
+        if (!run.storageFailed && (!exactIdentities.isEmpty() || rows.stream().anyMatch(CourseBackfill.Work::canBind))) {
+            var refs = inbox.bindCourseBackfillRefs(rows, verifiedCourseGroups(run.roster), completeRun, exactIdentities);
             if (!refs.isEmpty()) {
                 inbox.recordCourseChecks(run.provider.core(), rows, System.currentTimeMillis());
                 if (run.recovery != CourseRecovery.NONE) run.recovered.addAll(refs);

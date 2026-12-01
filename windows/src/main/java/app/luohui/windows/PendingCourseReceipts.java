@@ -18,7 +18,7 @@ import java.util.Properties;
 final class PendingCourseReceipts {
     private static final long RETRY = 5 * 60_000L;
 
-    record Request(AgendaSelection.Opened work, String key, long earliest) {}
+    record Request(AgendaSelection.Opened work, String key, long earliest, boolean retry) {}
 
     private final Path file;
     private Map<String, Request> entries = new LinkedHashMap<>();
@@ -30,12 +30,13 @@ final class PendingCourseReceipts {
         catch (IOException | IllegalArgumentException unavailable) { return; }
         for (String key : values.stringPropertyNames()) {
             var fields = values.getProperty(key).split("\n", -1);
-            if (fields.length != 2 || key.length() > 1024 || key.indexOf('|') < 1) continue;
+            if (fields.length != 2 && (fields.length != 3 || !fields[2].equals("once"))
+                    || key.length() > 1024 || key.indexOf('|') < 1) continue;
             var work = AgendaSelection.Opened.stored(fields[0]);
             if (work == null) continue;
             try {
                 long earliest = Long.parseLong(fields[1]);
-                if (earliest >= work.at()) entries.put(key, new Request(work, key, earliest));
+                if (earliest >= work.at()) entries.put(key, new Request(work, key, earliest, fields.length == 2));
             } catch (NumberFormatException ignored) { }
         }
     }
@@ -44,24 +45,27 @@ final class PendingCourseReceipts {
         return entries.values().stream().sorted(Comparator.comparingLong(Request::earliest)).toList();
     }
 
-    void add(AgendaSelection.Ref ref, String key, long now) throws IOException {
+    void add(AgendaSelection.Ref ref, String key, long now, boolean retry) throws IOException {
+        boolean keepRetry = retry || entries.values().stream().anyMatch(request -> request.retry()
+                && CourseLinks.assignmentMatch(key, request.key()) != 0);
         var updated = new LinkedHashMap<>(entries);
         updated.keySet().removeIf(pending -> CourseLinks.assignmentMatch(key, pending) != 0);
-        updated.put(key, new Request(new AgendaSelection.Opened(ref, now), key, now));
+        updated.put(key, new Request(new AgendaSelection.Opened(ref, now), key, now, keepRetry));
         save(updated);
     }
 
     void finish(Request request, boolean received, long now) throws IOException {
         if (!request.equals(entries.get(request.key()))) return;
         var updated = new LinkedHashMap<>(entries);
-        if (received) updated.remove(request.key());
-        else updated.put(request.key(), new Request(request.work(), request.key(), now + RETRY));
+        if (received || !request.retry()) updated.remove(request.key());
+        else updated.put(request.key(), new Request(request.work(), request.key(), now + RETRY, true));
         save(updated);
     }
 
     private void save(Map<String, Request> updated) throws IOException {
         var values = new Properties();
-        updated.forEach((key, request) -> values.setProperty(key, request.work().encode() + "\n" + request.earliest()));
+        updated.forEach((key, request) -> values.setProperty(key, request.work().encode() + "\n" + request.earliest()
+                + (request.retry() ? "" : "\nonce")));
         Path temp = Files.createTempFile(file.getParent(), "course-return-checks-", ".tmp");
         try {
             try (var output = Files.newOutputStream(temp)) { values.store(output, null); }

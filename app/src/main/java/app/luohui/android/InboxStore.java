@@ -2774,7 +2774,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             });
             var candidates = backfillLocals(new ArrayList<>(current.values()), checkedGroups, cutoff);
-            matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun);
+            matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun,
+                    focusedItems == null ? Set.of() : Set.copyOf(rows));
             for (var binding : matches.bindings().entrySet()) {
                 if (focusedItems != null && !focusedItems.contains(binding.getKey())) continue;
                 var notice = current.get(binding.getKey());

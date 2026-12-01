@@ -563,7 +563,8 @@ final class CourseSync {
             for (int i = 0; i < closedRows.length(); i++) {
                 var row = closedRows.optJSONObject(i);
                 var work = CourseBackfill.read(provider, row, course, observed);
-                if (work == null || !CourseBackfill.closedStatus(work.status())) continue;
+                if (work == null || !(CourseBackfill.closedStatus(work.status())
+                        || work.identityOnly() && CourseLinks.assignmentListFor(work.key(), list))) continue;
                 targets.put(work.key(), new CourseTargetStore.Target(row.optString("launchUrl"), list));
             }
         }
