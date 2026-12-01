@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Resolves named homework questions against local items without changing them. */
 public record SubmissionQuestion(List<String> terms) {
@@ -113,7 +114,8 @@ public record SubmissionQuestion(List<String> terms) {
     }
 
     public List<Match> resolve(List<Target> targets, long cutoff) {
-        var recent = targets.stream().filter(target -> target.updated >= cutoff || target.due != null && target.due >= cutoff).toList();
+        var recent = targets.stream().filter(target -> target.updated >= cutoff || target.due != null && target.due >= cutoff)
+                .collect(Collectors.toList());
         var results = new LinkedHashMap<String, Match>();
         for (String sentence : terms) {
             String remaining = sentence;

@@ -2,10 +2,12 @@ package app.luohui.core;
 
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import app.luohui.core.Intake.Kind;
 
@@ -31,7 +33,8 @@ public final class ChatNoticeParts {
     public static List<Part> split(Intake.Source source, String origin, String body, long time, ZoneId zone) {
         if (!ChatGroups.supports(source) || body == null || body.length() > IntakeProbe.MAX_BODY || time <= 0) return List.of();
         var homework = HomeworkNoticeParts.split(source, origin, body, time, zone);
-        if (!homework.isEmpty()) return homework.stream().map(part -> new Part(part, Kind.HOMEWORK)).toList();
+        if (!homework.isEmpty()) return Collections.unmodifiableList(homework.stream().map(part -> new Part(part, Kind.HOMEWORK))
+                .collect(Collectors.toList()));
 
         var headings = HEADING.matcher(body);
         if (!headings.find() || !INTRO.matcher(PUBLISHED.matcher(body.substring(0, headings.start())).replaceAll("").strip()).matches()) return List.of();

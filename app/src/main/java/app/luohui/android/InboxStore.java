@@ -79,6 +79,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.stream.Collectors;
 
 final class InboxStore extends SQLiteOpenHelper {
     private static final String APPROVAL_ENVELOPE = "approval-envelope=";
@@ -728,7 +729,7 @@ final class InboxStore extends SQLiteOpenHelper {
                         conversation, null, null, "", requiredKind, restoring, "")
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
-                                .map(ChatNoticeParts.Part::body).toList(), requiredKind, restoring);
+                                .map(ChatNoticeParts.Part::body).collect(Collectors.toList()), requiredKind, restoring);
         var full = preferences.rule();
         if (parts.isEmpty() && group != null && !group.isBlank()
                 && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
@@ -2685,7 +2686,8 @@ final class InboxStore extends SQLiteOpenHelper {
             if (ref == null) continue;
             var sources = evidence(item.id());
             var originals = sources.stream().map(source -> new HomeworkMatch.Original(source.context(), source.body(), source.link(),
-                    source.source() == Intake.Source.CHAOXING && courseOriginal(source.body()), false, source.web())).toList();
+                    source.source() == Intake.Source.CHAOXING && courseOriginal(source.body()), false, source.web()))
+                    .collect(Collectors.toList());
             String course = itemFacts(item, roster, null, sources).course();
             candidates.add(SubmissionQuestion.Target.of(ref, item.title(), course, item.due(), item.updated(), item.link(), originals));
         }
@@ -2933,7 +2935,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var matched = courseEntries(provider, now, Set.of()).stream().filter(entry -> {
             var observed = CourseChecks.rowReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows);
             return observed != null && !observed.reopens();
-        }).toList();
+        }).collect(Collectors.toList());
         retainPriorCourseSubmissions(provider, matched, now);
         var assignments = new HashSet<String>();
         for (var entry : matched) assignments.add(CourseLinks.assignmentKey(entry.link()));
@@ -2964,7 +2966,7 @@ final class InboxStore extends SQLiteOpenHelper {
             int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(entry.link()));
             return reopens ? match == 2 && CourseReview.exactClass(CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), 0))
                     : match > 0;
-        }).toList();
+        }).collect(Collectors.toList());
     }
 
     boolean saveUnconfirmedAssignment(CourseLinks.Provider provider, String key, long checkedAt) throws IOException {
@@ -3025,7 +3027,7 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean updated = false;
         if (!rows.isEmpty()) retainPriorCourseSubmissions(provider, courseEntries(provider, now, reviewedCourses).stream()
                 .filter(entry -> entry.submitted() && CourseChecks.reopenReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows) != null)
-                .toList(), now);
+                .collect(Collectors.toList()), now);
         database.beginTransaction();
         try {
             for (var entry : courseEntries(provider, now, reviewedCourses)) {
@@ -3059,7 +3061,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 new String[]{recent, recent}, "id").stream().filter(entry -> {
             String course = CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), cutoff);
             return course != null && (reviewedCourses.isEmpty() || CourseReview.includes(reviewedCourses, course));
-        }).toList();
+        }).collect(Collectors.toList());
     }
 
     private boolean applyCourseReceipt(SQLiteDatabase database, Entry entry, CourseLinks.Provider provider, String key,

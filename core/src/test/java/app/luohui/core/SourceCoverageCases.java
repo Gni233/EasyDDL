@@ -28,7 +28,8 @@ public final class SourceCoverageCases {
         require(wx != null && wx.source() == Intake.Source.WECHAT && !wx.key().equals(qq.key()), "similarly named WeChat group stays separate");
         var unquoted = SourceCoverage.named("QQ学校活动最近怎么变少了？", apps, feeds, rule);
         require(unquoted.key().equals(qq.key()) && unquoted.kind() == null, "a configured unquoted name identifies the group without adding an item type");
-        require(qq.kind() == Intake.Kind.EVENT && SourceCoverage.namedChatRoutes(rule, qq).stream().allMatch(route -> route.kinds().contains(Intake.Kind.EVENT)),
+        var qqRoutes = SourceCoverage.namedChatRoutes(rule, qq);
+        require(qq.kind() == Intake.Kind.EVENT && !qqRoutes.isEmpty() && qqRoutes.stream().allMatch(route -> route.kinds().contains(Intake.Kind.EVENT)),
                 "a question about registration focuses on registration routes");
         expectAmbiguous("学校活动最近怎么少了？", apps, feeds, rule);
         expectAmbiguous("钉钉和活动事务最近怎么没收到消息？", apps, feeds, rule);

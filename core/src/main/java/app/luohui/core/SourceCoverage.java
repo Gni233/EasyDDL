@@ -1,6 +1,7 @@
 package app.luohui.core;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.function.BiPredicate;
 import java.util.function.LongFunction;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class SourceCoverage {
     public static final String HEADING = "汇入状态";
@@ -270,7 +272,8 @@ public final class SourceCoverage {
 
     public static List<Intake.Rule> namedChatRoutes(Intake.Rule rule, Named named) {
         if (named.chatPlatform()) return recoveryChatRoutes(rule, named.source);
-        return rule.chatRoutes(named.source, named.identity).stream().filter(route -> named.kind == null || route.kinds().contains(named.kind)).toList();
+        return Collections.unmodifiableList(rule.chatRoutes(named.source, named.identity).stream()
+                .filter(route -> named.kind == null || route.kinds().contains(named.kind)).collect(Collectors.toList()));
     }
 
     public static String namedChatRange(List<Intake.Rule> routes, Named named) {

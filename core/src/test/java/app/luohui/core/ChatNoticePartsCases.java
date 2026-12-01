@@ -64,6 +64,8 @@ public final class ChatNoticePartsCases {
         legacySignup(noCutoff);
         var homework = split("第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00");
         require(homework.size() == 2 && homework.stream().allMatch(part -> part.kind() == Kind.HOMEWORK), "homework uses the same entry");
+        require(homework.get(0).body().startsWith("第1次作业") && homework.get(1).body().startsWith("第2次作业"),
+                "homework notification sections stay in the source order");
         require(ChatNoticeParts.split(Source.IMPORT, ROOM, BODY, TIME, ZONE).isEmpty(), "ordinary manual text keeps its behavior");
         System.out.println("PASS mixed notification sections, precise actions, competing evidence and homework compatibility");
     }
