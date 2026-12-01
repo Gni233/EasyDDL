@@ -1105,7 +1105,9 @@ final class DesktopInbox {
                 copyReplay = copy != null && copy.page() != null && old.kind == candidate.kind()
                         && NoticeCopies.confirmedRefresh(copy, generalItem(old), copyOriginals(old), input.feed);
                 if (general && input.feed != null && (old.general.equals(GeneralItems.State.EMPTY)
-                        || GeneralItems.refreshCalendarEvidence(old.general, input.feed) || signupReplay || copyReplay)) {
+                        || GeneralItems.refreshCalendarEvidence(old.general, input.feed)
+                        || old.kind == Kind.EVENT && GeneralItems.refreshEventDateEvidence(old.general, input.feed)
+                        || signupReplay || copyReplay)) {
                     linkedIndex = i;
                     knownFeed = true;
                     knownProvenanceChanged = provenanceChanged;

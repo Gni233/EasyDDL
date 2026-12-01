@@ -1178,6 +1178,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     copyReplay = copy != null && copy.page() != null
                             && NoticeCopies.confirmedRefresh(copy, generalItem(previous), copyOriginals(previous), feed);
                     if (!previous.general().equals(GeneralItems.State.EMPTY) && !GeneralItems.refreshCalendarEvidence(previous.general(), feed)
+                            && !GeneralItems.refreshEventDateEvidence(previous.general(), feed)
                             && !signupReplay && !copyReplay) {
                         database.setTransactionSuccessful();
                         return new Result(id, false, false);

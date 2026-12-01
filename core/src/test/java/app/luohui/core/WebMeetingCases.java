@@ -60,7 +60,46 @@ public final class WebMeetingCases {
         require(apply(apply(after, calendar, published), cancel, published).state().calendar() != null,
                 "a website update cannot replace calendar authority after adoption");
         listingCards(zone, published);
+        numberedSignupDeadline(zone, published);
         System.out.println("PASS meeting articles, direct schedule listings, scoped exclusion, publisher edits and calendar priority");
+    }
+
+    private static void numberedSignupDeadline(ZoneId zone, long published) {
+        String title = "关于举办技术交流研讨会的通知";
+        var day = LocalDate.of(2026, 12, 5);
+        var listing = new FeedReader.Entry("技术交流公告", title + "\n" + PAGE, published, "listed",
+                new GeneralItems.Feed("public-article", "", false), PAGE);
+        var candidate = new Intake.Candidate(Intake.Kind.EVENT, title, null, PAGE, null, false);
+        String document = "<html><head><title>" + title + "</title></head><body>"
+                + "<form name='_newscontent_fromname'><div><h3>" + title + "</h3></div>"
+                + "<div id='vsb_content_1104'><div class='v_news_content'><p>请扫码报名参加本次技术交流研讨会。</p>"
+                + "<p>（二）报名截止日</p><p>" + day + "</p><p>通过官方公告查看报名方式。</p></div></div></form></body></html>";
+        var initial = AnnouncementDetails.read(org.jsoup.Jsoup.parse(document), listing, candidate, zone);
+        require(initial != null && initial.feed().article().deadlineDay().equals(day)
+                && initial.feed().article().candidate().due() == null && initial.time() == published,
+                "a read-only CMS wrapper and numbered two-line cutoff preserve the first day without a clock");
+        var initialState = apply(null, initial, published + 1000);
+        var legacy = GeneralItems.apply(null, candidate, initial.body(), listing.feed(), published, published).item();
+        require(GeneralItems.refreshEventDateEvidence(legacy.state(), initial.feed())
+                && !GeneralItems.refreshEventDateEvidence(initialState.state(), initial.feed())
+                && apply(legacy, initial, published + 1000).state().deadlineDay().equals(day),
+                "the same earlier original can gain its day once without duplicating its evidence");
+        var undated = AnnouncementDetails.read(org.jsoup.Jsoup.parse(document.replace(day.toString(), day.plusDays(2).toString())),
+                listing, candidate, zone);
+        require(apply(initialState, undated, published + 2000).equals(initialState), "an undated edit cannot move the first official day");
+        var versioned = document.replace("</head>", "<meta property='article:modified_time' content='"
+                + Instant.ofEpochMilli(published + 1000) + "'></head>").replace(day.toString(), day.plusDays(1) + " 20:00");
+        var revision = AnnouncementDetails.read(org.jsoup.Jsoup.parse(versioned), listing, candidate, zone, null, published + 2000);
+        var revised = apply(initialState, revision, published + 2000);
+        require(revised.due().equals(day.plusDays(1).atTime(20, 0).atZone(zone).toInstant().toEpochMilli())
+                && revised.state().status() == GeneralItems.Status.RESCHEDULED, "a timestamped publisher edit moves the same event");
+        var reminders = ItemRules.local("以后所有报名提前两小时提醒", ItemRules.empty());
+        require(reminders.rules().size() == 1 && reminders.rules().get(0).kind() == Intake.Kind.EVENT
+                && reminders.rules().get(0).reminderMinutes() == 120 && ReminderSchedule.at(initialState.due(), 120) == null
+                && !ItemRules.recognizesLocal("给这些报名提前两小时提醒"),
+                "only a persistent category instruction becomes a rule and date-only evidence schedules no reminder");
+        require(AnnouncementDetails.read(org.jsoup.Jsoup.parse(document.replace("<form name", "<form action='/register' name")),
+                listing, candidate, zone) == null, "a form with a submission endpoint is excluded");
     }
 
     private static void listingCards(ZoneId zone, long now) throws Exception {
@@ -75,6 +114,13 @@ public final class WebMeetingCases {
                         && proposed.forWeb(site).excludedKeywords().equals(List.of("广告", "营销"))
                         && proposed.forWeb(FEED).equals(initial.forWeb(FEED)) && proposed.excludedKeywords().isEmpty(),
                 "natural language sets literal exclusions for only the linked site");
+        var snapshot = new InstructionPlan.Snapshot(proposed, List.of(site), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var expanded = InstructionPlan.local("也汇入微信报名", snapshot).prepare().rule();
+        require(expanded.usesWeb(site) && expanded.forWeb(site).excludedKeywords().equals(List.of("广告", "营销"))
+                        && expanded.forSource(Intake.Source.WECHAT).kinds().equals(Set.of(Intake.Kind.EVENT)),
+                "adding a chat source retains the website and its exclusions");
+        require(!InstructionPlan.local("只汇入微信报名", snapshot).prepare().rule().usesWeb(site),
+                "an explicitly exclusive source replaces the current sources");
         var page = """
                 <html><head><title>校园公告</title></head><body><main>
                 <ul>

@@ -73,7 +73,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern JOIN = Pattern.compile("(?:并且|并|同时|另外|然后|再|也|以及|顺便|还)\\s*(?:把|将|让|给|查查|看看|查看|关闭|开启|修改"
             + "|汇入|接入|同步|跟进|添加|收录|追加|新增|收(?=\\s*(?:qq|微信|网页|网站|" + PendingWebAddress.NEW_SITE + ")))",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?:只|仅|再|也|还|顺便|同时)\\s*)?"
+    private static final Pattern INTAKE_VERB = Pattern.compile("^(?:请\\s*)?(?:(?:帮我|我想)\\s*)?(?:(?<additional>再|也|还)|只|仅|顺便|同时)?\\s*"
             + "(?:汇入|接入|同步|跟进|添加|收录|追加|新增|加上|收(?=\\s*(?:qq|微信|网页|网站|"
             + PendingWebAddress.NEW_SITE + ")))", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_JOIN = Pattern.compile("(?:以及|还有|和|与|、)\\s*(?="
@@ -238,7 +238,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public IntakeConnections.Setup prepare(boolean retainOtherSources) {
         if (adjustment != null) return adjustment.prepare(before);
-        var draft = retainOtherSources && intake != null && intake.stop() == null ? retainedIntake() : intake;
+        var verb = INTAKE_VERB.matcher(Intake.normalize(intakeText));
+        boolean additional = verb.find() && verb.group("additional") != null;
+        var draft = (retainOtherSources || additional) && intake != null && intake.stop() == null ? retainedIntake() : intake;
         var base = draft == null ? null : IntakeConnections.prepare(before.intake, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
         if (!chatFilters.isEmpty()) {

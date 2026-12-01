@@ -244,12 +244,14 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             + "(?:(QQ|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*)?(作业|报名(?:通知|事项)?|资料(?:事项)?|其他(?:主题)?事项)\\s*(?:中|里)\\s*"
             + "(「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")\\s*(?:后面|之后|后)\\s*(?:就是|是|为)\\s*截止(?:日期|时间|时刻)[。.!！]?$",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOCAL_REMINDER = Pattern.compile("^(?:请)?(?:以后|今后)?(?:所有|全部)?"
+            + "(作业|报名(?:通知|事项)?|资料(?:事项)?)(.+?)[。！!？?]*$");
 
     static boolean recognizesLocal(String instruction) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
         var title = LOCAL_TITLE.matcher(value);
         return LOCAL_CLEAR.matcher(value).matches() || title.matches() && title.group(1) != null
-                || LOCAL_MARKER.matcher(instruction.strip()).matches();
+                || LOCAL_MARKER.matcher(instruction.strip()).matches() || localReminder(value) != null;
     }
 
     public static ItemRules local(String instruction, ItemRules current) {
@@ -277,7 +279,22 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             validateMarker(kind, null, phrase);
             return current.append(new Rule(kind, source, "", null, "", null, phrase, null));
         }
+        var reminder = localReminder(value);
+        if (reminder != null) return current.append(reminder);
         throw new IllegalArgumentException("请连接模型生成这条规则。");
+    }
+
+    private static Rule localReminder(String text) {
+        var match = LOCAL_REMINDER.matcher(text);
+        if (!match.matches()) return null;
+        var kind = switch (match.group(1).substring(0, 2)) {
+            case "作业" -> Intake.Kind.HOMEWORK;
+            case "报名" -> Intake.Kind.EVENT;
+            default -> Intake.Kind.REFERENCE;
+        };
+        var reminder = AgendaReminder.localItem(match.group(2), kind);
+        return reminder == null || reminder.minutes() == null ? null
+                : new Rule(kind, null, "", null, "", null, "", reminder.minutes());
     }
 
     private ItemRules append(Rule rule) {

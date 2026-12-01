@@ -23,7 +23,9 @@ final class AnnouncementDetails {
     static final String FORM_LINE = "报名入口 ";
     private static final int MAX_TEXT = 8_500;
     private static final Pattern TITLE_PUNCTUATION = Pattern.compile("[^\\p{L}\\p{N}]+");
-    private static final String ARTICLE_BODY = "[itemprop=articleBody], #vsb_content .v_news_content";
+    private static final String VSB_BODY = "#vsb_content .v_news_content, [id^=vsb_content_] .v_news_content";
+    private static final String ARTICLE_BODY = "[itemprop=articleBody], " + VSB_BODY;
+    private static final String HEADINGS = "h1, h2, h3, h4, [itemprop=headline], .news_title";
     private static final Pattern YEAR = Pattern.compile("(?<!\\d)(\\d{2})年(?=\\s*\\d{1,2}月)");
     private static final Pattern EVENT_ACTION = Pattern.compile("报名|报名表|登记|注册|申报|申请");
     private static final Pattern HOMEWORK_ACTION = Pattern.compile("作业|提交|交(?:齐|上|至)?|上传");
@@ -31,14 +33,15 @@ final class AnnouncementDetails {
     private static final Pattern MEETING_CANCELLED = Pattern.compile("^(?:本次|本场|此次)(?:会议|活动|沟通会|例会|周会|组会|讲座|研讨会|答辩)(?:已|现已|将|决定)?取消(?:举办|召开|举行)?[。！.]?$");
     private static final Pattern REGISTRATION = Pattern.compile("报名|登记|注册");
     private static final Pattern REFERENCE_TOPIC = Pattern.compile("资料|文档|讲义|纪要|下载|附件|指南|手册");
-    private static final Pattern EVENT_LABEL = Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:新(?:的)?|调整后的)?"
-            + "(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期)?|截至|期限)");
+    private static final String SECTION_NUMBER = "(?:(?:[一二三四五六七八九十0-9]+[.、)]|\\([一二三四五六七八九十0-9]+\\))\\s*)?";
+    private static final Pattern EVENT_LABEL = Pattern.compile("^" + SECTION_NUMBER + "(?:新(?:的)?|调整后的)?"
+            + "(?:报名|登记|注册|申报|申请)(?:时间|截止(?:时间|日期|日)?|截至|期限)");
     private static final String PREVIOUS = "^(?:原定的?|原来的?|原|旧的?|之前的?|此前的?)";
     private static final String EVENT_DEADLINE = "报名|登记|注册|申报|申请";
     private static final Pattern PREVIOUS_EVENT_TIME = Pattern.compile(PREVIOUS + "(?:" + EVENT_DEADLINE + ")(?:时间|截止|截至|期限)");
     private static final String COLLECTION = "(?:(?:资料|材料|文件|讲义|指南|手册|文档)(?:的)?)?(?:领取|下载|取件)"
             + "|(?:申请)?材料(?:的)?(?:提交|上传)|(?:业务)?办理|(?:意见)?反馈";
-    private static final String DEADLINE_BOUND = "截止(?:时间|日期|时刻)?|截至|期限";
+    private static final String DEADLINE_BOUND = "截止(?:时间|日期|时刻|日)?|截至|期限";
     private static final Pattern EVENT_CUTOFF = deadlineField(EVENT_DEADLINE);
     private static final Pattern COLLECTION_CUTOFF = deadlineField(COLLECTION);
     private static final Pattern PREVIOUS_COLLECTION = Pattern.compile(PREVIOUS + "(?:" + COLLECTION + ")");
@@ -141,12 +144,15 @@ final class AnnouncementDetails {
                     event ? EVENT_CLOCK : COLLECTION_CLOCK, dateWithoutTime, edition, zone);
         }
         if (noticeStatus == null || generic && !noticeStatus.awaitingDeadline() && statedDate == null && retainedClock == null) revised = 0;
+        // A dated listing can anchor an initial date-only fact without granting authority to an undated edit.
+        boolean initialEventDay = revised == 0 && event && dateWithoutTime && retainedClock == null
+                && noticeStatus == GeneralItems.Status.OPEN && !base.isChange() && !preview.feed().reference().isEmpty();
         LocalDate deadlineDay = null;
         Long due = null;
         if (noticeStatus != null && !noticeStatus.awaitingDeadline()) {
             if (statedDate != null) {
                 due = retainedClock == null ? statedDate.time() : retainedClock.resolve(statedDate.day());
-                if (revised != 0 && due == null && noticeStatus != GeneralItems.Status.CANCELLED) deadlineDay = statedDate.day();
+                if ((revised != 0 || initialEventDay) && due == null && noticeStatus != GeneralItems.Status.CANCELLED) deadlineDay = statedDate.day();
             } else if (generic) {
                 if (topic && retainedClock == null) {
                     due = classified.due();
@@ -164,7 +170,8 @@ final class AnnouncementDetails {
                         ? due : base.due(), !topic && base.isChange());
         var fact = new GeneralItems.Article(candidate, headline, signup, revised == 0 ? GeneralItems.Status.OPEN : noticeStatus,
                 null, deadlineDay, revised == 0 || statedDate != null ? null : retainedClock);
-        var evidence = new GeneralItems.Feed(preview.feed().reference(), revised == 0 ? "" : GeneralItems.origin(address), revised != 0, fact);
+        boolean anchored = revised != 0 || initialEventDay;
+        var evidence = new GeneralItems.Feed(preview.feed().reference(), anchored ? GeneralItems.origin(address) : "", anchored, fact);
         String body = topic ? evidenceBody : headline + "\n" + address + "\n"
                 + (signup == null ? "" : FORM_LINE + signup + "\n") + (assignment == null ? "" : "作业入口 " + assignment + "\n") + original;
         String editionText = original + (signup == null ? "" : "\n" + signup) + (assignment == null ? "" : "\n" + assignment);
@@ -258,7 +265,7 @@ final class AnnouncementDetails {
     }
 
     private static Pattern deadlineField(String action) {
-        return Pattern.compile("^(?:[一二三四五六七八九十0-9]+[.、)）]\\s*)?(?:(?:新(?:的)?|调整后的)?(?:" + action
+        return Pattern.compile("^" + SECTION_NUMBER + "(?:(?:新(?:的)?|调整后的)?(?:" + action
                 + ")(?:的)?(?:" + DEADLINE_BOUND + ")|(?:新(?:的)?|调整后的)(?:" + DEADLINE_BOUND + "))");
     }
 
@@ -385,9 +392,11 @@ final class AnnouncementDetails {
         document.select("nav, footer, aside, script, style, template, noscript, [hidden], [aria-hidden=true], "
                 + "[role=navigation], [role=banner], [role=contentinfo]").remove();
         // This CMS wraps its read-only article in a form without a submission endpoint.
-        document.select("form[name=_newscontent_fromname]:not([action]):not([method]):has(.news_title):has(#vsb_content .v_news_content)").unwrap();
+        for (Element form : document.select("form[name=_newscontent_fromname]:not([action]):not([method])")) {
+            if (form.selectFirst(HEADINGS) != null && form.select(VSB_BODY).size() == 1) form.unwrap();
+        }
         document.select("form, input, select, textarea, button").remove();
-        for (Element heading : document.select("h1, h2, h3, h4, [itemprop=headline], .news_title")) {
+        for (Element heading : document.select(HEADINGS)) {
             if (!matchesTitle(expected, normalizedTitle(heading.text()))) continue;
             Element block = heading.parent();
             for (int level = 0; block != null && block != document.body() && level < 3; level++, block = block.parent()) {

@@ -142,6 +142,12 @@ public final class GeneralItems {
         return slot.sourceKey.isEmpty() || slot.missingSince != 0;
     }
 
+    public static boolean refreshEventDateEvidence(State state, Feed feed) {
+        return feed != null && feed.dated && feed.article != null && feed.article.candidate.kind() == Kind.EVENT
+                && feed.article.deadlineDay != null && feed.article.noticeStatus == Status.OPEN && !state.articleDecision
+                && state.matches(feed) && (state.publisher.isEmpty() || state.publisher.equals(feed.publisher));
+    }
+
     static boolean announceEvent(String text, String link) {
         if (QUESTION.matcher(text).find()) return false;
         return NOTICE.matcher(text).find() || CANCEL.matcher(text).find() || REOPEN.matcher(text).find()
