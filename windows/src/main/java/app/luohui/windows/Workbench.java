@@ -206,6 +206,7 @@ public final class Workbench {
     private CourseRoster itemRoster;
     private LocalDate dayFilter;
     private RecoveredView recoveredView;
+    private UpdateReview updateReview;
     private List<Timeline.Day> previousDays = List.of();
     private java.util.Map<LocalDate, List<Item>> previousBranches = java.util.Map.of();
     private java.util.Map<LocalDate, List<Item>> previousCompleted = java.util.Map.of();
@@ -235,6 +236,7 @@ public final class Workbench {
     private record AgendaPosition(LocalDate day, long selected, AgendaSelection.Ref item, long originals,
                                   Point axis, Point list, Point detail) {}
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous) {}
+    private record UpdateReview(AgendaSelection.Ref item, AgendaPosition previous, AgendaUpdate.Position position) {}
     private PendingWebsites.Pending checkingWebsite;
     private boolean modelBusy;
     private Channel runningChat;
@@ -526,7 +528,7 @@ public final class Workbench {
     private void addSourceChoice(JPopupMenu choices, Channel value, String title) {
         var option = new JRadioButtonMenuItem(title, channel == value);
         option.setFont(font(13, false));
-        option.addActionListener(event -> { channel = value; render(selected); });
+        option.addActionListener(event -> { updateReview = null; channel = value; render(selected); });
         choices.add(option);
     }
 
@@ -561,9 +563,10 @@ public final class Workbench {
         top.add(commands, BorderLayout.EAST);
         add(header, top, 10);
         search.getDocument().addDocumentListener(new DocumentListener() {
-            @Override public void insertUpdate(DocumentEvent event) { render(selected); }
-            @Override public void removeUpdate(DocumentEvent event) { render(selected); }
-            @Override public void changedUpdate(DocumentEvent event) { render(selected); }
+            @Override public void insertUpdate(DocumentEvent event) { changed(); }
+            @Override public void removeUpdate(DocumentEvent event) { changed(); }
+            @Override public void changedUpdate(DocumentEvent event) { changed(); }
+            private void changed() { updateReview = null; render(selected); }
         });
 
         JPanel axis = panel(PAPER);
@@ -608,6 +611,7 @@ public final class Workbench {
         list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
+                updateReview = null;
                 long previous = selected;
                 Item item = list.getSelectedValue();
                 selected = item == null ? -1 : item.id();
@@ -679,14 +683,20 @@ public final class Workbench {
         List<Item> visible = dayFilter == null ? pending : pending.stream().filter(item -> point(item).day().equals(dayFilter)).toList();
         rows.clear();
         for (Item item : visible) rows.addElement(item);
-        int index = 0;
-        for (int i = 0; i < visible.size(); i++) if (visible.get(i).id() == preferred) index = i;
-        if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
+        var reviewing = updateReview == null ? null : inbox.rememberedItem(updateReview.item());
+        long wanted = reviewing == null ? preferred : reviewing.id();
+        int index = -1;
+        for (int i = 0; i < visible.size(); i++) if (visible.get(i).id() == wanted) index = i;
+        if (reviewing != null) {
+            list.setSelectedIndex(index);
+            selected = wanted;
+        } else if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
             list.clearSelection();
             selected = preferred;
         } else if (visible.isEmpty()) {
             selected = -1;
         } else {
+            index = Math.max(0, index);
             list.setSelectedIndex(index);
             list.ensureIndexIsVisible(index);
             selected = visible.get(index).id();
@@ -705,9 +715,8 @@ public final class Workbench {
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
         var selection = new AgendaSelection(refs);
         if (selection.targets(inbox::rememberedItem, Item::id).isEmpty()) return false;
-        var previous = recoveredView != null ? recoveredView.previous() : new AgendaPosition(dayFilter, selected,
-                selected < 0 ? null : inbox.itemRef(selected), expandedOriginals, dateScroll.getViewport().getViewPosition(),
-                ((javax.swing.JViewport) list.getParent()).getViewPosition(), ((javax.swing.JViewport) details.getParent()).getViewPosition());
+        var previous = recoveredView != null ? recoveredView.previous() : updateReview == null ? agendaPosition() : updateReview.previous();
+        updateReview = null;
         recoveredView = new RecoveredView(selection, previous);
         dayFilter = null;
         expandedOriginals = -1;
@@ -720,12 +729,22 @@ public final class Workbench {
         if (recoveredView == null) return;
         var previous = recoveredView.previous();
         recoveredView = null;
+        restoreAgendaPosition(previous);
+    }
+
+    private AgendaPosition agendaPosition() {
+        return new AgendaPosition(dayFilter, selected, selected < 0 ? null : inbox.itemRef(selected), expandedOriginals,
+                dateScroll.getViewport().getViewPosition(), ((javax.swing.JViewport) list.getParent()).getViewPosition(),
+                ((javax.swing.JViewport) details.getParent()).getViewPosition());
+    }
+
+    private void restoreAgendaPosition(AgendaPosition previous) {
         dayFilter = previous.day();
         var item = previous.item() == null ? null : inbox.rememberedItem(previous.item());
         expandedOriginals = item != null && previous.originals() == previous.selected() ? item.id() : previous.originals();
         render(item == null ? previous.selected() : item.id());
         SwingUtilities.invokeLater(() -> {
-            if (recoveredView != null || !frame.isDisplayable()) return;
+            if (recoveredView != null || updateReview != null || !frame.isDisplayable()) return;
             restoreViewport(dateScroll.getViewport(), previous.axis());
             restoreViewport((javax.swing.JViewport) list.getParent(), previous.list());
             restoreViewport((javax.swing.JViewport) details.getParent(), previous.detail());
@@ -751,6 +770,23 @@ public final class Workbench {
     }
 
     private void showUpdates() {
+        if (updateReview == null) showUpdates(null);
+        else returnToUpdates();
+    }
+
+    private void returnToUpdates() {
+        var review = updateReview;
+        if (review == null) return;
+        var item = inbox.rememberedItem(review.item());
+        var position = item == null ? review.position() : new AgendaUpdate.Position(item.id(), review.position().index(), review.position().offset());
+        updateReview = null;
+        restoreAgendaPosition(review.previous());
+        SwingUtilities.invokeLater(() -> {
+            if (frame.isDisplayable()) showUpdates(position);
+        });
+    }
+
+    private void showUpdates(AgendaUpdate.Position position) {
         var pending = inbox.updates();
         if (pending.isEmpty()) {
             renderUpdateCount();
@@ -775,15 +811,23 @@ public final class Workbench {
         }
         if (updates.isEmpty()) return;
         updates.sort(java.util.Comparator.comparing(AgendaUpdate.Row::focused).reversed());
-        var list = new JList<>(updates.stream().map(row -> row.title() + "   ·   " + row.caption(zone)).toArray(String[]::new));
-        var renderer = new javax.swing.DefaultListCellRenderer();
-        renderer.putClientProperty("html.disable", true);
-        list.setCellRenderer(renderer);
+        var list = new JList<>(updates.toArray(AgendaUpdate.Row[]::new)) {
+            @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        };
+        list.setCellRenderer((widget, value, index, selected, focused) -> updateRow(value, selected));
+        list.setFixedCellHeight(51);
+        list.setBackground(PAPER);
+        list.getAccessibleContext().setAccessibleName(AgendaUpdate.HEADING);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setSelectedIndex(0);
-        list.setVisibleRowCount(Math.min(12, updates.size()));
+        int start = position == null ? 0 : position.in(updates);
+        list.setSelectedIndex(start);
         var pane = scroll(list);
-        pane.setPreferredSize(new Dimension(540, Math.min(330, Math.max(80, updates.size() * 30))));
+        pane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        pane.setPreferredSize(new Dimension(540, Math.min(330, updates.size() * list.getFixedCellHeight() + 4)));
+        if (position != null) SwingUtilities.invokeLater(() -> {
+            var cell = list.getCellBounds(start, start);
+            if (cell != null) restoreViewport(pane.getViewport(), new Point(0, Math.max(0, cell.y - position.offset())));
+        });
         var body = column(PAPER);
         if (focus != null) add(body, label(AgendaUpdate.focusLabel(focus), 13, MUTED, false), 8);
         add(body, pane, 0);
@@ -793,15 +837,36 @@ public final class Workbench {
         int result = JOptionPane.showOptionDialog(frame, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
         if (result == 0 && list.getSelectedIndex() >= 0) {
-            var ref = updates.get(list.getSelectedIndex()).ref();
-            if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
-            else openAnswerDetails(ref, null);
+            int index = list.getSelectedIndex();
+            var ref = updates.get(index).ref();
+            var item = ref == null ? null : inbox.rememberedItem(ref);
+            if (item == null) error(AgendaItemQuery.UNAVAILABLE);
+            else {
+                var cell = list.getCellBounds(index, index);
+                int offset = cell == null ? 0 : cell.y - pane.getViewport().getViewPosition().y;
+                updateReview = new UpdateReview(ref, agendaPosition(), new AgendaUpdate.Position(item.id(), index, offset));
+                rememberOpened(item.id());
+                render(item.id());
+                details.reveal();
+            }
         } else if (result == 1) {
             apply(() -> {
                 inbox.reviewUpdates(pending.getFirst().sequence());
                 renderUpdateCount();
             });
         } else if (result == 3) chooseUpdateFocus(memory);
+    }
+
+    private JPanel updateRow(AgendaUpdate.Row update, boolean selected) {
+        var color = selected ? SELECTED : PAPER;
+        var row = column(color);
+        row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
+                BorderFactory.createEmptyBorder(6, 12, 4, 12)));
+        String caption = update.caption(zone);
+        row.getAccessibleContext().setAccessibleName(update.title() + "，" + caption);
+        add(row, label(update.title(), 14, INK, true), 2);
+        add(row, label(caption, 12, MUTED, false), 0);
+        return row;
     }
 
     private void addListedEntry(JPanel body, JList<?> list, java.util.function.IntFunction<AgendaSelection.Ref> refAt,
@@ -923,6 +988,7 @@ public final class Workbench {
     private String title(Item item) { return display(item).title(); }
 
     private void clearDate() {
+        updateReview = null;
         dayFilter = null;
         render(selected);
     }
@@ -1039,6 +1105,7 @@ public final class Workbench {
     }
 
     private void openDetails(long id) {
+        updateReview = null;
         long previous = selected;
         rememberOpened(id);
         render(id);
@@ -1093,6 +1160,7 @@ public final class Workbench {
         details.removeAll();
         JPanel pane = column(SURFACE);
         pane.setBorder(BorderFactory.createEmptyBorder(26, 30, 21, 30));
+        if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (item == null) {
             if (recoveredView != null) {
@@ -1363,7 +1431,7 @@ public final class Workbench {
     private void changeDone(Item item) {
         apply(() -> {
             inbox.setDone(item.id(), !item.done());
-            dayFilter = null;
+            if (updateReview == null) dayFilter = null;
             render(item.done() ? item.id() : -1);
         });
     }
@@ -1372,7 +1440,8 @@ public final class Workbench {
         if (ask("删除这项信息？", "这项信息及其来源原文会从本机移除。", "删除")) {
             apply(() -> {
                 inbox.delete(item.id());
-                render(-1);
+                if (updateReview != null) returnToUpdates();
+                else render(-1);
             });
         }
     }
@@ -5992,6 +6061,7 @@ public final class Workbench {
             addActionListener(event -> {
                 if (day.count() == 0) showCompleted(day.date(), completed);
                 else {
+                    updateReview = null;
                     dayFilter = day.date().equals(dayFilter) ? null : day.date();
                     render(selected);
                 }

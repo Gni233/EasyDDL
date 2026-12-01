@@ -132,6 +132,7 @@ public final class MainActivity extends Activity {
     private NamedNotificationCheck namedNotificationCheck;
     private Runnable namedWebCoverageChanged;
     private RecoveredView recoveredView;
+    private AgendaUpdate.Position updatePosition;
     private int restoreScroll = -1;
     private boolean resumed;
     private LinearLayout root;
@@ -227,6 +228,9 @@ public final class MainActivity extends Activity {
             restoreScroll = saved.getInt("screenScroll", -1);
             String savedDay = saved.getString("dayFilter");
             if (savedDay != null) dayFilter = LocalDate.parse(savedDay);
+            var update = saved.getBundle("updatePosition");
+            if (update != null && openedId >= 0) updatePosition = new AgendaUpdate.Position(update.getLong("item"),
+                    update.getInt("index"), update.getInt("offset"));
             var notification = saved.getBundle("namedNotification");
             if (notification != null) {
                 String kind = notification.getString("kind");
@@ -243,6 +247,7 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (recoveredView != null) restoreAgendaPosition();
+        updatePosition = null;
         setIntent(intent);
         handleIntent(intent);
         render(false);
@@ -261,6 +266,13 @@ public final class MainActivity extends Activity {
         out.putLong("expandedOriginals", position.originals());
         out.putInt("screenScroll", position.screenScroll());
         if (position.day() != null) out.putString("dayFilter", position.day().toString());
+        if (updatePosition != null && openedId >= 0) {
+            var update = new Bundle();
+            update.putLong("item", updatePosition.itemId());
+            update.putInt("index", updatePosition.index());
+            update.putInt("offset", updatePosition.offset());
+            out.putBundle("updatePosition", update);
+        }
         if (namedNotificationCheck != null) namedNotificationCheck.save(out);
     }
 
@@ -346,7 +358,13 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (recoveredView != null && openedId < 0) {
+        if (updatePosition != null && openedId >= 0) {
+            var position = new AgendaUpdate.Position(openedId, updatePosition.index(), updatePosition.offset());
+            updatePosition = null;
+            openedId = -1;
+            navigate();
+            showUpdatesAt(position);
+        } else if (recoveredView != null && openedId < 0) {
             restoreAgendaPosition();
             navigate();
         } else if (settingsOpen || openedId >= 0) {
@@ -450,7 +468,7 @@ public final class MainActivity extends Activity {
             heading.setPadding(ui.dp(10), 0, 0, 0);
             ui.weight(masthead, heading);
         } else if (openedId >= 0) {
-            masthead.addView(ui.button("返回", false, this::onBackPressed));
+            masthead.addView(ui.button(updatePosition == null ? "返回" : AgendaUpdate.RETURN, false, this::onBackPressed));
             masthead.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
             addQueryReturn(masthead);
         } else {
@@ -493,6 +511,7 @@ public final class MainActivity extends Activity {
         else if (entry != null) detail(contents, entry);
         else {
             openedId = -1;
+            updatePosition = null;
             inbox(contents);
         }
         if (openedId < 0 && recoveredView == null) {
@@ -589,6 +608,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showUpdates() {
+        showUpdatesAt(null);
+    }
+
+    private void showUpdatesAt(AgendaUpdate.Position position) {
         var pending = store.updates();
         if (pending.isEmpty()) {
             renderUpdateCount();
@@ -627,17 +650,27 @@ public final class MainActivity extends Activity {
         var dialog = builder.create();
         var rows = new ArrayList<ItemEntryRow>();
         for (var update : updates) rows.add(new ItemEntryRow(update.title(), update.caption(zone), update.ref(), update.entry()));
-        var list = itemEntryList(rows, dialog, false);
+        var list = itemEntryList(rows, dialog, false, (view, index) -> {
+            var update = updates.get(index);
+            var item = update.ref() == null ? null : store.rememberedEntry(update.ref());
+            if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
+            View row = view.getChildAt(index - view.getFirstVisiblePosition());
+            updatePosition = new AgendaUpdate.Position(item.id(), index, row == null ? 0 : row.getTop());
+            dialog.dismiss();
+            openDetails(item.id());
+        });
         var contents = ui.column();
         int height = Math.max(140, Math.min(420, getResources().getConfiguration().screenHeightDp / 2));
         contents.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(height, updates.size() * 80))));
         dialog.setView(contents);
         dialog.show();
+        if (position != null) list.setSelectionFromTop(position.in(updates), position.offset());
     }
 
     private record ItemEntryRow(String title, String caption, AgendaSelection.Ref ref, ItemActions.Entry entry) {}
 
-    private android.widget.ListView itemEntryList(List<ItemEntryRow> rows, AlertDialog dialog, boolean fromQuery) {
+    private android.widget.ListView itemEntryList(List<ItemEntryRow> rows, AlertDialog dialog, boolean fromQuery,
+                                                 java.util.function.ObjIntConsumer<android.widget.ListView> showDetail) {
         var list = new android.widget.ListView(this);
         list.setAdapter(new ArrayAdapter<ItemEntryRow>(this, android.R.layout.simple_list_item_1, rows) {
             @Override public View getView(int position, View recycled, ViewGroup parent) {
@@ -647,11 +680,18 @@ public final class MainActivity extends Activity {
                     row = ui.row();
                     row.setPadding(ui.dp(20), ui.dp(7), ui.dp(20), ui.dp(7));
                     row.setMinimumHeight(ui.dp(64));
-                    ui.weight(row, ui.text("", 15, Paper.INK, false));
+                    var labels = ui.column();
+                    ui.add(labels, ui.text("", 15, Paper.INK, true), 2);
+                    ui.add(labels, ui.text("", 12, Paper.MUTED, false), 0);
+                    ui.weight(row, labels);
                     ui.marginButton(row, ui.button("", false, (View.OnClickListener) null));
                 } else row = (LinearLayout) recycled;
-                ((TextView) row.getChildAt(0)).setText(update.title() + (update.caption().isEmpty() ? "" : "\n" + update.caption()));
-                row.setOnClickListener(view -> openListedDetails(dialog, update.ref(), fromQuery));
+                var labels = (LinearLayout) row.getChildAt(0);
+                ((TextView) labels.getChildAt(0)).setText(update.title());
+                var caption = (TextView) labels.getChildAt(1);
+                caption.setText(update.caption());
+                caption.setVisibility(update.caption().isEmpty() ? View.GONE : View.VISIBLE);
+                row.setOnClickListener(view -> showDetail.accept(list, position));
                 var open = (Button) row.getChildAt(1);
                 if (update.entry() == null) {
                     open.setVisibility(View.GONE);
@@ -668,7 +708,7 @@ public final class MainActivity extends Activity {
                 return row;
             }
         });
-        list.setOnItemClickListener((parent, view, index, id) -> openListedDetails(dialog, rows.get(index).ref(), fromQuery));
+        list.setOnItemClickListener((parent, view, index, id) -> showDetail.accept(list, index));
         return list;
     }
 
@@ -1160,7 +1200,7 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         if (!entry.general().status().sourceClosed() && !entry.submitted()) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
             store.setDone(entry.id(), !entry.done());
-            if (!entry.done()) {
+            if (!entry.done() && updatePosition == null) {
                 openedId = -1;
                 dayFilter = null;
                 axisScroll = -1;
@@ -1182,8 +1222,11 @@ public final class MainActivity extends Activity {
                         .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
                         .setPositiveButton("删除", (dialog, which) -> {
                             store.delete(entry.id());
-                            openedId = -1;
-                            render(false);
+                            if (updatePosition != null) onBackPressed();
+                            else {
+                                openedId = -1;
+                                render(false);
+                            }
                         }).show();
                 return true;
             });
@@ -3239,7 +3282,7 @@ public final class MainActivity extends Activity {
             String details = match.caption(indexed.get(found.id()), today, zone);
             rows.add(new ItemEntryRow(found.displayTitle(), details, refs.get(found.id()), entries.get(found.id())));
         }
-        var list = itemEntryList(rows, dialog, true);
+        var list = itemEntryList(rows, dialog, true, (view, index) -> openListedDetails(dialog, rows.get(index).ref(), true));
         pane.addView(list, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(360, results.size() * 72))));
         if (suggest) {
             var actions = ui.row();
