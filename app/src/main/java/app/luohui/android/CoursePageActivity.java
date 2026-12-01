@@ -9,10 +9,14 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -34,6 +38,11 @@ public final class CoursePageActivity extends Activity {
     private WebView page;
     private ValueCallback<Uri[]> fileRequest;
     private TextView heading;
+    private LinearLayout entryProblem;
+    private TextView entryMessage;
+    private String loadingAddress;
+    private String failedAddress;
+    private boolean pageLoadFailed;
     private String address;
     private Provider provider;
     private boolean connecting;
@@ -98,6 +107,13 @@ public final class CoursePageActivity extends Activity {
         }));
         ui.add(root, bar, 0);
         ui.line(root, 0);
+        entryProblem = ui.row();
+        entryProblem.setPadding(ui.dp(13), ui.dp(5), ui.dp(11), ui.dp(5));
+        entryMessage = ui.text("", 13, Paper.INK, false);
+        ui.weight(entryProblem, entryMessage);
+        ui.marginButton(entryProblem, ui.button("重新打开", false, this::retryEntry));
+        entryProblem.setVisibility(View.GONE);
+        ui.add(root, entryProblem, 0);
         page = new WebView(this);
         page.setBackgroundColor(Paper.SURFACE);
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -137,15 +153,41 @@ public final class CoursePageActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageGeneration++;
+                // A main document error can arrive before onPageStarted for the same URL.
+                pageLoadFailed = url.equals(failedAddress) && !url.equals(loadingAddress);
+                if (!pageLoadFailed) {
+                    failedAddress = null;
+                    entryProblem.setVisibility(View.GONE);
+                }
+                loadingAddress = url;
                 campusHandoffQueued = false;
                 campusPortalAddress = connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url) ? url : null;
                 lastWorkDetail = null;
             }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!request.isForMainFrame()) return;
+                String message = switch (error.getErrorCode()) {
+                    case ERROR_FAILED_SSL_HANDSHAKE -> "无法验证课程平台的 HTTPS 连接。请检查设备时间和网络。";
+                    case ERROR_HOST_LOOKUP -> "找不到课程平台，请检查网络后重新打开。";
+                    case ERROR_CONNECT, ERROR_TIMEOUT -> "课程平台连接未完成，可以重新打开。";
+                    default -> "课程页面未加载，可以重新打开。";
+                };
+                failPage(view, request.getUrl().toString(), message);
+            }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel();
+                failPage(view, error.getUrl(), "无法验证课程平台的 HTTPS 连接。请检查设备时间和网络。");
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                if (request.isForMainFrame()) {
+                    failPage(view, request.getUrl().toString(), "课程平台暂时无法打开（HTTP " + error.getStatusCode() + "）。");
+                }
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
-                if (!url.equals(view.getUrl())) return;
+                if (pageLoadFailed || !url.equals(view.getUrl())) return;
                 if (connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url)) {
-                    findCampusHandoff(view, pageGeneration, 0);
+                    findCampusHandoff(view, pageGeneration, 0, false);
                     return;
                 }
                 if (!CourseLinks.studyPage(url)) return;
@@ -167,15 +209,44 @@ public final class CoursePageActivity extends Activity {
                 catch (ActivityNotFoundException unavailable) { fileRequest = null; callback.onReceiveValue(null); return true; }
             }
         });
-        if (saved == null || page.restoreState(saved) == null) {
-            if (assignmentKey == null) page.loadUrl(address);
-            else CourseSync.resolveTarget(this, address, resolved -> {
-                if (isFinishing() || isDestroyed() || pageGeneration != 0) return;
-                String target = resolved.launch();
-                refreshEntry = target.equals(address) && new CourseSync(this).hasSession(provider);
-                page.loadUrl(target);
-            });
+        if (saved == null || page.restoreState(saved) == null) openEntry();
+    }
+
+    private void openEntry() {
+        if (assignmentKey == null) {
+            page.loadUrl(address);
+            return;
         }
+        int generation = pageGeneration;
+        CourseSync.resolveTarget(this, address, resolved -> {
+            if (isFinishing() || isDestroyed() || pageGeneration != generation) return;
+            String target = resolved.launch();
+            refreshEntry = target.equals(address) && new CourseSync(this).hasSession(provider);
+            page.loadUrl(target);
+        });
+    }
+
+    private void retryEntry() {
+        page.stopLoading();
+        pageGeneration++;
+        pageLoadFailed = true;
+        loadingAddress = null;
+        failedAddress = null;
+        automaticStarted = false;
+        entryProblem.setVisibility(View.GONE);
+        openEntry();
+    }
+
+    private void failPage(WebView view, String url, String message) {
+        if (isFinishing() || isDestroyed() || url == null || !url.equals(loadingAddress) && !url.equals(view.getUrl())) return;
+        failedAddress = url;
+        pageLoadFailed = true;
+        showEntryProblem(message);
+    }
+
+    private void showEntryProblem(String message) {
+        entryMessage.setText(message);
+        entryProblem.setVisibility(View.VISIBLE);
     }
 
     private static boolean frameDocument(WebResourceRequest request) {
@@ -200,38 +271,43 @@ public final class CoursePageActivity extends Activity {
         return true;
     }
 
-    private void findCampusHandoff(WebView view, int generation, int attempt) {
+    private void findCampusHandoff(WebView view, int generation, int attempt, boolean sawHandoff) {
         view.postDelayed(() -> {
             if (!currentCampusPortal(view, generation)) return;
             view.evaluateJavascript(CAMPUS_HANDOFF, raw -> {
                 if (!currentCampusPortal(view, generation)) return;
                 var result = CourseDiscovery.object(raw);
                 String target = result == null ? null : CourseLinks.campusHandoff(view.getUrl(), result.optString("address"));
-                if (!followCampusHandoff(view, target) && attempt < 8) findCampusHandoff(view, generation, attempt + 1);
+                if (followCampusHandoff(view, target)) return;
+                boolean waiting = sawHandoff || result != null && result.optBoolean("waiting");
+                if (attempt < 8) findCampusHandoff(view, generation, attempt + 1, waiting);
+                else if (waiting) showEntryProblem("校园登录已返回，但课程平台暂未接续。可以重新打开入口。");
             });
         }, attempt == 0 ? 100 : 450);
     }
 
     private boolean currentCampusPortal(WebView view, int generation) {
-        return !isFinishing() && !isDestroyed() && !campusHandoffQueued && pageGeneration == generation
+        return !isFinishing() && !isDestroyed() && !pageLoadFailed && !campusHandoffQueued && pageGeneration == generation
                 && CourseLinks.campusPortal(view.getUrl());
     }
 
     private static final String CAMPUS_HANDOFF = """
             (function find(doc, depth) {
               if (depth > 2 || !doc.body) return null;
-              if (doc.body.innerText.replace(/\\s/g, '').includes('正在跳转至业务系统')) {
+              let waiting = doc.body.innerText.replace(/\\s/g, '').includes('正在跳转至业务系统');
+              if (waiting) {
                 for (const link of doc.querySelectorAll('a[href]')) {
-                  if (link.textContent.trim() === '这里' && /^https?:/i.test(link.href)) return {address: link.href};
+                  if (link.textContent.trim() === '这里' && /^https?:/i.test(link.href)) return {address: link.href, waiting: true};
                 }
               }
               for (const frame of Array.from(doc.querySelectorAll('iframe,frame')).slice(0, 12)) {
                 try {
                   const destination = frame.contentDocument && find(frame.contentDocument, depth + 1);
-                  if (destination) return destination;
+                  if (destination && destination.address) return destination;
+                  waiting = waiting || (destination && destination.waiting);
                 } catch (unavailable) { }
               }
-              return null;
+              return waiting ? {waiting: true} : null;
             })(document, 0)
             """;
 
@@ -246,7 +322,7 @@ public final class CoursePageActivity extends Activity {
         visible = true;
         if (provider == null) return;
         CourseSyncJob.beginInteractive(this, this, provider);
-        if (connecting && page != null && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl(), 0);
+        if (connecting && page != null && !pageLoadFailed && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl(), 0);
     }
 
     @Override protected void onStop() {
@@ -305,9 +381,9 @@ public final class CoursePageActivity extends Activity {
         try {
             String script = CourseSync.asset(this, "chaoxing-courses.js").replace("__LUOHUI_ACTION__", "list");
             page.postDelayed(() -> {
-                if (!visible || isDestroyed() || isFinishing() || automaticStarted || !url.equals(page.getUrl())) return;
+                if (!visible || isDestroyed() || isFinishing() || pageLoadFailed || automaticStarted || !url.equals(page.getUrl())) return;
                 page.evaluateJavascript(CourseDiscovery.frames(script, true), raw -> {
-                    if (!visible || isDestroyed() || !url.equals(page.getUrl())) return;
+                    if (!visible || isDestroyed() || pageLoadFailed || !url.equals(page.getUrl())) return;
                     var catalog = CourseDiscovery.object(raw);
                     if (catalog != null) startDiscovery(false);
                     else if (attempt < 7) discoverAfterLogin(url, attempt + 1);

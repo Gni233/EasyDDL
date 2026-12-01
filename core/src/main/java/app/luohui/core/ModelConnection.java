@@ -6,9 +6,11 @@ import org.json.JSONObject;
 import javax.net.ssl.SSLException;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.Locale;
 
 public final class ModelConnection {
     public static final String TEST = "测试连接";
@@ -58,6 +60,15 @@ public final class ModelConnection {
         if (error instanceof Failure failure) return failure;
         if (error instanceof SSLException) return new Failure("模型服务的 HTTPS 验证失败，请检查证书和设备时间。");
         if (error instanceof SocketTimeoutException) return new Failure("模型请求超时，请检查服务是否忙碌，或稍后重试。");
+        String host = endpoint.getHost();
+        if (host != null && host.toLowerCase(Locale.ROOT).endsWith(".ts.net")) {
+            if (error instanceof UnknownHostException) {
+                return new Failure("找不到私网模型域名。请确认设备与模型电脑连接了同一个 Tailscale 网络，并核对 HTTPS 地址。");
+            }
+            if (error instanceof ConnectException || error instanceof NoRouteToHostException) {
+                return new Failure("无法连接私网模型端口。请确认模型电脑在线，并核对 Tailscale Serve 的 HTTPS 端口。");
+            }
+        }
         if (error instanceof UnknownHostException) return new Failure("找不到模型服务域名，请检查地址和网络。");
         if (error instanceof ConnectException && loopback(endpoint)) {
             return new Failure("当前设备无法连到本机模型端口，请启动模型服务并核对端口。");

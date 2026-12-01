@@ -1467,7 +1467,7 @@ public final class MainActivity extends Activity {
 
     private void enableCapture() {
         preferences.setCapturing(true);
-        if (!listenerGranted()) openCaptureSettings();
+        if (!listenerGranted()) openCaptureSettings(-1);
         else {
             refreshNotificationConnection();
             render(true);
@@ -1493,11 +1493,25 @@ public final class MainActivity extends Activity {
         NotificationCapture.replayChanges(this, scopes);
     }
 
-    private void openCaptureSettings() {
+    private boolean openCaptureSettings(int request) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            var listener = new android.content.ComponentName(this, NotificationCapture.class);
+            var detail = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, listener.flattenToString());
+            if (openSystemSettings(detail, request)) return true;
+        }
+        if (openSystemSettings(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), request)) return true;
+        toast("请在系统设置中搜索「通知使用权」，允许轻松汇读取通知。");
+        return openSystemSettings(new Intent(Settings.ACTION_SETTINGS), request);
+    }
+
+    private boolean openSystemSettings(Intent intent, int request) {
         try {
-            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-        } catch (android.content.ActivityNotFoundException unavailable) {
-            toast("请在系统设置中搜索“通知使用权”。");
+            if (request >= 0) startActivityForResult(intent, request);
+            else startActivity(intent);
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            return false;
         }
     }
 
@@ -2212,8 +2226,7 @@ public final class MainActivity extends Activity {
             }
             waitingForSettings = true;
             view.accept("授权后会自动补查当前来源。", true);
-            try { startActivityForResult(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), NAMED_NOTIFICATION_PERMISSION); }
-            catch (android.content.ActivityNotFoundException unavailable) {
+            if (!openCaptureSettings(NAMED_NOTIFICATION_PERMISSION)) {
                 finish("请在系统设置中搜索「通知使用权」。");
             }
         }
