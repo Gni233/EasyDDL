@@ -3,7 +3,9 @@ package app.luohui.core;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,6 +33,9 @@ public final class LocalSync {
     private record PendingAgenda(UUID receipt, AgendaMemory baseline) {}
     public record Prepared(LocalSync journal, SyncState outgoing) {}
     public record ActionLayout(Map<UUID, Long> locations, Map<Long, Long> transfers, Set<UUID> changed) {}
+    public static final class SeparationConflict extends IOException {
+        public SeparationConflict() { super("同步记录与本机的「分别保留」决定冲突。两条本机记录均已保留。"); }
+    }
     public record Change(SyncState.Item previous, SyncState.Item incoming) {
         public boolean summaryChanged() { return previous == null || !previous.summary().equals(incoming.summary()); }
         public boolean deadlineChanged() { return previous == null || !previous.deadline().equals(incoming.deadline()); }
@@ -199,14 +204,48 @@ public final class LocalSync {
 
     public Prepared prepare(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
                             InstructionMemory memory) {
-        var journal = observe(current, redirects, rules, memory);
+        return prepare(current, redirects, rules, memory, Set.of());
+    }
+
+    public Prepared prepare(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,
+                            InstructionMemory memory, Collection<DuplicateResolution.Pair> separated) {
+        var projection = separated.isEmpty() ? current : new HashMap<>(current);
+        for (var pair : separated) {
+            var first = current.get(pair.first());
+            var other = current.get(pair.other());
+            if (first == null || other == null) continue;
+            boolean sameAction = first.actionKey != null && first.actionKey.equals(other.actionKey);
+            boolean sameAssignment = CourseLinks.assignmentMatch(first.assignmentKey, other.assignmentKey) > 0;
+            if (sameAction || sameAssignment) {
+                projection.put(pair.first(), new NativeItem(first.item, null));
+                projection.put(pair.other(), new NativeItem(other.item, null));
+            }
+        }
+        var journal = observe(projection, redirects, rules, memory);
         var aliases = new LinkedHashMap<UUID, UUID>();
-        current.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+        projection.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             var item = entry.getValue();
             var destination = item.assignmentKey == null ? actionId(workspace, item.actionKey) : null;
             if (destination != null) aliases.put(journal.links.get(entry.getKey()).id, destination);
         });
         return new Prepared(journal, journal.state.redirectActions(aliases));
+    }
+
+    public static void requireSeparate(ActionLayout layout, Collection<DuplicateResolution.Pair> pairs) throws SeparationConflict {
+        var transfers = layout.transfers();
+        if (transfers.isEmpty()) return;
+        for (var pair : pairs) {
+            if (redirected(pair.first(), transfers) == redirected(pair.other(), transfers)) throw new SeparationConflict();
+        }
+    }
+
+    private static long redirected(long id, Map<Long, Long> transfers) {
+        for (int remaining = transfers.size(); remaining > 0; remaining--) {
+            Long target = transfers.get(id);
+            if (target == null) break;
+            id = target;
+        }
+        return id;
     }
 
     public LocalSync observe(Map<Long, NativeItem> current, LongUnaryOperator redirects, SyncRules rules,

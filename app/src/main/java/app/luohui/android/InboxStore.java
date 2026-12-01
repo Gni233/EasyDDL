@@ -257,6 +257,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 var exchanged = prepared.outgoing().merge(incoming);
                 var active = exchanged.items();
                 var actionLayout = local.actionLayout(exchanged);
+                LocalSync.requireSeparate(actionLayout, syncSeparations(database));
                 var locations = actionLayout.locations();
                 actionLayout.transfers().forEach((from, to) -> {
                     mergeSyncedAction(database, from, to);
@@ -332,7 +333,26 @@ final class InboxStore extends SQLiteOpenHelper {
         attachRestored(database, workspace, dismissed);
         var rules = new SyncRules(preferences.rule(), preferences.itemRules());
         return local.prepare(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules,
-                preferences.instructionMemory());
+                preferences.instructionMemory(), syncSeparations(database));
+    }
+
+    void verifySync(UUID workspace, SyncState incoming) throws java.io.IOException {
+        var database = getReadableDatabase();
+        var separated = syncSeparations(database);
+        if (separated.isEmpty()) return;
+        try {
+            var journal = LocalSync.open(readSyncField(database, "stored"), workspace);
+            LocalSync.requireSeparate(journal.actionLayout(incoming), separated);
+        } catch (java.io.IOException unavailable) { throw unavailable; }
+        catch (Exception unavailable) { throw new java.io.IOException("无法核对本机同步记录。", unavailable); }
+    }
+
+    private static Set<DuplicateResolution.Pair> syncSeparations(SQLiteDatabase database) {
+        var pairs = new HashSet<DuplicateResolution.Pair>();
+        try (var rows = database.rawQuery("SELECT first_id, other_id FROM duplicate_separations", null)) {
+            while (rows.moveToNext()) pairs.add(new DuplicateResolution.Pair(rows.getLong(0), rows.getLong(1)));
+        }
+        return pairs;
     }
 
     private void mergeSyncedAction(SQLiteDatabase database, long from, long to) {

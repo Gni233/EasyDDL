@@ -202,6 +202,23 @@ public final class SyncStateCases {
         var layout = prepared.journal().actionLayout(migrated);
         require(layout.locations().get(canonical) == 1L && layout.transfers().equals(Map.of(2L, 1L))
                 && migrated.items().size() == 2 && layout.changed().contains(canonical), "a stable local row keeps its ID while an unrelated action remains");
+        var kept = List.of(DuplicateResolution.Pair.of(1L, 2L));
+        var protectedState = old.prepare(nativeItems, id -> id, rule, memory, kept);
+        require(protectedState.outgoing().items().size() == 3 && protectedState.outgoing().redirects().isEmpty()
+                && protectedState.journal().locations().get(first) == 1L && protectedState.journal().locations().get(second) == 2L,
+                "a local decision suppresses automatic shared identities only for that pair");
+        int[] writes = {0};
+        var remoteHead = new SyncExchange.Head("old-device", SyncEnvelope.seal(WORKSPACE, KEY, migrated));
+        try {
+            SyncExchange.exchange(WORKSPACE, KEY, protectedState.outgoing(), new SyncExchange.Repository() {
+                @Override public SyncExchange.Head read() { return remoteHead; }
+                @Override public boolean put(String revision, byte[] updated) { writes[0]++; return true; }
+            }, incoming -> LocalSync.requireSeparate(protectedState.journal().actionLayout(incoming), kept));
+            throw new AssertionError("a conflicting alias from another device was accepted");
+        } catch (LocalSync.SeparationConflict expected) {
+            require(writes[0] == 0 && protectedState.outgoing().items().size() == 3,
+                    "remote aliases in conflict with the local choice fail before either repository or inbox write");
+        }
         var changed = new SyncState.Item(title, new SyncState.Deadline(DUE + 60_000L, null, false), open, 30, web.receipts());
         var offline = old.state().edit(ANDROID, Map.of(second, changed), Set.of(), null);
         var combined = migrated.merge(offline);

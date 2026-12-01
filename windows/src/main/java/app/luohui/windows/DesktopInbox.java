@@ -322,6 +322,7 @@ final class DesktopInbox {
             var merged = prepared.outgoing().merge(incoming);
             var active = merged.items();
             var actionLayout = local.actionLayout(merged);
+            LocalSync.requireSeparate(actionLayout, keptApart);
             var locations = actionLayout.locations();
             var before = local.state().items();
             var working = new LinkedHashMap<Long, Item>();
@@ -373,7 +374,7 @@ final class DesktopInbox {
             transfers.putAll(homeworkTransfers);
             saveSync(journal, updated, next, nextRule, nextItems, nextMemory, transfers);
             return journal.state();
-        } catch (SyncState.NewerVersion update) {
+        } catch (SyncState.NewerVersion | LocalSync.SeparationConflict update) {
             throw update;
         } catch (Exception failure) {
             throw new IOException("无法写入本机同步数据。", failure);
@@ -383,7 +384,11 @@ final class DesktopInbox {
     private LocalSync.Prepared observeSync(UUID workspace) throws Exception {
         var local = LocalSync.open(syncJournal, workspace);
         return local.prepare(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
-                id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules), instructionMemory);
+                id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules), instructionMemory, keptApart);
+    }
+
+    void verifySync(UUID workspace, SyncState incoming) throws Exception {
+        if (!keptApart.isEmpty()) LocalSync.requireSeparate(LocalSync.open(syncJournal, workspace).actionLayout(incoming), keptApart);
     }
 
     private static Item mergeSyncedAction(Item survivor, Item duplicate) {

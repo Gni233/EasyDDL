@@ -7,6 +7,7 @@ import android.os.Looper;
 import app.luohui.core.GitHubAuthorization;
 import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
+import app.luohui.core.LocalSync;
 import app.luohui.core.SyncEnvelope;
 import app.luohui.core.SyncState;
 
@@ -157,6 +158,7 @@ final class AndroidSync {
         try (var inbox = new InboxStore(context)) {
             return session.sync(new GitHubSyncSession.Inbox() {
                 @Override public SyncState prepare(UUID workspace) throws Exception { return inbox.prepareSync(workspace); }
+                @Override public void verify(UUID workspace, SyncState incoming) throws IOException { inbox.verifySync(workspace, incoming); }
                 @Override public void apply(UUID workspace, SyncState incoming) throws Exception { inbox.applySync(workspace, incoming); }
             });
         }
@@ -218,7 +220,8 @@ final class AndroidSync {
         if (failure.getClass() == IOException.class || failure instanceof GitHubSync.SignInRequired
                 || failure instanceof GitHubSync.AppInstallationRequired
                 || failure instanceof GitHubSync.RepositoryAccessRequired
-                || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion) return failure.getMessage();
+                || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion
+                || failure instanceof LocalSync.SeparationConflict) return failure.getMessage();
         return "暂时无法同步，请检查网络后重试。";
     }
 }

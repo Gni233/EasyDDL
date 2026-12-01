@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.GitHubAuthorization;
 import app.luohui.core.GitHubSync;
 import app.luohui.core.GitHubSyncSession;
+import app.luohui.core.LocalSync;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncEnvelope;
 import app.luohui.core.SyncRules;
@@ -69,6 +70,13 @@ final class DesktopSync {
         nativeInbox = new GitHubSyncSession.Inbox() {
             @Override public SyncState prepare(UUID workspace) throws Exception {
                 return onUi(() -> inbox.prepareSync(workspace));
+            }
+
+            @Override public void verify(UUID workspace, SyncState incoming) throws IOException {
+                try { onUi(() -> { inbox.verifySync(workspace, incoming); return null; }); }
+                catch (IOException unavailable) { throw unavailable; }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); throw new IOException("已取消同步。", stopped); }
+                catch (Exception unavailable) { throw new IOException("无法核对本机同步记录。", unavailable); }
             }
 
             @Override public void apply(UUID workspace, SyncState incoming) throws Exception {
@@ -295,7 +303,8 @@ final class DesktopSync {
         if (failure.getClass() == IOException.class || failure instanceof GitHubSync.SignInRequired
                 || failure instanceof GitHubSync.AppInstallationRequired
                 || failure instanceof GitHubSync.RepositoryAccessRequired
-                || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion) return failure.getMessage();
+                || failure instanceof SyncEnvelope.KeyMismatch || failure instanceof SyncState.NewerVersion
+                || failure instanceof LocalSync.SeparationConflict) return failure.getMessage();
         return "暂时无法完成同步，请检查网络后重试。";
     }
 

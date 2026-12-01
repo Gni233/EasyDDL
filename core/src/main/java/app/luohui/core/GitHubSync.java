@@ -160,6 +160,10 @@ public final class GitHubSync {
     record BoundState(Binding binding, SyncState state) {}
 
     BoundState exchangeBound(Binding binding, String recoveryKey, SyncState local) throws IOException {
+        return exchangeBound(binding, recoveryKey, local, ignored -> {});
+    }
+
+    BoundState exchangeBound(Binding binding, String recoveryKey, SyncState local, SyncExchange.Validation validation) throws IOException {
         Objects.requireNonNull(binding);
         var account = account();
         ensureAccount(account, binding);
@@ -192,7 +196,7 @@ public final class GitHubSync {
             }
         };
         try {
-            var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target);
+            var merged = SyncExchange.exchange(binding.workspace, recoveryKey, local, target, validation);
             return new BoundState(target.current, merged);
         } catch (RepositoryAccessRequired denied) { throw installationOrAccessFailure(account, denied); }
     }

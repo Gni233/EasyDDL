@@ -24,6 +24,7 @@ public final class GitHubSyncSession {
 
     public interface Inbox {
         SyncState prepare(UUID workspace) throws Exception;
+        default void verify(UUID workspace, SyncState incoming) throws IOException {}
         void apply(UUID workspace, SyncState incoming) throws Exception;
     }
 
@@ -117,7 +118,8 @@ public final class GitHubSyncSession {
         var workspace = saved.binding.workspace();
         var local = inbox.prepare(workspace);
         try {
-            var synced = remote.apply(saved.token.access()).exchangeBound(saved.binding, saved.key, local);
+            var synced = remote.apply(saved.token.access()).exchangeBound(saved.binding, saved.key, local,
+                    incoming -> inbox.verify(workspace, incoming));
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             inbox.apply(workspace, synced.state());
             var checked = new Saved(saved.token, synced.binding(), saved.key, now.getAsLong(), false, false, false);

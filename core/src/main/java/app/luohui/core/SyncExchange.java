@@ -25,19 +25,30 @@ public final class SyncExchange {
         boolean put(String expectedRevision, byte[] ciphertext) throws IOException;
     }
 
+    @FunctionalInterface public interface Validation {
+        void check(SyncState candidate) throws IOException;
+    }
+
     private SyncExchange() {}
 
     public static SyncState exchange(UUID workspace, String recoveryKey, SyncState local, Repository repository) throws IOException {
+        return exchange(workspace, recoveryKey, local, repository, ignored -> {});
+    }
+
+    static SyncState exchange(UUID workspace, String recoveryKey, SyncState local, Repository repository,
+                              Validation validation) throws IOException {
         Objects.requireNonNull(local);
         var combined = local;
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             var head = repository.read();
+            SyncState remote = null;
             if (head != null) {
-                var remote = SyncEnvelope.open(workspace, recoveryKey, head.ciphertext());
+                remote = SyncEnvelope.open(workspace, recoveryKey, head.ciphertext());
                 try { combined = combined.merge(remote); }
                 catch (IllegalArgumentException invalid) { throw new IOException("同步版本冲突，已有数据保留。", invalid); }
-                if (combined.sameRevision(remote)) return combined;
             }
+            validation.check(combined);
+            if (remote != null && combined.sameRevision(remote)) return combined;
             byte[] encrypted = SyncEnvelope.seal(workspace, recoveryKey, combined);
             if (repository.put(head == null ? null : head.revision(), encrypted)) return combined;
         }
