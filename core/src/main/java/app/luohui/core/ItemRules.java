@@ -350,7 +350,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
     public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
     boolean hasOriginalTextRules() { return rules.stream().anyMatch(rule -> rule.originalText != null); }
-    boolean hasApplicationDeadlineMarkers() {
+    public boolean hasApplicationDeadlineMarkers() {
         return rules.stream().anyMatch(rule -> rule.application != null && !rule.deadlineMarker.isEmpty());
     }
 
