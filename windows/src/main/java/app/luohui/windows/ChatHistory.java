@@ -396,7 +396,11 @@ final class ChatHistory {
         if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
             pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(terms.size(), FIRST_DEPTH));
         }
-        if (automatic) searchSince = pass.since();
+        if (automatic && homework && !pass.since().equals("all")) {
+            // An in-progress pass can cross midnight. Keep its cursor while enforcing today's homework window in the client.
+            LocalDate resumedSince = LocalDate.parse(pass.since());
+            searchSince = resumedSince.isBefore(homeworkSince) ? homeworkSince.toString() : pass.since();
+        }
         String commandName = channel == Channel.QQ ? "qq-history" : "wechat-history";
         String protocol = channel.name();
         boolean courseScoped = channel == Channel.QQ && rule.currentQqCourses();
