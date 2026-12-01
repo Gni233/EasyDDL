@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
                               RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
                               ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal,
-                              List<ChatGroups.Filter> chatFilters) {
+                              List<ChatGroups.Filter> chatFilters, PendingWebsites.Correction websiteCorrection) {
     public InstructionPlan {
         chatFilters = List.copyOf(chatFilters);
     }
@@ -128,6 +128,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         this(before, intake, intakeText, items, requirement, website, group, query, action, adjustment, memoryProposal, List.of());
     }
 
+    public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
+                           RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
+                           ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal, List<ChatGroups.Filter> chatFilters) {
+        this(before, intake, intakeText, items, requirement, website, group, query, action, adjustment, memoryProposal, chatFilters, null);
+    }
+
     InstructionPlan withChatFilters(List<ChatGroups.Filter> filters, String instruction) {
         return new InstructionPlan(before, intake, intakeText, items, instruction, website, group, query, action,
                 adjustment, memoryProposal, filters);
@@ -162,6 +168,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     public boolean awaitsWebAddress() { return intake != null && intake.webAddress() != null && !intake.webAddress().waiting().isEmpty(); }
 
     public String addressPreview(IntakeConnections.Setup setup) {
+        if (websiteCorrection != null) return setup.connections().feedPreview();
         if (intake != null && intake.webAddress() != null && intakeText.isEmpty() && website == null && group == null) {
             return setup.connections().feedPreview();
         }
@@ -177,6 +184,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var resolution = new PendingWebAddress.Resolution(target, webReplyAddresses(address, before));
         return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), "")
                 .withWebAddress(PendingWebAddress.FILL, new PendingWebAddress.Change(List.of(), List.of(resolution)));
+    }
+
+    public static InstructionPlan correctWebsiteAddress(String address, Snapshot before, String id) {
+        var correction = PendingWebsites.correctAddress(before.pending(), before.feeds(), id, address);
+        return new InstructionPlan(before, null, "", null, PendingWebsites.CORRECT_ADDRESS, null, null, null, null, null, null, List.of(), correction);
     }
 
     private static List<String> webReplyAddresses(String address, Snapshot before) {
@@ -225,7 +237,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (!before.calendarAddressPending) throw new IllegalArgumentException("当前没有等待填写地址的日历。");
     }
     public boolean hasRuleChanges() {
-        return intake != null || website != null || group != null || adjustment != null || !chatFilters.isEmpty() || changesItems();
+        return intake != null || website != null || group != null || adjustment != null || websiteCorrection != null || !chatFilters.isEmpty() || changesItems();
     }
     public boolean stoppingOnly() {
         return website == null && group == null && chatFilters.isEmpty() && intake != null && intake.stop() != null && intake.calendar() == null && intake.webAddress() == null
@@ -237,6 +249,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     public IntakeConnections.Setup prepare(boolean retainOtherSources) {
+        if (websiteCorrection != null) return websiteCorrection.prepare(before);
         if (adjustment != null) return adjustment.prepare(before);
         var verb = INTAKE_VERB.matcher(Intake.normalize(intakeText));
         boolean additional = verb.find() && verb.group("additional") != null;
@@ -271,6 +284,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public InstructionMemory remember(IntakeConnections.Setup setup) {
         if (memoryProposal != null && !memoryProposal.readsNotes()) return memoryProposal.updated();
+        if (websiteCorrection != null) {
+            var candidate = websiteCorrection.replacement().candidate();
+            var name = new PublicWebSuggestions.WebsiteName(candidate.publisher(), candidate.section());
+            return before.memory.remember(requirement, "汇入范围 · " + name.label() + " · " + candidate.scope().summary(),
+                    List.of(RememberedWebsite.id(candidate.address())), List.of());
+        }
         if (adjustment != null) {
             return before.memory.remember(requirement, "汇入范围 · " + adjustment.target().label() + " · " + adjustment.after().summary(),
                     adjustment.websiteMemory(), adjustment.groupMemory(setup.rule()));
@@ -818,6 +837,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static InstructionPlan addressFollowUp(String text, Snapshot before) {
         String input = text.strip();
+        var correction = PendingWebsites.correctionReply(input, before);
+        if (correction != null) return correction;
         if (ADDRESS_START.matcher(input).find()) {
             String[] clauses = ADDRESS_BOUNDARY.split(input);
             if (clauses.length > 1) return addressBatch(clauses, before);

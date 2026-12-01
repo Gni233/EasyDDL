@@ -5485,15 +5485,40 @@ public final class Workbench {
         boolean enabled = inbox.rule().sources().contains(Source.IMPORT);
         var choices = new JList<>(waiting.stream().map(site -> site.summary(enabled, this::date)
                 + " · " + FeedChecks.label(site.candidate().address())).toArray(String[]::new));
+        choices.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         choices.setSelectedIndex(0);
+        String correct = PendingWebsites.CORRECT_ADDRESS;
+        var options = enabled ? new String[]{correct, "重试", "移除", "关闭"} : new String[]{correct, "移除", "关闭"};
         int option = JOptionPane.showOptionDialog(frame, new JScrollPane(choices), "待接入网页", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, new String[]{"重试", "移除", "关闭"}, "重试");
-        if (option < 0 || option > 1 || choices.getSelectedIndex() < 0) return;
+                JOptionPane.PLAIN_MESSAGE, null, options, "关闭");
+        if (option < 0 || option == options.length - 1 || choices.getSelectedIndex() < 0) return;
+        var site = waiting.get(choices.getSelectedIndex());
+        if (option == 0) {
+            correctPendingWebsite(site);
+            return;
+        }
         apply(() -> {
-            inbox.editPendingWebsite(waiting.get(choices.getSelectedIndex()).id(), option == 0);
+            inbox.editPendingWebsite(site.id(), "重试".equals(options[option]));
             updateWebStatus();
             checkPendingWebsite();
         });
+    }
+
+    private void correctPendingWebsite(PendingWebsites.Pending site) {
+        var candidate = site.candidate();
+        var form = column(PAPER);
+        var input = new JTextField(candidate.address(), 38);
+        input.selectAll();
+        add(form, wrapped(candidate.publisher() + " · " + candidate.scope().summary(), PAPER), 5);
+        add(form, label("公开官网或栏目的 HTTPS 地址", 13, INK, false), 5);
+        add(form, input, 0);
+        while (ask(PendingWebsites.CORRECT_ADDRESS, form, "保存")) {
+            try {
+                var plan = InstructionPlan.correctWebsiteAddress(input.getText(), inbox.ruleSnapshot(), site.id());
+                applyIntakePlan(plan, plan.prepare(), IntakeConnections.Course.NONE);
+                return;
+            } catch (IllegalArgumentException invalid) { error(invalid.getMessage()); }
+        }
     }
 
     private void checkPendingWebsite() {

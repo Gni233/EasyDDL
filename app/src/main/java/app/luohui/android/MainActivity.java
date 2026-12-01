@@ -37,6 +37,7 @@ import app.luohui.core.FeedReader;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.PendingWebAddress;
+import app.luohui.core.PendingWebsites;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeExamples;
 import app.luohui.core.IntakeFeedback;
@@ -3811,13 +3812,36 @@ public final class MainActivity extends Activity {
             ui.add(source, ui.text(site.summary(enabled, Reminders::date), 14, Paper.INK, true), 0);
             ui.add(source, ui.text(FeedChecks.label(site.candidate().address()), 12, Paper.MUTED, false), 3);
             var actions = ui.row();
-            if (enabled) actions.addView(ui.button("重试", true, () -> editPendingWebsite(dialog, site.id(), true)));
+            actions.addView(ui.button(PendingWebsites.CORRECT_ADDRESS, true, () -> {
+                dialog.dismiss();
+                correctPendingWebsite(site);
+            }));
+            if (enabled) ui.marginButton(actions, ui.button("重试", false, () -> editPendingWebsite(dialog, site.id(), true)));
             ui.marginButton(actions, ui.button("移除", false, () -> editPendingWebsite(dialog, site.id(), false)));
             ui.add(source, actions, 4);
             ui.add(content, source, 10);
         }
         dialog.setView(scrollDialog(content));
         dialog.show();
+    }
+
+    private void correctPendingWebsite(PendingWebsites.Pending site) {
+        var candidate = site.candidate();
+        var content = dialogContent();
+        ui.add(content, ui.text(candidate.publisher() + " · " + candidate.scope().summary(), 14, Paper.INK, true), 0);
+        ui.add(content, ui.text("公开官网或栏目的 HTTPS 地址", 13, Paper.MUTED, false), 8);
+        var input = field("https://", candidate.address(), 1);
+        input.setSelectAllOnFocus(true);
+        ui.add(content, input, 4);
+        var dialog = new AlertDialog.Builder(this).setTitle(PendingWebsites.CORRECT_ADDRESS).setView(scrollDialog(content))
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var plan = InstructionPlan.correctWebsiteAddress(input.getText().toString(), preferences.ruleSnapshot(), site.id());
+                dialog.dismiss();
+                applyIntakePlan(plan, plan.prepare(), IntakeConnections.Course.NONE);
+            } catch (IllegalArgumentException invalid) { input.setError(invalid.getMessage()); }
+        });
     }
 
     private void editPendingWebsite(AlertDialog dialog, String id, boolean retry) {

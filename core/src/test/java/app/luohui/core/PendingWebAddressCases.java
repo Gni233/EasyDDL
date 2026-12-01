@@ -91,7 +91,64 @@ public final class PendingWebAddressCases {
         require(custom.pendingWebAddressesAfter().get(0).scope().topicKeywords().equals(List.of("设备借用")) && custom.prepare().rule().equals(rule),
                 "model-created topic scope applies only after attaching the missing address");
         completeSeveral(before);
+        correctNamedWebsite(before);
         System.out.println("PendingWebAddressCases passed");
+    }
+
+    private static void correctNamedWebsite(InstructionPlan.Snapshot before) throws Exception {
+        String wrong = "https://old.example.org/";
+        String corrected = "https://faculty.example.org/index/tzgg.htm";
+        String root = "https://faculty.example.org/";
+        String publisher = "示例大学商学院";
+        var notices = new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("研讨会"), List.of("广告"), List.of(), false, true);
+        var wrongNotice = new PublicWebSuggestions.Candidate(publisher, wrong, notices, PublicWebSuggestions.Section.NOTICES);
+        var news = new PublicWebSuggestions.Candidate(publisher, "https://news.example.org/", MANUALS, PublicWebSuggestions.Section.NEWS);
+        var waiting = PendingWebsites.approve(List.of(), List.of(wrongNotice, news), List.of(), before.feeds());
+        var oldAttempt = new PendingWebsites.Attempt(waiting.get(0), null, "网页源返回 HTTP 503。", true);
+        var backedOff = PendingWebsites.complete(before.intake(), before.feeds(), waiting, oldAttempt, 1000L).pending();
+        require(backedOff.get(0).nextCheck() == 901000L && backedOff.get(1).equals(waiting.get(1)), "temporary failure retries only the failed website");
+
+        var memory = before.memory().remember("跟进示例大学商学院官网通知公告", "汇入范围", List.of(RememberedWebsite.id(wrong)), List.of());
+        var snapshot = new InstructionPlan.Snapshot(before.intake(), before.feeds(), backedOff, before.items(), memory);
+        var plan = InstructionPlan.model("fixture", "把示例大学商学院官网通知公告的地址改成 " + corrected, snapshot,
+                request -> { throw new AssertionError("a literal correction does not need the model"); });
+        var preview = plan.prepare();
+        var changed = preview.pending().get(0);
+        require(preview.rule().equals(snapshot.intake()) && preview.feeds().equals(snapshot.feeds())
+                        && preview.pending().get(1).equals(waiting.get(1)) && !changed.id().equals(backedOff.get(0).id())
+                        && changed.nextCheck() == 0 && changed.attempts() == 0 && changed.candidate().scope().equals(notices)
+                        && changed.candidate().section() == PublicWebSuggestions.Section.NOTICES
+                        && changed.candidate().address().equals(corrected) && plan.addressPreview(preview).contains("排除 广告"),
+                "replace exactly one candidate, reset its check, and preserve all of its prior criteria");
+        require(PendingWebsites.decode(PendingWebsites.encode(preview.pending())).equals(preview.pending()), "corrected recipe persists");
+        require(PendingWebsites.complete(preview.rule(), preview.feeds(), preview.pending(), new PendingWebsites.Attempt(backedOff.get(0),
+                        new PublicWebSuggestions.Verified(wrong, notices, wrong), "", false), 2000L) == null,
+                "a late successful check for the previous address cannot reconnect it");
+
+        var reference = InstructionPlan.local("把刚才那个网页的网址换成 " + corrected, snapshot);
+        require(reference.prepare().pending().get(0).candidate().equals(changed.candidate()), "the remembered candidate stays editable");
+        for (String request : List.of("把示例大学商学院的地址改成 " + corrected,
+                "把示例大学商学院通知公告的地址改成 HTTPS://OLD.EXAMPLE.ORG:443",
+                "把示例大学商学院通知公告的地址改成 " + corrected + "?token=fixture-secret",
+                "把示例大学商学院通知公告的地址改成 https://127.0.0.1/",
+                "把示例大学商学院通知公告的地址改成 https://news.example.org/")) {
+            try {
+                InstructionPlan.local(request, snapshot);
+                throw new AssertionError("ambiguous or invalid correction should be refused: " + request);
+            } catch (IllegalArgumentException expected) { require(!expected.getMessage().isBlank(), "invalid correction gets feedback"); }
+        }
+
+        var clash = PendingWebsites.complete(preview.rule(), preview.feeds(), preview.pending(), new PendingWebsites.Attempt(changed,
+                new PublicWebSuggestions.Verified(preview.feeds().get(0), notices, root), "", false), 2000L);
+        require(!clash.connected() && clash.rule().equals(preview.rule()) && clash.pending().get(0).problem().contains("已接入"),
+                "discovery cannot overwrite a different existing source");
+        var connected = PendingWebsites.complete(preview.rule(), preview.feeds(), preview.pending(), new PendingWebsites.Attempt(changed,
+                new PublicWebSuggestions.Verified(corrected, notices, root), "", false), 2000L);
+        var after = new InstructionPlan.Snapshot(connected.rule(), connected.feeds(), connected.pending(), before.items(), plan.remember(preview));
+        require(connected.connected() && connected.pending().equals(List.of(waiting.get(1)))
+                        && connected.rule().webScopes().get(corrected).equals(notices) && RememberedWebsite.resolve(after).address().equals(corrected)
+                        && PublicWebSync.publicationOrigin(connected.rule(), corrected).equals("https://faculty.example.org"),
+                "the confirmed route becomes active and subsequent instructions recognize it");
     }
 
     private static void completeSeveral(InstructionPlan.Snapshot before) throws Exception {

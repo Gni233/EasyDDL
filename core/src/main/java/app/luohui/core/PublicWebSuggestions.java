@@ -50,7 +50,7 @@ public final class PublicWebSuggestions {
         }
         public String preview() { return publisher + " · " + scope.summary() + "\n" + address; }
     }
-    public record Verified(String address, Intake.Scope scope) {}
+    public record Verified(String address, Intake.Scope scope, String discoveryAddress) {}
 
     private PublicWebSuggestions() {}
 
@@ -92,8 +92,20 @@ public final class PublicWebSuggestions {
 
     public static Verified verify(Candidate candidate, FeedDiscovery.Connections connections) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        String address = FeedDiscovery.verifyPublic(candidate, guarded(connections), until);
-        return new Verified(address, candidate.scope());
+        var checked = guarded(connections);
+        String address = FeedDiscovery.verifyPublic(candidate, checked, until);
+        String discovery = candidate.address();
+        if (address.equals(discovery) && !PublicWebSync.validKey(discovery)) {
+            var root = new Candidate(candidate.publisher(), FeedReader.address(discovery).resolve("/").toString(), candidate.scope(), candidate.section());
+            try {
+                if (address.equals(FeedDiscovery.verifyPublic(root, checked, until))) discovery = root.address();
+            } catch (InterruptedException cancelled) {
+                throw cancelled;
+            } catch (Exception unavailable) {
+                // The confirmed section remains usable here when the homepage cannot rediscover it.
+            }
+        }
+        return new Verified(address, candidate.scope(), discovery);
     }
 
     public static FeedDiscovery.Connections guarded(FeedDiscovery.Connections connections) {
