@@ -60,15 +60,16 @@ final class ModelClient {
     }
 
     void configure(String url, String model, String suppliedKey) throws Exception {
-        var draft = draft(url, model, suppliedKey);
+        var draft = draft(url, model);
+        String secret = pastedKey(suppliedKey);
         synchronized (MODEL_SETTINGS) {
             Configuration old = configuration();
             SharedPreferences.Editor editor = store.edit().putString("url", draft.url()).putString("model", draft.model());
             if (!old.url().equals(draft.url())) editor.remove("encrypted").remove("iv");
-            if (!suppliedKey.trim().isEmpty()) {
+            if (!secret.isEmpty()) {
                 Cipher cipher = Cipher.getInstance(CIPHER);
                 cipher.init(Cipher.ENCRYPT_MODE, key(true));
-                String ciphertext = Base64.encodeToString(cipher.doFinal(suppliedKey.trim().getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+                String ciphertext = Base64.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
                 editor.putString("encrypted", ciphertext).putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP));
             }
             editor.apply();
@@ -80,22 +81,36 @@ final class ModelClient {
     }
 
     void testConnection(String url, String model, String suppliedKey) throws Exception {
-        var draft = draft(url, model, suppliedKey);
-        String secret = suppliedKey.trim();
+        var draft = draft(url, model);
+        String secret = pastedKey(suppliedKey);
         if (secret.isEmpty()) synchronized (MODEL_SETTINGS) {
             if (configuration().url().equals(draft.url())) secret = readSecret();
         }
         ModelConnection.checkTestReply(complete(URI.create(draft.url()), ModelConnection.testRequest(draft.model()).toString(), secret, 4_000, 10_000));
     }
 
-    private static Configuration draft(String url, String model, String suppliedKey) {
+    private static Configuration draft(String url, String model) {
         URI endpoint = endpoint(url);
         String name = model.trim();
         if (name.isEmpty() || name.length() > 160) throw new IllegalArgumentException("请输入模型名称。");
-        if (suppliedKey.length() > 2_048 || suppliedKey.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException("API Key 格式无效。");
-        }
         return new Configuration(endpoint.toString(), name);
+    }
+
+    static String pastedKey(String value) {
+        int first = 0;
+        int end = value.length();
+        while (first < end && pastePadding(value.charAt(first))) first++;
+        while (end > first && pastePadding(value.charAt(end - 1))) end--;
+        String secret = value.substring(first, end);
+        if (secret.length() > 2_048) throw new IllegalArgumentException("API Key 超出可保存长度。");
+        if (secret.chars().anyMatch(c -> Character.isISOControl(c) || pastePadding(c))) {
+            throw new IllegalArgumentException("API Key 含空格、换行或不可见字符，请只粘贴密钥。");
+        }
+        return secret;
+    }
+
+    private static boolean pastePadding(int character) {
+        return Character.isWhitespace(character) || Character.isSpaceChar(character) || character == '\ufeff' || character == '\u200b';
     }
 
     HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {

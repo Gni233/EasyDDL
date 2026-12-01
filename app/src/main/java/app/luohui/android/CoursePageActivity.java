@@ -14,11 +14,14 @@ import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.ByteArrayInputStream;
 
 public final class CoursePageActivity extends Activity {
     static final String ADDRESS = "courseAddress";
@@ -38,6 +41,8 @@ public final class CoursePageActivity extends Activity {
     private String detailScript;
     private String lastWorkDetail;
     private int pageGeneration;
+    private boolean campusHandoffQueued;
+    private volatile String campusPortalAddress;
     private boolean automaticStarted;
     private boolean refreshEntry;
     private boolean resolvingDiscovery;
@@ -107,8 +112,10 @@ public final class CoursePageActivity extends Activity {
         CourseDiscovery.configure(page);
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (!request.isForMainFrame()) return false;
                 String link = request.getUrl().toString();
+                if (!request.isForMainFrame()) {
+                    return followCampusHandoff(view, CourseLinks.campusHandoff(view.getUrl(), link));
+                }
                 String secure = CourseLinks.secureCourseTarget(link);
                 if (provider.accepts(secure) || CourseLinks.authenticationPage(secure)) {
                     if (link.equals(secure)) return false;
@@ -118,13 +125,30 @@ public final class CoursePageActivity extends Activity {
                 if (request.hasGesture()) LinkRouter.external(CoursePageActivity.this, link);
                 return true;
             }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String portal = campusPortalAddress;
+                if (portal == null || request.isForMainFrame() || !"GET".equals(request.getMethod()) || !frameDocument(request)) return null;
+                String target = CourseLinks.campusHandoff(portal, request.getUrl().toString());
+                if (target == null) return null;
+                view.post(() -> {
+                    if (!isFinishing() && !isDestroyed() && portal.equals(campusPortalAddress)) followCampusHandoff(view, target);
+                });
+                return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+            }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageGeneration++;
+                campusHandoffQueued = false;
+                campusPortalAddress = connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url) ? url : null;
                 lastWorkDetail = null;
             }
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
-                if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
+                if (!url.equals(view.getUrl())) return;
+                if (connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url)) {
+                    findCampusHandoff(view, pageGeneration, 0);
+                    return;
+                }
+                if (!CourseLinks.studyPage(url)) return;
                 if (recoveryScope == null && notice == null) importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
                         && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
@@ -153,6 +177,63 @@ public final class CoursePageActivity extends Activity {
             });
         }
     }
+
+    private static boolean frameDocument(WebResourceRequest request) {
+        String destination = null;
+        String accepts = null;
+        for (var header : request.getRequestHeaders().entrySet()) {
+            if (header.getKey().equalsIgnoreCase("Sec-Fetch-Dest")) destination = header.getValue();
+            if (header.getKey().equalsIgnoreCase("Accept")) accepts = header.getValue();
+        }
+        if (destination != null) return destination.equals("iframe") || destination.equals("frame");
+        return accepts != null && accepts.contains("text/html");
+    }
+
+    private boolean followCampusHandoff(WebView view, String target) {
+        if (!connecting || provider != Provider.UCAS || target == null) return false;
+        if (campusHandoffQueued) return true;
+        campusHandoffQueued = true;
+        int generation = pageGeneration;
+        view.post(() -> {
+            if (!isFinishing() && !isDestroyed() && generation == pageGeneration) view.loadUrl(target);
+        });
+        return true;
+    }
+
+    private void findCampusHandoff(WebView view, int generation, int attempt) {
+        view.postDelayed(() -> {
+            if (!currentCampusPortal(view, generation)) return;
+            view.evaluateJavascript(CAMPUS_HANDOFF, raw -> {
+                if (!currentCampusPortal(view, generation)) return;
+                var result = CourseDiscovery.object(raw);
+                String target = result == null ? null : CourseLinks.campusHandoff(view.getUrl(), result.optString("address"));
+                if (!followCampusHandoff(view, target) && attempt < 8) findCampusHandoff(view, generation, attempt + 1);
+            });
+        }, attempt == 0 ? 100 : 450);
+    }
+
+    private boolean currentCampusPortal(WebView view, int generation) {
+        return !isFinishing() && !isDestroyed() && !campusHandoffQueued && pageGeneration == generation
+                && CourseLinks.campusPortal(view.getUrl());
+    }
+
+    private static final String CAMPUS_HANDOFF = """
+            (function find(doc, depth) {
+              if (depth > 2 || !doc.body) return null;
+              if (doc.body.innerText.replace(/\\s/g, '').includes('正在跳转至业务系统')) {
+                for (const link of doc.querySelectorAll('a[href]')) {
+                  if (link.textContent.trim() === '这里' && /^https?:/i.test(link.href)) return {address: link.href};
+                }
+              }
+              for (const frame of Array.from(doc.querySelectorAll('iframe,frame')).slice(0, 12)) {
+                try {
+                  const destination = frame.contentDocument && find(frame.contentDocument, depth + 1);
+                  if (destination) return destination;
+                } catch (unavailable) { }
+              }
+              return null;
+            })(document, 0)
+            """;
 
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);

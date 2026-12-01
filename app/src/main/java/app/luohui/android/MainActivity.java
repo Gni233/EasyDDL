@@ -3921,7 +3921,7 @@ public final class MainActivity extends Activity {
                 render(true);
                 toast("模型配置已保存");
             } catch (Exception invalid) {
-                url.setError(invalid instanceof IllegalArgumentException ? invalid.getMessage() : "无法保存 API Key。");
+                state.setText(invalid instanceof IllegalArgumentException ? invalid.getMessage() : "无法保存 API Key。");
             }
         });
     }

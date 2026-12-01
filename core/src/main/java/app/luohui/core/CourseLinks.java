@@ -11,6 +11,9 @@ public final class CourseLinks {
     public static final String CHAOXING = "https://i.chaoxing.com/";
     public static final String UCAS = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
     public static final String UCAS_CATALOG = "https://mooc.ucas.edu.cn/courselist/mycourse";
+    private static final String UCAS_COURSES = "mooc.ucas.edu.cn";
+    private static final String UCAS_PASSPORT = "passport.mooc.ucas.edu.cn";
+    private static final String UCAS_LEGACY = "ecourse.ucas.ac.cn";
 
     public enum Provider {
         CHAOXING("学习通", CourseLinks.CHAOXING, CourseLinks.CHAOXING),
@@ -30,7 +33,7 @@ public final class CourseLinks {
             URI url = https(address);
             if (url == null || !coursePage(address)) return false;
             String host = url.getHost().toLowerCase(Locale.ROOT);
-            boolean campus = host.equals("sep.ucas.ac.cn") || host.endsWith(".ucas.edu.cn");
+            boolean campus = sepHost(host) || host.endsWith(".ucas.edu.cn");
             return (this == UCAS) == campus;
         }
     }
@@ -41,8 +44,8 @@ public final class CourseLinks {
         URI url = https(address);
         if (url == null) return false;
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        return host.equals("chaoxing.com") || host.endsWith(".chaoxing.com") || host.equals("mooc.ucas.edu.cn")
-                || host.equals("mooc.mooc.ucas.edu.cn") || host.equals("sep.ucas.ac.cn");
+        return host.equals("chaoxing.com") || host.endsWith(".chaoxing.com") || host.equals(UCAS_COURSES)
+                || host.equals("mooc.mooc.ucas.edu.cn") || host.equals(UCAS_PASSPORT) || sepHost(host);
     }
 
     public static boolean authenticationPage(String address) {
@@ -50,8 +53,23 @@ public final class CourseLinks {
         if (url == null || !coursePage(address)) return false;
         String host = url.getHost().toLowerCase(Locale.ROOT);
         String path = url.getPath().toLowerCase(Locale.ROOT);
-        return host.equals("sep.ucas.ac.cn") || host.matches("^(?:passport[0-9]*|sso|cas)\\..*")
+        return sepHost(host) || host.matches("^(?:passport[0-9]*|sso|cas)\\..*")
                 || path.matches(".*(?:login|signin|passport|captcha).*");
+    }
+
+    public static boolean campusPortal(String address) {
+        URI uri = https(address);
+        return uri != null && sepHost(uri.getHost().toLowerCase(Locale.ROOT));
+    }
+
+    public static String campusHandoff(String current, String address) {
+        if (!campusPortal(current)) return null;
+        String target = secureCourseTarget(address);
+        return Provider.UCAS.accepts(target) && !campusPortal(target) ? target : null;
+    }
+
+    private static boolean sepHost(String host) {
+        return host.equals("sep.ucas.ac.cn") || host.equals("sep.ucas.edu.cn");
     }
 
     public static boolean studyPage(String address) {
@@ -79,11 +97,18 @@ public final class CourseLinks {
 
     public static String secureCourseTarget(String address) {
         if (coursePage(address)) return address;
-        if (address != null && address.regionMatches(true, 0, "http://", 0, 7)) {
-            String secure = "https://" + address.substring(7);
-            if (coursePage(secure)) return secure;
-        }
-        return null;
+        if (address == null || address.length() > 4096) return null;
+        URI uri;
+        try { uri = URI.create(address); }
+        catch (IllegalArgumentException invalid) { return null; }
+        boolean http = "http".equalsIgnoreCase(uri.getScheme());
+        boolean https = "https".equalsIgnoreCase(uri.getScheme());
+        if ((!http && !https) || uri.getHost() == null || uri.getUserInfo() != null
+                || uri.getPort() != -1 && uri.getPort() != (http ? 80 : 443)) return null;
+        String host = uri.getHost().equalsIgnoreCase(UCAS_LEGACY) ? UCAS_COURSES : uri.getHost();
+        String secure = "https://" + host + uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery())
+                + (uri.getRawFragment() == null ? "" : "#" + uri.getRawFragment());
+        return coursePage(secure) ? secure : null;
     }
 
     public static String assignmentKey(String address) {
