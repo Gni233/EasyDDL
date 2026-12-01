@@ -538,7 +538,25 @@ final class DesktopInbox {
         if (item.kind == Kind.HOMEWORK) return homeworkDeadline(item, markers);
         var originals = deadlineEvidence(item);
         var marked = HomeworkDates.explainMarked(originals, zone, markers);
+        if (item.kind == Kind.OTHER && item.due == null && item.correctedDeadline() == null
+                && marked.date() == null && marked.proofs().isEmpty() && rules.hasApplicationDeadlineMarkers()) {
+            return HomeworkDates.explainApplicationMarked(applicationDeadlineEvidence(item), zone, rules, item.kind);
+        }
         return learnedSignup && marked.proofs().isEmpty() ? HomeworkTiming.signupDeadline(originals, zone, homeworkPatterns.timing()) : marked;
+    }
+
+    private List<HomeworkDates.ApplicationEvidence> applicationDeadlineEvidence(Item item) {
+        var settings = applicationSettings.decoded();
+        var boundApps = settings == null ? Set.<String>of() : settings.bindings().keySet();
+        var evidence = new ArrayList<HomeworkDates.ApplicationEvidence>();
+        for (var source : item.evidence) {
+            if (source.channel != Channel.APP || source.approximate) continue;
+            var original = new HomeworkDates.Evidence(source.body, source.time, ItemRules.Source.APP, "", source.key);
+            for (var key : agendaReceipts(source, boundApps).keySet()) {
+                evidence.add(new HomeworkDates.ApplicationEvidence(key, original));
+            }
+        }
+        return evidence;
     }
 
     DeadlineBasis deadlineBasis(Item item, CourseRoster roster) {

@@ -2329,7 +2329,29 @@ final class InboxStore extends SQLiteOpenHelper {
         var evidence = deadlineEvidence(originals);
         var zone = ZoneId.systemDefault();
         var marked = HomeworkDates.explainMarked(evidence, zone, markers);
+        if (entry.kind() == Intake.Kind.OTHER && entry.due() == null && entry.correctedDeadline() == null
+                && marked.date() == null && marked.proofs().isEmpty() && rules.hasApplicationDeadlineMarkers()) {
+            return HomeworkDates.explainApplicationMarked(applicationDeadlineEvidence(originals), zone, rules, entry.kind());
+        }
         return learnedSignup && marked.proofs().isEmpty() ? HomeworkTiming.signupDeadline(evidence, zone, learned.timing()) : marked;
+    }
+
+    private List<HomeworkDates.ApplicationEvidence> applicationDeadlineEvidence(List<Evidence> originals) {
+        var evidence = new ArrayList<HomeworkDates.ApplicationEvidence>();
+        Set<String> legacyApps = null;
+        for (var source : originals) {
+            if (source.source() != Intake.Source.APP || source.web()) continue;
+            var boundApps = Set.<String>of();
+            if (source.provenance() == null || source.provenance().isEmpty()) {
+                if (legacyApps == null) legacyApps = preferences.appNotices().keySet();
+                boundApps = legacyApps;
+            }
+            var original = new HomeworkDates.Evidence(source.body(), source.timestamp(), ItemRules.Source.APP, "", source.key());
+            for (var key : agendaReceipts(source, boundApps).keySet()) {
+                evidence.add(new HomeworkDates.ApplicationEvidence(key, original));
+            }
+        }
+        return evidence;
     }
 
     DeadlineBasis deadlineBasis(Entry entry, ItemRules rules, CourseRoster roster) {
