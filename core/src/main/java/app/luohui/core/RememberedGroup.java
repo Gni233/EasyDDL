@@ -4,10 +4,12 @@ import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Scope;
 import app.luohui.core.Intake.Source;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public record RememberedGroup(Source source, String group, Scope scope, ChatGroups.Addition addition) {
     private static final Pattern REFERENCE = Pattern.compile("(?:刚才|方才|上次|之前|前面)(?:\\s*(?:说的|提到的|确认的|接入的|汇入的|追加的|设置的|的))?"
@@ -168,9 +170,9 @@ public record RememberedGroup(Source source, String group, Scope scope, ChatGrou
     }
 
     static List<String> identities(Rule rule, ChatGroups.Filter filter) {
-        return configured(rule).stream().filter(target -> target.source == filter.source()
+        return Collections.unmodifiableList(configured(rule).stream().filter(target -> target.source == filter.source()
                         && ChatGroups.key(target.group).equals(ChatGroups.key(filter.group())) && !filter.selected(target.scope.kinds()).isEmpty())
-                .map(RememberedGroup::identity).distinct().toList();
+                .map(RememberedGroup::identity).distinct().collect(Collectors.toList()));
     }
 
     private String identity() {

@@ -112,7 +112,8 @@ public final class DuplicateReview {
         return switch (item.target.kind()) {
             case HOMEWORK -> new Facts(item, HomeworkMatch.describe(item.target.title(), item.saved.link(), item.updated,
                     originals.stream().map(source -> new HomeworkMatch.Original(source.context, source.body, source.link, source.course,
-                            false, source.source == ItemRules.Source.WEB)).toList(), learned), Set.of(), Set.of(), List.of());
+                            false, source.source == ItemRules.Source.WEB)).collect(java.util.stream.Collectors.toList()), learned),
+                    Set.of(), Set.of(), List.of());
             case EVENT -> new Facts(item, null, signupNames(item), signupForms(item, zone), List.of());
             case REFERENCE, OTHER -> new Facts(item, null, titleNames(item), Set.of(), originals.stream().map(Original::notice)
                     .map(source -> NoticeCopies.proof(source, item.saved.due())).filter(Objects::nonNull)

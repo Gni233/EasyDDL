@@ -242,7 +242,7 @@ public final class SourceCoverage {
         var hits = feeds.stream().filter(address -> {
             var alias = rule.websiteNames().get(address);
             return Intake.normalize(websiteLabel(address, rule)).equals(name) || alias != null && Intake.normalize(alias.publisher()).equals(name);
-        }).distinct().toList();
+        }).distinct().collect(Collectors.toList());
         if (hits.size() > 1) throw new IllegalArgumentException("找到同名网页，请写明要核对的网址。");
         if (hits.isEmpty()) return new Named(Intake.Source.IMPORT, "", label);
         var hit = hits.get(0);

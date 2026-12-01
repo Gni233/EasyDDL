@@ -480,7 +480,8 @@ public final class Intake {
             var kept = sameScope ? scopes : retainFilters(Collections.emptyMap(), scopes, selected, types, words, keywords.equals(words));
             return new Rule(selected, types, hours, changes, words, kept,
                     updatedGroups(selected, Collections.emptyMap()), webScopes, verifiedWebsites, currentQqCourses, excluded, topicKeywords,
-                    chatAdditions.stream().filter(addition -> selected.contains(addition.source()) || !sources.contains(addition.source())).toList(),
+                    chatAdditions.stream().filter(addition -> selected.contains(addition.source()) || !sources.contains(addition.source()))
+                            .collect(Collectors.toList()),
                     websiteNames, courseProviders, requireAllKeywords && keywords.equals(words));
         }
 
@@ -490,7 +491,8 @@ public final class Intake {
             return new Rule(sources, kinds, reminderHours, notifyChanges, keywords, scopes,
                     previous.updatedGroups(sources, changes), webScopes, verifiedWebsites,
                     automatic || previous.currentQqCourses && !changes.containsKey(Source.QQ), excludedKeywords, topicKeywords,
-                    previous.chatAdditions.stream().filter(addition -> !explicitlyReplaces(instruction, addition.source())).toList(),
+                    previous.chatAdditions.stream().filter(addition -> !explicitlyReplaces(instruction, addition.source()))
+                            .collect(Collectors.toList()),
                     websiteNames, previous.courseProviders, requireAllKeywords);
         }
 

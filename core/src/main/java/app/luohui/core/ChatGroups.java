@@ -67,7 +67,7 @@ public final class ChatGroups {
 
         Intake.Rule apply(Intake.Rule current) {
             var routes = current.chatRoutes(source, group);
-            var used = routes.stream().filter(route -> !selected(route.kinds()).isEmpty()).toList();
+            var used = routes.stream().filter(route -> !selected(route.kinds()).isEmpty()).collect(Collectors.toList());
             var missing = kinds();
             for (var route : used) missing.removeAll(route.kinds());
             var addedKeywords = keywords == null ? List.<String>of() : keywords;
@@ -99,7 +99,7 @@ public final class ChatGroups {
                     additions.add(old);
                     continue;
                 }
-                var others = old.groups().stream().filter(name -> !key(name).equals(target)).toList();
+                var others = old.groups().stream().filter(name -> !key(name).equals(target)).collect(Collectors.toList());
                 if (!others.isEmpty()) additions.add(new Addition(source, others, old.scope(), false, old.requiresCourseMatch()));
             }
             boolean first = true;

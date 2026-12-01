@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Carries confirmed public discovery recipes. Each receiving device checks the publisher before using a new source. */
 public final class PublicWebSync {
@@ -215,7 +216,7 @@ public final class PublicWebSync {
     }
 
     public static String encodeRemembered(Set<String> keys) {
-        return String.join("\n", keys.stream().sorted().toList());
+        return keys.stream().sorted().collect(Collectors.joining("\n"));
     }
 
     public static Set<String> decodeRemembered(String encoded) {

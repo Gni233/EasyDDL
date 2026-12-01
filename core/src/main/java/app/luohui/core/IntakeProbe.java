@@ -134,7 +134,7 @@ public final class IntakeProbe {
             var section = new Sample(sample.source(), sample.origin(), part.body(), sample.sent());
             var candidate = Intake.parse(section.source().intake, section.origin(), section.body(), time, zone, null);
             return new Section(section, part.kind(), candidate.title(), check.apply(section));
-        }).toList();
+        }).collect(Collectors.toList());
         return new Report(null, List.of(), List.of(), sections);
     }
 

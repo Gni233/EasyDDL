@@ -339,7 +339,8 @@ public final class FeedDiscovery {
         for (var entry : loaded.entries()) {
             if (GeneralItems.schedulePublication(entry.feed())) strong.add(GeneralItems.linkKey(entry.articleAddress()));
         }
-        var added = schedules.stream().filter(entry -> !strong.contains(GeneralItems.linkKey(entry.articleAddress()))).toList();
+        var added = schedules.stream().filter(entry -> !strong.contains(GeneralItems.linkKey(entry.articleAddress())))
+                .collect(java.util.stream.Collectors.toList());
         if (added.isEmpty()) return loaded;
         var typed = new HashSet<String>();
         added.forEach(entry -> typed.add(GeneralItems.linkKey(entry.articleAddress())));
