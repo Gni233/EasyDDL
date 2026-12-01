@@ -28,7 +28,9 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final Pattern QUESTION = Pattern.compile("有哪些|有哪几|还有什么|有什么|有啥|有没有|还有多少|有多少|有几(?:条|项|个)|还剩(?:哪些|多少)|发生了什么");
     private static final Pattern ACTIVITY = Pattern.compile("变化|变动|动态|发生了什么");
     private static final Pattern TYPES = Pattern.compile("改期|延期|推迟|(?<!已)取消|重新开放|恢复报名|恢复日程|恢复(?=了|的|[？?。！!]*$)|日历缺席|从日历移除");
-    static final String PERIOD_WORDS = "过期|逾期|今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天";
+    private static final String NEXT_SEVEN_DAYS = "(?:未来|接下来)(?:[七7]天|[一1]周)";
+    private static final Pattern NEXT_SEVEN_DAYS_PATTERN = Pattern.compile(NEXT_SEVEN_DAYS);
+    static final String PERIOD_WORDS = "过期|逾期|今天|昨天|明天|本周|这周|下周|" + NEXT_SEVEN_DAYS + "|最近(?:[七7]天)?|过去[七7]天|近[七7]天";
     private static final Pattern PERIODS = Pattern.compile(PERIOD_WORDS);
     static final String STATUS_WORDS = "已提交|日历未显示|从日历消失|已取消|还未完成|未完成|待做|待办|待处理|要交|已完成|已处理";
     private static final Pattern STATUSES = Pattern.compile(STATUS_WORDS);
@@ -37,7 +39,8 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     private static final Pattern MUTATION = Pattern.compile("^\\s*(?:(?:请|帮我|我想)\\s*)?(?:把|将|汇入|收录|只收|停止|暂停|开启|关闭|设置|修改|调整|删除)");
     private static final Pattern QUOTED = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"");
     private static final Pattern FOLLOW_UP = Pattern.compile("^(那就|那么|那|换成|改查|只看|再看)?\\s*"
-            + "(今天|昨天|明天|本周|这周|下周|未来[七7]天|最近(?:[七7]天)?|过去[七7]天|近[七7]天|qq|微信|学习通|国科大在线|网页|手动导入|改期|延期|取消|恢复|日历缺席)(的)?\\s*(呢)?[？?。！!]*$");
+            + "(今天|昨天|明天|本周|这周|下周|" + NEXT_SEVEN_DAYS
+            + "|最近(?:[七7]天)?|过去[七7]天|近[七7]天|qq|微信|学习通|国科大在线|网页|手动导入|改期|延期|取消|恢复|日历缺席)(的)?\\s*(呢)?[？?。！!]*$");
     private static final Pattern PREVIOUS = Pattern.compile("^(?:刚才|上次|上一轮)(?:查到的|查询结果|那些|这批)|^(?:这些|那批|其中)");
     private static final Pattern STATUS_FOLLOW_UP = Pattern.compile("^(?:(?:那就|那么|那|只看|改查)\\s*("
             + STATUS_WORDS + ")\\s*的?(?:呢)?|(?:刚才查到的|上次查到的|这批|其中)\\s*(?:里|中)?\\s*("
@@ -291,6 +294,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
     }
 
     static Period namedPeriod(String value) {
+        if (NEXT_SEVEN_DAYS_PATTERN.matcher(value).matches()) return Period.NEXT_7_DAYS;
         return switch (value) {
             case "过期", "逾期" -> Period.OVERDUE;
             case "今天" -> Period.TODAY;
@@ -298,7 +302,6 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
             case "明天" -> Period.TOMORROW;
             case "本周", "这周" -> Period.THIS_WEEK;
             case "下周" -> Period.NEXT_WEEK;
-            case "未来七天", "未来7天" -> Period.NEXT_7_DAYS;
             case "最近", "最近七天", "最近7天", "过去七天", "过去7天", "近七天", "近7天" -> Period.LAST_7_DAYS;
             default -> null;
         };

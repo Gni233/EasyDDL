@@ -59,7 +59,71 @@ public final class WebMeetingCases {
         var calendar = ScheduleReconciliationCases.event("meeting-authority", day, 16, 1, published, zone, false);
         require(apply(apply(after, calendar, published), cancel, published).state().calendar() != null,
                 "a website update cannot replace calendar authority after adoption");
-        System.out.println("PASS meeting article extraction, signup clock, scoped RSS, publisher edits, cancellation and calendar priority");
+        listingCards(zone, published);
+        System.out.println("PASS meeting articles, direct schedule listings, scoped exclusion, publisher edits and calendar priority");
+    }
+
+    private static void listingCards(ZoneId zone, long now) throws Exception {
+        var week = AgendaQuery.local("未来一周有哪些日程");
+        require(week.kinds().equals(Set.of(Intake.Kind.SCHEDULE)) && week.period() == AgendaQuery.Period.NEXT_7_DAYS
+                && AgendaQuery.followUp("那接下来一周呢", AgendaQuery.local("这周有哪些日程")).equals(week),
+                "natural query and follow-up understand the coming week");
+        String site = "https://notices.example.test/";
+        var initial = rule(true);
+        var proposed = ModelRules.localDraft("汇入 " + site + " 的讲座日程，排除广告、营销", initial).rule();
+        require(proposed.forWeb(site).kinds().equals(Set.of(Intake.Kind.SCHEDULE))
+                        && proposed.forWeb(site).excludedKeywords().equals(List.of("广告", "营销"))
+                        && proposed.forWeb(FEED).equals(initial.forWeb(FEED)) && proposed.excludedKeywords().isEmpty(),
+                "natural language sets literal exclusions for only the linked site");
+        var page = """
+                <html><head><title>校园公告</title></head><body><main>
+                <ul>
+                  <li><span class="event-date"><span>2026.12</span><span>03</span></span>
+                    <a href="/lecture/physics">物理前沿讲座</a><span>18:30-20:05 教室 106</span></li>
+                  <li><span class="event-date"><span>2026.12</span><span>04</span></span>
+                    <a href="/lecture/history">科学史讲座</a><span>13:30-15:00 教室 205</span></li>
+                  <li><span class="event-date"><span>2026.12</span><span>05</span></span>
+                    <a href="/lecture/ads">广告讲座</a><span>13:30-15:00 教室 205</span></li>
+                  <li><span class="event-date">2026.12.06</span>
+                    <a href="/lecture/pending">计算机讲座</a><span>13:30-15:00 暂定</span></li>
+                  <li><span class="event-date">2026.12.07</span>
+                    <a href="/lecture/signup">文学讲座</a><span>13:30-15:00 报名</span></li>
+                  <li><span class="event-date">2026.12.08</span>
+                    <a href="/lecture/conflict">数学讲座</a><span>13:30-15:00 研究楼</span></li>
+                  <li><span class="event-date">2026.12.08</span>
+                    <a href="/lecture/conflict">数学讲座</a><span>14:30-16:00 研究楼</span></li>
+                </ul>
+                <ul>
+                  <li><time datetime="2026-11-28">11月28日</time><a href="/notice/materials">材料领取通知</a></li>
+                  <li><time datetime="2026-11-29">11月29日</time><a href="/notice/results">竞赛结果通知</a></li>
+                </ul>
+                </main></body></html>
+                """;
+        FeedDiscovery.Connections source = address -> fixture(address, page, "text/html; charset=utf-8");
+        var scope = AnnouncementHistory.Scope.forFeed(proposed, site);
+        var first = FeedDiscovery.load(site, (FeedChecks.Route) null, null, scope, Map.of(), now, null, source);
+        var second = FeedDiscovery.load(site, (FeedChecks.Route) null, first.history(), scope,
+                first.articleChecks(), now + 60_000, null, source);
+        var typed = first.entries().stream().filter(WebMeetingCases::isSchedule).toList();
+        require(typed.stream().map(FeedReader.Entry::articleAddress).toList()
+                        .equals(List.of(site + "lecture/physics", site + "lecture/history", site + "lecture/ads")),
+                "only structurally dated and unambiguous cards produce schedules: " + typed.stream().map(FeedReader.Entry::articleAddress).toList());
+        require(typed.stream().filter(entry -> proposed.forWeb(site).accepts(Intake.Source.IMPORT, Intake.Kind.SCHEDULE, entry.origin(), entry.body()))
+                .map(FeedReader.Entry::articleAddress).toList().equals(List.of(site + "lecture/physics", site + "lecture/history")),
+                "the stored exclusion filters an actual matching schedule");
+        var physics = typed.get(0);
+        require(physics.feed().article().candidate().due().equals(LocalDate.of(2026, 12, 3).atTime(18, 30).atZone(zone).toInstant().toEpochMilli())
+                        && physics.articleAddress().equals(physics.feed().article().candidate().link()) && !GeneralItems.schedulePublication(physics.feed()),
+                "use the announced start and preserve its link without publication authority");
+        require(first.entries().stream().anyMatch(entry -> entry.articleAddress().endsWith("notice/materials") && !isSchedule(entry))
+                        && typed.stream().map(FeedReader.Entry::key).toList().equals(second.entries().stream()
+                        .filter(WebMeetingCases::isSchedule).map(FeedReader.Entry::key).toList()), "keep ordinary notices and stable identities on refresh");
+        var unscoped = FeedDiscovery.load(site, (FeedChecks.Route) null, null, null, Map.of(), now, null, source);
+        require(unscoped.entries().stream().noneMatch(WebMeetingCases::isSchedule), "schedule extraction respects feed scope");
+    }
+
+    private static boolean isSchedule(FeedReader.Entry entry) {
+        return entry.feed() != null && entry.feed().article() != null && entry.feed().article().candidate().kind() == Intake.Kind.SCHEDULE;
     }
 
     public static Intake.Rule rule(boolean signup) {

@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -307,13 +308,13 @@ public final class FeedDiscovery {
             }
         }
         var next = scope == null ? null : AnnouncementHistory.next(document, page.address(), page.address());
-        var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now, identity);
+        var listing = AnnouncementPage.read(document, page.address(), page.address(), null, now, identity, scope != null && scope.schedules());
         if (!listing.entries().isEmpty()) {
             if (scope == null) return new Loaded(page.address().toString(), listing.entries(), true, null);
             var firstDetails = articleChecks == null ? null : enrich(source, listing.entries(), scope, articleChecks, now, deadline,
                     connections, ARTICLES_PER_REFRESH);
             var loaded = backfill(source, page.address(), listing, next, savedHistory, scope, now, connections, deadline, identity);
-            if (firstDetails == null) return loaded;
+            if (firstDetails == null) return withListSchedules(loaded, listing.schedules());
             var additional = enrich(source, loaded.entries(), scope, firstDetails.checks(), now, deadline, connections,
                     ARTICLES_PER_REFRESH - firstDetails.attempts());
             var entries = loaded.entries().stream().filter(entry -> !scope.follows(entry)
@@ -321,10 +322,32 @@ public final class FeedDiscovery {
                     .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
             entries.addAll(firstDetails.entries());
             entries.addAll(additional.entries());
-            return new Loaded(loaded.address(), Collections.unmodifiableList(entries), true, loaded.history(), additional.checks());
+            return withListSchedules(new Loaded(loaded.address(), Collections.unmodifiableList(entries), true, loaded.history(),
+                    additional.checks()), listing.schedules());
         }
+        if (!listing.schedules().isEmpty()) return new Loaded(page.address().toString(), listing.schedules(), false, null, articleChecks);
         if (brokenFeed != null) throw brokenFeed;
         throw new FeedReader.FeedException("该网页未提供可读取的更新源或公告列表。");
+    }
+
+    private static Loaded withListSchedules(Loaded loaded, List<FeedReader.Entry> schedules) {
+        if (schedules.isEmpty()) return loaded;
+        var strong = new HashSet<String>();
+        for (var entry : loaded.entries()) {
+            if (GeneralItems.schedulePublication(entry.feed())) strong.add(GeneralItems.linkKey(entry.articleAddress()));
+        }
+        var added = schedules.stream().filter(entry -> !strong.contains(GeneralItems.linkKey(entry.articleAddress()))).toList();
+        if (added.isEmpty()) return loaded;
+        var typed = new HashSet<String>();
+        added.forEach(entry -> typed.add(GeneralItems.linkKey(entry.articleAddress())));
+        var entries = new ArrayList<>(added);
+        for (var entry : loaded.entries()) {
+            if (entry.feed() == null || entry.feed().article() == null) {
+                if (typed.contains(GeneralItems.linkKey(entry.articleAddress()))) continue;
+            }
+            entries.add(entry);
+        }
+        return new Loaded(loaded.address(), List.copyOf(entries), loaded.announcementList(), loaded.history(), loaded.articleChecks(), loaded.calendar());
     }
 
     private record Details(List<FeedReader.Entry> entries, Map<String, Long> checks, int attempts) {}

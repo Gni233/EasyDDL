@@ -7,14 +7,36 @@ import app.luohui.core.Intake.Source;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
 final class WebIntake {
     private static final Pattern ALL_WEBSITES = Pattern.compile("(?:所有|全部|各个|每个)网页");
+    private static final Pattern LITERAL_EXCLUSION = Pattern.compile(
+            "[，,；;]\\s*(?:排除|屏蔽)\\s*[:：]?\\s*([\\p{L}\\p{N}]{1,16}(?:[、/]\\s*[\\p{L}\\p{N}]{1,16}){0,7})[。！!]?$");
 
     private WebIntake() {}
+
+    static Rule localExclusion(String instruction, Rule current) {
+        var filter = LITERAL_EXCLUSION.matcher(instruction.strip());
+        if (!filter.find()) return null;
+        String prompt = instruction.strip().substring(0, filter.start());
+        if (PublicSources.mentionsChatOrCourse(Intake.normalize(FeedReader.withoutLinks(prompt))) || ALL_WEBSITES.matcher(prompt).find()) return null;
+        var links = FeedReader.mentionedAddresses(prompt);
+        var targets = PublicSources.requested(prompt, current.websiteNames());
+        if (links.size() != 1 || targets.size() != 1 || !links.get(0).equals(targets.get(0).address())) return null;
+        var rule = Intake.interpret(prompt, current);
+        var address = targets.get(0).address();
+        var scope = rule.webScopes().get(address);
+        if (scope == null) return null;
+        var excluded = new LinkedHashSet<>(scope.excludedKeywords());
+        excluded.addAll(Intake.keywords(filter.group(1).replace('/', '、')));
+        var scoped = new LinkedHashMap<>(rule.webScopes());
+        scoped.put(address, new Scope(scope.kinds(), scope.keywords(), List.copyOf(excluded), scope.topicKeywords(), scope.calendar(), scope.requireAllKeywords()));
+        return rule.withWebScopes(scoped);
+    }
 
     static Rule bind(Rule current, Rule proposed, String instruction, Map<Integer, Scope> supplied) {
         proposed = proposed.withWebsiteVerification(current.verifiedWebsites(), current.websiteNames());

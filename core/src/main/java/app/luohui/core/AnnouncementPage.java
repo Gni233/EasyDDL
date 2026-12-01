@@ -7,11 +7,13 @@ import java.net.URI;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,13 +34,18 @@ final class AnnouncementPage {
     private static final Pattern SHORT_DATE = Pattern.compile("^(\\d{1,2})[-./月](\\d{1,2})日?$");
     private static final Pattern YEAR_MONTH = Pattern.compile("^(\\d{4})[-./年](\\d{1,2})月?$");
     private static final Pattern DAY = Pattern.compile("^\\d{1,2}$");
+    private static final Pattern SCHEDULE_DATE = Pattern.compile("^(\\d{4})[-./年](\\d{1,2})(?:[-./月]\\s*|\\s+)(\\d{1,2})日?$");
+    private static final Pattern CLOCK_RANGE = Pattern.compile("^(\\d{1,2}):(\\d{2})\\s*[-–—~至到]\\s*(\\d{1,2}):(\\d{2})(?![\\d:]).*$");
     private static final Pattern NAV_LABEL = Pattern.compile("(?i)^(?:首页|上一页|下一页|末页|更多|查看详情|查看|详情|阅读全文|"
             + "read more|details|more|next|previous|page \\d+)(?:[\\s›»>…·.]+)?$");
 
     private record Link(Element element, String address, String key, String title) {}
     private record Group(Element parent, String tag) {}
     private record Row(Link link, long published, String summary) {}
-    record Listing(List<FeedReader.Entry> entries, String shape) {}
+    private record ClockRange(LocalTime start, LocalTime end, String original) {}
+    record Listing(List<FeedReader.Entry> entries, String shape, List<FeedReader.Entry> schedules) {
+        Listing(List<FeedReader.Entry> entries, String shape) { this(entries, shape, List.of()); }
+    }
 
     private AnnouncementPage() {}
 
@@ -47,6 +54,10 @@ final class AnnouncementPage {
     }
 
     static Listing read(Document document, URI page, URI first, String expectedShape, long now, URI identity) {
+        return read(document, page, first, expectedShape, now, identity, false);
+    }
+
+    static Listing read(Document document, URI page, URI first, String expectedShape, long now, URI identity, boolean schedules) {
         String origin = shorten(document.title().trim(), 180);
         if (origin.isEmpty()) origin = page.getHost();
         Element body = document.body();
@@ -80,6 +91,7 @@ final class AnnouncementPage {
 
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        var advertised = schedules ? schedules(links, unique, scope, origin, today, zone, now) : List.<FeedReader.Entry>of();
         var groups = new LinkedHashMap<Group, LinkedHashMap<String, Row>>();
         for (Link link : links) {
             Long published = null;
@@ -104,7 +116,7 @@ final class AnnouncementPage {
                 shape = candidate;
             }
         }
-        if (best.size() < (expectedShape == null ? 2 : 1)) return new Listing(Collections.emptyList(), "");
+        if (best.size() < (expectedShape == null ? 2 : 1)) return new Listing(List.of(), "", advertised);
 
         var rows = new ArrayList<>(best.values());
         rows.sort(Comparator.comparingLong(Row::published).reversed());
@@ -120,7 +132,86 @@ final class AnnouncementPage {
             var evidence = new GeneralItems.Feed(FeedChecks.key("announcement:" + link.key()), "", false);
             entries.add(new FeedReader.Entry(origin, bodyText, row.published(), fingerprint, evidence, link.address()));
         }
-        return new Listing(Collections.unmodifiableList(entries), shape);
+        return new Listing(Collections.unmodifiableList(entries), shape, advertised);
+    }
+
+    private static List<FeedReader.Entry> schedules(List<Link> links, Map<Element, String> unique, Element scope, String origin,
+                                                    LocalDate today, ZoneId zone, long now) {
+        var groups = new LinkedHashMap<Group, List<FeedReader.Entry>>();
+        for (var link : links) {
+            if (!ScheduleMatch.requested(link.title()) || ScheduleMatch.reviewTitle(link.title()) == null) continue;
+            Element row = link.element();
+            for (int depth = 0; row != null && row != scope && depth < MAX_ROW_DEPTH && link.key().equals(unique.get(row));
+                 depth++, row = row.parent()) {
+                LocalDate day = advertisedDate(row);
+                if (day == null || day.isBefore(today) || day.isAfter(today.plusMonths(4))) continue;
+                var clock = advertisedClock(row);
+                if (clock == null) continue;
+                long start = day.atTime(clock.start()).atZone(zone).toInstant().toEpochMilli();
+                String timing = "开始时间 " + day + " " + clock.start() + " 至 " + clock.end() + '\n' + clock.original();
+                Long checked = ScheduleMatch.announcedStart(link.title(), link.title() + '\n' + timing, now, zone);
+                if (checked == null || checked != start) continue;
+                String body = link.title() + '\n' + link.address() + '\n' + timing;
+                var candidate = new Intake.Candidate(Intake.Kind.SCHEDULE, link.title(), null, link.address(), start, false);
+                var feed = new GeneralItems.Feed(FeedChecks.key("announcement:" + link.key()), "", false,
+                        new GeneralItems.Article(candidate, link.title()));
+                var entry = new FeedReader.Entry(origin + " · 列表日程", body, now,
+                        "schedule-list:" + link.key() + '\n' + FeedChecks.key(body), feed, link.address());
+                groups.computeIfAbsent(new Group(row.parent(), row.normalName()), ignored -> new ArrayList<>()).add(entry);
+                break;
+            }
+        }
+        var found = new LinkedHashMap<String, FeedReader.Entry>();
+        var conflicts = new HashSet<String>();
+        for (var group : groups.values()) {
+            if (group.stream().map(FeedReader.Entry::articleAddress).distinct().count() < 2) continue;
+            for (var entry : group) {
+                String key = GeneralItems.linkKey(entry.articleAddress());
+                var earlier = found.putIfAbsent(key, entry);
+                if (earlier != null && !earlier.key().equals(entry.key())) conflicts.add(key);
+            }
+        }
+        conflicts.forEach(found::remove);
+        return found.values().stream().filter(entry -> entry.feed().article().candidate().due() >= now)
+                .sorted(Comparator.comparingLong(entry -> entry.feed().article().candidate().due()))
+                .limit(MAX_ROWS).collect(java.util.stream.Collectors.toUnmodifiableList());
+    }
+
+    private static LocalDate advertisedDate(Element row) {
+        LocalDate found = null;
+        for (var marker : row.select("time, .date, [class$=-date], [class^=date-]")) {
+            String display = marker.hasAttr("datetime") ? marker.attr("datetime") : marker.text();
+            if (!marker.hasAttr("datetime") && marker.childrenSize() == 2 && marker.ownText().isBlank()) {
+                display = String.join(" ", marker.children().eachText());
+            }
+            var date = SCHEDULE_DATE.matcher(display.strip());
+            if (!date.matches()) continue;
+            try {
+                var day = LocalDate.of(number(date, 1), number(date, 2), number(date, 3));
+                if (found != null && !found.equals(day)) return null;
+                found = day;
+            } catch (DateTimeException invalid) { return null; }
+        }
+        return found;
+    }
+
+    private static ClockRange advertisedClock(Element row) {
+        ClockRange found = null;
+        for (var cell : row.select("span, td, p, div")) {
+            if (cell.childrenSize() != 0) continue;
+            String display = Intake.normalize(cell.ownText()).strip();
+            if (display.length() > 160 || display.matches(".*(?:报名|截止|签到|暂定|待定).*")) continue;
+            var clock = CLOCK_RANGE.matcher(display);
+            if (!clock.matches()) continue;
+            try {
+                var start = LocalTime.of(number(clock, 1), number(clock, 2));
+                var end = LocalTime.of(number(clock, 3), number(clock, 4));
+                if (!end.isAfter(start)) return null;
+                if (found != null && (!found.start().equals(start) || !found.end().equals(end))) return null;
+                found = new ClockRange(start, end, display);
+            } catch (DateTimeException invalid) { return null; }
+        }
+        return found;
     }
 
     private static String shape(Group group) {

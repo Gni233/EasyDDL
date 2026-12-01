@@ -104,7 +104,8 @@ public final class ModelRules {
 
     public static Draft localDraft(String instruction, Intake.Rule current) {
         if (ChatGroups.stopping(instruction)) return Draft.stopping(current, ChatGroups.stopRequest(current, instruction).localTarget());
-        return new Draft(Intake.interpret(instruction, current), List.of());
+        var web = WebIntake.localExclusion(instruction, current);
+        return new Draft(web == null ? Intake.interpret(instruction, current) : web, List.of());
     }
 
     public static JSONObject request(String model, String instruction, Intake.Rule current) throws Exception {
