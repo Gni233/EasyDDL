@@ -28,6 +28,7 @@ public final class ApprovalReceiptsCases {
         notices();
         matches();
         lateOriginals();
+        splitOriginals();
         System.out.println("PASS documented approval detail identity and precise same-application terminal evidence");
     }
 
@@ -151,6 +152,47 @@ public final class ApprovalReceiptsCases {
 
     private static String terminal(String link, String time) {
         return "飞书审批通知\n审批事项：设备采购\n审批实例状态：APPROVED\n审批完成时间：" + time + "\n审批详情：" + link;
+    }
+
+    private static void splitOriginals() {
+        String identity = ApprovalReceipts.identityForNotice(pending(MOBILE), SHANGHAI);
+        require(identity != null && identity.equals(ApprovalReceipts.identityForNotice(terminal(DESKTOP, CLOCK), SHANGHAI))
+                && ApprovalReceipts.identityForNotice(terminal(MOBILE, "昨天 00:10"), SHANGHAI) == null
+                && ApprovalReceipts.identityForNotice("转发\n" + pending(MOBILE), SHANGHAI) == null,
+                "probe exact complete envelopes without consulting history");
+        var open = original(501, APP, pending(MOBILE), COMPLETED - 6_000);
+        var openAgain = original(501, APP, pending(DESKTOP), COMPLETED - 5_000);
+        var receipt = original(502, APP, terminal(DESKTOP, CLOCK), SENT);
+        var receiptAgain = original(502, APP, terminal(MOBILE, Long.toString(COMPLETED)), SENT + 1_000);
+        var unrelated = original(503, APP, pending(OTHER_ACTION), COMPLETED - 2_000);
+        var otherApp = original(504, OTHER_APP, terminal(MOBILE, CLOCK), SENT);
+        var expected = new ApprovalReceipts.Split(501, 502, COMPLETED);
+        require(expected.equals(ApprovalReceipts.split(APP, identity,
+                List.of(receiptAgain, otherApp, openAgain, unrelated, receipt, open), Set.of(), SHANGHAI)),
+                "the exact roles survive input order, harmless duplicates and unrelated app rows");
+        require(ApprovalReceipts.split(APP, identity, List.of(receipt, open), Set.of(501L), SHANGHAI) == null
+                && ApprovalReceipts.split(APP, identity, List.of(receipt, open), Set.of(502L), SHANGHAI) == null
+                && ApprovalReceipts.split(APP, identity, List.of(open, otherApp), Set.of(), SHANGHAI) == null
+                && ApprovalReceipts.split(APP, identity, List.of(open, openAgain), Set.of(), SHANGHAI) == null,
+                "both items must be unprotected and from the same app");
+        for (var conflict : List.of(
+                original(505, APP, pending(MOBILE), COMPLETED - 4_000),
+                original(505, APP, terminal(MOBILE, CLOCK), SENT),
+                original(505, APP, "普通审批\n审批详情：" + MOBILE, COMPLETED - 4_000),
+                original(501, APP, pending(OTHER_ACTION), COMPLETED - 4_000),
+                original(502, APP, pending(MOBILE), COMPLETED - 4_000),
+                original(501, APP, terminal(MOBILE, CLOCK), SENT),
+                original(501, APP, pending(MOBILE), COMPLETED),
+                original(501, APP, "普通审批通知", COMPLETED - 4_000),
+                original(502, APP, "普通审批\n审批详情：" + MOBILE, COMPLETED - 4_000),
+                original(502, APP, terminal(MOBILE, "2026-12-02T00:10:01+08:00"), SENT),
+                original(502, APP, terminal(MOBILE, CLOCK), COMPLETED - 1))) {
+            require(ApprovalReceipts.split(APP, identity, List.of(open, receipt, conflict), Set.of(), SHANGHAI) == null,
+                    "extra candidate, role changes, competing or loose evidence, stale pending or inconsistent terminal blocks a split proof");
+        }
+        require(ApprovalReceipts.split(APP, identity,
+                List.of(open, original(502, APP, terminal(MOBILE, "2026-12-02T00:09:10+08:00"), SENT)), Set.of(), SHANGHAI) == null,
+                "completion predating the pending row cannot close");
     }
 
     private static ApprovalReceipts.Original original(long id, String key, String body, long time) {

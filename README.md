@@ -144,7 +144,7 @@ QQ 已启用本学期课程群自动匹配时，可以单独设置指定群的�
 
 从 0.5.62 起，可以说「把钉钉的审批放前面，飞书的会议提前一小时提醒」。预览会分别显示两款应用和各自的动作。规则按本机已接入的应用身份和对应原文执行，复杂的标题要求可由模型协助。同名时可以用包名或 Windows 应用标识指定。启用这类规则的加密同步至少需要 0.5.62，换机后由新设备自己的已核对通知验证范围。
 
-0.5.63 可按同一已接入应用、飞书审批实例详情链接、明确通过状态和完成时间核对受控通知。通过后原事项进历史，保留「查看审批」入口和两次原文。真实飞书和 Lark 系统通知的字段覆盖待验。 [审批详情链接](https://open.feishu.cn/document/applink-protocol/supported-protocol/open-an-approval-page?lang=zh-CN)
+0.5.63 可按同一已接入应用、飞书审批实例详情链接、明确通过状态和完成时间核对受控通知。通过后原事项进历史，保留「查看审批」入口和两次原文。0.5.66 补查时可把旧版分开的待办与回执归到原待办，前提是身份、时间和本机设置均能核对。真实飞书和 Lark 系统通知的字段覆盖待验。 [审批详情链接](https://open.feishu.cn/document/applink-protocol/supported-protocol/open-an-approval-page?lang=zh-CN)
 
 问过一条事项后，可直接在「汇入」接着说「那附件呢？」或「再说一遍」。24 小时内，应用重启后仍能找回上次的事项和所问字段，并按当前记录回答。复杂追问使用模型时，发送当次问题和上次问过的字段类别。可在「汇入 → 记忆」清除这段上下文。
 
@@ -294,7 +294,9 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 
 ### Windows 构建
 
-在 Windows x64 安装 Windows SDK 和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX，构建结束后自动清理编译和打包中间文件。需要直接从构建目录启动程序时，可传入 `-KeepAppImage` 保留可运行目录。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
+在 Windows x64 安装 Windows SDK 和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX，成功后自动清理编译和打包中间文件。需要直接从构建目录启动程序时，可传入 `-KeepAppImage` 保留可运行目录。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
+
+签名构建可加 `-DeliveryDirectory <已有目录>`，校验 MSIX 签名与版本、便携包版本及两份包的应用库后，将成品直接交付到该目录。构建目录保留交付日志，成功后清理当次中间文件。目标中已有同名且内容一致的文件时直接沿用，内容不同时保留原文件和当次构建现场。
 
 ## Android 体验
 
@@ -333,6 +335,8 @@ Android 可在「汇入」说「汇入钉钉的审批通知」。轻松汇按本
 ```
 
 设置 `ANDROID_HOME`，或用 `-AndroidSdk` 指定已安装 Build Tools 的 SDK。脚本把验证过的 APK 和构建日志保存到 `out/android/packages` 中当次构建的目录。校验签名和复制后的文件后，自动清理这一轮生成的中间文件，并在日志记录清理的大小。构建失败会保留当次中间文件和日志，可加 `-KeepStaging` 保留成功构建的中间文件。已缓存依赖时可加 `-Offline`。
+
+加 `-DeliveryDirectory <已有目录>` 可将签名与版本核对通过的 `qingsonghui-android-<版本>.apk` 直接交付到该目录，构建日志仍保存在原来的运行目录。
 
 直接运行 `./gradlew.bat assembleDebug` 时，输出仍在 `app/build/outputs/apk/debug/app-debug.apk`。已启用 USB 调试的设备可用 ADB 安装 APK。
 

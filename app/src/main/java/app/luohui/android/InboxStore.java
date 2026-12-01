@@ -781,8 +781,12 @@ final class InboxStore extends SQLiteOpenHelper {
                 saved = recoverApproval(binding, origin, text, timestamp, candidate.link(), envelope, zone);
             }
         }
-        if (saved == null) saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
-                null, null, null, candidate, null, binding.identity(), null, false, envelope);
+        if (saved == null) {
+            var afterCommit = envelope.isEmpty() ? null : new ArrayList<Runnable>();
+            saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
+                    null, null, null, candidate, afterCommit, binding.identity(), null, false, envelope);
+            if (afterCommit != null) afterCommit.forEach(Runnable::run);
+        }
         if (saved.added()) {
             preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
             changed();
@@ -805,7 +809,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 return new Result(id, false, false);
             }
             var entry = find(database, "id", Long.toString(id));
-            if (entry == null || entry.general().status().sourceClosed()) return null;
+            if (entry == null || entry.general().status().sourceClosed()
+                    || separateApproval(database, id, id, appKey, approval.identity())) return null;
             insertEvidence(database, id, Intake.Source.APP, trim(origin, 240), text, timestamp, entry.link(),
                     fingerprint, false, null, appKey, "", envelope);
             settleApproval(database, entry, match.completedAt());
@@ -839,7 +844,7 @@ final class InboxStore extends SQLiteOpenHelper {
             id = match.itemId();
             var entry = find(database, "id", Long.toString(id));
             if (entry == null || entry.general().status().sourceClosed() || !identity.equals(ApprovalReceipts.identityForLink(entry.link()))
-                    || separateApproval(database, id, appKey, identity)) return null;
+                    || separateApproval(database, id, id, appKey, identity)) return null;
 
             try (var rows = database.rawQuery("SELECT entry_id, timestamp, provenance FROM evidence WHERE fingerprint = ?",
                     new String[]{fingerprint})) {
@@ -881,11 +886,11 @@ final class InboxStore extends SQLiteOpenHelper {
         return originals;
     }
 
-    private static boolean separateApproval(SQLiteDatabase database, long id, String appKey, String identity) {
+    private static boolean separateApproval(SQLiteDatabase database, long pending, long receipt, String appKey, String identity) {
         try (var rows = database.rawQuery("""
                 SELECT e.link, v.link, v.provenance, v.timestamp FROM evidence v JOIN entries e ON e.id = v.entry_id
-                WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND e.id <> ? AND instr(v.provenance, ?) > 0
-                """, new String[]{Long.toString(id), appKey})) {
+                WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND e.id NOT IN (?, ?) AND instr(v.provenance, ?) > 0
+                """, new String[]{Long.toString(pending), Long.toString(receipt), appKey})) {
             while (rows.moveToNext()) {
                 if (AgendaSource.receipts(rows.getString(2), rows.getLong(3)).containsKey(appKey)
                         && (identity.equals(ApprovalReceipts.identityForLink(rows.getString(0)))
@@ -893,6 +898,69 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         return false;
+    }
+
+    private Result reconcileApprovalSplit(SQLiteDatabase database, Result observed, String appKey, String envelope,
+                                          String body, ZoneId zone, List<Runnable> afterCommit) {
+        if (envelope.isEmpty()) return observed;
+        String identity = ApprovalReceipts.identityForNotice(body, zone);
+        if (identity == null) return observed;
+        var split = ApprovalReceipts.split(appKey, identity, approvalOriginals(database, appKey, envelope), protectedApprovals(database), zone);
+        if (split == null || observed.id() != split.pendingItemId() && observed.id() != split.receiptItemId()) return observed;
+        long survivor = split.pendingItemId();
+        long donor = split.receiptItemId();
+        var pending = find(database, "id", Long.toString(survivor));
+        var receipt = find(database, "id", Long.toString(donor));
+        if (!openApproval(pending, identity) || !openApproval(receipt, identity)
+                || keptApart(database, survivor, donor) || receiptHasLocalState(database, receipt)
+                || separateApproval(database, survivor, donor, appKey, identity)
+                || !exclusiveApprovalPair(database, survivor, donor, appKey, envelope, identity)) return observed;
+
+        absorbEvidence(database, donor, survivor);
+        settleApproval(database, pending, split.completedAt());
+        // This action runs after the transaction that records both the merge and the completion.
+        afterCommit.add(() -> {
+            Reminders.dismiss(context, donor);
+            afterApproval(survivor, false);
+            changed();
+        });
+        return new Result(survivor, observed.added(), false);
+    }
+
+    private static boolean openApproval(Entry entry, String identity) {
+        return entry != null && entry.kind() == Intake.Kind.OTHER && !entry.demo() && !entry.done() && !entry.submitted()
+                && entry.completedAt() == null && !entry.attention() && GeneralItems.State.EMPTY.equals(entry.general())
+                && identity.equals(ApprovalReceipts.identityForLink(entry.link()));
+    }
+
+    private static boolean receiptHasLocalState(SQLiteDatabase database, Entry receipt) {
+        if (receipt.due() != null || receipt.localDeadline() != null || receipt.reminderOverride() != null
+                || receipt.reminderSentFor() != null || receipt.changed() || syncReference(database, receipt.id()) != null) return true;
+        String id = Long.toString(receipt.id());
+        try (var rows = database.rawQuery("""
+                SELECT 1 FROM agenda_activity WHERE entry_id = ?
+                UNION ALL SELECT 1 FROM sync_receipts WHERE entry_id = ?
+                UNION ALL SELECT 1 FROM sync_action_refs WHERE entry_id = ?
+                LIMIT 1
+                """, new String[]{id, id, id})) {
+            return rows.moveToFirst();
+        }
+    }
+
+    private static boolean exclusiveApprovalPair(SQLiteDatabase database, long pending, long receipt, String appKey,
+                                                 String envelope, String identity) {
+        var available = Set.of(appKey);
+        try (var rows = database.rawQuery("""
+                SELECT source, link, timestamp, provenance FROM evidence WHERE entry_id IN (?, ?)
+                """, new String[]{Long.toString(pending), Long.toString(receipt)})) {
+            while (rows.moveToNext()) {
+                String proof = rows.getString(3);
+                if (!"APP".equals(rows.getString(0)) || !identity.equals(ApprovalReceipts.identityForLink(rows.getString(1)))
+                        || approvalEnvelopeAt(proof, envelope) <= 0
+                        || !available.equals(AgendaSource.receipts(proof, rows.getLong(2)).keySet())) return false;
+            }
+        }
+        return true;
     }
 
     private static Set<Long> protectedApprovals(SQLiteDatabase database) {
@@ -1116,8 +1184,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             }
             if (known != null && !platform) {
+                result = reconcileApprovalSplit(database, new Result(known, false, false), sourceKey, approvalEnvelope, text, zone, afterCommit);
                 database.setTransactionSuccessful();
-                return new Result(known, false, false);
+                return result;
             }
             Entry keyed = group == null ? null : find(database, "item_key", group);
             String restoredKey = assignment == null ? null : LocalSync.restoredAssignment(syncWorkspace(database), assignment);
@@ -1229,6 +1298,7 @@ final class InboxStore extends SQLiteOpenHelper {
                             AgendaActivity.Moment.known(previous.due(), null), AgendaActivity.Moment.known(candidate.due(), null)));
                 }
             }
+            result = reconcileApprovalSplit(database, result, sourceKey, approvalEnvelope, text, zone, afterCommit);
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();

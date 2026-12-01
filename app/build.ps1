@@ -2,22 +2,15 @@
 param(
     [string] $AndroidSdk = $env:ANDROID_HOME,
     [switch] $Offline,
-    [switch] $KeepStaging
+    [switch] $KeepStaging,
+    [string] $DeliveryDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-function Confirm-PlainDirectory([string] $Path) {
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item -isnot [System.IO.DirectoryInfo]) { throw "Expected a directory: $Path" }
-    for ($ancestor = $item; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
-        if ($ancestor.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            throw "Reparse directories are not allowed in packaging paths: $($ancestor.FullName)"
-        }
-    }
-    (Resolve-Path -LiteralPath $item.FullName).ProviderPath
-}
+. (Join-Path $PSScriptRoot '../tools/PackageDelivery.ps1')
+if ($DeliveryDirectory) { $DeliveryDirectory = Confirm-PlainDirectory $DeliveryDirectory }
 
 function Open-PackageDirectory([string] $Path) {
     if (!(Test-Path -LiteralPath $Path)) { $null = New-Item -Path $Path -ItemType Directory -Force }
@@ -45,9 +38,12 @@ if (!$AndroidSdk) { throw 'Set ANDROID_HOME or pass -AndroidSdk with Android SDK
 $AndroidSdk = (Resolve-Path -LiteralPath $AndroidSdk).ProviderPath
 $buildTools = Join-Path $AndroidSdk 'build-tools'
 $signingTools = Get-ChildItem -LiteralPath $buildTools -Directory |
-    Where-Object { $_.Name -match '^[0-9]+\.[0-9]+\.[0-9]+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat') -PathType Leaf) } |
+    Where-Object {
+        $_.Name -match '^[0-9]+\.[0-9]+\.[0-9]+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat') -PathType Leaf) -and
+            (!$DeliveryDirectory -or (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt.exe') -PathType Leaf))
+    } |
     Sort-Object { [version] $_.Name } -Descending | Select-Object -First 1
-if (!$signingTools) { throw 'Android SDK Build Tools must provide apksigner.bat.' }
+if (!$signingTools) { throw 'Android SDK Build Tools must provide apksigner.bat and, for direct delivery, aapt.exe.' }
 $apkSigner = Join-Path $signingTools.FullName 'apksigner.bat'
 
 $repo = Confirm-PlainDirectory (Split-Path $PSScriptRoot -Parent)
@@ -59,8 +55,6 @@ $run = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('
 $stage = (New-Item -ItemType Directory -Path (Join-Path $stageParent $run)).FullName
 $packageDirectory = (New-Item -ItemType Directory -Path (Join-Path $packageParent $run)).FullName
 $log = Join-Path $packageDirectory 'build.log'
-$package = Join-Path $packageDirectory 'qingsonghui-android-debug.apk'
-$temporaryPackage = "$package.partial"
 
 "Staging: $stage" | Tee-Object -FilePath $log
 $arguments = @('--no-daemon', '--console=plain', "-PluohuiLocalBuildRun=$run", ':app:assembleDebug')
@@ -83,14 +77,16 @@ try {
     & $apkSigner verify --verbose --print-certs $apk 2>&1 | Tee-Object -FilePath $log -Append
     if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed. Staging and log retained: $log" }
 
-    $verifiedHash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
-    $null = Confirm-PlainDirectory $packageDirectory
-    Copy-Item -LiteralPath $apk -Destination $temporaryPackage
-    if ((Get-FileHash -LiteralPath $temporaryPackage -Algorithm SHA256).Hash -ne $verifiedHash) {
-        throw "Copied APK differs from the verified APK. Staging and log retained: $log"
+    $target = $packageDirectory
+    $name = 'qingsonghui-android-debug.apk'
+    if ($DeliveryDirectory) {
+        $aapt = Join-Path $signingTools.FullName 'aapt.exe'
+        $version = Get-AndroidPackageVersion $apk $aapt (Join-Path $apkDirectory 'output-metadata.json')
+        $target = $DeliveryDirectory
+        $name = "qingsonghui-android-$version.apk"
     }
-    Move-Item -LiteralPath $temporaryPackage -Destination $package
-    "Verified package: $package (SHA-256 $verifiedHash)" | Tee-Object -FilePath $log -Append
+    $package = Publish-VerifiedPackages $target @{ $name = $apk }
+    "Verified package: $($package.Path) (SHA-256 $($package.Hash))" | Tee-Object -FilePath $log -Append
 
     if ($KeepStaging) {
         "Staging retained: $stage" | Tee-Object -FilePath $log -Append

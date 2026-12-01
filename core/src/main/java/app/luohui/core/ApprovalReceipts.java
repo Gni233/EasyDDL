@@ -42,6 +42,7 @@ public final class ApprovalReceipts {
     public record Original(long itemId, String applicationKey, String body, long observedAt) {}
     public record Approval(String identity, long completedAt) {}
     public record Match(long itemId, long completedAt, boolean settle) {}
+    public record Split(long pendingItemId, long receiptItemId, long completedAt) {}
     private enum Status { PENDING, APPROVED }
     private record Notice(String identity, Status status, long completedAt) {}
 
@@ -90,6 +91,11 @@ public final class ApprovalReceipts {
         return notice != null && notice.status == Status.PENDING;
     }
 
+    public static String identityForNotice(String body, ZoneId zone) {
+        var notice = notice(body, zone);
+        return notice != null && (notice.status == Status.PENDING || notice.completedAt > 0) ? notice.identity : null;
+    }
+
     /**
      * A null result means there is no uniquely proven pending item. A match with settle=false
      * is stale or already recorded and must not reopen or close the item again.
@@ -131,47 +137,104 @@ public final class ApprovalReceipts {
             if (proof.status == Status.PENDING) {
                 lastPending = Math.max(lastPending, observation.observedAt);
             } else {
-                long completedAt = proof.completedAt;
-                if (completedAt <= 0 || completedAt > observation.observedAt || completion != 0 && completion != completedAt) return null;
-                completion = completedAt;
+                completion = confirmedCompletion(observation, completion);
+                if (completion == 0) return null;
             }
         }
         return completion > lastPending ? new Match(item.id, completion, true) : null;
     }
 
+    /** Identifies two separately stored, unambiguous roles in the same verified application. */
+    public static Split split(String applicationKey, String exactIdentity, Collection<Original> trustedOriginals,
+                              Set<Long> protectedIds, ZoneId zone) {
+        var items = exactItems(applicationKey, exactIdentity, trustedOriginals, zone);
+        if (items.size() != 2) return null;
+
+        SplitSide pending = null;
+        SplitSide receipt = null;
+        for (var item : items) {
+            if (item.looseOriginal || protectedIds.contains(item.id)) return null;
+            var side = splitSide(item);
+            if (side == null) return null;
+            if (side.status == Status.PENDING) {
+                if (pending != null) return null;
+                pending = side;
+            } else {
+                if (receipt != null) return null;
+                receipt = side;
+            }
+        }
+        return pending != null && receipt != null && receipt.time > pending.time ? new Split(pending.id, receipt.id, receipt.time) : null;
+    }
+
+    private static SplitSide splitSide(ExactItem item) {
+        var first = item.observations.get(0).notice;
+        if (first == null) return null;
+        long time = 0;
+        for (var observation : item.observations) {
+            if (observation.notice == null || observation.notice.status != first.status) return null;
+            if (first.status == Status.PENDING) {
+                time = Math.max(time, observation.observedAt);
+            } else {
+                time = confirmedCompletion(observation, time);
+                if (time == 0) return null;
+            }
+        }
+        return new SplitSide(item.id, first.status, time);
+    }
+
+    private static long confirmedCompletion(Observation observation, long expected) {
+        long time = observation.notice.completedAt;
+        return time > 0 && time <= observation.observedAt && (expected == 0 || expected == time) ? time : 0;
+    }
+
     private static ExactItem exactItem(String applicationKey, String wanted, Collection<Original> originals, ZoneId zone) {
-        if (applicationKey == null || !APP_KEY.matcher(applicationKey).matches() || wanted == null) return null;
+        var matches = exactItems(applicationKey, wanted, originals, zone);
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    private static List<ExactItem> exactItems(String applicationKey, String wanted, Collection<Original> originals, ZoneId zone) {
+        if (applicationKey == null || !APP_KEY.matcher(applicationKey).matches() || wanted == null) return List.of();
         var items = new HashMap<Long, ItemProof>();
         for (var original : originals) {
-            if (!applicationKey.equals(original.applicationKey) || original.itemId <= 0 || original.observedAt <= 0
-                    || original.body == null || original.body.length() > BODY_LIMIT) continue;
+            if (!applicationKey.equals(original.applicationKey) || original.itemId <= 0) continue;
+            var item = items.computeIfAbsent(original.itemId, ignored -> new ItemProof());
+            if (original.observedAt <= 0 || original.body == null || original.body.length() > BODY_LIMIT) {
+                item.looseOriginal = true;
+                continue;
+            }
             var identities = new LinkedHashSet<String>();
             for (var link : FeedReader.literalAddresses(original.body)) {
                 var identity = identityForLink(link);
                 if (identity != null) identities.add(identity);
             }
-            if (identities.isEmpty()) continue;
-            var item = items.computeIfAbsent(original.itemId, ignored -> new ItemProof());
+            if (identities.isEmpty()) {
+                item.looseOriginal = true;
+                continue;
+            }
             if (identities.size() != 1 || !identities.contains(wanted)) item.competingIdentity = true;
             if (!identities.contains(wanted)) continue;
             var proof = notice(original.body, zone);
             item.observations.add(new Observation(original.observedAt, proof != null && wanted.equals(proof.identity) ? proof : null));
         }
-        Map.Entry<Long, ItemProof> target = null;
+        var matches = new ArrayList<ExactItem>(2);
         for (var row : items.entrySet()) {
-            if (row.getValue().observations.isEmpty()) continue;
-            if (target != null || row.getValue().competingIdentity) return null;
-            target = row;
+            var proof = row.getValue();
+            if (proof.observations.isEmpty()) continue;
+            if (matches.size() == 2 || proof.competingIdentity) return List.of();
+            matches.add(new ExactItem(row.getKey(), proof.observations, proof.looseOriginal));
         }
-        return target == null ? null : new ExactItem(target.getKey(), target.getValue().observations);
+        return matches;
     }
 
-    private record ExactItem(long id, List<Observation> observations) {}
+    private record SplitSide(long id, Status status, long time) {}
+    private record ExactItem(long id, List<Observation> observations, boolean looseOriginal) {}
     private record Observation(long observedAt, Notice notice) {}
 
     private static final class ItemProof {
         private final ArrayList<Observation> observations = new ArrayList<>();
         private boolean competingIdentity;
+        private boolean looseOriginal;
     }
 
     private static Notice notice(String body, ZoneId zone) {

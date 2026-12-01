@@ -2115,14 +2115,15 @@ public final class Workbench {
                     List<AgendaSelection.Ref> refs = List.of();
                     try {
                         var save = get();
+                        var selectedBefore = named.chatPlatform() ? null : inbox.itemRef(selected);
+                        var applicationItems = named.chatPlatform() ? null : inbox.items();
                         var check = connection == notificationAttempt && notificationReady() ? save.call() : null;
                         if (check != null) {
                             result = check.describe(Workbench.this::date);
                             refs = check.refs();
-                            if (check.count().added() > 0) {
-                                render(selected);
-                                reminders();
-                            }
+                            boolean added = check.count().added() > 0;
+                            if (added || applicationItems != null && !applicationItems.equals(inbox.items())) renderAfterNotification(selectedBefore);
+                            if (added) reminders();
                         }
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
@@ -4003,13 +4004,20 @@ public final class Workbench {
         var binding = applicationNotices.bindings().get(WindowsApplicationNotices.key(message.identity()));
         if (binding == null) return;
         apply(() -> {
+            var selectedBefore = inbox.itemRef(selected);
             var result = inbox.captureApplication(binding, message);
+            if (!result.added() && !result.evidenceChanged()) return;
+            renderAfterNotification(selectedBefore);
             if (!result.added()) return;
-            render(selected);
             setNotificationStatus("系统通知已接入\n本次最近收录 · " + binding.label() + " · " + date(System.currentTimeMillis()), true);
             if (result.changed() && inbox.rule().notifyChanges()) notice("截止时间已更新", inbox.item(result.id()).title());
             reminders();
         });
+    }
+
+    private void renderAfterNotification(AgendaSelection.Ref selectedBefore) {
+        var current = selectedBefore == null ? null : inbox.rememberedItem(selectedBefore);
+        render(current == null ? selected : current.id());
     }
 
     private void receiveNotification(DesktopInbox.Input message) {

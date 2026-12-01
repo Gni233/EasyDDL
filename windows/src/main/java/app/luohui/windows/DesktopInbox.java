@@ -1116,7 +1116,7 @@ final class DesktopInbox {
         Evidence source = new Evidence(input.channel, origin, body, input.time, article == null ? candidate.link() : article,
                 key, false).withSource(sourceKey, input.time);
         var approval = input.sample || candidate.kind() != Kind.OTHER ? null
-                : reconcileApproval(working, source, sourceKey, input.intakeRoute, events);
+                : reconcileApproval(working, source, sourceKey, input.intakeRoute, transfers, events);
         if (approval != null) return approval;
         var copy = input.sample ? null : NoticeCopies.incoming(candidate, ItemRules.Source.valueOf(input.channel.name()), body, input.time, input.feed);
         var published = !input.sample && input.channel == Channel.WEB ? SignupMatch.incoming(input.feed, body, input.time, zone) : null;
@@ -1348,7 +1348,7 @@ final class DesktopInbox {
     }
 
     private Result reconcileApproval(List<Item> working, Evidence incoming, String applicationKey, Rule intakeRoute,
-                                     Map<Long, List<AgendaActivity>> events) {
+                                     Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events) {
         if (incoming.channel != Channel.APP || applicationKey.isEmpty() || intakeRoute == null) return null;
         var approved = ApprovalReceipts.approved(incoming.body, incoming.time, zone);
         boolean recovering = approved == null;
@@ -1361,16 +1361,28 @@ final class DesktopInbox {
                 || !hasVisualTitle(binding.label(), incoming)) return null;
         var bound = Set.of(binding.identity());
         var originals = new ArrayList<ApprovalReceipts.Original>();
+        boolean known = false;
         for (var item : working) {
             for (var original : item.evidence) {
-                if (incoming.key.equals(original.key)) return null;
-                if (!item.sample && item.kind == Kind.OTHER && !item.general.status().sourceClosed()
+                boolean trusted = !item.sample && item.kind == Kind.OTHER && !item.general.status().sourceClosed()
                         && original.channel == Channel.APP && !original.approximate
-                        && agendaReceipts(original, bound).containsKey(applicationKey) && hasVisualTitle(binding.label(), original)) {
+                        && agendaReceipts(original, bound).containsKey(applicationKey) && hasVisualTitle(binding.label(), original);
+                if (incoming.key.equals(original.key)) {
+                    if (known || !trusted) return null;
+                    known = true;
+                }
+                if (trusted) {
                     originals.add(new ApprovalReceipts.Original(item.id, applicationKey, original.body, original.time));
                 }
             }
         }
+        String approvalIdentity = ApprovalReceipts.identityForNotice(incoming.body, zone);
+        var split = ApprovalReceipts.split(applicationKey, approvalIdentity, originals, protectedApprovals(transfers, events), zone);
+        if (split != null && (recovering ? incoming.time < split.completedAt() : approved.completedAt() == split.completedAt())) {
+            var merged = reconcileSplitApproval(working, incoming, known, split, originals, transfers, events);
+            if (merged != null) return merged;
+        }
+        if (known) return null;
         // A late original can be associated with a protected item without changing its status.
         var match = recovering ? ApprovalReceipts.recover(applicationKey, incoming.body, incoming.time, originals, Set.of(), zone)
                 : ApprovalReceipts.match(applicationKey, approved, originals, zone);
@@ -1391,6 +1403,43 @@ final class DesktopInbox {
             return new Result(item.id, true, false).withEvidence(incoming.key);
         }
         return null;
+    }
+
+    private Set<Long> protectedApprovals(Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events) {
+        var ids = new LinkedHashSet<Long>();
+        for (var history : List.of(activity, events)) {
+            history.forEach((id, changes) -> {
+                if (changes.stream().anyMatch(DesktopInbox::approvalHistory)) ids.add(transferredId(id, transfers));
+            });
+        }
+        return ids;
+    }
+
+    private Result reconcileSplitApproval(List<Item> working, Evidence incoming, boolean known, ApprovalReceipts.Split split,
+                                          List<ApprovalReceipts.Original> originals, Map<Long, Long> transfers,
+                                          Map<Long, List<AgendaActivity>> events) {
+        if (DuplicateResolution.Pair.blocks(keptApart, split.pendingItemId(), split.receiptItemId(), id -> transferredId(id, transfers))) return null;
+        Item pending = null;
+        Item receipt = null;
+        for (var item : working) {
+            if (item.id == split.pendingItemId()) pending = item;
+            else if (item.id == split.receiptItemId()) receipt = item;
+        }
+        if (pending == null || receipt == null || receipt.done || receipt.submitted || receipt.completedAt != null
+                || receipt.localDeadline != null || receipt.reminderOverride != null || receipt.remindedFor != null
+                || receipt.due != null || receipt.attention || receipt.amended || receipt.workDetail != null
+                || LocalSync.isRestoredIdentity(receipt.identity) || !receipt.general.equals(GeneralItems.State.EMPTY)
+                || !activity(receipt.id).isEmpty() || !events.getOrDefault(receipt.id, List.of()).isEmpty()) return null;
+        long receiptId = receipt.id;
+        if (originals.stream().filter(original -> original.itemId() == receiptId).count() != receipt.evidence.size()) return null;
+        var sources = new ArrayList<>(pending.evidence);
+        sources.addAll(receipt.evidence);
+        if (!known) sources.add(incoming);
+        working.set(working.indexOf(pending), withEvidence(withDone(pending, true, pending.submitted, split.completedAt()), sources));
+        working.remove(receipt);
+        transfers.put(receiptId, pending.id);
+        recordActivity(events, pending.id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, split.completedAt()));
+        return new Result(pending.id, !known, false, true).withEvidence(incoming.key);
     }
 
     private static boolean hasVisualTitle(String appLabel, Evidence original) {
