@@ -42,6 +42,7 @@ internal sealed class ChaoxingWindow : Form
     private readonly HashSet<string> resumeCourses = new HashSet<string>(StringComparer.Ordinal);
     private readonly Stopwatch elapsed = new Stopwatch();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    private readonly CourseNavigationState navigation = new CourseNavigationState();
     private bool syncing;
     private bool syncAfterLogin = true;
     private bool authenticatedSession;
@@ -183,15 +184,17 @@ internal sealed class ChaoxingWindow : Form
                 remember.Enabled = true;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
+                    if (!navigation.Starting(args.NavigationId, args.Uri, args.IsRedirected)) { args.Cancel = true; return; }
                     string secure = ChaoxingNavigation.SecureTarget(args.Uri);
                     string target = secure ?? args.Uri;
                     if (background && !IsOfficial(target, false))
                     {
                         args.Cancel = true;
+                        navigation.Reject(args.NavigationId);
                         EndScan(IsOfficial(target, true) ? "CHAO_LOGIN" : "CHAO_NAVIGATION_ERROR");
                         return;
                     }
-                    if (UpgradeNavigation(view, secure)) { args.Cancel = true; return; }
+                    if (UpgradeNavigation(view, secure, args.NavigationId)) { args.Cancel = true; return; }
                     args.Cancel = !IsWebPage(args.Uri);
                     if (!args.Cancel)
                     {
@@ -201,6 +204,7 @@ internal sealed class ChaoxingWindow : Form
                     }
                     else
                     {
+                        navigation.Reject(args.NavigationId);
                         Uri uri;
                         blockedHost = Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) ? uri.IdnHost : "未知地址";
                         status.Text = "无法打开这个网页地址 · " + blockedHost;
@@ -220,7 +224,8 @@ internal sealed class ChaoxingWindow : Form
                 };
                 view.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
                 {
-                    if (WasReplaced(args)) return;
+                    bool canceled = !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled;
+                    if (!navigation.Completed(args.NavigationId, args.IsSuccess, canceled)) return;
                     if (args.IsSuccess) lastUpgrade = null;
                     bool official = IsOfficial(view.Source, true);
                     bool studyAddress = IsOfficial(view.Source, false);
@@ -355,7 +360,7 @@ internal sealed class ChaoxingWindow : Form
             string provider = campus ? "UCAS" : "CHAOXING";
             if (!background) await RememberSession();
             var primary = await ReadCatalog(catalog, "list", null);
-            if (ending || IsDisposed) return;
+            if (ending || IsDisposed || PauseOutsideCourse()) return;
             var available = primary.Courses;
             string term = catalog.term;
             bool partial = primary.Partial;
@@ -398,7 +403,7 @@ internal sealed class ChaoxingWindow : Form
                     }
                 }
             }
-            if (ending || IsDisposed) return;
+            if (ending || IsDisposed || PauseOutsideCourse()) return;
             partial |= missing.Count > 0;
             if (available.Count == 0)
             {
@@ -421,24 +426,19 @@ internal sealed class ChaoxingWindow : Form
                     continue;
                 }
                 status.Text = "正在同步课程作业 · " + (checkedCourses + failedCourses.Count + 1) + " / " + available.Count;
-                if (!await Navigate(course.url)) { failedCourses.Add(course.title); continue; }
-                if (ending || IsDisposed) return;
-                if (!IsOfficial(browser.CoreWebView2.Source, false))
-                {
-                    syncAfterLogin = true;
-                    discoveryAttempts = 0;
-                    status.Text = "课程平台需要登录。完成登录后继续同步。";
-                    break;
-                }
+                bool loaded = await Navigate(course.url);
+                if (ending || IsDisposed || PauseOutsideCourse()) return;
+                if (!loaded) { failedCourses.Add(course.title); continue; }
                 CourseView tab = await WaitFor(() => ReadCourseView("work"));
                 if (tab == null || !string.IsNullOrWhiteSpace(tab.next) && !await Navigate(tab.next))
                 {
+                    if (ending || IsDisposed || PauseOutsideCourse()) return;
                     failedCourses.Add(course.title);
                     continue;
                 }
                 bool statusOnly = reviewOnly || supplemental.Contains(entry.Key);
                 var pages = await ReadAssignmentSeries(course.title, statusOnly);
-                if (ending || IsDisposed) return;
+                if (ending || IsDisposed || PauseOutsideCourse()) return;
                 if (pages == null) { failedCourses.Add(course.title); continue; }
                 checkedCourses++;
                 Emit(pages, statusOnly, course.scope);
@@ -574,23 +574,35 @@ internal sealed class ChaoxingWindow : Form
         return null;
     }
 
+    private bool PauseOutsideCourse()
+    {
+        string source = browser.CoreWebView2.Source;
+        if (!navigation.HasReadyDocument || IsOfficial(source, false)) return false;
+        if (IsOfficial(source, true))
+        {
+            syncAfterLogin = true;
+            discoveryAttempts = 0;
+            status.Text = "课程平台需要登录。完成登录后继续同步。";
+        }
+        return true;
+    }
+
     private async Task<bool> Navigate(string destination)
     {
         if (IsDisposed || !IsOfficial(destination, false)) return false;
         CoreWebView2 view = browser.CoreWebView2;
-        if (view.Source == destination) return true;
-        var completed = new TaskCompletionSource<bool>();
-        EventHandler<CoreWebView2NavigationCompletedEventArgs> onComplete = delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
-        {
-            if (!WasReplaced(args)) completed.TrySetResult(args.IsSuccess);
-        };
-        view.NavigationCompleted += onComplete;
+        if (navigation.CanReuse(view.Source, destination)) return true;
+        lastUpgrade = null;
+        var load = navigation.Plan(destination);
+        bool timedOut = false;
         try
         {
             view.Navigate(destination);
-            return await Task.WhenAny(completed.Task, Task.Delay(12500)) == completed.Task && await completed.Task;
+            var completed = load.Completion.Task;
+            timedOut = await Task.WhenAny(completed, Task.Delay(12500)) != completed;
+            return !timedOut && await completed && !IsDisposed && navigation.IsReady(load) && IsOfficial(view.Source, false);
         }
-        finally { view.NavigationCompleted -= onComplete; }
+        finally { navigation.Release(load, timedOut); }
     }
 
     private async Task<T> WaitFor<T>(Func<Task<T>> read) where T : class
@@ -828,31 +840,25 @@ internal sealed class ChaoxingWindow : Form
         return button;
     }
 
-    private bool UpgradeNavigation(CoreWebView2 view, string secure)
+    private bool UpgradeNavigation(CoreWebView2 view, string secure, ulong sourceId)
     {
         if (secure == null) return false;
         if (string.Equals(secure, lastUpgrade, StringComparison.Ordinal))
         {
             blockedHost = new Uri(secure).IdnHost + "（反复返回旧地址）";
+            navigation.Reject(sourceId);
             return true;
         }
         lastUpgrade = secure;
-        ReplaceNavigation(view, secure);
-        return true;
-    }
-
-    private void ReplaceNavigation(CoreWebView2 view, string destination)
-    {
+        navigation.Replace(sourceId, secure);
         BeginInvoke(new Action(delegate
         {
-            if (!IsDisposed) view.Navigate(destination);
+            if (IsDisposed || !navigation.CanReplace(sourceId, secure)) return;
+            sync.Enabled = false;
+            pendingNavigation = 0;
+            view.Navigate(secure);
         }));
-    }
-
-    private static bool WasReplaced(CoreWebView2NavigationCompletedEventArgs args)
-    {
-        // The pending course load follows the next HTTPS navigation when an intermediate load was canceled.
-        return !args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled;
+        return true;
     }
 
     private static string Encode(string value) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(value)); }
