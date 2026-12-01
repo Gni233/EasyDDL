@@ -45,6 +45,8 @@ import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.ScopeAdjustment;
 import app.luohui.core.AppNotice;
+import app.luohui.core.AppDeadlineLearning;
+import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.ApplicationIntake;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.HomeworkPatterns;
@@ -2050,6 +2052,14 @@ public final class MainActivity extends Activity {
         }
         if (target == null && scope == null) {
             var snapshot = preferences.ruleSnapshot();
+            var learning = AppDeadlineRequest.read(text, snapshot.applications());
+            if (learning != null) return () -> {
+                learning.requireNewRule(snapshot.items());
+                var suggestion = store.suggestApplicationDeadline(learning, System.currentTimeMillis());
+                if (suggestion == null) throw new IllegalArgumentException(AppDeadlineRequest.NOT_ENOUGH_EVIDENCE);
+                var plan = learning.plan(snapshot, suggestion, text);
+                return () -> previewApplicationDeadline(learning, suggestion, plan);
+            };
             if (InstructionPlan.applicationItemRule(text, snapshot)) return () -> {
                 var plan = remote ? model.instructionPlan(text, snapshot, null) : InstructionPlan.local(text, snapshot);
                 return () -> presentPlan(plan);
@@ -3776,8 +3786,26 @@ public final class MainActivity extends Activity {
     }
 
     private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course, List<AppNotice.Change> apps) {
+        applyIntakePlan(plan, setup, course, apps, null);
+    }
+
+    private void previewApplicationDeadline(AppDeadlineRequest request,
+                                             AppDeadlineLearning.Suggestion suggestion, InstructionPlan plan) {
+        var summary = dialogContent();
+        ui.add(summary, ui.text(request.preview(suggestion), 15, Paper.INK, false), 0);
+        new AlertDialog.Builder(this).setTitle("确认截止规则").setView(scrollDialog(summary)).setNegativeButton("取消", null)
+                .setPositiveButton("应用规则", (dialog, which) -> applyIntakePlan(plan, null, IntakeConnections.Course.NONE, List.of(),
+                        () -> suggestion.equals(store.suggestApplicationDeadline(request, System.currentTimeMillis())))).show();
+    }
+
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course,
+                                 List<AppNotice.Change> apps, java.util.function.BooleanSupplier evidenceCurrent) {
         executor.execute(() -> {
             try {
+                if (evidenceCurrent != null && !evidenceCurrent.getAsBoolean()) {
+                    main.post(() -> { if (!isDestroyed() && !isFinishing()) toast(AppDeadlineRequest.STALE); });
+                    return;
+                }
                 boolean applied = preferences.applyPlan(plan, setup, apps);
                 main.post(() -> {
                     if (isDestroyed() || isFinishing()) return;

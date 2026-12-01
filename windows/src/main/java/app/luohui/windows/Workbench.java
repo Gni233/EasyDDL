@@ -45,6 +45,7 @@ import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.AppNotice;
+import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.ApplicationIntake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PublicWebSuggestions;
@@ -1721,6 +1722,11 @@ public final class Workbench {
                 }
                 if (target == null && scope == null) {
                     var snapshot = inbox.ruleSnapshot();
+                    var learning = AppDeadlineRequest.read(text, snapshot.applications());
+                    if (learning != null) {
+                        previewApplicationDeadline(learning, snapshot, text, now);
+                        return;
+                    }
                     if (InstructionPlan.applicationItemRule(text, snapshot)) {
                         planInstruction(text, snapshot, remote, config, () -> composeDraft(target, scope, text));
                         return;
@@ -1872,6 +1878,24 @@ public final class Workbench {
         var previous = inbox.recentAgenda();
         if (remote) startModelDraft(() -> model.instructionPlan(config, text, snapshot, previous), this::presentPlan, retry);
         else presentPlan(InstructionPlan.local(text, snapshot, previous));
+    }
+
+    private void previewApplicationDeadline(AppDeadlineRequest request, InstructionPlan.Snapshot before,
+                                            String instruction, long now) {
+        request.requireNewRule(before.items());
+        var suggestion = inbox.suggestApplicationDeadline(request, now);
+        if (suggestion == null) throw new IllegalArgumentException(AppDeadlineRequest.NOT_ENOUGH_EVIDENCE);
+        var plan = request.plan(before, suggestion, instruction);
+        var summary = area(request.preview(suggestion), 6);
+        summary.setEditable(false);
+        summary.setCaretPosition(0);
+        if (!ask("确认截止规则", scroll(summary), "应用规则")) return;
+        if (!before.equals(inbox.ruleSnapshot())
+                || !suggestion.equals(inbox.suggestApplicationDeadline(request, System.currentTimeMillis()))) {
+            error(AppDeadlineRequest.STALE);
+            return;
+        }
+        applyIntakePlan(plan, null, IntakeConnections.Course.NONE);
     }
 
     private String idleIntakeHint(boolean example) {

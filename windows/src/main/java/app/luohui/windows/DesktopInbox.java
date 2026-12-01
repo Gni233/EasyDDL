@@ -4,6 +4,8 @@ import app.luohui.core.AgendaActivity;
 import app.luohui.core.ChatSignupChange;
 import app.luohui.core.AgendaUpdate;
 import app.luohui.core.ApprovalReceipts;
+import app.luohui.core.AppDeadlineLearning;
+import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.IntakeFeedback;
@@ -557,6 +559,20 @@ final class DesktopInbox {
             }
         }
         return evidence;
+    }
+
+    AppDeadlineLearning.Suggestion suggestApplicationDeadline(AppDeadlineRequest request, long now) {
+        var settings = applicationSettings.decoded();
+        if (settings == null || !request.available(settings.bindings().get(request.identity()))) return null;
+        long since = AppDeadlineLearning.since(now, zone);
+        var examples = new ArrayList<AppDeadlineLearning.Example>();
+        for (var item : items) {
+            if (item.kind != Kind.OTHER || item.sample || item.updated < since) continue;
+            for (var original : applicationDeadlineEvidence(item)) {
+                examples.add(new AppDeadlineLearning.Example(Long.toString(item.id), original));
+            }
+        }
+        return AppDeadlineLearning.suggest(request.application(), request.topic(), examples, now, zone);
     }
 
     DeadlineBasis deadlineBasis(Item item, CourseRoster roster) {

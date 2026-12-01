@@ -2,6 +2,8 @@ package app.luohui.android;
 
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.ApprovalReceipts;
+import app.luohui.core.AppDeadlineLearning;
+import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.ChatSignupChange;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.AgendaUpdate;
@@ -2352,6 +2354,29 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         return evidence;
+    }
+
+    AppDeadlineLearning.Suggestion suggestApplicationDeadline(AppDeadlineRequest request, long now) {
+        if (!request.available(preferences.appNotices().get(request.identity()))) return null;
+        var zone = ZoneId.systemDefault();
+        long since = AppDeadlineLearning.since(now, zone);
+        var examples = new ArrayList<AppDeadlineLearning.Example>();
+        var knownApps = Set.of(request.identity());
+        try (var cursor = getReadableDatabase().rawQuery("""
+                SELECT v.entry_id, v.context, v.body, v.timestamp, v.link, v.fingerprint, v.provenance
+                FROM evidence v JOIN entries e ON e.id = v.entry_id
+                WHERE v.source = 'APP' AND v.timestamp >= ? AND e.kind = 'OTHER' AND e.demo = 0
+                """, new String[]{Long.toString(since)})) {
+            while (cursor.moveToNext()) {
+                var evidence = new Evidence(Intake.Source.APP, cursor.getString(1), cursor.getString(2), cursor.getLong(3),
+                        cursor.getString(4), false, cursor.getString(5), cursor.getString(6));
+                if (!agendaReceipts(evidence, knownApps).containsKey(request.application().key())) continue;
+                var original = new HomeworkDates.Evidence(evidence.body(), evidence.timestamp(), ItemRules.Source.APP, "", evidence.key());
+                var receipt = new HomeworkDates.ApplicationEvidence(request.application().key(), original);
+                examples.add(new AppDeadlineLearning.Example(Long.toString(cursor.getLong(0)), receipt));
+            }
+        }
+        return AppDeadlineLearning.suggest(request.application(), request.topic(), examples, now, zone);
     }
 
     DeadlineBasis deadlineBasis(Entry entry, ItemRules rules, CourseRoster roster) {

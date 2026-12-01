@@ -32,7 +32,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.71'
+$version = '0.5.72'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -108,8 +108,8 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $deliveryLog = Join-Path $build 'delivery.log'
 
 try {
-    $target = if ($DeliveryDirectory) { $DeliveryDirectory } else { $build }
-    "Delivery: $target" | Set-Content -LiteralPath $deliveryLog
+    $deliveryTarget = if ($DeliveryDirectory) { $DeliveryDirectory } else { $build }
+    "Delivery: $deliveryTarget" | Set-Content -LiteralPath $deliveryLog
     New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
 
     $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
@@ -202,7 +202,7 @@ try {
     if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
     foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
     if ($KeepAppImage) { Write-Output (Join-Path $appDir 'Luohui.exe') }
-    foreach ($art in (Publish-VerifiedPackages $target $files)) {
+    foreach ($art in (Publish-VerifiedPackages $deliveryTarget $files)) {
         "Package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
         Write-Output $art.Path
     }
