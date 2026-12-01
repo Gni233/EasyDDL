@@ -51,7 +51,7 @@ public final class CoursePageActivity extends Activity {
     private String lastWorkDetail;
     private int pageGeneration;
     private boolean campusHandoffQueued;
-    private volatile String campusPortalAddress;
+    private volatile CampusPortal campusPortal;
     private boolean automaticStarted;
     private boolean refreshEntry;
     private boolean resolvingDiscovery;
@@ -62,6 +62,8 @@ public final class CoursePageActivity extends Activity {
     private String recovered;
     private AgendaSelection.Ref notice;
     private String noticeClass;
+
+    private record CampusPortal(String address) {}
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -142,12 +144,13 @@ public final class CoursePageActivity extends Activity {
                 return true;
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                String portal = campusPortalAddress;
+                var portal = campusPortal;
                 if (portal == null || request.isForMainFrame() || !"GET".equals(request.getMethod()) || !frameDocument(request)) return null;
-                String target = CourseLinks.campusHandoff(portal, request.getUrl().toString());
+                String target = CourseLinks.campusHandoff(portal.address(), request.getUrl().toString());
                 if (target == null) return null;
                 view.post(() -> {
-                    if (!isFinishing() && !isDestroyed() && portal.equals(campusPortalAddress)) followCampusHandoff(view, target);
+                    // A retry can start a different SEP document at the same URL.
+                    if (!isFinishing() && !isDestroyed() && portal == campusPortal) followCampusHandoff(view, target);
                 });
                 return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
             }
@@ -161,7 +164,8 @@ public final class CoursePageActivity extends Activity {
                 }
                 loadingAddress = url;
                 campusHandoffQueued = false;
-                campusPortalAddress = connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url) ? url : null;
+                campusPortal = !pageLoadFailed && connecting && provider == Provider.UCAS && CourseLinks.campusPortal(url)
+                        ? new CampusPortal(url) : null;
                 lastWorkDetail = null;
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -227,6 +231,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void retryEntry() {
+        campusPortal = null;
         page.stopLoading();
         pageGeneration++;
         pageLoadFailed = true;
@@ -241,6 +246,7 @@ public final class CoursePageActivity extends Activity {
         if (isFinishing() || isDestroyed() || url == null || !url.equals(loadingAddress) && !url.equals(view.getUrl())) return;
         failedAddress = url;
         pageLoadFailed = true;
+        campusPortal = null;
         showEntryProblem(message);
     }
 
@@ -261,12 +267,12 @@ public final class CoursePageActivity extends Activity {
     }
 
     private boolean followCampusHandoff(WebView view, String target) {
-        if (!connecting || provider != Provider.UCAS || target == null) return false;
+        if (!connecting || provider != Provider.UCAS || target == null || pageLoadFailed) return false;
         if (campusHandoffQueued) return true;
         campusHandoffQueued = true;
         int generation = pageGeneration;
         view.post(() -> {
-            if (!isFinishing() && !isDestroyed() && generation == pageGeneration) view.loadUrl(target);
+            if (!isFinishing() && !isDestroyed() && !pageLoadFailed && generation == pageGeneration) view.loadUrl(target);
         });
         return true;
     }
