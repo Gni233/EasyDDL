@@ -52,6 +52,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Example ["所有作业标题用学科：作业"] => {"routes":["ITEMS"]}.
             Example ["把微信的作业排前面"] => {"routes":["ITEMS"]}.
             Example ["汇入国科大在线作业","提前一小时提醒"] => {"routes":["INTAKE","INTAKE"]}.
+            Example ["汇入课程平台的作业","排除正文包含「广告」的作业","所有作业标题用学科：作业"] => {"routes":["INTAKE","INTAKE","ITEMS"]}.
             Example ["QQ作业提前两小时提醒","微信报名提前半小时提醒"] => {"routes":["ITEMS","ITEMS"]}.
             Example ["汇入QQ作业","只给这类作业提前一小时提醒"] => {"routes":["INTAKE","ITEMS"]}.
             Example ["把默认提醒改为提前两小时"] => {"routes":["INTAKE"]}.
@@ -84,6 +85,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Pattern.CASE_INSENSITIVE);
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
+    private static final Pattern QUOTED_EXCLUSION = Pattern.compile(
+            "^(?:(?:并且?|同时)\\s*)?(?:排除|屏蔽)\\s*(?:(?:正文|内容|标题)(?:里|中)?\\s*(?:包含|含有|含)\\s*)?"
+                    + "(?:「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")(?:的(?:作业|事项|内容|消息|通知))?$");
     private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
     private static final String ADDRESS_TARGET = "(?:" + PendingWebAddress.ADDRESS_PREFIX + "|" + CalendarFeed.ADDRESS_PREFIX + ")";
     private static final String ADDRESS_JOIN = "(?:同时|然后|以及|还有|另外|并且|并|和)\\s*";
@@ -569,8 +573,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             group = new RememberedGroup.Change(target, compileScope(name, groupText, target.scope(), target.source(), memory, complete));
         }
         String intakeText = parts.restore(String.join("，", intakeParts));
-        ItemRules itemDraft = itemParts.isEmpty() ? null : ItemRules.response(complete.run(ItemRules.request(name, String.join("，", itemParts),
-                before.items, String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)));
+        ItemRules itemDraft = null;
+        if (!itemParts.isEmpty()) {
+            String requestedRules = String.join("，", itemParts);
+            itemDraft = itemParts.size() == 1 && ItemRules.recognizesLocal(requestedRules) ? ItemRules.local(requestedRules, before.items)
+                    : ItemRules.response(complete.run(ItemRules.request(name, requestedRules, before.items,
+                            String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)));
+        }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : modelIntake(name, intakeText, before, complete);
         AgendaQuery query = null;
         if (!queryParts.isEmpty()) {
@@ -682,6 +691,16 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         var request = ModelRules.jsonRequest(model, messages, 600).put("stream", false).put("temperature", 0);
         var routes = ModelRules.object(complete.run(request)).getJSONArray("routes");
         if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
+        boolean collecting = false;
+        for (int i = 0; i < parts.clauses.size(); i++) {
+            String clause = parts.clauses.get(i);
+            if (collecting && QUOTED_EXCLUSION.matcher(clause).matches()) {
+                routes.put(i, "INTAKE");
+            } else {
+                String kind = routes.getString(i);
+                collecting = (kind.equals("INTAKE") || kind.equals("BOTH")) && INTAKE_VERB.matcher(Intake.normalize(clause)).find();
+            }
+        }
         return routes;
     }
 

@@ -78,7 +78,27 @@ public final class MixedChatIntakeCases {
         require(!change.rule().usesSource(WECHAT) && change.rule().chatRoutes(QQ, "算法交流").size() == 1,
                 "explicit replacement still retains the independently asked chat scope");
         coordinatedSources(before);
+        exclusionBeforeItemRules();
         System.out.println("MixedChatIntakeCases passed");
+    }
+
+    private static void exclusionBeforeItemRules() throws Exception {
+        var before = new InstructionPlan.Snapshot(Intake.Rule.defaults(), List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        String instruction = "汇入国科大在线发布的作业，排除正文包含「广告」的作业；所有作业标题采用学科：作业的格式。";
+        var calls = new AtomicInteger();
+        var plan = InstructionPlan.model("fixture", instruction, before, request -> {
+            var messages = request.getJSONArray("messages");
+            String input = messages.getJSONObject(1).getString("content");
+            if (calls.getAndIncrement() == 0) return "{\"routes\":[\"INTAKE\",\"ITEMS\",\"ITEMS\"]}";
+            require(input.contains("排除正文包含「广告」的作业") && !input.contains("所有作业标题"), "compile quoted exclusions with their source");
+            return "{\"sources\":[\"CHAOXING\"],\"kinds\":[\"HOMEWORK\"],\"reminderHours\":24,\"notifyChanges\":true,\"keywords\":[],"
+                    + "\"scopes\":{\"CHAOXING\":{\"kinds\":[\"HOMEWORK\"],\"keywords\":[],\"excludedKeywords\":[\"广告\"]}}}";
+        });
+        var rule = plan.prepare().rule();
+        require(calls.get() == 2 && plan.changesItems() && plan.items().rules().size() == 1
+                && rule.courseHomework(CourseLinks.Provider.UCAS) && !rule.courseHomework(CourseLinks.Provider.CHAOXING)
+                && !rule.accepts(COURSE, HOMEWORK, "材料科学", "广告\n作业") && rule.accepts(COURSE, HOMEWORK, "材料科学", "第3次作业"),
+                "the two compiled changes retain the literal filter and scoped platform");
     }
 
     private static void coordinatedSources(InstructionPlan.Snapshot before) throws Exception {

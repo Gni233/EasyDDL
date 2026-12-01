@@ -29,7 +29,7 @@ public final class IntakeFeedback {
             String name = source == Intake.Source.APP ? identity : ChatGroups.key(identity);
             var scope = rule.filterScope();
             return CourseProgress.hash(new JSONArray().put(source.name()).put(name).put(kind.name())
-                    .put(new JSONArray(scope.kinds().stream().map(Enum::name).toList())).put(new JSONArray(scope.keywords()))
+                    .put(new JSONArray(scope.kinds().stream().map(Enum::name).collect(java.util.stream.Collectors.toList()))).put(new JSONArray(scope.keywords()))
                     .put(new JSONArray(scope.excludedKeywords())).put(new JSONArray(scope.topicKeywords())).put(scope.requireAllKeywords()).toString());
         }
     }
@@ -98,7 +98,8 @@ public final class IntakeFeedback {
         String missing = "";
         if (!passed) {
             String searchable = Intake.normalize(context + "\n" + body);
-            var absent = target.rule.keywords().stream().filter(word -> !searchable.contains(Intake.normalize(word))).toList();
+            var absent = target.rule.keywords().stream().filter(word -> !searchable.contains(Intake.normalize(word)))
+                    .collect(java.util.stream.Collectors.toList());
             if (absent.size() != 1) return null;
             missing = CourseProgress.hash(Intake.normalize(absent.get(0)));
         }
@@ -112,7 +113,8 @@ public final class IntakeFeedback {
 
     private static Target chatTarget(Intake.Rule full, Intake.Source source, String group, Intake.Kind kind) {
         if (kind == Intake.Kind.HOMEWORK || !ChatGroups.supports(source)) return null;
-        var routes = full.chatRoutes(source, group).stream().filter(route -> route.kinds().contains(kind)).toList();
+        var routes = full.chatRoutes(source, group).stream().filter(route -> route.kinds().contains(kind))
+                .collect(java.util.stream.Collectors.toList());
         if (routes.size() != 1) return null;
         var route = routes.get(0);
         if (!route.requireAllKeywords() || route.groups(source).stream().noneMatch(name -> ChatGroups.key(name).equals(ChatGroups.key(group)))) return null;
@@ -172,7 +174,7 @@ public final class IntakeFeedback {
                                                      SourceCoverage.Named named, long now) {
         var state = read(directory, now);
         var events = state.events.values().stream().filter(row -> row.at > state.kept.getOrDefault(row.scope, 0L))
-                .sorted(Comparator.comparingLong(Signal::at).reversed()).toList();
+                .sorted(Comparator.comparingLong(Signal::at).reversed()).collect(java.util.stream.Collectors.toList());
         if (events.size() < MINIMUM) return null;
         var targets = new LinkedHashMap<Target, AppNotice.Binding>();
         for (var app : apps.values()) if (app.scope().requireAllKeywords()) {
@@ -193,7 +195,8 @@ public final class IntakeFeedback {
             if (named != null && (named.source() != target.source || named.kind() != null && named.kind() != target.kind || !(named.chat()
                     ? ChatGroups.key(named.identity()).equals(ChatGroups.key(target.identity)) : named.identity().equals(target.identity)))) continue;
             String signature = target.signature();
-            var last = events.stream().filter(row -> row.scope.equals(signature)).limit(MINIMUM).toList();
+            var last = events.stream().filter(row -> row.scope.equals(signature)).limit(MINIMUM)
+                    .collect(java.util.stream.Collectors.toList());
             if (last.size() != MINIMUM) continue;
             var newest = last.get(0);
             if (newest.at <= latest) continue;

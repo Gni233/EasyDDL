@@ -37,6 +37,7 @@ public final class ModelRules {
             topicKeywords applies only to OTHER. For "QQ 全部作业和设备维护通知", use QQ kinds ["HOMEWORK","OTHER"], keywords [] and topicKeywords ["设备维护"]. Do not put these phrases in keywords, since that would filter the homework too. Keep established topicKeywords when editing unrelated settings; omit the field if unchanged.
             excludedKeywords holds up to eight literal phrases that must cause the app to skip otherwise matching content. Copy the wording from the user's instruction. Do not add synonyms or put excluded terms in positive keywords.
             At the top level excludedKeywords applies to all sources. A source scope or named site's scope can add its own excludedKeywords. For "只收微信报名，排除推广", use scopes.WECHAT with kinds ["EVENT"], keywords [], and excludedKeywords ["推广"].
+            An exclusion in a follow-up clause applies to the immediately preceding collection request when no new source is specified. For "汇入国科大在线发布的作业，排除正文包含「广告」的作业", use scopes.CHAOXING for HOMEWORK and put "广告" in its excludedKeywords, not at the top level.
             Omit a scope's or the top-level excludedKeywords when that exclusion list is unchanged. Include an empty array only when the user explicitly removes exclusions at that level.
             The app replaces URLs with numbered 网页源 labels. These are source markers, not topic keywords.
             webScopes is an object keyed only by the IDs listed under Web targets in this request. Each value has its own

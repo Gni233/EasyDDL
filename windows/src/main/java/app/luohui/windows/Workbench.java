@@ -476,6 +476,8 @@ public final class Workbench {
         add(toolsCard, learnedStatus, 8);
         JPanel tools = row(SURFACE, FlowLayout.LEFT);
         tools.add(button("配置模型", false, event -> configureModel()));
+        tools.add(button("模型用量", false, event -> JOptionPane.showMessageDialog(settingsWindow, model.usage().describe(),
+                "模型用量", JOptionPane.PLAIN_MESSAGE)));
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);

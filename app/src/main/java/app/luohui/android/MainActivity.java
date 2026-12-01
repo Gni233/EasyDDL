@@ -109,6 +109,7 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
+    private static final List<Provider> COURSE_PLATFORMS = List.of(Provider.UCAS, Provider.CHAOXING);
     private static final int AXIS_DAY = 68;
     private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
@@ -1271,7 +1272,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout course = ui.panel(Paper.SURFACE);
         ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
-        for (Provider provider : Provider.values()) {
+        for (Provider provider : COURSE_PLATFORMS) {
             boolean tracks = courses.tracksAssignments(rule, provider);
             var platform = ui.column();
             var actions = ui.row();
@@ -1341,7 +1342,11 @@ public final class MainActivity extends Activity {
         ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
         ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成汇入规则并学习作业通知样式。" :
                 config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条作业规则", 13, Paper.MUTED, false), 4);
-        ui.add(provider, ui.button("配置兼容模型", false, this::configureModel), 7);
+        var modelOptions = ui.row();
+        modelOptions.addView(ui.button("配置兼容模型", false, this::configureModel));
+        ui.marginButton(modelOptions, ui.button("模型用量", false, () -> new AlertDialog.Builder(this)
+                .setTitle("模型用量").setMessage(model.usage().describe()).setPositiveButton("关闭", null).show()));
+        ui.add(provider, modelOptions, 7);
         ui.add(body, provider, 10);
 
         LinearLayout samples = ui.panel(Paper.SIDEBAR);
@@ -1604,7 +1609,7 @@ public final class MainActivity extends Activity {
             }
             ui.add(content, options, 5);
             ui.add(content, hint, 6);
-            if (initial.isBlank()) {
+            if (initial.codePoints().allMatch(Character::isWhitespace)) {
                 var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
                 if (feedback != null) {
                     var detail = ui.text(feedback.message(), 13, Paper.MUTED, false);
@@ -2387,7 +2392,7 @@ public final class MainActivity extends Activity {
                 });
             });
         }
-        for (var provider : Provider.values()) {
+        for (var provider : COURSE_PLATFORMS) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (recovering) {
                 if (query.shows(target)) addCoverage(content, dialog, provider.label,
@@ -3603,9 +3608,8 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseCourse(String heading, java.util.function.Consumer<Provider> selected) {
-        var providers = Provider.values();
-        var labels = java.util.Arrays.stream(providers).map(provider -> provider.label).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, index) -> selected.accept(providers[index]))
+        var labels = COURSE_PLATFORMS.stream().map(provider -> provider.label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, index) -> selected.accept(COURSE_PLATFORMS.get(index)))
                 .setNegativeButton("取消", null).show();
     }
 

@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.ModelConnection;
+import app.luohui.core.ModelUsage;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.AgendaQuery;
@@ -44,10 +45,14 @@ final class ModelClient {
     record Configuration(String url, String model) {}
 
     private final SharedPreferences store;
+    private final ModelUsage usage;
 
     ModelClient(Context context) {
         store = context.getSharedPreferences("model", Context.MODE_PRIVATE);
+        usage = new ModelUsage(context.getFilesDir().toPath());
     }
+
+    ModelUsage.Snapshot usage() { return usage.snapshot(); }
 
     Configuration configuration() {
         synchronized (MODEL_SETTINGS) {
@@ -196,7 +201,7 @@ final class ModelClient {
         catch (Exception unavailable) { throw ModelConnection.keyUnavailable(); }
     }
 
-    private static String complete(URI endpoint, String request, String secret, int connectTimeout, int readTimeout) throws Exception {
+    private String complete(URI endpoint, String request, String secret, int connectTimeout, int readTimeout) throws Exception {
         if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
         byte[] payload = request.getBytes(StandardCharsets.UTF_8);
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection();
@@ -215,8 +220,13 @@ final class ModelClient {
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw ModelConnection.http(status);
+            ModelUsage.Tokens measured = null;
             try (InputStream input = connection.getInputStream()) {
-                return ModelConnection.content(readBounded(input));
+                String raw = readBounded(input);
+                measured = ModelUsage.tokens(raw);
+                return ModelConnection.content(raw);
+            } finally {
+                usage.record(measured);
             }
         } catch (IOException failure) {
             throw ModelConnection.network(endpoint, failure);
@@ -235,6 +245,9 @@ final class ModelClient {
         if ("http".equalsIgnoreCase(uri.getScheme()) && ModelConnection.loopback(uri)) {
             throw new IllegalArgumentException("此地址指向当前 Android 设备。请填写这台设备可访问的 HTTPS 模型地址。");
         }
+        if ("http".equalsIgnoreCase(uri.getScheme()) && tailscaleAddress(uri.getHost())) {
+            throw new IllegalArgumentException("此地址使用 Tailscale 的 HTTP。请在模型所在设备启用 Tailscale Serve，并填写它提供的 HTTPS 地址。");
+        }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
                 uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("模型地址应为 HTTPS，且不应包含账号、查询参数或锚点。");
@@ -242,6 +255,13 @@ final class ModelClient {
         String address = raw.trim().replaceFirst("/+$", "");
         if (address.endsWith("/chat/completions")) return URI.create(address);
         return URI.create(address + (uri.getPath().isEmpty() || uri.getPath().equals("/") ? "/v1" : "") + "/chat/completions");
+    }
+
+    private static boolean tailscaleAddress(String host) {
+        if (host == null) return false;
+        String name = host.toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".ts.net") || name.startsWith("[fd7a:115c:a1e0:")
+                || name.matches("100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\\.\\d{1,3}){2}");
     }
 
     private String readKey() throws Exception {

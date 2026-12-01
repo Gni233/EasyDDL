@@ -16,6 +16,7 @@ import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.Intake;
 import app.luohui.core.ModelRules;
 import app.luohui.core.ModelConnection;
+import app.luohui.core.ModelUsage;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ScopeAdjustment;
 import org.json.JSONArray;
@@ -51,10 +52,14 @@ final class DesktopModel {
     record SearchTerms(List<String> homework, List<String> general) {}
 
     private final Path directory;
+    private final ModelUsage usage;
 
     DesktopModel(Path directory) {
         this.directory = directory;
+        usage = new ModelUsage(directory);
     }
+
+    ModelUsage.Snapshot usage() { return usage.snapshot(); }
 
     Configuration configuration() throws IOException {
         Properties values = new Properties();
@@ -218,16 +223,21 @@ final class DesktopModel {
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) throw ModelConnection.http(status);
+            var measured = new java.util.concurrent.atomic.AtomicReference<ModelUsage.Tokens>();
             try (var input = connection.getInputStream()) {
                 String format = connection.getContentType();
                 if (format != null && format.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
-                    try { return streamContent(input); }
+                    try { return streamContent(input, measured::set); }
                     catch (IOException failure) { throw failure; }
                     catch (Exception invalid) { throw ModelConnection.format(); }
                 }
                 byte[] reply = input.readNBytes(128_001);
                 if (reply.length > 128_000) throw ModelConnection.tooLong();
-                return ModelConnection.content(new String(reply, StandardCharsets.UTF_8));
+                String raw = new String(reply, StandardCharsets.UTF_8);
+                measured.set(ModelUsage.tokens(raw));
+                return ModelConnection.content(raw);
+            } finally {
+                usage.record(measured.get());
             }
         } catch (IOException failure) {
             throw ModelConnection.network(endpoint, failure);
@@ -236,13 +246,13 @@ final class DesktopModel {
         }
     }
 
-    private static String streamContent(InputStream input) throws Exception {
+    private static String streamContent(InputStream input, java.util.function.Consumer<ModelUsage.Tokens> measured) throws Exception {
         StringBuilder text = new StringBuilder();
         StringBuilder event = new StringBuilder();
         try (var reader = new BufferedReader(new InputStreamReader(new BoundedStream(input), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.isEmpty()) {
-                    if (applyEvent(event, text)) break;
+                    if (applyEvent(event, text, measured)) break;
                     event.setLength(0);
                 } else if (line.startsWith("data:")) {
                     if (!event.isEmpty()) event.append('\n');
@@ -250,17 +260,19 @@ final class DesktopModel {
                     event.append(data.startsWith(" ") ? data.substring(1) : data);
                 }
             }
-            if (!event.isEmpty()) applyEvent(event, text);
+            if (!event.isEmpty()) applyEvent(event, text, measured);
         }
         String content = text.toString();
         if (content.isBlank()) throw ModelConnection.format();
         return content;
     }
 
-    private static boolean applyEvent(StringBuilder event, StringBuilder text) throws Exception {
+    private static boolean applyEvent(StringBuilder event, StringBuilder text, java.util.function.Consumer<ModelUsage.Tokens> measured) throws Exception {
         if (event.isEmpty()) return false;
         if ("[DONE]".contentEquals(event)) return true;
         JSONObject update = new JSONObject(event.toString());
+        var usage = ModelUsage.tokens(update);
+        if (usage != null) measured.accept(usage);
         if (update.has("error")) throw ModelConnection.format();
         var options = update.optJSONArray("choices");
         if (options == null || options.isEmpty()) return false;
