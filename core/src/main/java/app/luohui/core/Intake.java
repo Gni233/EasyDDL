@@ -715,7 +715,7 @@ public final class Intake {
         return new ChatGroups.Addition(entry.getKey(), entry.getValue(), new Scope(types, words == null ? List.of() : words));
     }
 
-    private static EnumSet<Source> mentionedSources(String phrase, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
+    static EnumSet<Source> mentionedSources(String phrase, Map<String, PublicWebSuggestions.WebsiteName> remembered) {
         EnumSet<Source> sources = EnumSet.noneOf(Source.class);
         String text = FeedReader.withoutLinks(phrase);
         if (QQ_SOURCE.matcher(text).find()) sources.add(Source.QQ);

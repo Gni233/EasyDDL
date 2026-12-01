@@ -86,8 +86,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
     private static final Pattern QUOTED_EXCLUSION = Pattern.compile(
-            "^(?:(?:并且?|同时)\\s*)?(?:排除|屏蔽)\\s*(?:(?:正文|内容|标题)(?:里|中)?\\s*(?:包含|含有|含)\\s*)?"
-                    + "(?:「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")(?:的(?:作业|事项|内容|消息|通知))?$");
+            "^(?:(?:并且?|同时)\\s*)?(?:排除|屏蔽)\\s*(?:(?:正文|内容|标题)(?:里|中)?\\s*)?(?:(?:包含|含有|含)\\s*)?"
+                    + "(?<word>「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")(?:的(?:作业|报名(?:通知)?|事项|内容|消息|通知))?$");
     private static final Pattern CHAT_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:不收|别收|不要收)");
     private static final String ADDRESS_TARGET = "(?:" + PendingWebAddress.ADDRESS_PREFIX + "|" + CalendarFeed.ADDRESS_PREFIX + ")";
     private static final String ADDRESS_JOIN = "(?:同时|然后|以及|还有|另外|并且|并|和)\\s*";
@@ -652,6 +652,34 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     private static ModelRules.Draft modelDraft(String name, String instruction, Snapshot before, Complete complete) throws Exception {
         return ModelRules.content(intakeReply(name, instruction, before, complete), before.intake, instruction);
+    }
+
+    record SourceExclusion(Intake.Source source, String word, java.util.EnumSet<Intake.Kind> kinds) {}
+
+    static List<SourceExclusion> literalSourceExclusions(String instruction, Intake.Rule current) {
+        var parts = split(instruction);
+        var candidates = new ArrayList<SourceExclusion>();
+        var unbound = new StringBuilder();
+        String preceding = "";
+        for (String raw : parts.clauses) {
+            String clause = parts.restore(raw);
+            var exclusion = QUOTED_EXCLUSION.matcher(clause);
+            if (!preceding.isEmpty() && exclusion.matches()) {
+                String named = Intake.normalize(ChatGroups.withoutGroupNames(preceding));
+                var owners = Intake.mentionedSources(named, current.websiteNames());
+                var kinds = Intake.literalKinds(FeedReader.withoutLinks(named));
+                String word = InstructionMemory.unquote(exclusion.group("word")).strip();
+                if (owners.size() == 1 && !owners.contains(Intake.Source.IMPORT) && !kinds.isEmpty()
+                        && !word.isEmpty() && word.length() <= 40 && !word.matches("(?s).*[、,，\\r\\n].*")) {
+                    candidates.add(new SourceExclusion(owners.iterator().next(), word, kinds));
+                    continue;
+                }
+            }
+            unbound.append(clause).append('\n');
+            preceding = INTAKE_VERB.matcher(Intake.normalize(clause)).find() ? clause : "";
+        }
+        String otherText = Intake.normalize(unbound.toString());
+        return candidates.stream().filter(hint -> !otherText.contains(Intake.normalize(hint.word))).collect(java.util.stream.Collectors.toList());
     }
 
     private static String intakeReply(String name, String instruction, Snapshot before, Complete complete) throws Exception {

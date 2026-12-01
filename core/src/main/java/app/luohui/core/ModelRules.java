@@ -209,6 +209,7 @@ public final class ModelRules {
             throw new IllegalArgumentException("模型未返回可用的汇入规则。");
         }
         if (namedOnly) sources.add(Intake.Source.IMPORT);
+        bindLiteralExclusions(values, current, instruction, sources, kinds);
         int hours = (int) offset;
         if (hours < 0 || hours > 168) throw new IllegalArgumentException("模型返回的提醒时间超出范围。");
         var words = keywords(values.getJSONArray("keywords"));
@@ -280,6 +281,66 @@ public final class ModelRules {
             }
         }
         return new Draft(WebIntake.bind(current, proposed, instruction, web), Collections.unmodifiableList(suggestions));
+    }
+
+    private static void bindLiteralExclusions(JSONObject draft, Intake.Rule current, String instruction,
+                                              EnumSet<Intake.Source> sources, EnumSet<Intake.Kind> kinds) throws Exception {
+        var explicit = InstructionPlan.literalSourceExclusions(instruction, current);
+        if (explicit.isEmpty()) return;
+        keepScopedExclusions(draft, null, explicit);
+        var scopes = draft.optJSONObject("scopes");
+        if (!draft.has("scopes")) {
+            scopes = new JSONObject();
+            for (var existing : current.scopes().entrySet()) {
+                if (sources.contains(existing.getKey()) && kinds.containsAll(existing.getValue().kinds())) {
+                    scopes.put(existing.getKey().name(), scopeObject(existing.getValue()));
+                }
+            }
+            draft.put("scopes", scopes);
+        }
+        if (scopes == null) throw new IllegalArgumentException("模型未返回可用的来源范围。");
+        for (var keys = scopes.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            keepScopedExclusions(scopes.getJSONObject(key), Intake.Source.valueOf(key), explicit);
+        }
+        if (draft.has("webScopes")) {
+            var web = draft.getJSONObject("webScopes");
+            for (var keys = web.keys(); keys.hasNext(); ) keepScopedExclusions(web.getJSONObject(keys.next()), null, explicit);
+        }
+        var suggestions = draft.optJSONArray("webSuggestions");
+        if (suggestions != null) {
+            for (int i = 0; i < suggestions.length(); i++) keepScopedExclusions(suggestions.getJSONObject(i), null, explicit);
+        }
+        for (var hint : explicit) {
+            var source = hint.source();
+            if (!sources.contains(source) || !kinds.containsAll(hint.kinds())) {
+                throw new IllegalArgumentException("模型遗漏了排除词对应的来源或事项类别，请重新生成。");
+            }
+            var key = source.name();
+            if (!scopes.has(key)) {
+                scopes.put(key, new JSONObject().put("kinds", enumArray(hint.kinds())).put("keywords", draft.getJSONArray("keywords")));
+            }
+            var scope = scopes.getJSONObject(key);
+            if (!scope.has("excludedKeywords")) {
+                var previous = current.scopes().get(source);
+                scope.put("excludedKeywords", new JSONArray(previous == null ? List.of() : previous.excludedKeywords()));
+            }
+            var words = scope.getJSONArray("excludedKeywords");
+            if (keywords(words).stream().noneMatch(word -> Intake.normalize(word).equals(Intake.normalize(hint.word())))) words.put(hint.word());
+        }
+    }
+
+    private static void keepScopedExclusions(JSONObject part, Intake.Source source, List<InstructionPlan.SourceExclusion> explicit) throws Exception {
+        if (!part.has("excludedKeywords")) return;
+        var words = keywords(part.getJSONArray("excludedKeywords"));
+        var kept = words.stream().filter(word -> {
+            String normalized = Intake.normalize(word);
+            var matches = explicit.stream().filter(hint -> Intake.normalize(hint.word()).equals(normalized)).collect(java.util.stream.Collectors.toList());
+            return matches.isEmpty() || matches.stream().anyMatch(hint -> hint.source() == source);
+        }).collect(java.util.stream.Collectors.toList());
+        if (words.size() == kept.size()) return;
+        if (kept.isEmpty()) part.remove("excludedKeywords");
+        else part.put("excludedKeywords", new JSONArray(kept));
     }
 
     private static JSONObject draftObject(String content) throws Exception {
