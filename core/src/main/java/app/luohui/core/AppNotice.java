@@ -100,6 +100,10 @@ public final class AppNotice {
             plan = plan.withChatFilters(groups, requests.stream().map(Request::clause).collect(Collectors.joining("，")));
         }
         if (plan != null && drafts.isEmpty()) plan = plan.retainOtherSources();
+        else if (plan != null && before.implicitIntakeDefaults() && requests.stream().filter(Request::dedicated)
+                .allMatch(request -> request.chatFilter() != null || ChatGroups.NAMED_GROUP.matcher(request.clause()).lookingAt())) {
+            plan = plan.withInitialNamedChatIntake();
+        }
         return new Combined(plan, preview(drafts, scopeModel));
     }
 

@@ -68,7 +68,48 @@ public final class ApplicationIntakeCases {
         verifySharedLists();
         verifySharedKeywords();
         verifyConjunctiveKeywords();
+        verifyFirstNamedChatIntake();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
+    }
+
+    private static void verifyFirstNamedChatIntake() throws Exception {
+        String instruction = "汇入 QQ 群「C 语言」的作业、微信群「物理实验」的作业和审批样例的审批通知";
+        String name = "审批样例";
+        String identity = "fixture.approval";
+        var requests = ApplicationIntake.input(instruction, List.of(name)).local();
+        var app = requests.stream().filter(request -> !request.dedicated()).findFirst().orElseThrow();
+        var drafts = List.of(new AppNotice.Draft(identity, name, app.filters(), null));
+        var defaults = Intake.Rule.defaults();
+        var fresh = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty(),
+                false, List.of(), java.util.Map.of(), true);
+        var preview = AppNotice.localCombined(requests, fresh, drafts);
+        var setup = preview.plan().prepare(true);
+        var selected = setup.rule();
+        require(preview.plan().before().equals(fresh) && setup.connections().notifications() && selected.sources().isEmpty(),
+                "only the selected scopes participate when the first confirmed instruction names groups and an app");
+        require(preview.apps().getFirst().after().identity().equals(identity)
+                        && preview.apps().getFirst().after().scope().topicKeywords().equals(List.of("审批")),
+                "the existing app scope remains attached to the selected identity");
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            String group = source == Intake.Source.QQ ? "C 语言" : "物理实验";
+            var route = selected.chatRoutes(source, group);
+            require(route.size() == 1 && route.getFirst().kinds().equals(Set.of(Intake.Kind.HOMEWORK))
+                            && selected.chatRoutes(source, group + "交流").isEmpty() && selected.chatRoutes(source, "").isEmpty(),
+                    "automation only has a homework route for the exact group");
+        }
+
+        var existing = Intake.interpret("汇入 QQ 的报名、微信的资料、学习通的作业", defaults);
+        for (var saved : List.of(defaults, existing)) {
+            var before = new InstructionPlan.Snapshot(saved, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+            var updated = AppNotice.localCombined(requests, before, drafts).plan().prepare(true).rule();
+            for (var source : saved.sources()) require(updated.forSource(source).equals(saved.forSource(source)),
+                    "existing base rules, including explicitly saved defaults, remain available");
+        }
+
+        String broad = "汇入 QQ 的作业、微信群「物理实验」的作业和审批样例的审批通知";
+        var explicitBroad = ApplicationIntake.input(broad, List.of(name)).local();
+        var broadRule = AppNotice.localCombined(explicitBroad, fresh, drafts).plan().prepare(true).rule();
+        require(!broadRule.chatRoutes(Intake.Source.QQ, "其他群").isEmpty(), "an explicit broad source stays available");
     }
 
     private static void verifyLocal(ApplicationIntake.Input input) {

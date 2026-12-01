@@ -155,8 +155,11 @@ final class Preferences {
         synchronized (WEB_SETTINGS) {
             var applications = appNotices().values().stream().collect(java.util.stream.Collectors.toMap(
                     AppNotice.Binding::identity, AppNotice.Binding::label));
-            return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed(),
-                    calendarAddressPending(), pendingWebAddresses()).withApplications(applications);
+            var current = rule();
+            boolean implicitDefaults = current.equals(Intake.Rule.defaults()) && !store.contains("sources")
+                    && !store.contains("captureEnabled") && !store.contains("appNotices");
+            return new InstructionPlan.Snapshot(current, webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed(),
+                    calendarAddressPending(), pendingWebAddresses(), applications, implicitDefaults);
         }
     }
 

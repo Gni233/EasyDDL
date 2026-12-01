@@ -629,8 +629,13 @@ final class DesktopInbox {
         var labels = new LinkedHashMap<String, String>();
         var settings = applicationSettings.decoded();
         if (settings != null) settings.bindings().forEach((identity, binding) -> labels.put(identity, binding.label()));
+        // Older profiles could enable capture before writing their first inbox rule.
+        boolean implicitDefaults = rule.equals(Rule.defaults()) && settings != null && labels.isEmpty() && Files.notExists(path)
+                && Files.notExists(directory().resolve("notifications.enabled"))
+                && Files.notExists(directory().resolve("qq-history.preference"))
+                && Files.notExists(directory().resolve("wechat-history.preference"));
         return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(),
-                calendarAddressPending, pendingWebAddresses).withApplications(labels);
+                calendarAddressPending, pendingWebAddresses, labels, implicitDefaults);
     }
 
     boolean calendarAddressPending() { return calendarAddressPending; }

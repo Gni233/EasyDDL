@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
 public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
                               RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
                               ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal,
-                              List<ChatGroups.Filter> chatFilters, PendingWebsites.Correction websiteCorrection) {
+                              List<ChatGroups.Filter> chatFilters, PendingWebsites.Correction websiteCorrection,
+                              boolean initialNamedChatIntake) {
     public InstructionPlan {
         chatFilters = List.copyOf(chatFilters);
     }
@@ -100,7 +101,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                            InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses,
-                           Map<String, String> applications) {
+                           Map<String, String> applications, boolean implicitIntakeDefaults) {
         public Snapshot {
             feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
             pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
@@ -119,11 +120,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                         InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses) {
-            this(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, Map.of());
+            this(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, Map.of(), false);
+        }
+
+        public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
+                        InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses,
+                        Map<String, String> applications) {
+            this(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, applications, false);
         }
 
         public Snapshot withApplications(Map<String, String> names) {
-            return new Snapshot(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, names);
+            return new Snapshot(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, names, implicitIntakeDefaults);
         }
     }
 
@@ -146,6 +153,19 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                            RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
                            ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal, List<ChatGroups.Filter> chatFilters) {
         this(before, intake, intakeText, items, requirement, website, group, query, action, adjustment, memoryProposal, chatFilters, null);
+    }
+
+    public InstructionPlan(Snapshot before, ModelRules.Draft intake, String intakeText, ItemRules items, String requirement,
+                           RememberedWebsite.Change website, RememberedGroup.Change group, AgendaQuery query, AgendaAction action,
+                           ScopeAdjustment adjustment, InstructionMemory.Proposal memoryProposal, List<ChatGroups.Filter> chatFilters,
+                           PendingWebsites.Correction websiteCorrection) {
+        this(before, intake, intakeText, items, requirement, website, group, query, action, adjustment, memoryProposal,
+                chatFilters, websiteCorrection, false);
+    }
+
+    InstructionPlan withInitialNamedChatIntake() {
+        return new InstructionPlan(before, intake, intakeText, items, requirement, website, group, query, action,
+                adjustment, memoryProposal, chatFilters, websiteCorrection, true);
     }
 
     InstructionPlan withChatFilters(List<ChatGroups.Filter> filters, String instruction) {
@@ -267,11 +287,20 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (adjustment != null) return adjustment.prepare(before);
         var verb = INTAKE_VERB.matcher(Intake.normalize(intakeText));
         boolean additional = verb.find() && verb.group("additional") != null;
-        var draft = (retainOtherSources || additional) && intake != null && intake.stop() == null ? retainedIntake() : intake;
-        var base = draft == null ? null : IntakeConnections.prepare(before.intake, draft, before.feeds, before.pending, intakeText);
+        var previous = before.intake;
+        var draft = intake;
+        if (initialNamedChatIntake) {
+            // The built-in sources are placeholders until a new profile confirms a scope.
+            previous = previous.editCommon(java.util.EnumSet.noneOf(Intake.Source.class), previous.kinds(),
+                    previous.reminderHours(), previous.notifyChanges(), previous.keywords());
+            if (draft != null) draft = new ModelRules.Draft(previous.withChatAdditions(draft.rule().chatAdditions()), List.of());
+        } else if ((retainOtherSources || additional) && draft != null && draft.stop() == null) {
+            draft = retainedIntake();
+        }
+        var base = draft == null ? null : IntakeConnections.prepare(previous, draft, before.feeds, before.pending, intakeText);
         if (intake != null && intake.webAddress() != null) base = PendingWebAddress.prepare(intake.webAddress(), before.pendingWebAddresses, base);
         if (!chatFilters.isEmpty()) {
-            if (base == null) base = new IntakeConnections.Setup(before.intake, before.feeds, before.pending,
+            if (base == null) base = new IntakeConnections.Setup(previous, before.feeds, before.pending,
                     new IntakeConnections(false, IntakeConnections.Course.NONE, false, false, List.of(), ""));
             var updated = base.rule();
             for (var filter : chatFilters) updated = filter.apply(updated);
