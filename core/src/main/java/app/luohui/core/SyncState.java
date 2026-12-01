@@ -30,6 +30,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_CUTOFF_LABELS = 12;
     private static final int FORMAT_WITH_APPLICATION_ITEM_RULES = 13;
     private static final int FORMAT_WITH_APPLICATION_ORIGINAL_TEXT = 14;
+    private static final int FORMAT_WITH_APPLICATION_DEADLINE_MARKERS = 15;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -437,6 +438,7 @@ public final class SyncState {
         if (!cutoffLabels.isEmpty()) format = FORMAT_WITH_CUTOFF_LABELS;
         if (itemRules != null && itemRules.value.hasApplicationRules()) format = FORMAT_WITH_APPLICATION_ITEM_RULES;
         if (itemRules != null && itemRules.value.hasOriginalTextRules()) format = FORMAT_WITH_APPLICATION_ORIGINAL_TEXT;
+        if (itemRules != null && itemRules.value.hasApplicationDeadlineMarkers()) format = FORMAT_WITH_APPLICATION_DEADLINE_MARKERS;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (!cutoffLabels.isEmpty()) data.put("cutoffLabels", HomeworkTiming.encodeLabels(cutoffLabels));
@@ -479,7 +481,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_APPLICATION_ORIGINAL_TEXT) throw new NewerVersion();
+        if (format > FORMAT_WITH_APPLICATION_DEADLINE_MARKERS) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -583,7 +585,9 @@ public final class SyncState {
         var itemRules = data.has("rules") ? readField(data, "rules", clock,
                 array -> ItemRules.response(array.getJSONObject(2).toString())) : null;
         boolean hasOriginalText = itemRules != null && itemRules.value.hasOriginalTextRules();
-        if ((format == FORMAT_WITH_APPLICATION_ORIGINAL_TEXT) != hasOriginalText) {
+        boolean hasApplicationDeadline = itemRules != null && itemRules.value.hasApplicationDeadlineMarkers();
+        if ((format == FORMAT_WITH_APPLICATION_DEADLINE_MARKERS) != hasApplicationDeadline
+                || format < FORMAT_WITH_APPLICATION_DEADLINE_MARKERS && (format == FORMAT_WITH_APPLICATION_ORIGINAL_TEXT) != hasOriginalText) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         return new SyncState(clock, rows, intake, itemRules, defaults, aliases, queries, websites, cutoffLabels);

@@ -149,11 +149,19 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
         public Rule {
             if (application == null && source == Source.APP || application != null && (source != Source.APP
-                    || application.platform() != Source.APP || application.isApplicationIntent() || !deadlineMarker.isEmpty())) {
-                throw new IllegalArgumentException("应用事项规则需要明确的应用身份，可设置标题、排序和提醒。");
+                    || application.platform() != Source.APP || application.isApplicationIntent())) {
+                throw new IllegalArgumentException("应用事项规则需要明确的应用身份。");
             }
-            if (originalText != null && (source != null && source != Source.APP || !deadlineMarker.isEmpty())) {
-                throw new IllegalArgumentException("组合原文条件只能用于应用事项的标题、排序和提醒。");
+            if (originalText != null && (source != null && source != Source.APP
+                    || application == null && !deadlineMarker.isEmpty())) {
+                throw new IllegalArgumentException("组合原文条件需要明确的应用。");
+            }
+            if (application != null && !deadlineMarker.isEmpty()) {
+                if (kind != Intake.Kind.OTHER) throw new IllegalArgumentException("应用原文的截止提示语需要指定其他事项。");
+                validateMarker(kind, timing, deadlineMarker);
+                if (Intake.normalize(deadlineMarker).replaceFirst("\\s*:$", "").isBlank()) {
+                    throw new IllegalArgumentException("请输入原文中的截止提示语。");
+                }
             }
         }
 
@@ -171,10 +179,11 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (originals == null || originals.isEmpty()) return false;
             if (contains.isEmpty() && originalText == null) return true;
             String topic = Intake.normalize(contains);
-            return originals.stream().anyMatch(original -> {
-                String text = Intake.normalize(original);
-                return text.contains(topic) && (originalText == null || originalText.matches(text));
-            });
+            return originals.stream().anyMatch(original -> matchesOriginal(Intake.normalize(original), topic));
+        }
+
+        private boolean matchesOriginal(String text, String topic) {
+            return text.contains(topic) && (originalText == null || originalText.matches(text));
         }
 
         private Rule withApplication(AgendaSource target) {
@@ -239,6 +248,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     private record OriginalScope(Set<String> all, Set<String> none) {}
     private record RuleScope(Intake.Kind kind, Source source, String contains, Timing timing, String applicationKey, OriginalScope original) {}
     private enum ActionType { TITLE, PRIORITY, DEADLINE, REMINDER }
+    private static final Set<ActionType> PROJECTED_APPLICATION_ACTIONS = EnumSet.of(ActionType.TITLE, ActionType.PRIORITY, ActionType.REMINDER);
 
     private record RuleAction(RuleScope scope, String label, ActionType type, String value) {
         String description() {
@@ -340,6 +350,9 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
     public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
     boolean hasOriginalTextRules() { return rules.stream().anyMatch(rule -> rule.originalText != null); }
+    boolean hasApplicationDeadlineMarkers() {
+        return rules.stream().anyMatch(rule -> rule.application != null && !rule.deadlineMarker.isEmpty());
+    }
 
     public ItemRules withoutApplications() {
         return hasApplicationRules() ? new ItemRules(rules.stream().filter(rule -> rule.application == null).collect(Collectors.toList())) : this;
@@ -348,7 +361,28 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     ItemRules forApplication(String identity) {
         String key = AgendaSource.applicationKey(identity);
         return new ItemRules(rules.stream().filter(rule -> rule.application != null && key.equals(rule.application.key()))
+                .map(rule -> rule.onlyActions(PROJECTED_APPLICATION_ACTIONS)).filter(rule -> !rule.actions().isEmpty())
                 .map(rule -> rule.withApplication(null)).collect(Collectors.toList()));
+    }
+
+    ItemRules withApplicationDeadlineMarker(AgendaSource application, String topic, String marker, OriginalText condition) {
+        if (application == null || marker == null || marker.isBlank()) {
+            throw new IllegalArgumentException("请选择已接入的应用并指定截止提示语。");
+        }
+        var added = new Rule(Intake.Kind.OTHER, Source.APP, topic, null, "", null, marker, null, application, condition);
+        var action = added.actions().get(0);
+        var next = new ArrayList<Rule>(rules.size() + 1);
+        boolean applied = false;
+        for (var rule : rules) {
+            if (rule.actions().stream().noneMatch(action::sameScope)) next.add(rule);
+            else {
+                var kept = applied ? rule.onlyActions(PROJECTED_APPLICATION_ACTIONS) : rule.addingActions(added);
+                if (!kept.actions().isEmpty()) next.add(kept);
+                applied = true;
+            }
+        }
+        if (!applied) next.add(added);
+        return checked(next);
     }
 
     ItemRules withApplication(AgendaSource application, ItemRules projected) {
@@ -399,7 +433,14 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             next.addAll(insertions.getOrDefault(i, Collections.emptyList()));
             var rule = rules.get(i);
             if (rule.application == null || !rule.application.key().equals(application.key())) next.add(rule);
-            else if (retained[i] != null) next.add(retained[i]);
+            else {
+                var kept = retained[i];
+                if (!rule.deadlineMarker.isEmpty()) {
+                    var deadline = rule.onlyActions(EnumSet.of(ActionType.DEADLINE));
+                    kept = kept == null ? deadline : kept.addingActions(deadline);
+                }
+                if (kept != null) next.add(kept);
+            }
         }
         next.addAll(insertions.getOrDefault(rules.size(), Collections.emptyList()));
         return checked(next);
@@ -465,8 +506,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     public List<DeadlineMarker> deadlineMarkers(Facts item) {
-        return rules.stream().filter(rule -> !rule.deadlineMarker.isEmpty() && rule.matches(item))
+        return rules.stream().filter(rule -> rule.application == null && !rule.deadlineMarker.isEmpty() && rule.matches(item))
                 .map(rule -> new DeadlineMarker(rule.source, rule.deadlineMarker)).distinct().collect(java.util.stream.Collectors.toList());
+    }
+
+    /** The application key must belong to the verified source receipt of this particular original. */
+    public List<DeadlineMarker> applicationDeadlineMarkers(Intake.Kind kind, String applicationKey, String originalBody) {
+        if (kind != Intake.Kind.OTHER || applicationKey == null || applicationKey.isEmpty() || originalBody == null) return List.of();
+        String text = Intake.normalize(originalBody);
+        return rules.stream().filter(rule -> rule.kind == kind && rule.application != null
+                        && rule.application.key().equals(applicationKey) && !rule.deadlineMarker.isEmpty()
+                        && rule.matchesOriginal(text, Intake.normalize(rule.contains)))
+                .map(rule -> new DeadlineMarker(Source.APP, rule.deadlineMarker)).distinct().collect(Collectors.toList());
     }
 
     public String summary() {
@@ -577,6 +628,9 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             var scope = row.has("application") ? row.getJSONObject("application") : null;
             var application = scope == null ? null : new AgendaSource(Source.APP, scope.getString("key"), scope.getString("label"));
             var original = row.has("originalText") ? originalText(row.getJSONObject("originalText")) : null;
+            if (projection && !marker.isEmpty()) {
+                throw new IllegalArgumentException("应用原文的截止提示语需要另行指定。");
+            }
             if (projection ? application != null : original != null && application == null) {
                 throw new IllegalArgumentException("组合原文条件需要绑定明确的应用。");
             }

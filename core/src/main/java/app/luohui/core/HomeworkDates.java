@@ -51,6 +51,8 @@ public final class HomeworkDates {
         public Evidence(String body, long observedAt, ItemRules.Source source, String group) { this(body, observedAt, source, group, null); }
         public Evidence(String body, long observedAt, ItemRules.Source source) { this(body, observedAt, source, ""); }
     }
+    /** The platform supplies a separately verified application key for each local original. */
+    public record ApplicationEvidence(String applicationKey, Evidence original) {}
     private record MarkerField(ItemRules.Source source, Pattern syntax) {}
 
     public record RevisionDecision(Date date, boolean revised, boolean conflict, long changedAt, ItemRules.Source source, String evidenceKey) {
@@ -299,6 +301,26 @@ public final class HomeworkDates {
             }
         }
         return result == null ? DeadlineBasis.empty() : result;
+    }
+
+    public static DeadlineBasis explainApplicationMarked(Collection<ApplicationEvidence> originals, ZoneId zone, ItemRules rules, Intake.Kind kind) {
+        if (kind != Intake.Kind.OTHER || !rules.hasApplicationDeadlineMarkers()) return DeadlineBasis.empty();
+        DeadlineBasis result = DeadlineBasis.empty();
+        Evidence selected = null;
+        for (var receipt : originals) {
+            var original = receipt.original();
+            if (original == null || original.source() != ItemRules.Source.APP || original.observedAt() <= 0) continue;
+            var markers = rules.applicationDeadlineMarkers(kind, receipt.applicationKey(), original.body());
+            var match = explainMarked(List.of(original), zone, markers);
+            if (match.proofs().isEmpty()) continue;
+            if (match.date() == null) return DeadlineBasis.conflict(original, original);
+            if (result.date() != null && !compatible(result.date(), match.date())) return DeadlineBasis.conflict(selected, original);
+            if (result.date() == null || result.date().time() == null) {
+                result = match;
+                selected = original;
+            }
+        }
+        return result;
     }
 
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {
