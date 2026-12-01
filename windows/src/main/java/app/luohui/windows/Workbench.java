@@ -194,6 +194,7 @@ public final class Workbench {
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton moreActions = moreButton(event -> showActions());
     private final JPanel dateAxis = panel(PAPER);
+    private final JPanel dateSlice = new JPanel(null);
     private final JPanel dateStrip = new JPanel(null) {
         @Override public boolean isOptimizedDrawingEnabled() { return false; }
     };
@@ -201,6 +202,10 @@ public final class Workbench {
     private JScrollPane dateScroll;
     private JPanel dateTail;
     private Timeline.Layout dateLayout;
+    private Timeline.Rows dateRows;
+    private final Timer dateRowsRefresh = new Timer(65, event -> {
+        if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition());
+    });
     private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
@@ -578,20 +583,27 @@ public final class Workbench {
         add(axisTools, allDates, 0);
         dateAxis.add(axisTools, BorderLayout.WEST);
         dateStrip.setBackground(PAPER);
-        dateScroll = new JScrollPane(dateStrip, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        dateSlice.setBackground(PAPER);
+        dateSlice.add(dateStrip);
+        dateScroll = new JScrollPane(dateSlice, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         dateScroll.setBackground(PAPER);
         dateScroll.setBorder(BorderFactory.createEmptyBorder(0, 7, 0, 0));
         dateScroll.setPreferredSize(new Dimension(0, 117));
         dateScroll.getAccessibleContext().setAccessibleName("横向日期时间轴");
         dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
         dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
+        dateRowsRefresh.setRepeats(false);
+        dateScroll.getHorizontalScrollBar().addAdjustmentListener(event -> dateRowsRefresh.restart());
         styleScrollPane(dateScroll);
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
         dateScroll.getViewport().setBackground(PAPER);
         dateScroll.getViewport().addComponentListener(new ComponentAdapter() {
-            @Override public void componentResized(ComponentEvent event) { resizeTimelineTail(); }
+            @Override public void componentResized(ComponentEvent event) {
+                resizeTimelineTail();
+                dateRowsRefresh.restart();
+            }
         });
         dateScroll.addMouseWheelListener(event -> {
             var bar = dateScroll.getHorizontalScrollBar();
@@ -753,6 +765,7 @@ public final class Workbench {
         render(preferred);
         SwingUtilities.invokeLater(() -> {
             if (recoveredView != null || updateReview != null || !frame.isDisplayable()) return;
+            if (dateLayout != null) updateDateRows(previous.axis().x, null);
             restoreViewport(dateScroll.getViewport(), previous.axis());
             restoreViewport((javax.swing.JViewport) list.getParent(), previous.list());
             restoreViewport((javax.swing.JViewport) details.getParent(), previous.detail());
@@ -1026,19 +1039,20 @@ public final class Workbench {
         previousCompleted = completed;
         if (!changed) { dateStrip.repaint(); return; }
         int scroll = dateScroll.getHorizontalScrollBar().getValue();
-        int vertical = dateScroll.getVerticalScrollBar().getValue();
+        Integer previousAxis = axisPosition();
         var previousLayout = dateLayout;
         dateStrip.removeAll();
         dateTail = null;
         dateLayout = null;
+        dateRows = null;
         if (days.isEmpty()) {
             dateHeight = 70;
-            dateStrip.setPreferredSize(new Dimension(0, 0));
+            dateSlice.setPreferredSize(new Dimension(0, 0));
+            dateStrip.setSize(0, 0);
         } else {
             var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, DateCell.WIDTH);
             int axisY = 24 + layout.upperRows() * DateCell.ROW;
             int height = axisY + 24 + layout.lowerRows() * DateCell.ROW;
-            dateHeight = height + 17;
             int end = 0;
             for (Timeline.Slot slot : layout.slots()) {
                 Timeline.Day day = slot.day();
@@ -1059,7 +1073,9 @@ public final class Workbench {
                             2 * DateCell.WIDTH - DateCell.DOT_X - 12, DateCell.ROW - 4);
                 }
             }
-            resizeTimelineTail();
+            int viewport = dateViewportWidth();
+            int initialOffset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll, viewport, dayFilter == null) : scroll;
+            updateDateRows(initialOffset, previousAxis);
             SwingUtilities.invokeLater(() -> {
                 if (dateLayout != layout) return;
                 resizeTimelineTail();
@@ -1067,13 +1083,40 @@ public final class Workbench {
                 int offset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll,
                         dateScroll.getViewport().getWidth(), dayFilter == null) : scroll;
                 dateScroll.getHorizontalScrollBar().setValue(offset);
-                int verticalAnchor = Math.max(0, axisY - dateScroll.getViewport().getHeight() * 2 / 3);
-                dateScroll.getVerticalScrollBar().setValue(positionChanged ? verticalAnchor : vertical);
+                updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), previousAxis);
+                if (previousAxis == null) alignDateAxis(null);
             });
         }
         dateStrip.revalidate();
         dateStrip.repaint();
         resizeTimeline();
+    }
+
+    private Integer axisPosition() {
+        return dateRows == null ? null : 24 + dateRows.upperRows() * DateCell.ROW - dateScroll.getVerticalScrollBar().getValue();
+    }
+
+    private int dateViewportWidth() {
+        // A vertical scrollbar may appear after the height changes. Use the same width across that change.
+        int width = dateScroll.getWidth() - dateScroll.getInsets().left - dateScroll.getInsets().right;
+        return width > 0 ? width : frame.getWidth() - 32;
+    }
+
+    private void updateDateRows(int offset, Integer previousAxis) {
+        var rows = dateLayout.visibleRows(offset, dateViewportWidth());
+        if (rows.equals(dateRows)) return;
+        dateRows = rows;
+        dateHeight = 48 + (rows.upperRows() + rows.lowerRows()) * DateCell.ROW + 17;
+        resizeTimelineTail();
+        resizeTimeline();
+        frame.validate();
+        alignDateAxis(previousAxis);
+    }
+
+    private void alignDateAxis(Integer previousAxis) {
+        int axisY = 24 + dateRows.upperRows() * DateCell.ROW;
+        int target = previousAxis == null ? dateScroll.getViewport().getHeight() * 2 / 3 : previousAxis;
+        dateScroll.getVerticalScrollBar().setValue(Math.max(0, axisY - target));
     }
 
     private void resizeTimeline() {
@@ -1083,14 +1126,18 @@ public final class Workbench {
     }
 
     private void resizeTimelineTail() {
-        if (dateTail == null) return;
+        if (dateTail == null || dateRows == null) return;
         int width = dateLayout.tail(dateScroll.getViewport().getWidth());
-        var size = new Dimension(dateLayout.width() + width, dateTail.getHeight());
-        if (dateTail.getWidth() != width || !dateStrip.getPreferredSize().equals(size)) {
-            dateTail.setSize(width, size.height);
-            dateStrip.setPreferredSize(size);
-            dateStrip.revalidate();
+        int height = dateTail.getHeight();
+        int hiddenAbove = (dateLayout.upperRows() - dateRows.upperRows()) * DateCell.ROW;
+        dateTail.setSize(width, height);
+        dateStrip.setBounds(0, -hiddenAbove, dateLayout.width() + width, height);
+        var size = new Dimension(dateStrip.getWidth(), dateHeight - 17);
+        if (!dateSlice.getPreferredSize().equals(size)) {
+            dateSlice.setPreferredSize(size);
+            dateSlice.revalidate();
         }
+        dateSlice.repaint();
     }
 
     private void addAxisView(Component view, int x, int y, int width, int height) {

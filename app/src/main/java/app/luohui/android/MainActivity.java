@@ -143,6 +143,7 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
+    private Timeline.Rows dateRows;
     private final java.util.Map<Long, java.util.Optional<HomeworkDates.Date>> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules itemRules = ItemRules.empty();
@@ -167,6 +168,9 @@ public final class MainActivity extends Activity {
                                   int screenScroll, int limit, long originals) {}
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable dateRowsRefresh = () -> {
+        if (dateLayout != null && dateScroll != null) updateDateRows(dateScroll.getScrollX(), dateScroll.getWidth(), true);
+    };
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
     private final Runnable courseAnswersChanged = () -> {
         if (!isDestroyed() && !isFinishing()) for (var update : List.copyOf(courseAnswerUpdates)) update.run();
@@ -351,6 +355,7 @@ public final class MainActivity extends Activity {
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
         courses.unobserve(courseStateChanged);
         main.removeCallbacks(courseAnswersChanged);
+        main.removeCallbacks(dateRowsRefresh);
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
@@ -459,6 +464,8 @@ public final class MainActivity extends Activity {
         dateScroll = null;
         dateTail = null;
         dateLayout = null;
+        dateRows = null;
+        main.removeCallbacks(dateRowsRefresh);
 
         LinearLayout masthead = ui.row();
         masthead.setBackgroundColor(Paper.SURFACE);
@@ -556,9 +563,15 @@ public final class MainActivity extends Activity {
         };
         dateScroll.setHorizontalScrollBarEnabled(false);
         dateScroll.setContentDescription("横向日期时间轴");
-        dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> axisScroll = x);
+        dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            axisScroll = x;
+            if (x != oldX) scheduleDateRows();
+        });
+        dateScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft) scheduleDateRows();
+        });
         dateStrip = new FrameLayout(this);
-        dateScroll.addView(dateStrip);
+        dateScroll.addView(dateStrip, new HorizontalScrollView.LayoutParams(-2, 0));
         axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(110), 1));
         ui.add(body, axis, 8);
         ui.line(body, 0);
@@ -916,15 +929,16 @@ public final class MainActivity extends Activity {
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
+        dateRows = null;
         if (days.isEmpty()) return;
         int width = ui.dp(AXIS_DAY);
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
-        int rowHeight = Math.round(AXIS_ROW * Math.max(1f, getResources().getConfiguration().fontScale));
+        int rowHeight = axisRowHeight();
         int axisY = 24 + layout.upperRows() * rowHeight;
         int height = ui.dp(axisY + 24 + layout.lowerRows() * rowHeight);
-        var size = dateScroll.getLayoutParams();
-        size.height = height;
-        dateScroll.setLayoutParams(size);
+        var stripSize = dateStrip.getLayoutParams();
+        stripSize.height = height;
+        dateStrip.setLayoutParams(stripSize);
         int end = 0;
         for (Timeline.Slot slot : layout.slots()) {
             Timeline.Day day = slot.day();
@@ -944,13 +958,65 @@ public final class MainActivity extends Activity {
             }
         }
         HorizontalScrollView view = dateScroll;
+        int widthHint = view.getWidth() > 0 ? view.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(36);
+        int initialOffset = oldX < 0 ? layout.scrollStart(widthHint, dayFilter == null) : positionChanged
+                ? layout.scrollAfterChange(previousLayout, oldX, widthHint, dayFilter == null) : oldX;
+        updateDateRows(initialOffset, widthHint, false);
         view.post(() -> {
             if (dateScroll == view && dateLayout == layout) {
                 int offset = oldX < 0 ? layout.scrollStart(view.getWidth(), dayFilter == null) : positionChanged
                         ? layout.scrollAfterChange(previousLayout, oldX, view.getWidth(), dayFilter == null) : oldX;
                 view.scrollTo(offset, 0);
+                updateDateRows(view.getScrollX(), view.getWidth(), false);
             }
         });
+    }
+
+    private int axisRowHeight() {
+        return Math.round(AXIS_ROW * Math.max(1f, getResources().getConfiguration().fontScale));
+    }
+
+    private void scheduleDateRows() {
+        main.removeCallbacks(dateRowsRefresh);
+        main.postDelayed(dateRowsRefresh, 65);
+    }
+
+    private void updateDateRows(int offset, int width, boolean preserveAxis) {
+        if (width <= 0) return;
+        var rows = dateLayout.visibleRows(offset, width);
+        if (rows.equals(dateRows)) return;
+        int rowHeight = axisRowHeight();
+        int axisY = ui.dp(24 + rows.upperRows() * rowHeight);
+        int previousY = dateRows == null ? axisY : ui.dp(24 + dateRows.upperRows() * rowHeight);
+        dateRows = rows;
+        // The contents retain their shared X/Y coordinates. The horizontal viewport crops rows from offscreen dates.
+        dateStrip.setTranslationY(axisY - ui.dp(24 + dateLayout.upperRows() * rowHeight));
+        HorizontalScrollView view = dateScroll;
+        var size = view.getLayoutParams();
+        int height = ui.dp(48 + (rows.upperRows() + rows.lowerRows()) * rowHeight);
+        boolean resized = size.height != height;
+        if (resized) {
+            size.height = height;
+            view.setLayoutParams(size);
+        }
+        ScrollView page = scroll;
+        int pageY = page.getScrollY();
+        if (preserveAxis && pageY > 0 && axisY != previousY) {
+            if (!resized) {
+                page.scrollTo(0, pageY + axisY - previousY);
+                return;
+            }
+            view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View child, int left, int top, int right, int bottom,
+                                                     int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    child.removeOnLayoutChangeListener(this);
+                    page.post(() -> {
+                        if (view == dateScroll && rows.equals(dateRows) && page.getScrollY() == pageY)
+                            page.scrollTo(0, pageY + axisY - previousY);
+                    });
+                }
+            });
+        }
     }
 
     private void addAxisView(View view, int x, int y, int width, int height) {
