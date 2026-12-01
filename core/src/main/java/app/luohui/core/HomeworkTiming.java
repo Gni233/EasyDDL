@@ -107,11 +107,24 @@ public final class HomeworkTiming {
 
     public static DeadlineBasis signupDeadline(Collection<HomeworkDates.Evidence> originals, ZoneId zone, Set<Rule> rules) {
         DeadlineBasis result = DeadlineBasis.empty();
-        for (var evidence : originals) for (var field : fields(evidence, zone, Intake.Kind.EVENT)) {
-            if (!rules.contains(field.rule)) continue;
-            if (result.date() != null && !HomeworkDates.compatible(result.date(), field.time)) return DeadlineBasis.conflict();
-            if (result.date() == null || result.date().time() == null) {
-                result = DeadlineBasis.observed(field.time, DeadlineBasis.Kind.LEARNED_NOTICE, evidence);
+        HomeworkDates.Evidence basis = null;
+        var copies = new HashMap<String, Long>();
+        var ordered = new ArrayList<>(originals);
+        ordered.sort(Comparator.comparingLong(HomeworkDates.Evidence::observedAt));
+        for (var evidence : ordered) {
+            var fields = fields(evidence, zone, Intake.Kind.EVENT).stream().filter(field -> rules.contains(field.rule)).collect(Collectors.toList());
+            if (fields.isEmpty()) continue;
+            var explicit = AnnouncementDetails.chatSignupCutoff(Intake.withoutLinks(evidence.body()), evidence.observedAt(), zone);
+            if (explicit != null && explicit.conflict()) return DeadlineBasis.conflict(evidence, evidence);
+            String text = Intake.normalize(evidence.body()).replace("\r\n", "\n");
+            Long first = copies.putIfAbsent(text, evidence.observedAt());
+            if (first != null && evidence.observedAt() - first <= NoticeCopies.WINDOW) continue;
+            for (var field : fields) {
+                if (result.date() != null && !HomeworkDates.compatible(result.date(), field.time)) return DeadlineBasis.conflict(basis, evidence);
+                if (result.date() == null || result.date().time() == null) {
+                    result = DeadlineBasis.observed(field.time, DeadlineBasis.Kind.LEARNED_NOTICE, evidence);
+                    basis = evidence;
+                }
             }
         }
         return result;
@@ -119,6 +132,13 @@ public final class HomeworkTiming {
 
     private static Pattern field(List<String> labels) {
         return Pattern.compile("^\\s*(?:[-*•·]\\s*)?(" + String.join("|", labels) + ")\\s*(?::|为|是|到|至)\\s*(.+)$");
+    }
+
+    static boolean hasSignupField(String body) {
+        for (String clause : Intake.normalize(Intake.withoutLinks(body)).split("[,，;；。\\r\\n]+")) {
+            if (SIGNUP_FIELD.matcher(clause).matches()) return true;
+        }
+        return false;
     }
 
     private static List<Field> fields(HomeworkDates.Evidence evidence, ZoneId zone, Intake.Kind kind) {

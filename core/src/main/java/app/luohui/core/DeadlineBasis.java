@@ -21,6 +21,12 @@ public record DeadlineBasis(HomeworkDates.Date date, List<Proof> proofs) {
 
     static DeadlineBasis conflict() { return new DeadlineBasis(null, List.of(new Proof(Kind.CONFLICT, null, null))); }
 
+    static DeadlineBasis conflict(HomeworkDates.Evidence first, HomeworkDates.Evidence second) {
+        return new DeadlineBasis(null, java.util.stream.Stream.of(first, second)
+                .map(original -> new Proof(Kind.CONFLICT, original.source(), original.key())).distinct()
+                .collect(java.util.stream.Collectors.toList()));
+    }
+
     static DeadlineBasis observed(HomeworkDates.Date date, Kind kind, HomeworkDates.Evidence evidence) {
         return new DeadlineBasis(date, List.of(new Proof(kind, evidence.source(), evidence.key())));
     }

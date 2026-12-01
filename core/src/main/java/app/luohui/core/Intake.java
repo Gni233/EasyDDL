@@ -621,6 +621,7 @@ public final class Intake {
     private static final Pattern CHANGE_TARGET = Pattern.compile("(?:延期|延后|改期|变更)(?:至|到|为)|改(?:为|到|至)|调整(?:到|至|为)");
     private static final Pattern SIGNUP_CHANGE = Pattern.compile("(?:报名|登记)(?:截止(?:时间)?)?\\s*(?:延期|延后|调整|改为|变更)");
     private static final Pattern DEADLINE = Pattern.compile("截止|截至|到期|最晚|报名结束|[点时分\\d]\\s*前|前\\s*(?:交|提交|完成|填|报名)");
+    private static final Pattern OTHER_EVENT_TIME = Pattern.compile("^(?:发布|转发|活动(?:开始|举行|举办|时间)|会议(?:开始|时间)|开场|签到|报到|报名(?:开始|开放))");
     private static final Pattern TOPIC_TIME = Pattern.compile("截止|截至|到期|最晚|开始时间|开始于|生效时间|生效于|(?:开始|启动)(?:维护|检修)|(?:维护|检修)将?于");
     private static final Pattern UNCERTAIN_TIME = Pattern.compile("暂定|待定|可能|预计|是否|示例|如果");
     private static final Pattern DATE = Pattern.compile("(?:(\\d{4})\\s*[年/.-]\\s*)?(\\d{1,2})\\s*[月/.-]\\s*(\\d{1,2})(?:\\s*[日号])?(?!\\d)");
@@ -803,11 +804,6 @@ public final class Intake {
             else return null;
         }
         boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find() || kind == Kind.EVENT && SIGNUP_CHANGE.matcher(text).find();
-        String dateText = text;
-        if (changed) {
-            Matcher marker = CHANGE_TARGET.matcher(text);
-            dateText = marker.find() ? text.substring(marker.end()) : "";
-        }
         Long due = null;
         if (kind == Kind.HOMEWORK) {
             var revision = HomeworkDates.revision(body, received, zone);
@@ -819,7 +815,7 @@ public final class Intake {
             var signup = signupLinks(body);
             if (signup.size() > 1) link = null;
             else if (!signup.isEmpty()) link = signup.get(0);
-            if (changed && (DEADLINE.matcher(text).find() || SIGNUP_CHANGE.matcher(text).find())) due = deadline(dateText, received, zone);
+            if (changed) due = revisedEventDeadline(text, received, zone);
             else if (!changed) due = eventDeadline(text, received, zone);
         }
         if (kind == Kind.HOMEWORK) {
@@ -962,15 +958,31 @@ public final class Intake {
     }
 
     private static Long eventDeadline(String text, long received, ZoneId zone) {
+        var field = AnnouncementDetails.chatSignupCutoff(text, received, zone);
+        if (field != null) return field.date() == null ? null : field.date().exactTime();
         Long date = null;
         for (String clause : text.split("[\\r\\n，,。；;]+")) {
-            if (!DEADLINE.matcher(clause).find()) continue;
+            if (OTHER_EVENT_TIME.matcher(clause.strip()).find() || !DEADLINE.matcher(clause).find()) continue;
             Long candidate = deadline(clause, received, zone);
             if (candidate == null) continue;
             if (date != null && !date.equals(candidate)) return null;
             date = candidate;
         }
-        return date == null && DEADLINE.matcher(text).find() ? deadline(text, received, zone) : date;
+        return date;
+    }
+
+    private static Long revisedEventDeadline(String text, long received, ZoneId zone) {
+        Long date = null;
+        for (String clause : text.split("[\\r\\n，,。；;]+")) {
+            if (OTHER_EVENT_TIME.matcher(clause.strip()).find() || clause.indexOf('?') >= 0
+                    || !DEADLINE.matcher(clause).find() && !SIGNUP_CHANGE.matcher(clause).find()) continue;
+            var change = CHANGE_TARGET.matcher(clause);
+            if (!change.find()) continue;
+            var changed = deadline(clause.substring(change.end()), received, zone);
+            if (changed == null || date != null && !date.equals(changed)) return null;
+            date = changed;
+        }
+        return date;
     }
 
     static Long deadline(String text, long reference, ZoneId zone) {

@@ -1051,7 +1051,7 @@ final class DesktopInbox {
             }
             if (continued == null) return Result.skipped();
         }
-        if (automatic && input.channel == Channel.WEB && candidate.kind() == Intake.Kind.HOMEWORK
+        if (automatic && candidate.kind() == Kind.HOMEWORK && (input.channel == Channel.WEB || ChatGroups.supports(input.channel.source))
                 && Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.skipped();
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
                 && !input.courseWork.status.equals("可补交") && !input.courseWork.status.equals("待重做")) return Result.skipped();

@@ -341,6 +341,14 @@ public record AgendaItemQuery(AgendaReference reference, List<Field> fields) {
         if (facts.basis == null || facts.status.sourceClosed() || facts.allDay != null
                 || facts.status.awaitingDeadline() && !facts.corrected) return answers;
         var proofs = facts.basis.proofs();
+        if (!proofs.isEmpty() && proofs.get(0).kind() == DeadlineBasis.Kind.CONFLICT) {
+            answers.add(new Answer("现有来源的时间有冲突，暂时无法确认。"));
+            var originals = new LinkedHashSet<String>();
+            for (var proof : proofs) if (proof.evidenceKey() != null && originals.add(proof.evidenceKey())) {
+                answers.add(new Answer(proof.source().label + "通知", null, new EvidenceAction("查看冲突原文", proof)));
+            }
+            return answers;
+        }
         String course = CourseLinks.Provider.UCAS.accepts(facts.link) ? CourseLinks.Provider.UCAS.label : ItemRules.Source.CHAOXING.label;
         var keys = new LinkedHashSet<String>();
         for (int index = 0; index < proofs.size(); index++) {

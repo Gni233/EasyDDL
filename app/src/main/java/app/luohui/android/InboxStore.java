@@ -1635,7 +1635,9 @@ final class InboxStore extends SQLiteOpenHelper {
         String hasReminder = settings.defaultMinutes() == 0 && !settings.rules().hasReminderRules() ? " AND reminder_override > 0" : "";
         var markedKinds = new StringBuilder("'HOMEWORK'");
         for (var kind : List.of(Intake.Kind.EVENT, Intake.Kind.REFERENCE, Intake.Kind.OTHER)) {
-            if (settings.rules().hasDeadlineMarker(kind)) markedKinds.append(",'").append(kind.name()).append("'");
+            if (settings.rules().hasDeadlineMarker(kind) || kind == Intake.Kind.EVENT && preferences.homeworkPatterns().knowsSignupDeadline()) {
+                markedKinds.append(",'").append(kind.name()).append("'");
+            }
         }
         candidates.addAll(query(REMINDER_ELIGIBLE + " AND ((attention = 0 AND kind IN (" + markedKinds + ") AND due IS NULL) OR "
                 + LOCAL_DEADLINE + ")" + hasReminder, null, "id"));

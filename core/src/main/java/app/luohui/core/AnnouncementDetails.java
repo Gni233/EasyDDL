@@ -43,6 +43,7 @@ final class AnnouncementDetails {
             + "|(?:申请)?材料(?:的)?(?:提交|上传)|(?:业务)?办理|(?:意见)?反馈";
     private static final String DEADLINE_BOUND = "截止(?:时间|日期|时刻|日)?|截至|期限";
     private static final Pattern EVENT_CUTOFF = deadlineField(EVENT_DEADLINE);
+    private static final Pattern CHAT_EVENT_CUTOFF = Pattern.compile(EVENT_CUTOFF.pattern() + "|^" + SECTION_NUMBER + "(?:" + DEADLINE_BOUND + ")");
     private static final Pattern COLLECTION_CUTOFF = deadlineField(COLLECTION);
     private static final Pattern PREVIOUS_COLLECTION = Pattern.compile(PREVIOUS + "(?:" + COLLECTION + ")");
     private static final Pattern DATE_EXPRESSION = Pattern.compile(HomeworkDates.DATE_EXPRESSION);
@@ -269,40 +270,47 @@ final class AnnouncementDetails {
                 + ")(?:的)?(?:" + DEADLINE_BOUND + ")|(?:新(?:的)?|调整后的)(?:" + DEADLINE_BOUND + "))");
     }
 
-    private record DeadlineField(HomeworkDates.Date date) {}
+    record DeadlineField(HomeworkDates.Date date, boolean conflict) {}
 
     static Long labelledSignupCutoff(String body, long sentAt, ZoneId zone) {
         var field = labelledDeadline(List.of(Intake.withoutLinks(body).split("\\R")), sentAt, zone, EVENT_CUTOFF, PREVIOUS_EVENT_TIME);
         return field == null || field.date() == null ? null : field.date().exactTime();
     }
 
+    static DeadlineField chatSignupCutoff(String body, long sentAt, ZoneId zone) {
+        return labelledDeadline(List.of(body.split("\\R")), sentAt, zone, CHAT_EVENT_CUTOFF, PREVIOUS_EVENT_TIME);
+    }
+
     private static DeadlineField labelledDeadline(List<String> lines, long published, ZoneId zone, Pattern marker, Pattern historical) {
         HomeworkDates.Date result = null;
         boolean labelledNextLine = false;
+        boolean hasField = false;
         for (String line : lines) for (String raw : Intake.normalize(line).split("[。；;，,]")) {
             String clause = raw.strip();
             if (clause.isEmpty()) continue;
             var label = marker.matcher(clause);
             boolean marked = label.find();
+            hasField |= marked;
             boolean carried = labelledNextLine;
             String value = marked ? clause.substring(label.end()).strip() : clause;
             labelledNextLine = marked && LABEL_ONLY.matcher(value).matches();
             if ((!marked && !carried) || historical.matcher(clause).find() || UNCERTAIN.matcher(clause).find()
-                    || value.startsWith("后") || value.startsWith("之后") || value.startsWith("以后")
+                    || value.startsWith("后") && !value.startsWith("后天") || value.startsWith("之后") || value.startsWith("以后")
                     || value.indexOf('?') >= 0 || !DATE_EXPRESSION.matcher(value).find()) continue;
             var time = value.replaceFirst("^[:=\\s]*(?:调整为|延期至|延后至|推迟至|改为|改至|不晚于|不迟于|为|是|至|到)?\\s*", "")
                     .replaceFirst("\\s*(?:为止|以前|之前|前|止)$", "");
             String expanded = expandYear(DATE_NOTE.matcher(time).replaceAll(""), published, zone);
             var date = HomeworkDates.timingValue(expanded, published, zone);
-            if (date == null && marker == EVENT_CUTOFF && !time.startsWith("原")) {
+            if (date == null && marker == CHAT_EVENT_CUTOFF && !DATE_EXPRESSION.matcher(expanded).lookingAt()) continue;
+            if (date == null && (marker == EVENT_CUTOFF || marker == CHAT_EVENT_CUTOFF) && !time.startsWith("原")) {
                 Long exact = Intake.deadline(expanded, published, zone);
                 if (exact != null) date = HomeworkDates.fromTime(exact, false, zone);
             }
             if (date == null || result != null && (!result.day().equals(date.day())
-                    || result.time() != null && date.time() != null && !result.time().equals(date.time()))) return new DeadlineField(null);
+                    || result.time() != null && date.time() != null && !result.time().equals(date.time()))) return new DeadlineField(null, true);
             if (result == null || result.time() == null) result = date;
         }
-        return result == null ? null : new DeadlineField(result);
+        return result == null && (marker != CHAT_EVENT_CUTOFF || !hasField) ? null : new DeadlineField(result, false);
     }
 
     private static Pattern unchangedDate(String action) {

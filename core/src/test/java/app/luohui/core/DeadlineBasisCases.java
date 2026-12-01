@@ -125,9 +125,17 @@ public final class DeadlineBasisCases {
         var otherGroup = new HomeworkDates.Evidence(later.body(), NEXT, WECHAT, "b".repeat(64), "other");
         var question = new HomeworkDates.Evidence(later.body() + "？", NEXT, WECHAT, group, "question");
         var conflict = new HomeworkDates.Evidence(later.body().replace("八点", "九点"), NEXT, WECHAT, group, "conflict");
+        var replay = new HomeworkDates.Evidence(later.body(), LATER, WECHAT, group, "forwarded");
+        check(HomeworkTiming.signupDeadline(List.of(replay, later), ZONE, learned.timing()).equals(result),
+                "a later exact forward retains the date anchored to the earlier original");
+        var disputed = HomeworkTiming.signupDeadline(List.of(later, conflict), ZONE, learned.timing());
         check(HomeworkTiming.signupDeadline(List.of(otherGroup, question), ZONE, learned.timing()).date() == null
-                        && HomeworkTiming.signupDeadline(List.of(later, conflict), ZONE, learned.timing()).equals(DeadlineBasis.conflict()),
+                        && disputed.date() == null && disputed.proofs().stream().map(DeadlineBasis.Proof::evidenceKey).toList().equals(List.of("new", "conflict")),
                 "other groups, questions and conflicting notices do not provide a clock");
+        var questionTime = AgendaItemQuery.read("刚才那条为什么是周五截止？");
+        var answers = questionTime.answer(facts(new AgendaSelection.Ref(1, group), disputed), ZONE);
+        check(answers.stream().filter(answer -> answer.evidence() != null).map(answer -> answer.evidence().proof().evidenceKey()).toList()
+                .equals(List.of("new", "conflict")), "both conflicting originals are directly openable from the explanation");
         String label = "同名活动群";
         String named = AgendaSource.groupKey(Intake.Source.WECHAT, label);
         String receipts = AgendaSource.withReceipt(named, NEXT, group, NEXT);

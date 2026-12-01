@@ -16,6 +16,8 @@ public final class ChatNoticeParts {
             + "\\h*[：:｜|]\\h*(?=\\S)");
     private static final Pattern INTRO = Pattern.compile("(?:【[^】\\r\\n]{2,40}】)?\\s*"
             + "(?:(?:本周|近期|今日|本次|活动)?(?:安排|通知|事项|事项汇总)(?:如下)?[：:]?)?\\s*");
+    private static final Pattern PUBLISHED = Pattern.compile("(?m)^\\h*(?:原文)?发布(?:日期|时间)\\h*[:：]\\h*(?:"
+            + HomeworkDates.DATE_EXPRESSION + ")(?:\\h+" + Intake.CLOCK_TEXT + ")?\\h*$");
     private static final Pattern UNCLEAR = Pattern.compile("[?？]|暂定|待定|预计|拟于|改期|延期|推迟|顺延|改到|改为"
             + "|或(?:者)?\\h*(?:" + HomeworkDates.DATE_EXPRESSION + ")"
             + "|以上(?:各|两|多|所有|全部)?(?:项|条|活动|安排)|(?:所有|各项)(?:活动|事项).{0,8}(?:统一|都|共用)");
@@ -32,7 +34,7 @@ public final class ChatNoticeParts {
         if (!homework.isEmpty()) return homework.stream().map(part -> new Part(part, Kind.HOMEWORK)).toList();
 
         var headings = HEADING.matcher(body);
-        if (!headings.find() || !INTRO.matcher(body.substring(0, headings.start()).strip()).matches()) return List.of();
+        if (!headings.find() || !INTRO.matcher(PUBLISHED.matcher(body.substring(0, headings.start())).replaceAll("").strip()).matches()) return List.of();
         String plain = Intake.withoutLinks(body);
         if (UNCLEAR.matcher(plain).find() || !GeneralItems.openingNotice(plain)) return List.of();
 
@@ -77,7 +79,9 @@ public final class ChatNoticeParts {
             case EVENT -> {
                 var links = Intake.signupLinks(body);
                 yield action != null && links.size() == 1 && action.equals(GeneralItems.linkKey(links.get(0)))
-                        && candidate.due() != null && candidate.due().equals(AnnouncementDetails.labelledSignupCutoff(body, time, zone));
+                        && (candidate.due() != null && candidate.due().equals(AnnouncementDetails.labelledSignupCutoff(body, time, zone))
+                        || candidate.due() == null && AnnouncementDetails.chatSignupCutoff(Intake.withoutLinks(body), time, zone) == null
+                        && HomeworkTiming.hasSignupField(body));
             }
             case SCHEDULE -> candidate.due() != null;
             case REFERENCE -> action != null && CourseLinks.assignmentKey(candidate.link()) == null;

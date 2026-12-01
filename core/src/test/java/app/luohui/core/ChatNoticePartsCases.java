@@ -47,6 +47,20 @@ public final class ChatNoticePartsCases {
         require(split(SIGNUP + "\n资料：" + MANUAL).isEmpty(), "an unnamed download is not an independent reference");
         require(split(SIGNUP + "\n" + SCHEDULE.replace("后天", "暂定后天")).isEmpty(), "a tentative start is not split");
         require(split(SIGNUP + "\n" + SCHEDULE.replace("后天", "明天或后天")).isEmpty(), "alternative dates do not resolve to one start");
+        var withLearned = "【园区学生会】本周安排如下：\n发布时间：2026-11-29 18:00\n1. 报名：校园开放日\n"
+                + "活动开始：后天 14:30\n报名窗口关闭：明晚八点\n报名入口：" + FORM + "\n2. " + SCHEDULE;
+        var independent = split(withLearned);
+        require(independent.size() == 2 && independent.get(0).kind() == Kind.EVENT
+                        && !independent.get(0).body().contains("发布时间") && !independent.get(0).body().contains("课题组周会")
+                        && parse(independent.get(0).body()).due() == null && parse(independent.get(1).body()).due().equals(due(2, 14, 30)),
+                "a learned-field signup and subsequent meeting stay separate, with original time kept for later interpretation");
+        var noCutoff = "校园开放日报名通知\n报名截止：\n开场：后天 14:30\n报名入口：" + FORM;
+        require(parse(noCutoff).due() == null && parse(noCutoff.replace("截止：\n", "截止：")).due() == null,
+                "empty cutoff never inherits a date from an opening-time field");
+        require(parse(noCutoff.replace("开场：后天 14:30", "明晚八点\n开场：后天 14:30")).due().equals(due(1, 20, 0)),
+                "a bare date on the line after a cutoff label still works");
+        var revision = "校园开放日报名延期通知\n报名截止时间延期至明晚八点\n活动开始：后天 14:30\n报名入口：" + FORM;
+        require(parse(revision).due().equals(due(1, 20, 0)), "an amendment reads only its own cutoff clause");
         var homework = split("第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00");
         require(homework.size() == 2 && homework.stream().allMatch(part -> part.kind() == Kind.HOMEWORK), "homework uses the same entry");
         require(ChatNoticeParts.split(Source.IMPORT, ROOM, BODY, TIME, ZONE).isEmpty(), "ordinary manual text keeps its behavior");
@@ -63,6 +77,8 @@ public final class ChatNoticePartsCases {
     }
 
     private static List<ChatNoticeParts.Part> split(String body) { return ChatNoticeParts.split(Source.QQ, ROOM, body, TIME, ZONE); }
+
+    private static Intake.Candidate parse(String body) { return Intake.parse(Source.QQ, ROOM, body, TIME, ZONE, null); }
 
     private static void require(boolean check, String problem) {
         if (!check) throw new AssertionError(problem);
