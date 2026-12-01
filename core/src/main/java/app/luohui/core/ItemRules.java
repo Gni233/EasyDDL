@@ -6,10 +6,13 @@ import org.json.JSONObject;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -118,20 +121,54 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker, reminderMinutes, target);
         }
 
-        String summary() {
+        private String scopeLabel() {
             var conditions = new ArrayList<String>();
             if (application != null) conditions.add(application.label());
             if (kind != null && !(application != null && kind == Intake.Kind.OTHER && !contains.isEmpty())) conditions.add(kind.label);
             if (source != null && application == null) conditions.add(source.label);
             if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
             if (timing != null) conditions.add(timing == Timing.DATED ? "有日期" : "日期待确认");
-            var actions = new ArrayList<String>();
-            if (!title.isEmpty()) actions.add("标题用 " + title.replace("{course}", "学科").replace("{title}", "原始标题")
-                    .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别"));
-            if (priority != null) actions.add("排序" + priority.label);
-            if (!deadlineMarker.isEmpty()) actions.add("从「" + deadlineMarker + "」后识别截止日期");
-            if (reminderMinutes != null) actions.add(ReminderSchedule.describe(reminderMinutes));
-            return (conditions.isEmpty() ? "所有事项" : String.join(" · ", conditions)) + " → " + String.join("、", actions);
+            return conditions.isEmpty() ? "所有事项" : String.join(" · ", conditions);
+        }
+
+        private List<RuleAction> actions() {
+            var scope = new RuleScope(kind, source, Intake.normalize(contains), timing, application == null ? "" : application.key());
+            String label = scopeLabel();
+            var actions = new ArrayList<RuleAction>(4);
+            if (!title.isEmpty()) actions.add(new RuleAction(scope, label, ActionType.TITLE, title));
+            if (priority != null) actions.add(new RuleAction(scope, label, ActionType.PRIORITY, priority.name()));
+            if (!deadlineMarker.isEmpty()) actions.add(new RuleAction(scope, label, ActionType.DEADLINE, deadlineMarker));
+            if (reminderMinutes != null) actions.add(new RuleAction(scope, label, ActionType.REMINDER, reminderMinutes.toString()));
+            return actions;
+        }
+
+        String summary() {
+            return scopeLabel() + " → " + actions().stream().map(RuleAction::description).collect(java.util.stream.Collectors.joining("、"));
+        }
+    }
+
+    private record RuleScope(Intake.Kind kind, Source source, String contains, Timing timing, String applicationKey) {}
+    private enum ActionType { TITLE, PRIORITY, DEADLINE, REMINDER }
+
+    private record RuleAction(RuleScope scope, String label, ActionType type, String value) {
+        String description() {
+            return switch (type) {
+                case TITLE -> "标题用 " + value.replace("{course}", "学科").replace("{title}", "原始标题")
+                        .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别");
+                case PRIORITY -> "排序" + Priority.valueOf(value).label;
+                case DEADLINE -> "从「" + value + "」后识别截止日期";
+                case REMINDER -> ReminderSchedule.describe(Integer.parseInt(value));
+            };
+        }
+
+        String summary() { return label + " → " + description(); }
+
+        boolean sameScope(RuleAction other) { return type == other.type && scope.equals(other.scope); }
+
+        boolean canChangePrecedence(RuleAction other) {
+            return type == other.type && !value.equals(other.value)
+                    && (scope.kind == null || other.scope.kind == null || scope.kind == other.scope.kind)
+                    && (scope.timing == null || other.scope.timing == null || scope.timing == other.scope.timing);
         }
     }
 
@@ -407,22 +444,84 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                 || name.codePoints().anyMatch(Character::isISOControl) ? "" : name;
     }
 
-    public String preview(ItemRules previous, List<Facts> items, List<Facts> projected) {
-        var changes = new ArrayList<String>();
-        for (int i = 0; i < items.size(); i++) {
-            var original = items.get(i);
-            var next = projected.get(i);
-            var before = previous.apply(original);
-            var after = apply(next);
-            boolean moved = !java.util.Objects.equals(original.date, next.date);
-            if (before.equals(after) && !moved) continue;
-            String title = before.title.equals(after.title) ? after.title : before.title + " → " + after.title;
-            changes.add(title + (before.priority == after.priority ? "" : " · " + after.priority.label)
-                    + (java.util.Objects.equals(before.reminderMinutes, after.reminderMinutes) ? "" : " · "
-                    + (after.reminderMinutes == null ? "使用默认提醒" : ReminderSchedule.describe(after.reminderMinutes)))
-                    + (moved ? " · " + (next.date == null ? "日期待确认" : next.date) : ""));
-            if (changes.size() == 4) break;
-        }
-        return summary() + "\n\n" + (changes.isEmpty() ? "现有待办中暂无显示变化。" : "待办示例\n" + String.join("\n", changes));
+    public record PreviewItem(Facts before, Facts after, Integer reminderOverride) {}
+
+    public String preview(ItemRules previous, Stream<PreviewItem> pending) {
+        var sections = describeChanges(previous);
+        var samples = pending.sequential().map(item -> sampleChange(previous, item)).filter(Objects::nonNull).limit(4).toList();
+        sections.add(samples.isEmpty() ? "后续事项按确认后的规则处理。" : "待办示例\n" + String.join("\n", samples));
+        return String.join("\n\n", sections);
     }
+
+    private List<RuleAction> effectiveActions() {
+        var ordered = new LinkedHashSet<RuleAction>();
+        for (var rule : rules) for (var action : rule.actions()) {
+            // The last identical action determines its precedence against other actions.
+            ordered.remove(action);
+            ordered.add(action);
+        }
+        return List.copyOf(ordered);
+    }
+
+    private List<String> describeChanges(ItemRules previous) {
+        var before = previous.effectiveActions();
+        var after = effectiveActions();
+        var remaining = new ArrayList<>(before);
+        int[] prior = new int[after.size()];
+        var added = new ArrayList<RuleAction>();
+        for (int i = 0; i < after.size(); i++) {
+            int at = remaining.indexOf(after.get(i));
+            prior[i] = at;
+            if (at >= 0) remaining.set(at, null);
+            else added.add(after.get(i));
+        }
+        var lines = new ArrayList<String>();
+        for (int i = 0; i < after.size(); i++) {
+            if (prior[i] >= 0) continue;
+            var action = after.get(i);
+            var candidates = remaining.stream().filter(Objects::nonNull).filter(action::sameScope).toList();
+            if (candidates.size() == 1 && added.stream().filter(action::sameScope).count() == 1) {
+                var old = candidates.get(0);
+                prior[i] = remaining.indexOf(old);
+                remaining.set(prior[i], null);
+                String caption = old.label.equals(action.label) ? action.label + " · " + old.description() : old.summary();
+                lines.add("修改  " + caption + " → " + (old.label.equals(action.label) ? action.description() : action.summary()));
+            } else lines.add("新增  " + action.summary());
+        }
+        remaining.stream().filter(Objects::nonNull).forEach(action -> lines.add("移除  " + action.summary()));
+
+        var sections = new ArrayList<String>();
+        if (!lines.isEmpty()) sections.add(String.join("\n", lines));
+        boolean[] reordered = new boolean[after.size()];
+        for (int i = 0; i < after.size(); i++) {
+            for (int j = i + 1; j < after.size(); j++) {
+                if (prior[j] >= 0 && prior[i] > prior[j] && after.get(i).canChangePrecedence(after.get(j))) {
+                    reordered[i] = reordered[j] = true;
+                }
+            }
+        }
+        var ordered = new ArrayList<String>();
+        for (int i = 0; i < after.size(); i++) if (reordered[i]) ordered.add(after.get(i).summary());
+        if (!ordered.isEmpty()) sections.add("执行顺序（从上到下）\n" + String.join("\n", ordered));
+        return sections;
+    }
+
+    private String sampleChange(ItemRules previous, PreviewItem item) {
+        var before = previous.apply(item.before);
+        var after = apply(item.after);
+        boolean moved = !Objects.equals(item.before.date, item.after.date);
+        boolean reminded = item.reminderOverride == null && !Objects.equals(before.reminderMinutes, after.reminderMinutes);
+        boolean retitled = !before.title.equals(after.title);
+        boolean reprioritized = before.priority != after.priority;
+        if (!(moved || reminded || retitled || reprioritized)) return null;
+        var lines = new ArrayList<String>();
+        lines.add(retitled ? before.title + " → " + after.title : after.title);
+        if (reprioritized) lines.add(before.priority.label + " → " + after.priority.label);
+        if (reminded) lines.add(reminderLabel(before.reminderMinutes) + " → " + reminderLabel(after.reminderMinutes));
+        if (moved) lines.add(dateLabel(item.before.date) + " → " + dateLabel(item.after.date));
+        return String.join(" · ", lines);
+    }
+
+    private static String reminderLabel(Integer value) { return value == null ? "默认提醒" : ReminderSchedule.describe(value); }
+    private static String dateLabel(LocalDate day) { return day == null ? "日期待确认" : day.toString(); }
 }

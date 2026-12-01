@@ -1605,15 +1605,13 @@ public final class MainActivity extends Activity {
     }
 
     private String previewItemRules(ItemRules current, ItemRules draft) {
-        var facts = new ArrayList<ItemRules.Facts>();
-        var after = new ArrayList<ItemRules.Facts>();
         var roster = CourseChatGroups.roster(this);
-        for (var item : store.all()) if (!item.done()) {
-            facts.add(itemFacts(item, roster));
+        return draft.preview(current, store.all().stream().filter(item -> !item.done()).map(item -> {
+            var original = itemFacts(item, roster);
             var date = recoverDate(item, draft, roster);
-            after.add(store.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
-        }
-        return draft.preview(current, facts, after);
+            var projected = store.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day());
+            return new ItemRules.PreviewItem(original, projected, item.reminderOverride());
+        }));
     }
 
     private void instructionDialog() { composeInstruction(null); }

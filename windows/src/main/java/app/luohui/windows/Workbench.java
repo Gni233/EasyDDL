@@ -1512,14 +1512,12 @@ public final class Workbench {
 
     private String previewItemRules(ItemRules current, ItemRules draft) {
         var roster = CourseRoster.read(inbox.directory(), System.currentTimeMillis());
-        var pending = inbox.items().stream().filter(item -> !item.done()).toList();
-        var samples = pending.stream().map(item -> itemFacts(item, roster)).toList();
-        var after = new ArrayList<ItemRules.Facts>();
-        for (Item item : pending) {
+        return draft.preview(current, inbox.items().stream().filter(item -> !item.done()).map(item -> {
+            var original = itemFacts(item, roster);
             var date = recoverDate(item, draft, roster);
-            after.add(inbox.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day()));
-        }
-        return draft.preview(current, samples, after);
+            var projected = inbox.itemFacts(item, roster, date != null ? date.day() : item.due() == null ? null : point(item).day());
+            return new ItemRules.PreviewItem(original, projected, item.reminderOverride());
+        }));
     }
 
     private void draft() { draft(null); }
