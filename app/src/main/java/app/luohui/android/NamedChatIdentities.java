@@ -56,8 +56,12 @@ final class NamedChatIdentities {
     }
 
     static Predicate<Intake.Rule> allowed(Context context, Intake.Source source, String title) {
-        String state = title == null || title.isBlank() ? "" : store(context, source).getString(key(title), "");
+        String state = state(context, source, title);
         return route -> permits(state, route, source);
+    }
+
+    static boolean ambiguous(Context context, Intake.Source source, String title) {
+        return AMBIGUOUS.equals(state(context, source, title));
     }
 
     static boolean permits(String state, Intake.Rule route, Intake.Source source) {
@@ -71,6 +75,10 @@ final class NamedChatIdentities {
 
     private static String key(String name) {
         return CourseProgress.hash("named-chat-title\n" + ChatGroups.key(name));
+    }
+
+    private static String state(Context context, Intake.Source source, String title) {
+        return title == null || title.isBlank() ? "" : store(context, source).getString(key(title), "");
     }
 
     private static SharedPreferences store(Context context, Intake.Source source) {

@@ -2110,7 +2110,7 @@ public final class MainActivity extends Activity {
         int connectionLine = -1;
         if (named.chat()) {
             var routes = SourceCoverage.namedChatRoutes(rule, named);
-            lines.add(SourceCoverage.namedChatRange(routes, named));
+            lines.add(namedChatRange(routes, named));
             if (routes.isEmpty()) {
                 caption = named.chatPlatform() ? "调整汇入范围" : "调整该群范围";
                 action = () -> composeInstruction(null, null, "汇入 " + named.heading() + "的");
@@ -2180,7 +2180,7 @@ public final class MainActivity extends Activity {
         var check = new NamedNotificationCheck(named, (message, pending) -> {
             result.setVisibility(View.VISIBLE);
             result.setText(message);
-            if (named.chat()) lines.set(0, SourceCoverage.namedChatRange(SourceCoverage.namedChatRoutes(preferences.rule(), named), named));
+            if (named.chat()) lines.set(0, namedChatRange(SourceCoverage.namedChatRoutes(preferences.rule(), named), named));
             else {
                 var binding = preferences.appNotices().get(named.identity());
                 lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
@@ -2201,6 +2201,15 @@ public final class MainActivity extends Activity {
         });
         if (restored != null) check.restore(restored, waitingForSettings);
         else if (startCheck) check.start();
+    }
+
+    private String namedChatRange(List<Intake.Rule> routes, SourceCoverage.Named named) {
+        String range = SourceCoverage.namedChatRange(routes, named);
+        if (!named.chatPlatform() && routes.stream().anyMatch(route -> !route.groups(named.source()).isEmpty())
+                && NamedChatIdentities.ambiguous(this, named.source(), named.identity())) {
+            return range + "\n同名群待核对，已暂停按群名汇入。";
+        }
+        return range;
     }
 
     private void showNamedWebCoverage(SourceCoverage.Named named) {

@@ -78,12 +78,13 @@ public final class ChatHistoryIdentityCases {
     private static void legacyMultipart(Intake.Rule rule, LocalDateTime time) throws Exception {
         var file = Files.createTempDirectory("legacy-multipart-").resolve("inbox.properties");
         var inbox = new DesktopInbox(file, ZONE);
-        inbox.saveRule(rule);
+        inbox.saveRule(Intake.Rule.defaults());
         String body = "第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00";
         long sent = stamp(time);
         require(ChatNoticeParts.split(Intake.Source.WECHAT, GROUP, body, sent, ZONE).size() == 2, "expect two message fragments");
         long original = inbox.capture(legacyOriginal(body, sent)).id();
         require(original > 0 && inbox.items().size() == 1, "simulate a whole message saved before splitting");
+        inbox.saveRule(rule);
         var reopened = new DesktopInbox(file, ZONE);
         require(!reopened.capture(history(GROUP, body, time, route(reopened))).added()
                 && reopened.items().size() == 1 && reopened.item(original).evidence().size() == 1,
