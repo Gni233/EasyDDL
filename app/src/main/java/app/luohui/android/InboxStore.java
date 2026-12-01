@@ -2032,17 +2032,25 @@ final class InboxStore extends SQLiteOpenHelper {
 
     ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date, List<Evidence> originals) {
         var sources = java.util.EnumSet.noneOf(ItemRules.Source.class);
+        var applicationTexts = new LinkedHashMap<String, List<String>>();
         String course = "";
         String rosterCourse = "";
         for (var evidence : originals) {
             sources.add(evidence.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(evidence.source().name()));
+            if (!evidence.web() && evidence.source() == Intake.Source.APP) {
+                var legacyApplications = evidence.provenance() == null || evidence.provenance().isEmpty()
+                        ? preferences.appNotices().keySet() : Set.<String>of();
+                for (var key : agendaReceipts(evidence, legacyApplications).keySet()) {
+                    applicationTexts.computeIfAbsent(key, ignored -> new ArrayList<>()).add(evidence.body());
+                }
+            }
             if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
             if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {
                 String match = roster.courseForGroup(evidence.context());
                 if (match != null) rosterCourse = match;
             }
         }
-        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date, applicationTexts);
     }
 
     private DeadlineBasis homeworkDeadline(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {

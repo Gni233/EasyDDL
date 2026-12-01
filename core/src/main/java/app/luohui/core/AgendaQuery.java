@@ -648,7 +648,7 @@ public record AgendaQuery(Set<Intake.Kind> kinds, Set<ItemRules.Source> sources,
         var earlier = event.before();
         if (!closed && earlier == null) return null;
         var previous = earlier == null ? item.item : new ItemRules.Facts(item.item.kind(), item.item.title(), item.item.course(),
-                item.item.sources(), earlier.time() == null ? earlier.day() : day(earlier.time(), zone));
+                item.item.sources(), earlier.time() == null ? earlier.day() : day(earlier.time(), zone), item.item.applicationTexts());
         return new Fact(item.id, previous, item.displayTitle, item.origins, earlier == null ? item.preciseDue : earlier.time(),
                 closed ? null : item.completed, !closed && item.done, item.submitted, !closed && item.cancelled,
                 item.sample, !closed && item.sourceMissing, item.changes, item.syncedReceipts);

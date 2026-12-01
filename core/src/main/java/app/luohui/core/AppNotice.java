@@ -186,6 +186,31 @@ public final class AppNotice {
         }
     }
 
+    public static String itemRuleExample(Map<String, Binding> bindings) {
+        return bindings.values().stream().filter(binding -> hasExampleLabel(binding, bindings))
+                .min(java.util.Comparator.comparing(Binding::label).thenComparing(Binding::identity))
+                .map(binding -> {
+                    String topic = binding.scope().topicKeywords().stream().map(String::strip)
+                            .filter(word -> shortExampleTerm(word, 8)).findFirst().map(word -> "「" + word + "」")
+                            .orElseGet(() -> binding.scope().kinds().stream().filter(kind -> kind != Intake.Kind.OTHER)
+                                    .map(kind -> kind.label).findFirst().orElse("通知"));
+                    return "例如：把「" + binding.label().strip() + "」的" + topic + "放前面";
+                }).orElse("例如：作业提前两小时提醒");
+    }
+
+    private static boolean hasExampleLabel(Binding binding, Map<String, Binding> bindings) {
+        String label = binding.label().strip();
+        String name = Intake.normalize(label);
+        return shortExampleTerm(label, 18) && !builtIn(name) && bindings.values().stream()
+                .noneMatch(other -> !other.identity().equals(binding.identity())
+                        && (Intake.normalize(other.label()).equals(name) || Intake.normalize(other.identity()).equals(name)));
+    }
+
+    private static boolean shortExampleTerm(String value, int limit) {
+        return !value.isBlank() && value.codePointCount(0, value.length()) <= limit
+                && !value.contains("「") && !value.contains("」") && value.codePoints().noneMatch(Character::isISOControl);
+    }
+
     public static boolean validIdentity(String identity) {
         return !identity.isBlank() && identity.length() <= 512 && identity.codePoints().noneMatch(Character::isISOControl);
     }

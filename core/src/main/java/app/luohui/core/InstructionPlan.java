@@ -99,11 +99,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             + ")?|" + ADDRESS_JOIN + ")(?=" + ADDRESS_TARGET + ")");
 
     public record Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
-                           InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses) {
+                           InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses,
+                           Map<String, String> applications) {
         public Snapshot {
             feeds = java.util.Collections.unmodifiableList(new ArrayList<>(feeds));
             pending = java.util.Collections.unmodifiableList(new ArrayList<>(pending));
             pendingWebAddresses = List.copyOf(pendingWebAddresses);
+            applications = Map.copyOf(applications);
         }
 
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items, InstructionMemory memory) {
@@ -113,6 +115,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
                         InstructionMemory memory, boolean calendarAddressPending) {
             this(intake, feeds, pending, items, memory, calendarAddressPending, List.of());
+        }
+
+        public Snapshot(Intake.Rule intake, List<String> feeds, List<PendingWebsites.Pending> pending, ItemRules items,
+                        InstructionMemory memory, boolean calendarAddressPending, List<PendingWebAddress.Entry> pendingWebAddresses) {
+            this(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, Map.of());
+        }
+
+        public Snapshot withApplications(Map<String, String> names) {
+            return new Snapshot(intake, feeds, pending, items, memory, calendarAddressPending, pendingWebAddresses, names);
         }
     }
 
@@ -371,6 +382,24 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return new InstructionPlan(before, null, "", null, instruction, null, null, query, null);
     }
 
+    public static boolean applicationItemRule(String instruction, Snapshot before) {
+        return !applicationRules(PREFIX.matcher(instruction).replaceFirst(""), before).isEmpty();
+    }
+
+    private static List<AppItemRules.Request> applicationRules(String text, Snapshot before) {
+        if (!AppItemRules.asksForRule(text)) return List.of();
+        var parts = split(text);
+        var requested = new ArrayList<AppItemRules.Request>();
+        for (var clause : parts.clauses) {
+            var request = AppItemRules.read(parts.restore(clause), before.applications);
+            if (request != null) requested.add(request);
+        }
+        if (!requested.isEmpty() && requested.size() != parts.clauses.size()) {
+            throw new IllegalArgumentException("请把应用事项规则与其他要求分开，逐条写明应用名称。");
+        }
+        return List.copyOf(requested);
+    }
+
     public static InstructionPlan local(String instruction, Snapshot before) {
         return local(instruction, before, null);
     }
@@ -384,6 +413,15 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
+        var applicationRules = applicationRules(text, before);
+        if (!applicationRules.isEmpty()) {
+            var draft = before.items;
+            for (var request : applicationRules) {
+                draft = AppItemRules.local(request, draft);
+                if (draft == null) throw new IllegalArgumentException("请连接模型理解这条应用事项规则。");
+            }
+            return new InstructionPlan(before, null, "", draft, original, null, null, null, null);
+        }
         if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
         }
@@ -473,6 +511,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (learned != null) return memoryOnly(before, original, learned);
         var saved = SavedAgendaQuery.requested(text, before.memory);
         if (saved != null) return queryOnly(before, saved.query(), original);
+        var applicationRules = applicationRules(text, before);
+        if (!applicationRules.isEmpty()) {
+            var draft = before.items;
+            for (var request : applicationRules) draft = AppItemRules.model(name, request, draft, complete);
+            return new InstructionPlan(before, null, "", draft, original, null, null, null, null);
+        }
         if (IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE) {
             return intakeOnly(before, new ModelRules.Draft(before.intake, List.of()), text);
         }
@@ -601,8 +645,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (!itemParts.isEmpty()) {
             String requestedRules = String.join("，", itemParts);
             itemDraft = itemParts.size() == 1 && ItemRules.recognizesLocal(requestedRules) ? ItemRules.local(requestedRules, before.items)
-                    : ItemRules.response(complete.run(ItemRules.request(name, requestedRules, before.items,
-                            String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)));
+                    : ItemRules.response(complete.run(ItemRules.request(name, requestedRules, before.items.withoutApplications(),
+                            String.join("，", aliases.isEmpty() ? intakeParts : scopeContext), String.join("，", context), memory)))
+                            .retainingApplications(before.items);
         }
         ModelRules.Draft intakeDraft = intakeParts.isEmpty() ? null : modelIntake(name, intakeText, before, complete);
         AgendaQuery query = null;

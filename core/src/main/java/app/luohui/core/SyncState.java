@@ -28,6 +28,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_PUBLIC_SCHEDULE_IDENTITIES = 10;
     private static final int FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES = 11;
     private static final int FORMAT_WITH_CUTOFF_LABELS = 12;
+    private static final int FORMAT_WITH_APPLICATION_ITEM_RULES = 13;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -433,6 +434,7 @@ public final class SyncState {
         if (rows.keySet().stream().anyMatch(id -> id.version() == 5) || publicWebsites.values().stream().anyMatch(field -> field.value != null
                 && field.value.section() == PublicWebSuggestions.Section.NOTICES)) format = FORMAT_WITH_PUBLIC_NOTICE_IDENTITIES;
         if (!cutoffLabels.isEmpty()) format = FORMAT_WITH_CUTOFF_LABELS;
+        if (itemRules != null && itemRules.value.hasApplicationRules()) format = FORMAT_WITH_APPLICATION_ITEM_RULES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (!cutoffLabels.isEmpty()) data.put("cutoffLabels", HomeworkTiming.encodeLabels(cutoffLabels));
@@ -475,7 +477,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_CUTOFF_LABELS) throw new NewerVersion();
+        if (format > FORMAT_WITH_APPLICATION_ITEM_RULES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();

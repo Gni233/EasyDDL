@@ -800,6 +800,10 @@ public final class MainActivity extends Activity {
         List<InboxStore.Entry> filtered = new ArrayList<>();
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
+        long now = System.currentTimeMillis();
+        var itemOrder = java.util.Comparator.comparing((InboxStore.Entry item) -> display(item).priority())
+                .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
+                .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
         if (recoveredView != null) filtered.addAll(recoveredView.selection().targets(store::rememberedEntry, InboxStore.Entry::id));
         else for (InboxStore.Entry item : store.all()) {
             if ((needle.isEmpty() || Intake.normalize(title(item)).contains(needle) || Intake.normalize(item.title()).contains(needle))
@@ -820,6 +824,7 @@ public final class MainActivity extends Activity {
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
+        branches.values().forEach(items -> items.sort(itemOrder));
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
         filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
@@ -836,10 +841,7 @@ public final class MainActivity extends Activity {
             ui.add(timeline, empty, 8);
             return;
         }
-        long now = System.currentTimeMillis();
-        filtered.sort(java.util.Comparator.comparing((InboxStore.Entry item) -> display(item).priority())
-                .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
-                .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+        filtered.sort(itemOrder);
         int shown = Math.min(itemLimit, filtered.size());
         for (int i = 0; i < shown; i++) {
             var item = filtered.get(i);
@@ -1650,15 +1652,6 @@ public final class MainActivity extends Activity {
         ui.add(content, modelSettings, 4);
         if (target == null && scope == null) {
             var options = ui.row();
-            var itemHint = ui.button("事项规则", false, () -> {
-                String text = InstructionPlan.withItemsPrefix(input.getText().toString());
-                if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
-                input.setText(text);
-                input.setSelection(input.length());
-                input.requestFocus();
-            });
-            itemHint.setContentDescription("汇入 · 事项规则");
-            options.addView(itemHint);
             var previous = preferences.recentlyDiscussed();
             var discussed = discussedItem(previous);
             String idleHint = initial.equals(InstructionPlan.INTAKE_EXAMPLE) ? InstructionPlan.APPROVAL_EXAMPLE
@@ -1666,6 +1659,16 @@ public final class MainActivity extends Activity {
                     "可直接说「汇入钉钉的审批通知」。复杂范围由模型协助理解。";
             var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
                     12, Paper.MUTED, false);
+            var itemHint = ui.button("事项规则", false, () -> {
+                String text = InstructionPlan.withItemsPrefix(input.getText().toString());
+                if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
+                input.setText(text);
+                input.setSelection(input.length());
+                input.requestFocus();
+                hint.setText(AppNotice.itemRuleExample(preferences.appNotices()));
+            });
+            itemHint.setContentDescription("汇入 · 事项规则");
+            options.addView(itemHint);
             var resume = discussed == null ? null : ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, view -> {
                 if (!previous.equals(preferences.recentlyDiscussed()) || discussedItem(previous) == null) {
                     view.setVisibility(View.GONE);
@@ -1871,6 +1874,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null).setPositiveButton("开始汇入", (dialog, which) -> {
                     try {
                         if (!preferences.changeAppNotices(changes)) { toast("应用范围已变化，请重新核对。"); return; }
+                        Reminders.schedule(this);
                         enableCapture();
                     } catch (Exception unavailable) { toast(instructionError(unavailable)); }
                 }).show();
@@ -1928,6 +1932,7 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("停止汇入", (dialog, which) -> {
                         try {
                             if (!preferences.changeAppNotice(binding, null)) toast("应用范围已变化，请重新核对。");
+                            else Reminders.schedule(this);
                             render(true);
                         } catch (Exception unavailable) { toast(instructionError(unavailable)); }
                     }).show()), 3);
@@ -1955,6 +1960,11 @@ public final class MainActivity extends Activity {
             };
         }
         if (target == null && scope == null) {
+            var snapshot = preferences.ruleSnapshot();
+            if (InstructionPlan.applicationItemRule(text, snapshot)) return () -> {
+                var plan = remote ? model.instructionPlan(text, snapshot, null) : InstructionPlan.local(text, snapshot);
+                return () -> presentPlan(plan);
+            };
             var appDraft = applicationInstruction(text, remote);
             if (appDraft != null) return appDraft;
             String savedName = SavedAgendaQuery.saveName(text);
@@ -1964,7 +1974,6 @@ public final class MainActivity extends Activity {
                 return () -> () -> saveAgendaQuery(recent.template(), savedName);
             }
             if (SavedAgendaQuery.opensList(text)) return () -> this::showSavedQueries;
-            var snapshot = preferences.ruleSnapshot();
             var applications = preferences.appNoticeNames();
             var narrowed = AppAgenda.followUp(text, applications, preferences.appQueryLinks(), preferences.recentAgenda());
             if (narrowed != null) return () -> () -> showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));

@@ -591,18 +591,26 @@ final class DesktopInbox {
 
     ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
         var sources = EnumSet.noneOf(ItemRules.Source.class);
+        var applications = new LinkedHashMap<String, List<String>>();
+        var settings = applicationSettings.decoded();
+        var boundApps = settings == null ? Set.<String>of() : settings.bindings().keySet();
         String course = "";
         String rosterCourse = "";
         for (var source : item.evidence()) {
             if (source.approximate()) continue;
             sources.add(ItemRules.Source.valueOf(source.channel().name()));
+            if (source.channel() == Channel.APP) {
+                for (var key : agendaReceipts(source, boundApps).keySet()) {
+                    applications.computeIfAbsent(key, ignored -> new ArrayList<>()).add(source.body());
+                }
+            }
             if (source.channel() == Channel.CHAOXING && course.isEmpty()) course = ItemRules.course(source.origin());
             if (roster != null && source.channel() == Channel.QQ && rosterCourse.isEmpty()) {
                 String match = roster.courseForGroup(source.origin());
                 if (match != null) rosterCourse = match;
             }
         }
-        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date);
+        return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date, applications);
     }
 
     List<Evidence> previousWechatRecognition() {
@@ -617,7 +625,11 @@ final class DesktopInbox {
     ItemRules itemRules() { return itemRules; }
 
     InstructionPlan.Snapshot ruleSnapshot() {
-        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(), calendarAddressPending, pendingWebAddresses);
+        var labels = new LinkedHashMap<String, String>();
+        var settings = applicationSettings.decoded();
+        if (settings != null) settings.bindings().forEach((identity, binding) -> labels.put(identity, binding.label()));
+        return new InstructionPlan.Snapshot(rule, feeds, pendingWebsites, itemRules, instructionMemory.confirmed(),
+                calendarAddressPending, pendingWebAddresses).withApplications(labels);
     }
 
     boolean calendarAddressPending() { return calendarAddressPending; }

@@ -1551,19 +1551,20 @@ public final class Workbench {
         if (scope != null) add(form, label(AgendaItemQuery.CONTINUE_HINT, 12, MUTED, false), 4);
         else if (target == null) {
             var options = row(PAPER, FlowLayout.LEFT);
+            var previous = inbox.recentlyDiscussed();
+            var discussed = discussedItem(previous);
+            boolean example = initial.equals(InstructionPlan.INTAKE_EXAMPLE);
+            var hint = label(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
             var itemHint = button("事项规则", false, event -> {
                 String text = InstructionPlan.withItemsPrefix(instruction.getText());
                 if (text.length() > 1000) { error("这段要求已达到长度上限。"); return; }
                 instruction.setText(text);
                 instruction.setCaretPosition(instruction.getDocument().getLength());
                 instruction.requestFocusInWindow();
+                hint.setText(AppNotice.itemRuleExample(applicationNotices.bindings()));
             });
             itemHint.setToolTipText("汇入 · 事项规则");
             options.add(itemHint);
-            var previous = inbox.recentlyDiscussed();
-            var discussed = discussedItem(previous);
-            boolean example = initial.equals(InstructionPlan.INTAKE_EXAMPLE);
-            var hint = label(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
             var resume = discussed == null ? null : button(AgendaItemQuery.resumeLabel(title(discussed)), false, event -> {
                 if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
                     ((java.awt.Component) event.getSource()).setVisible(false);
@@ -1643,6 +1644,11 @@ public final class Workbench {
                     }
                 }
                 if (target == null && scope == null) {
+                    var snapshot = inbox.ruleSnapshot();
+                    if (InstructionPlan.applicationItemRule(text, snapshot)) {
+                        planInstruction(text, snapshot, remote, config, () -> composeDraft(target, scope, text));
+                        return;
+                    }
                     var course = IntakeConnections.courseAddition(text);
                     if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
                     if (openApplicationInstruction(text, remote, config, () -> composeDraft(target, scope, text))) return;
@@ -1657,7 +1663,6 @@ public final class Workbench {
                         showSavedQueries();
                         return;
                     }
-                    var snapshot = inbox.ruleSnapshot();
                     var applications = applicationNotices.knownNames();
                     var narrowed = AppAgenda.followUp(text, applications, applicationNotices.queryLinks(), inbox.recentAgenda());
                     if (narrowed != null) {
@@ -1777,16 +1782,20 @@ public final class Workbench {
                     if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
                     startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, scope), retry);
                 } else {
-                    var current = inbox.ruleSnapshot();
-                    var previous = inbox.recentAgenda();
-                    if (remote) startModelDraft(() -> model.instructionPlan(config, text, current, previous), this::presentPlan, retry);
-                    else presentPlan(InstructionPlan.local(text, current, previous));
+                    planInstruction(text, inbox.ruleSnapshot(), remote, config, retry);
                 }
                 return;
             } catch (IllegalArgumentException invalid) {
                 error(invalid.getMessage());
             }
         }
+    }
+
+    private void planInstruction(String text, InstructionPlan.Snapshot snapshot, boolean remote, DesktopModel.Configuration config,
+                                 Runnable retry) {
+        var previous = inbox.recentAgenda();
+        if (remote) startModelDraft(() -> model.instructionPlan(config, text, snapshot, previous), this::presentPlan, retry);
+        else presentPlan(InstructionPlan.local(text, snapshot, previous));
     }
 
     private String idleIntakeHint(boolean example) {

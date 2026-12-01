@@ -50,6 +50,7 @@ public final class SyncStateCases {
     public static void verify() throws Exception {
         verifySourceChanges();
         var initial = initial();
+        verifyApplicationItemRules(initial);
         var baseline = initial.items().get(ITEM);
         var due = new SyncState.Deadline(DUE, null, false);
         var windows = initial.edit(WINDOWS, Map.of(ITEM, new SyncState.Item(baseline.summary(), due, baseline.completion(), 80)), Set.of(), null);
@@ -294,6 +295,36 @@ public final class SyncStateCases {
         require(hasSiteChange.web() && hasSiteChange.notifications().isEmpty(), "new pending websites wake only the website reader");
         require(!PublicWebSync.validKey(query) && !PublicWebSync.validKey("https://127.0.0.1/"),
                 "reject credential query and non-public host keys in the portable format");
+    }
+
+    private static void verifyApplicationItemRules(SyncState initial) throws Exception {
+        String app = "dev.example.approvals";
+        var exact = AppAgenda.application(app, "事务审批");
+        var other = AppAgenda.application("dev.example.different", "事务审批");
+        var general = initial.rules().items();
+        var requested = new ItemRules(List.of(new ItemRules.Rule(Intake.Kind.OTHER, null, "审批", null, "事务：{title}",
+                ItemRules.Priority.HIGH, "", 90)));
+        var rules = general.withApplication(exact, requested);
+        var local = initial.edit(WINDOWS, Map.of(), Set.of(), new SyncRules(initial.rules().intake(), rules));
+        var raw = local.encode();
+        require(raw.getInt("format") == 13 && !raw.toString().contains(app), "app-bound rule has an explicit format and opaque identity");
+        var restored = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, local));
+        require(rules.equals(restored.rules().items()) && rules.equals(ItemRules.stored(rules.json().toString())),
+                "encrypted and on-device rule round trips use identical scope");
+        var sources = Set.of(ItemRules.Source.APP);
+        var observed = new ItemRules.Facts(Intake.Kind.OTHER, "采购申请", "", sources, null, Map.of(exact.key(), List.of("设备采购审批")));
+        var merged = new ItemRules.Facts(Intake.Kind.OTHER, "采购审批", "", sources, null, Map.of(
+                exact.key(), List.of("出库通知"), other.key(), List.of("设备采购审批")));
+        var remoteOnly = new ItemRules.Facts(Intake.Kind.OTHER, "采购审批", "", sources, null);
+        var saved = restored.rules().items();
+        require(saved.apply(observed).title().equals("事务：采购申请") && saved.reminderMinutes(observed, 30) == 90,
+                "confirmed application evidence triggers actions even when the topic appears only in its body");
+        require(saved.apply(merged).equals(general.apply(merged)) && saved.apply(remoteOnly).equals(general.apply(remoteOnly)),
+                "same-name origins and synchronized summaries do not make a different item eligible");
+        boolean rejected = false;
+        try { ItemRules.response("{\"rules\":[{\"source\":\"APP\",\"priority\":\"HIGH\"}]}"); }
+        catch (IllegalArgumentException invalid) { rejected = true; }
+        require(rejected, "a rule without an application identity cannot be applied to every app");
     }
 
     private static void verifySourceChanges() {

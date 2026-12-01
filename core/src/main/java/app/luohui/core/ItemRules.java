@@ -8,12 +8,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public record ItemRules(List<ItemRules.Rule> rules) {
-    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes");
+    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "application");
     private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind)\\}");
     private static final int LIMIT = 12;
     private static final String GUIDANCE = """
@@ -67,25 +68,61 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         Priority(String label) { this.label = label; }
     }
 
-    public record Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date) {}
+    public record Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date,
+                        Map<String, List<String>> applicationTexts) {
+        public Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date) {
+            this(kind, title, course, sources, date, Map.of());
+        }
+
+        public Facts {
+            if (!applicationTexts.isEmpty()) applicationTexts = applicationTexts.entrySet().stream()
+                    .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+        }
+    }
     public record Display(String title, Priority priority, Integer reminderMinutes) {
         public Display(String title, Priority priority) { this(title, priority, null); }
     }
     public record DeadlineMarker(Source source, String text) {}
 
     public record Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
-                       String deadlineMarker, Integer reminderMinutes) {
+                       String deadlineMarker, Integer reminderMinutes, AgendaSource application) {
+        public Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
+                    String deadlineMarker, Integer reminderMinutes) {
+            this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, null);
+        }
+
+        public Rule {
+            if (application == null && source == Source.APP || application != null && (source != Source.APP
+                    || application.platform() != Source.APP || application.isApplicationIntent() || !deadlineMarker.isEmpty())) {
+                throw new IllegalArgumentException("应用事项规则需要明确的应用身份，可设置标题、排序和提醒。");
+            }
+        }
+
         boolean matches(Facts item) {
             return (kind == null || kind == item.kind)
                     && (source == null || item.sources.contains(source))
                     && (timing == null || (timing == Timing.DATED) == (item.date != null))
-                    && (contains.isEmpty() || Intake.normalize(item.title + "\n" + item.course).contains(Intake.normalize(contains)));
+                    && matchesText(item);
+        }
+
+        private boolean matchesText(Facts item) {
+            if (application == null) return contains.isEmpty() || Intake.normalize(item.title + "\n" + item.course).contains(Intake.normalize(contains));
+            var originals = item.applicationTexts.get(application.key());
+            if (originals == null || originals.isEmpty()) return false;
+            if (contains.isEmpty()) return true;
+            String topic = Intake.normalize(contains);
+            return originals.stream().anyMatch(original -> Intake.normalize(original).contains(topic));
+        }
+
+        private Rule withApplication(AgendaSource target) {
+            return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker, reminderMinutes, target);
         }
 
         String summary() {
             var conditions = new ArrayList<String>();
-            if (kind != null) conditions.add(kind.label);
-            if (source != null) conditions.add(source.label);
+            if (application != null) conditions.add(application.label());
+            if (kind != null && !(application != null && kind == Intake.Kind.OTHER && !contains.isEmpty())) conditions.add(kind.label);
+            if (source != null && application == null) conditions.add(source.label);
             if (!contains.isEmpty()) conditions.add("包含「" + contains + "」");
             if (timing != null) conditions.add(timing == Timing.DATED ? "有日期" : "日期待确认");
             var actions = new ArrayList<String>();
@@ -114,6 +151,41 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
+    public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
+
+    public ItemRules withoutApplications() {
+        return hasApplicationRules() ? new ItemRules(rules.stream().filter(rule -> rule.application == null).toList()) : this;
+    }
+
+    ItemRules forApplication(String identity) {
+        String key = AgendaSource.applicationKey(identity);
+        return new ItemRules(rules.stream().filter(rule -> rule.application != null && key.equals(rule.application.key()))
+                .map(rule -> rule.withApplication(null)).toList());
+    }
+
+    ItemRules withApplication(AgendaSource application, ItemRules projected) {
+        var next = new ArrayList<>(rules.stream().filter(rule -> rule.application == null || !rule.application.key().equals(application.key())).toList());
+        for (var rule : projected.rules) {
+            if (rule.source != null || !rule.deadlineMarker.isEmpty()) {
+                throw new IllegalArgumentException("这条规则只能调整所选应用的标题、排序或提醒。");
+            }
+            next.add(rule.withApplication(application));
+        }
+        return checked(next);
+    }
+
+    ItemRules retainingApplications(ItemRules previous) {
+        if (hasApplicationRules()) throw new IllegalArgumentException("请在汇入中明确指定要调整的应用。");
+        if (!previous.hasApplicationRules()) return this;
+        var next = new ArrayList<>(rules);
+        for (var rule : previous.rules) if (rule.application != null) next.add(rule);
+        return checked(next);
+    }
+
+    private static ItemRules checked(List<Rule> rules) {
+        if (rules.size() > LIMIT) throw new IllegalArgumentException("最多可保存 " + LIMIT + " 条事项规则。");
+        return new ItemRules(rules);
+    }
 
     public boolean hasDeadlineMarker(Intake.Kind kind) {
         return rules.stream().anyMatch(rule -> rule.kind == kind && !rule.deadlineMarker.isEmpty());
@@ -170,6 +242,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (rule.priority != null) data.put("priority", rule.priority.name());
             if (!rule.deadlineMarker.isEmpty()) data.put("deadlineMarker", rule.deadlineMarker);
             if (rule.reminderMinutes != null) data.put("reminderMinutes", rule.reminderMinutes);
+            if (rule.application != null) data.put("application", new JSONObject()
+                    .put("key", rule.application.key()).put("label", rule.application.label()));
             array.put(data);
         }
         return new JSONObject().put("rules", array);
@@ -223,9 +297,10 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (!marker.isEmpty()) validateMarker(kind, timing, marker);
             if (title.isEmpty() && priority == null && marker.isEmpty() && reminder == null) throw new IllegalArgumentException("规则缺少可执行动作。");
             var source = value(Source.class, text(row, "source", 12));
-            if (source == Source.APP) throw new IllegalArgumentException("请在指定应用的汇入范围里设置通知过滤。");
+            var scope = row.has("application") ? row.getJSONObject("application") : null;
+            var application = scope == null ? null : new AgendaSource(Source.APP, scope.getString("key"), scope.getString("label"));
             var rule = new Rule(kind, source,
-                    text(row, "contains", 40), timing, title, priority, marker, reminder);
+                    text(row, "contains", 40), timing, title, priority, marker, reminder, application);
             rules.remove(rule);
             rules.add(rule);
         }
