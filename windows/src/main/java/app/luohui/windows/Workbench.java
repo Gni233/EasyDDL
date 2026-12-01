@@ -3756,58 +3756,107 @@ public final class Workbench {
         JTextField modelName = new JTextField(current.model(), 38);
         JPasswordField secret = new JPasswordField(38);
         JCheckBox clear = new JCheckBox("清除该地址的已保存密钥");
+        boolean savedKey = model.hasKey(current);
+        String keyPrompt = "API Key（如服务需要）";
+        var keyLabel = label(savedKey ? "API Key 已保存，留空保留" : keyPrompt, 13, MAROON, true);
         add(form, label("兼容 Chat Completions 的地址", 13, MAROON, true), 4);
         add(form, address, 8);
         add(form, label("模型标识", 13, MAROON, true), 4);
         add(form, modelName, 8);
-        add(form, label(model.hasKey(current) ? "API Key 已保存，留空保留" : "API Key（如服务需要）", 13, MAROON, true), 4);
+        add(form, keyLabel, 4);
         add(form, secret, 4);
         add(form, clear, 7);
         add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 7);
         var connectionState = wrapped(ModelConnection.TEST_HINT, PAPER);
         connectionState.setRows(3);
-        var test = button(ModelConnection.TEST, false, event -> {
-            JButton control = (JButton) event.getSource();
+        var discover = button("获取模型列表", false, null);
+        var test = button(ModelConnection.TEST, false, null);
+        class Request {
+            SwingWorker<List<String>, Void> pending;
+            long revision;
+
+            void finish() {
+                pending = null;
+                discover.setEnabled(true);
+                test.setEnabled(true);
+            }
+
+            void edited() {
+                revision++;
+                finish();
+                keyLabel.setText(savedKey && !clear.isSelected() && current.matchesAddress(address.getText())
+                        ? "API Key 已保存，留空保留" : keyPrompt);
+                connectionState.setText(ModelConnection.TEST_HINT);
+            }
+        }
+        var requests = new Request();
+        java.util.function.Consumer<Boolean> submit = listModels -> {
             String target = address.getText();
             String identifier = modelName.getText();
             char[] typed = secret.getPassword();
             boolean clearSaved = clear.isSelected();
-            var fields = List.of(address, modelName, secret, clear, control);
-            fields.forEach(field -> field.setEnabled(false));
-            connectionState.setText(ModelConnection.TESTING);
-            new SwingWorker<Void, Void>() {
-                @Override protected Void doInBackground() throws Exception {
-                    try { model.testConnection(target, identifier, typed, clearSaved); }
+            long revision = requests.revision;
+            discover.setEnabled(false);
+            test.setEnabled(false);
+            connectionState.setText(listModels ? "正在获取模型列表…" : ModelConnection.TESTING);
+            requests.pending = new SwingWorker<>() {
+                @Override protected List<String> doInBackground() throws Exception {
+                    try {
+                        if (listModels) return model.listModels(target, typed, clearSaved);
+                        model.testConnection(target, identifier, typed, clearSaved);
+                        return List.of();
+                    }
                     finally { Arrays.fill(typed, '\0'); }
-                    return null;
                 }
 
                 @Override protected void done() {
-                    fields.forEach(field -> field.setEnabled(true));
+                    if (requests.pending != this || !form.isShowing()) return;
+                    requests.finish();
                     try {
-                        get();
-                        connectionState.setText(ModelConnection.READY);
+                        var models = get();
+                        if (!listModels) connectionState.setText(ModelConnection.READY);
+                        else {
+                            var selected = chooseModel(SwingUtilities.getWindowAncestor(form), models, identifier);
+                            if (requests.revision != revision || !form.isShowing()) return;
+                            if (selected == null) connectionState.setText(ModelConnection.TEST_HINT);
+                            else {
+                                modelName.setText(selected);
+                                connectionState.setText("已选模型，可以测试连接。");
+                            }
+                        }
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                     } catch (ExecutionException invalid) {
                         var cause = invalid.getCause();
                         connectionState.setText(cause instanceof ModelConnection.Failure || cause instanceof IllegalArgumentException
-                                ? cause.getMessage() : "无法完成连接测试，请检查模型设置。");
+                                ? cause.getMessage() : listModels ? "无法获取模型列表，可以手动填写。" : "无法完成连接测试，请检查模型设置。");
                     }
                 }
-            }.execute();
-        });
-        add(form, test, 4);
+            };
+            requests.pending.execute();
+        };
+        discover.addActionListener(event -> submit.accept(true));
+        test.addActionListener(event -> submit.accept(false));
+        var actions = row(PAPER, FlowLayout.LEFT);
+        actions.add(discover);
+        actions.add(test);
+        add(form, actions, 4);
         add(form, connectionState, 0);
         var reset = new javax.swing.event.DocumentListener() {
-            private void edited() { connectionState.setText(ModelConnection.TEST_HINT); }
+            private void edited() { requests.edited(); }
             @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { edited(); }
             @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { edited(); }
             @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { edited(); }
         };
         for (var field : List.of(address, modelName, secret)) field.getDocument().addDocumentListener(reset);
-        clear.addActionListener(event -> connectionState.setText(ModelConnection.TEST_HINT));
-        while (ask("配置模型", form, "保存")) {
+        clear.addActionListener(event -> requests.edited());
+        while (true) {
+            boolean save = ask("配置模型", form, "保存");
+            requests.edited();
+            if (!save) {
+                secret.setText("");
+                return;
+            }
             char[] typed = secret.getPassword();
             try {
                 model.configure(address.getText(), modelName.getText(), typed, clear.isSelected());
@@ -3822,6 +3871,19 @@ public final class Workbench {
                 secret.setText("");
             }
         }
+    }
+
+    private static String chooseModel(java.awt.Component owner, List<String> models, String current) {
+        var choices = new JList<>(models.toArray(String[]::new));
+        var renderer = new javax.swing.DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        choices.setCellRenderer(renderer);
+        choices.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
+        choices.setVisibleRowCount(Math.min(8, models.size()));
+        choices.setSelectedValue(models.contains(current) ? current : models.getFirst(), true);
+        int selected = JOptionPane.showOptionDialog(owner, scroll(choices), "选择模型", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, new String[]{"使用模型", "取消"}, "使用模型");
+        return selected == 0 ? choices.getSelectedValue() : null;
     }
 
     private void toggleNotifications() {

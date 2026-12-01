@@ -48,8 +48,14 @@ public final class ModelConnection {
     }
 
     public static URI modelsEndpoint(URI completions) {
+        return modelsEndpoint(completions, false);
+    }
+
+    public static URI modelsEndpoint(URI completions, boolean allowLoopbackHttp) {
         String path = completions.getRawPath();
-        if (!"https".equalsIgnoreCase(completions.getScheme()) || completions.getHost() == null
+        boolean secure = "https".equalsIgnoreCase(completions.getScheme());
+        boolean local = allowLoopbackHttp && "http".equalsIgnoreCase(completions.getScheme()) && loopback(completions);
+        if ((!secure && !local) || completions.getHost() == null
                 || completions.getRawUserInfo() != null || completions.getRawQuery() != null
                 || completions.getRawFragment() != null || path == null || !path.endsWith(COMPLETIONS)) {
             throw new IllegalArgumentException("请输入有效的 HTTPS 模型地址。");

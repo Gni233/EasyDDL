@@ -44,9 +44,16 @@ import java.util.Locale;
 import java.util.Properties;
 
 final class DesktopModel {
+    private static final int MODEL_LIST_LIMIT = 1_048_576;
+
     record Configuration(String endpoint, String model) {
         boolean configured() {
             return !endpoint.isBlank() && !model.isBlank();
+        }
+
+        boolean matchesAddress(String address) {
+            try { return endpoint.equals(DesktopModel.endpoint(address).toString()); }
+            catch (IllegalArgumentException invalid) { return false; }
         }
     }
     record SearchTerms(List<String> homework, List<String> general) {}
@@ -101,17 +108,50 @@ final class DesktopModel {
     void testConnection(String address, String model, char[] typed, boolean clearKey) throws Exception {
         var draft = draft(address, model, typed);
         var endpoint = URI.create(draft.endpoint());
-        String secret = typed.length != 0 ? new String(typed) : clearKey ? "" : secret(endpoint);
-        ModelConnection.checkTestReply(complete(endpoint, ModelConnection.testRequest(draft.model()), secret, 4_000, 10_000));
+        ModelConnection.checkTestReply(complete(endpoint, ModelConnection.testRequest(draft.model()),
+                draftSecret(endpoint, typed, clearKey), 4_000, 10_000));
+    }
+
+    List<String> listModels(String address, char[] typed, boolean clearKey) throws Exception {
+        var endpoint = endpoint(address);
+        validateKey(typed);
+        var models = ModelConnection.modelsEndpoint(endpoint, true);
+        var connection = connection(models, draftSecret(endpoint, typed, clearKey), 4_000, 10_000);
+        try {
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "application/json");
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) throw ModelConnection.modelListHttp(status);
+            try (var input = connection.getInputStream()) {
+                byte[] reply = input.readNBytes(MODEL_LIST_LIMIT + 1);
+                if (reply.length > MODEL_LIST_LIMIT) throw ModelConnection.tooLong();
+                return ModelConnection.modelIds(new String(reply, StandardCharsets.UTF_8));
+            }
+        } catch (IOException failure) {
+            throw ModelConnection.network(models, failure);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private String draftSecret(URI endpoint, char[] typed, boolean clearKey) throws Exception {
+        if (typed.length != 0) return new String(typed);
+        if (clearKey) return "";
+        var confirmed = configuration();
+        return confirmed.configured() && confirmed.endpoint().equals(endpoint.toString()) ? secret(endpoint) : "";
     }
 
     private static Configuration draft(String address, String model, char[] key) {
         URI endpoint = endpoint(address);
         String name = model.trim();
         if (name.isBlank() || name.length() > 160) throw new IllegalArgumentException("请输入有效的模型名称。");
+        validateKey(key);
+        return new Configuration(endpoint.toString(), name);
+    }
+
+    private static void validateKey(char[] key) {
         if (key.length > 2048) throw new IllegalArgumentException("API Key 超出可保存长度。");
         for (char value : key) if (Character.isISOControl(value)) throw new IllegalArgumentException("API Key 格式无效。");
-        return new Configuration(endpoint.toString(), name);
     }
 
     boolean hasKey(Configuration config) {
@@ -202,19 +242,24 @@ final class DesktopModel {
         catch (IOException unavailable) { throw ModelConnection.keyUnavailable(); }
     }
 
-    private String complete(URI endpoint, JSONObject request, String secret, int connectTimeout, int readTimeout) throws Exception {
-        boolean streaming = request.optBoolean("stream", true);
-        byte[] payload = request.put("stream", streaming).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
+    private static HttpURLConnection connection(URI endpoint, String secret, int connectTimeout, int readTimeout) throws IOException {
         if (secret.chars().anyMatch(Character::isISOControl)) throw ModelConnection.keyUnavailable();
         var url = endpoint.toURL();
         var connection = (HttpURLConnection) (ModelConnection.loopback(endpoint) ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
         connection.setConnectTimeout(connectTimeout);
         connection.setReadTimeout(readTimeout);
         connection.setInstanceFollowRedirects(false);
+        if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
+        return connection;
+    }
+
+    private String complete(URI endpoint, JSONObject request, String secret, int connectTimeout, int readTimeout) throws Exception {
+        boolean streaming = request.optBoolean("stream", true);
+        byte[] payload = request.put("stream", streaming).put("max_tokens", request.optInt("max_tokens", 800)).toString().getBytes(StandardCharsets.UTF_8);
+        var connection = connection(endpoint, secret, connectTimeout, readTimeout);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         connection.setRequestProperty("Accept", streaming ? "text/event-stream, application/json" : "application/json");
-        if (!secret.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + secret);
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(payload.length);
         try {
