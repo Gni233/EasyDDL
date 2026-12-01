@@ -17,22 +17,6 @@ function Open-PackageDirectory([string] $Path) {
     Confirm-PlainDirectory $Path
 }
 
-function Get-StageSize([string] $Path) {
-    $directories = [System.Collections.Generic.Stack[string]]::new()
-    $directories.Push($Path)
-    [long] $bytes = 0
-    while ($directories.Count -gt 0) {
-        foreach ($item in (Get-ChildItem -LiteralPath $directories.Pop() -Force)) {
-            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-                throw "Reparse entries are not allowed in staging: $($item.FullName)"
-            }
-            if ($item.PSIsContainer) { $directories.Push($item.FullName) }
-            else { $bytes += $item.Length }
-        }
-    }
-    $bytes
-}
-
 if (!$AndroidSdk) { $AndroidSdk = $env:ANDROID_SDK_ROOT }
 if (!$AndroidSdk) { throw 'Set ANDROID_HOME or pass -AndroidSdk with Android SDK Build Tools installed.' }
 $AndroidSdk = (Resolve-Path -LiteralPath $AndroidSdk).ProviderPath
@@ -66,7 +50,7 @@ try {
     $env:ANDROID_HOME = $AndroidSdk
     $env:ANDROID_SDK_ROOT = $AndroidSdk
     & (Join-Path $repo 'gradlew.bat') @arguments 2>&1 | Tee-Object -FilePath $log -Append
-    if ($LASTEXITCODE -ne 0) { throw "Android build failed. Staging and log retained: $log" }
+    if ($LASTEXITCODE -ne 0) { throw "Android build failed. See log: $log" }
 
     $apkDirectory = Confirm-PlainDirectory (Join-Path $stage 'outputs/apk/debug')
     $apk = Join-Path $apkDirectory 'app-debug.apk'
@@ -75,7 +59,7 @@ try {
         throw "Expected a regular signed APK: $apk"
     }
     & $apkSigner verify --verbose --print-certs $apk 2>&1 | Tee-Object -FilePath $log -Append
-    if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed. Staging and log retained: $log" }
+    if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed. See log: $log" }
 
     $target = $packageDirectory
     $name = 'qingsonghui-android-debug.apk'
@@ -88,17 +72,6 @@ try {
     $package = Publish-VerifiedPackages $target @{ $name = $apk }
     "Verified package: $($package.Path) (SHA-256 $($package.Hash))" | Tee-Object -FilePath $log -Append
 
-    if ($KeepStaging) {
-        "Staging retained: $stage" | Tee-Object -FilePath $log -Append
-    } else {
-        $resolved = Confirm-PlainDirectory $stage
-        if ([System.IO.Path]::GetDirectoryName($resolved) -ne $stageParent -or (Split-Path $resolved -Leaf) -ne $run) {
-            throw "Refusing to clean staging outside this build run: $resolved"
-        }
-        $bytes = Get-StageSize $resolved
-        Remove-Item -LiteralPath $resolved -Recurse -Force
-        "Removed $bytes bytes of staging files: $resolved" | Tee-Object -FilePath $log -Append
-    }
 } catch {
     $_.Exception.Message | Tee-Object -FilePath $log -Append
     throw
@@ -106,4 +79,14 @@ try {
     $env:ANDROID_HOME = $previousAndroidHome
     $env:ANDROID_SDK_ROOT = $previousAndroidSdkRoot
     Pop-Location
+    if ($KeepStaging) {
+        "Staging retained: $stage" | Tee-Object -FilePath $log -Append
+    } else {
+        try {
+            $bytes = Remove-PackageStage $stage $stageParent $run
+            "Removed $bytes bytes of staging files: $stage" | Tee-Object -FilePath $log -Append
+        } catch {
+            Write-Warning "Could not remove Android build staging at '$stage': $_"
+        }
+    }
 }

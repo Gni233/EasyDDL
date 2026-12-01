@@ -304,7 +304,7 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 
 在 Windows x64 安装 Windows SDK 和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX，成功后自动清理编译和打包中间文件。需要直接从构建目录启动程序时，可传入 `-KeepAppImage` 保留可运行目录。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
 
-签名构建可加 `-DeliveryDirectory <已有目录>`，校验 MSIX 签名与版本、便携包版本及两份包的应用库后，将成品直接交付到该目录。构建目录保留交付日志，成功后清理当次中间文件。目标中已有同名且内容一致的文件时直接沿用，内容不同时保留原文件和当次构建现场。
+签名构建可加 `-DeliveryDirectory <已有目录>`，校验 MSIX 签名与版本、便携包版本及两份包的应用库后，将成品直接交付到该目录。目标中已有同名文件时，仅内容一致才沿用。成功或报错都会尝试自动清理当次中间文件并保留日志。排查时可加 `-KeepStaging` 保留当次中间文件。
 
 回收旧验收目录里已交付的重复 APK、MSIX 和 ZIP，可运行 `./tools/Remove-DuplicateQaPackages.ps1 -QaRoot <验收目录> -DeliveryDirectory <交付目录>` 预览。所有构建和验收结束后重复运行并加 `-Apply` 执行。脚本逐一核对同名成品的大小与 SHA-256，并保留验收记录仍指向的文件。
 
@@ -344,9 +344,9 @@ Android 可在「汇入」说「汇入钉钉的审批通知」。轻松汇按本
 .\app\build.ps1
 ```
 
-设置 `ANDROID_HOME`，或用 `-AndroidSdk` 指定已安装 Build Tools 的 SDK。脚本把验证过的 APK 和构建日志保存到 `out/android/packages` 中当次构建的目录。校验签名和复制后的文件后，自动清理这一轮生成的中间文件，并在日志记录清理的大小。构建失败会保留当次中间文件和日志，可加 `-KeepStaging` 保留成功构建的中间文件。已缓存依赖时可加 `-Offline`。
+设置 `ANDROID_HOME`，或用 `-AndroidSdk` 指定已安装 Build Tools 的 SDK。脚本把验证过的 APK 和构建日志保存到 `out/android/packages` 中当次构建的目录。成功或报错都会尝试自动清理当次生成的中间文件，并在日志记录清理的大小。可加 `-KeepStaging` 保留当次中间文件。已缓存依赖时可加 `-Offline`。
 
-加 `-DeliveryDirectory <已有目录>` 可将签名与版本核对通过的 `qingsonghui-android-<版本>.apk` 直接交付到该目录，构建日志仍保存在原来的运行目录。
+加 `-DeliveryDirectory <已有目录>` 可将签名与版本核对通过的 `qingsonghui-android-<版本>.apk` 直接交付到该目录。构建日志仍保存在原运行目录。
 
 直接运行 `./gradlew.bat assembleDebug` 时，输出仍在 `app/build/outputs/apk/debug/app-debug.apk`。已启用 USB 调试的设备可用 ADB 安装 APK。
 

@@ -9,6 +9,29 @@ function Confirm-PlainDirectory([string] $Path) {
     (Resolve-Path -LiteralPath $item.FullName).ProviderPath
 }
 
+function Remove-PackageStage([string] $Path, [string] $Parent, [string] $Name) {
+    $parentDirectory = Confirm-PlainDirectory $Parent
+    $stage = Confirm-PlainDirectory $Path
+    if ($stage -ine (Join-Path $parentDirectory $Name) -or $Name -cne [IO.Path]::GetFileName($Name)) {
+        throw "Refusing to clean outside the current build run: $stage"
+    }
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($stage)
+    [long] $bytes = 0
+    while ($pending.Count -gt 0) {
+        $directory = Confirm-PlainDirectory ($pending.Pop())
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Reparse entries are not allowed in build staging: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+            else { $bytes += $item.Length }
+        }
+    }
+    Remove-Item -LiteralPath $stage -Recurse -Force
+    $bytes
+}
+
 function Publish-VerifiedPackages([string] $Directory, [System.Collections.IDictionary] $Files) {
     $targetDirectory = Confirm-PlainDirectory $Directory
     $copies = foreach ($name in $Files.Keys) {
@@ -28,19 +51,43 @@ function Publish-VerifiedPackages([string] $Directory, [System.Collections.IDict
         }
         [pscustomobject]@{ Source = $source.FullName; Path = $destination; Hash = $hash; Exists = [bool] $existing; Temporary = $null }
     }
-    # Verify all copies before exposing any new final filename. A retry can reuse an identical existing file.
-    foreach ($copy in $copies) {
-        if ($copy.Exists) { continue }
-        $copy.Temporary = Join-Path $targetDirectory ('.' + [IO.Path]::GetFileName($copy.Path) + '.' + [guid]::NewGuid().ToString('N') + '.partial')
-        [IO.File]::Copy($copy.Source, $copy.Temporary, $false)
-        if ((Get-FileHash -LiteralPath $copy.Temporary -Algorithm SHA256).Hash -ne $copy.Hash) {
-            throw "Copied package differs from the verified package: $($copy.Temporary)"
+    try {
+        # Verify every copy before exposing any final filename.
+        foreach ($copy in $copies) {
+            if ($copy.Exists) { continue }
+            $temporary = Join-Path $targetDirectory ('.' + [IO.Path]::GetFileName($copy.Path) + '.' + [guid]::NewGuid().ToString('N') + '.partial')
+            $output = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+            $copy.Temporary = $temporary
+            try {
+                $inputFile = [IO.File]::Open($copy.Source, 'Open', 'Read', 'Read')
+                try { $inputFile.CopyTo($output) }
+                finally { $inputFile.Dispose() }
+            } finally { $output.Dispose() }
+            if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $copy.Hash) {
+                throw "Copied package differs from the verified package: $temporary"
+            }
+        }
+        foreach ($copy in $copies) {
+            if ($copy.Temporary) {
+                [IO.File]::Move($copy.Temporary, $copy.Path)
+                $copy.Temporary = $null
+            }
+        }
+        $copies
+    } finally {
+        foreach ($copy in $copies) {
+            if (!$copy.Temporary) { continue }
+            try {
+                $null = Confirm-PlainDirectory $targetDirectory
+                $entry = Get-Item -LiteralPath $copy.Temporary -Force -ErrorAction SilentlyContinue
+                if ($entry -is [IO.FileInfo] -and !($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    Remove-Item -LiteralPath $entry.FullName -Force
+                }
+            } catch {
+                Write-Warning "Could not remove a partial package at '$($copy.Temporary)': $_"
+            }
         }
     }
-    foreach ($copy in $copies) {
-        if (!$copy.Exists) { [IO.File]::Move($copy.Temporary, $copy.Path) }
-    }
-    $copies
 }
 
 function Get-AndroidPackageVersion([string] $Apk, [string] $Aapt, [string] $Metadata) {

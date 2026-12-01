@@ -8,7 +8,8 @@ param(
     [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG,
     [string] $BuildRoot = '',
     [switch] $KeepAppImage,
-    [string] $DeliveryDirectory = ''
+    [string] $DeliveryDirectory = '',
+    [switch] $KeepStaging
 )
 
 $ErrorActionPreference = 'Stop'
@@ -104,12 +105,11 @@ $inputDir = Join-Path $work 'input'
 $imageRoot = if ($KeepAppImage) { $build } else { $work }
 $imageDir = Join-Path $imageRoot 'image'
 New-Item -ItemType Directory -Path $work | Out-Null
-$artifactDirectory = if ($DeliveryDirectory) { $work } else { $build }
-$deliveryLog = if ($DeliveryDirectory) { Join-Path $build 'delivery.log' }
-$completed = $false
+$deliveryLog = Join-Path $build 'delivery.log'
 
 try {
-    if ($deliveryLog) { "Delivery: $DeliveryDirectory" | Set-Content -LiteralPath $deliveryLog }
+    $target = if ($DeliveryDirectory) { $DeliveryDirectory } else { $build }
+    "Delivery: $target" | Set-Content -LiteralPath $deliveryLog
     New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
 
     $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
@@ -173,14 +173,14 @@ try {
     & $csc @bridgeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
-    $zip = Join-Path $artifactDirectory "qingsonghui-win-x64-$version.zip"
+    $zip = Join-Path $work "qingsonghui-win-x64-$version.zip"
     Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
     [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
     $packageManifest.Package.Identity.Version = "$version.0"
     $packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
     & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
     if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
-    $msix = Join-Path $artifactDirectory "qingsonghui-win-notifications-x64-$version.msix"
+    $msix = Join-Path $work "qingsonghui-win-notifications-x64-$version.msix"
     & $makeAppx pack /d $appDir /p $msix /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
     if ($SigningThumbprint) {
@@ -191,40 +191,31 @@ try {
         $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
         & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
         if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows notification package.' }
-        $publicCert = Join-Path $artifactDirectory 'luohui-notifications-dev.cer'
+        $publicCert = Join-Path $work 'luohui-notifications-dev.cer'
         Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
-        if (!$DeliveryDirectory) { Write-Output $publicCert }
     }
-    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'Luohui.exe') }
     if ($DeliveryDirectory) {
         Confirm-WindowsPackages $zip $msix $version $cert.Thumbprint
         "Verified Windows version $version, signature and matching app libraries." | Add-Content -LiteralPath $deliveryLog
-        $files = [ordered] @{}
-        foreach ($file in @($publicCert, $zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
-        foreach ($art in (Publish-VerifiedPackages $DeliveryDirectory $files)) {
-            "Verified package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
-            Write-Output $art.Path
-        }
-    } else {
-        Write-Output $zip
-        Write-Output $msix
     }
-    $completed = $true
+    $files = [ordered] @{}
+    if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
+    foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
+    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'Luohui.exe') }
+    foreach ($art in (Publish-VerifiedPackages $target $files)) {
+        "Package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
+        Write-Output $art.Path
+    }
 } catch {
-    if ($deliveryLog) {
-        $_.Exception.Message | Add-Content -LiteralPath $deliveryLog
-        Write-Warning "Windows build staging retained at '$work'."
-    }
+    $_.Exception.Message | Add-Content -LiteralPath $deliveryLog
     throw
 } finally {
-    if ($completed -or !$DeliveryDirectory) {
+    if ($KeepStaging) {
+        "Staging retained: $work" | Add-Content -LiteralPath $deliveryLog
+    } else {
         try {
-            $resolved = Confirm-PlainDirectory $work
-            if ($resolved -ine (Join-Path $build 'work') -or
-                    (Get-ChildItem -LiteralPath $resolved -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1)) {
-                throw 'The staging path could not be verified.'
-            }
-            Remove-Item -LiteralPath $resolved -Recurse -Force
+            $bytes = Remove-PackageStage $work $build 'work'
+            "Removed $bytes bytes of staging files: $work" | Add-Content -LiteralPath $deliveryLog
         } catch {
             Write-Warning "Could not remove Windows build staging at '$work': $_"
         }
