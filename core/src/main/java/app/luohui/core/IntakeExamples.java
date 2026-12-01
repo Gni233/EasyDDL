@@ -66,8 +66,8 @@ public final class IntakeExamples {
     public boolean available() { return !targets.isEmpty() || !broadChats.isEmpty(); }
 
     public Set<String> appIdentities() {
-        return targets.stream().filter(target -> target.app != null).map(target -> target.app.identity())
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return Set.copyOf(targets.stream().filter(target -> target.app != null).map(target -> target.app.identity())
+                .collect(java.util.stream.Collectors.toSet()));
     }
 
     public static long since(long now, ZoneId zone) {

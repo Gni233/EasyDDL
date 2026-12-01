@@ -153,7 +153,7 @@ final class Preferences {
 
     InstructionPlan.Snapshot ruleSnapshot() {
         synchronized (WEB_SETTINGS) {
-            var applications = appNotices().values().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(
+            var applications = appNotices().values().stream().collect(java.util.stream.Collectors.toMap(
                     AppNotice.Binding::identity, AppNotice.Binding::label));
             return new InstructionPlan.Snapshot(rule(), webFeeds(), pendingWebsites(), itemRules(), instructionMemory().confirmed(),
                     calendarAddressPending(), pendingWebAddresses()).withApplications(applications);

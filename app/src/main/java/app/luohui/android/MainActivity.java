@@ -754,7 +754,7 @@ public final class MainActivity extends Activity {
         queries.forEach(query -> labels.add(query.name()));
         var focus = memory.focusedUpdates();
         new AlertDialog.Builder(this).setTitle(AgendaUpdate.FOCUS).setNegativeButton("取消", null)
-                .setSingleChoiceItems(labels.toArray(String[]::new), focus == null ? 0 : queries.indexOf(focus) + 1, (dialog, index) -> {
+                .setSingleChoiceItems(labels.toArray(new String[0]), focus == null ? 0 : queries.indexOf(focus) + 1, (dialog, index) -> {
                     dialog.dismiss();
                     followUpdates(index == 0 ? null : queries.get(index - 1), true);
                 }).show();
@@ -3330,7 +3330,7 @@ public final class MainActivity extends Activity {
         int[] selected = {previous == null ? 0 : -1};
         for (int index = 0; index < choices.size(); index++) if (choices.get(index).identity().equals(previous)) selected[0] = index + 1;
         var editor = new AlertDialog.Builder(this).setTitle("对应「" + source.label() + "」")
-                .setSingleChoiceItems(labels.toArray(String[]::new), selected[0], (dialog, index) -> selected[0] = index)
+                .setSingleChoiceItems(labels.toArray(new String[0]), selected[0], (dialog, index) -> selected[0] = index)
                 .setNegativeButton("取消", null).setNeutralButton("去汇入应用", (dialog, which) -> {
                     owner.dismiss();
                     composeInstruction(null, null, "汇入「" + source.label() + "」的");
@@ -3459,7 +3459,7 @@ public final class MainActivity extends Activity {
         var builder = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setView(scrollDialog(body)).setNegativeButton("完成", null);
         if (!memory.notes().isEmpty()) builder.setNeutralButton("忘记一条", (view, action) -> new AlertDialog.Builder(this)
                 .setTitle("选择要忘记的长期记忆").setNegativeButton("取消", null)
-                .setItems(memory.notes().toArray(String[]::new), (picker, which) ->
+                .setItems(memory.notes().toArray(new String[0]), (picker, which) ->
                         editInstructionMemory(new InstructionMemory.NoteEdit(true, memory.notes().get(which))))
                 .show());
         if (!memory.isEmpty() || previous != null || preferences.recentlyOpened() != null || preferences.recentlyDiscussed() != null)
@@ -4064,7 +4064,7 @@ public final class MainActivity extends Activity {
                     state.setText(message);
                     if (!available.isEmpty()) {
                         new AlertDialog.Builder(this).setTitle("选择模型")
-                                .setSingleChoiceItems(available.toArray(String[]::new), available.indexOf(identifier), (picker, index) -> {
+                                .setSingleChoiceItems(available.toArray(new String[0]), available.indexOf(identifier), (picker, index) -> {
                                     name.setText(available.get(index));
                                     picker.dismiss();
                                 }).setNegativeButton("取消", null).show();
