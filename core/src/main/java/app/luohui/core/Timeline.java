@@ -12,6 +12,7 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 public final class Timeline {
+    public static final String WAITING_FOR_DATE = "时间待确认";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private static final Pattern EVENT_NOTICE_TITLE = Pattern.compile("^.{0,40}?关于(?:举办|举行|承办|召开|开展)(.{2,80}?)(?:的通知|的公告)$");
@@ -26,6 +27,10 @@ public final class Timeline {
         public String basis() { return deadline ? "截止" : "收录"; }
         public String basis(Intake.Kind kind) { return deadline && kind == Intake.Kind.SCHEDULE ? "开始"
                 : deadline && kind == Intake.Kind.OTHER ? "时间" : basis(); }
+
+        public boolean needsDeadline(Intake.Kind kind) {
+            return pendingDeadline || !deadline && kind == Intake.Kind.HOMEWORK;
+        }
 
         public String axisTime(Intake.Kind kind) {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;

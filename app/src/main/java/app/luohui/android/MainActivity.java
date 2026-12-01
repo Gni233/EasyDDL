@@ -833,6 +833,7 @@ public final class MainActivity extends Activity {
                 continue;
             }
             var point = point(item);
+            if (point.needsDeadline(item.kind())) continue;
             points.add(point);
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
@@ -855,11 +856,17 @@ public final class MainActivity extends Activity {
             return;
         }
         filtered.sort(itemOrder);
-        int shown = Math.min(itemLimit, filtered.size());
+        var visible = new ArrayList<InboxStore.Entry>();
+        var waiting = new ArrayList<InboxStore.Entry>();
+        for (var item : filtered) (point(item).needsDeadline(item.kind()) ? waiting : visible).add(item);
+        int firstWaitingDate = waiting.isEmpty() ? -1 : visible.size();
+        visible.addAll(waiting);
+        int shown = Math.min(itemLimit, visible.size());
         for (int i = 0; i < shown; i++) {
-            var item = filtered.get(i);
+            var item = visible.get(i);
             var point = point(item);
             if (i > 0) ui.line(timeline, 0);
+            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12, Paper.MUTED, true), 4);
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {

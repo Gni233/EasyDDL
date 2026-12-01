@@ -184,6 +184,7 @@ public final class Workbench {
     private final JButton notificationButton = button("开启系统通知", false, event -> toggleNotifications());
     private final JButton courseSyncButton = button("立即同步课程", false, event -> refreshCourses(true));
     private final DefaultListModel<Item> rows = new DefaultListModel<>();
+    private int firstWaitingDate = -1;
     private final JList<Item> list = new JList<>(rows) {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
@@ -627,7 +628,7 @@ public final class Workbench {
         list.setBackground(PAPER);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setFixedCellHeight(61);
-        list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on));
+        list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on, index >= 0 && index == firstWaitingDate));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
                 updateReview = null;
@@ -700,7 +701,15 @@ public final class Workbench {
                         .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                         .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))).toList();
         renderDates(pending, filtered.stream().filter(Item::done).toList());
-        List<Item> visible = dayFilter == null ? pending : pending.stream().filter(item -> point(item).day().equals(dayFilter)).toList();
+        var visible = new ArrayList<Item>();
+        var waiting = new ArrayList<Item>();
+        for (var item : pending) {
+            var point = point(item);
+            if (dayFilter != null && !point.day().equals(dayFilter)) continue;
+            (point.needsDeadline(item.kind()) ? waiting : visible).add(item);
+        }
+        firstWaitingDate = waiting.isEmpty() ? -1 : visible.size();
+        visible.addAll(waiting);
         rows.clear();
         for (Item item : visible) rows.addElement(item);
         var reviewing = updateReview == null ? null : inbox.rememberedItem(updateReview.item());
@@ -1023,8 +1032,12 @@ public final class Workbench {
     private void renderDates(List<Item> items, List<Item> processed) {
         LocalDate today = LocalDate.now(zone);
         var branches = new LinkedHashMap<LocalDate, List<Item>>();
+        var points = new ArrayList<Timeline.Point>();
         for (Item item : items) {
-            branches.computeIfAbsent(point(item).day(), ignored -> new ArrayList<>()).add(item);
+            var point = point(item);
+            if (point.needsDeadline(item.kind())) continue;
+            points.add(point);
+            branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
         var completed = new LinkedHashMap<LocalDate, List<Item>>();
         for (Item item : processed) {
@@ -1032,7 +1045,7 @@ public final class Workbench {
                     item.updated(), today, zone);
             completed.computeIfAbsent(date, ignored -> new ArrayList<>()).add(item);
         }
-        List<Timeline.Day> days = Timeline.days(items.stream().map(this::point).toList(), completed.keySet(), today);
+        List<Timeline.Day> days = Timeline.days(points, completed.keySet(), today);
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         allDates.setVisible(dayFilter != null);
         dateAxis.setVisible(!days.isEmpty());
@@ -1197,17 +1210,18 @@ public final class Workbench {
         control.setSelected(active);
     }
 
-    private JPanel entryRow(Item item, boolean on) {
+    private JPanel entryRow(Item item, boolean on, boolean showWaitingSection) {
         var color = on ? SELECTED : PAPER;
         var marker = point(item);
         JPanel row = panel(color);
         row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
                 BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, on ? PEACH : PAPER),
-                        BorderFactory.createEmptyBorder(10, 14, 8, 8))));
+                        BorderFactory.createEmptyBorder(showWaitingSection ? 3 : 10, 14, showWaitingSection ? 3 : 8, 8))));
         JPanel meta = column(color);
         meta.setOpaque(false);
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
+        if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
         add(meta, label(title(item), 15, INK, true), 3);
         String date = marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
