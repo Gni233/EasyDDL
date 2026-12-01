@@ -1320,8 +1320,10 @@ final class InboxStore extends SQLiteOpenHelper {
                                                 Intake.Candidate recognized, Intake.Kind requiredKind, boolean restoring) {
         NotificationRoute related = null;
         var restored = restoring ? SourceCoverage.recoveryChatRoutes(full, source) : List.<Intake.Rule>of();
+        var identityAllowed = NamedChatIdentities.allowed(context, source, group);
         for (var route : IntakeProbe.notification(full, source, group, sender, body, timestamp, zone, recognized,
                 ignored -> conversation != null && CourseChatGroups.verified(context, conversation))) {
+            if (!identityAllowed.test(route.rule())) continue;
             if (restoring && !restored.contains(route.rule())) continue;
             var match = route.match();
             var candidate = match.candidate();

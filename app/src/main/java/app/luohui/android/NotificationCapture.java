@@ -167,12 +167,17 @@ public final class NotificationCapture extends NotificationListenerService {
                 || !current.getAsBoolean()) return null;
 
         var retained = new LinkedHashSet<Payload>();
+        var namedGroups = new LinkedHashSet<CourseChatGroups.Observation>();
         String group = named.chat() ? ChatGroups.key(named.identity()) : "";
         for (var posted : active) {
             if (!android.os.Process.myUserHandle().equals(posted.getUser())) continue;
             var actual = source(posted);
             if (named.chat() && actual == source) {
                 var conversation = chatConversation(posted, ranking);
+                if (conversation != null && localNamedIdentity(posted)
+                        && (named.chatPlatform() || group.equals(ChatGroups.key(conversation.title())))) {
+                    namedGroups.add(conversation);
+                }
                 for (var payload : payloads(posted, source, conversation)) {
                     if (named.chatPlatform() || group.equals(ChatGroups.key(payload.group))) retained.add(payload);
                 }
@@ -182,6 +187,9 @@ public final class NotificationCapture extends NotificationListenerService {
                 retained.addAll(messages);
             }
         }
+        if (!namedGroups.isEmpty() && !preferences.withNotificationScope(source, scope, () -> {
+            if (attached.getAsBoolean()) NamedChatIdentities.observe(context, source, expected, namedGroups);
+        })) return null;
         int limit = NotificationReplay.MAX_MESSAGES_PER_SOURCE;
         var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed()).limit(limit)
                 .sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
@@ -256,16 +264,23 @@ public final class NotificationCapture extends NotificationListenerService {
         if (selected.isEmpty()) return Map.of();
         var retained = new EnumMap<Intake.Source, Set<Payload>>(Intake.Source.class);
         var groups = new EnumMap<Intake.Source, Set<CourseChatGroups.Observation>>(Intake.Source.class);
+        var namedGroups = new EnumMap<Intake.Source, Set<CourseChatGroups.Observation>>(Intake.Source.class);
         if (active != null) for (var posted : active) {
             var source = source(posted);
             if (source == null || !selected.containsKey(source)) continue;
             var conversation = chatConversation(posted, ranking);
-            if (conversation != null) groups.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).add(conversation);
+            if (conversation != null) {
+                groups.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).add(conversation);
+                if (localNamedIdentity(posted)) namedGroups.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).add(conversation);
+            }
             retained.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).addAll(payloads(posted, source, conversation));
         }
         if (attached.getAsBoolean()) {
             groups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source),
                     () -> CourseChatGroups.observe(context, source, List.copyOf(observations))));
+            namedGroups.forEach((source, observations) -> preferences.withNotificationScope(source, selected.get(source), () -> {
+                if (attached.getAsBoolean()) NamedChatIdentities.observe(context, source, rule, observations);
+            }));
         }
         var batch = new ArrayList<Payload>();
         var counts = new EnumMap<Intake.Source, int[]>(Intake.Source.class);
@@ -381,8 +396,14 @@ public final class NotificationCapture extends NotificationListenerService {
         }
         var conversation = chatConversation(posted, ranking);
         if (conversation != null) CourseChatGroups.observe(context, source, Collections.singletonList(conversation));
-        var scope = NotificationReplay.scope(preferences.rule(), source);
+        var rule = preferences.rule();
+        var scope = NotificationReplay.scope(rule, source);
         if (scope.isEmpty()) return;
+        if (conversation != null && localNamedIdentity(posted)) {
+            preferences.withNotificationScope(source, scope, () -> {
+                if (attached.getAsBoolean()) NamedChatIdentities.observe(context, source, rule, List.of(conversation));
+            });
+        }
         var messages = payloads(posted, source, conversation);
         if ((posted.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
             preferences.withNotificationScope(source, scope, () -> {
@@ -509,6 +530,11 @@ public final class NotificationCapture extends NotificationListenerService {
         }
         if (id == null || id.trim().isEmpty()) return null;
         return new CourseChatGroups.Observation(group, CourseProgress.hash(app + '\n' + posted.getUser() + '\n' + id));
+    }
+
+    private static boolean localNamedIdentity(StatusBarNotification posted) {
+        return android.os.Process.myUserHandle().equals(posted.getUser())
+                && (Build.VERSION.SDK_INT < 29 || posted.getPackageName().equals(posted.getOpPkg()));
     }
 
     private static boolean save(InboxStore store, Payload payload) {
