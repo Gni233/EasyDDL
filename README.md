@@ -310,6 +310,8 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 
 回收旧验收目录里已交付的重复 APK、MSIX 和 ZIP，可运行 `./tools/Remove-DuplicateQaPackages.ps1 -QaRoot <验收目录> -DeliveryDirectory <交付目录>` 预览。所有构建和验收结束后重复运行并加 `-Apply` 执行。脚本逐一核对同名成品的大小与 SHA-256，并保留验收记录仍指向的文件。
 
+对已签 Windows 包做隔离验收时，可用 `./tools/Invoke-WindowsPackageQa.ps1` 只提取三个应用库。提供 MSIX、签名指纹、版本及已有的验收目录，`-Run` 接收一次性的 `AppDirectory`。脚本结束或报错后回收该目录，可用 `-KeepStaging` 保留现场。
+
 ## Android 体验
 
 1. 首次打开轻松汇，点「体验示例」查看学习通与 QQ 合并的作业。进入详情点「模拟收到延期」，查看截止时间和提醒是否一起更新。
