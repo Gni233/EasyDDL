@@ -12,6 +12,7 @@ public final class ItemActions {
 
     public static String label(Intake.Kind kind, String link, boolean submitted) {
         if (kind == Intake.Kind.EVENT) return "查看报名原文";
+        if (kind == Intake.Kind.OTHER && ApprovalReceipts.identityForLink(link) != null) return "查看审批";
         if (kind != Intake.Kind.HOMEWORK) return kind.action;
         if (CourseLinks.assignmentKey(link) != null) return submitted ? "查看提交详情" : "作业详情与提交";
         if (!CourseLinks.coursePage(link)) return "打开作业原链接";
@@ -36,7 +37,7 @@ public final class ItemActions {
             }
             return new Entry(label(kind, link), link);
         }
-        return new Entry(kind.action, link);
+        return new Entry(label(kind, link, submitted), link);
     }
 
     public static String state(boolean done, boolean submitted) {

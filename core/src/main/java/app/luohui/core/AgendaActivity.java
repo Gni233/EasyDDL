@@ -13,7 +13,8 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
     public AgendaActivity(Type type, ItemRules.Source source, long at) { this(type, source, at, null, null); }
 
     public enum Type {
-        RECEIVED("新收录"), RESCHEDULED("改期"), CANCELLED("取消"), REOPENED("恢复"), SOURCE_MISSING("日历未显示"), SUBMITTED("已提交");
+        RECEIVED("新收录"), RESCHEDULED("改期"), CANCELLED("取消"), REOPENED("恢复"), SOURCE_MISSING("日历未显示"),
+        SUBMITTED("已提交"), APPROVAL_CONFIRMED("审批通过");
 
         public final String label;
         Type(String label) { this.label = label; }

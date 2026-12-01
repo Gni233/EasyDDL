@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -39,12 +40,14 @@ import java.util.concurrent.TimeUnit;
 public final class NotificationCapture extends NotificationListenerService {
     private static final Object CONNECTION = new Object();
     private static final int ALL_RETAINED = Integer.MAX_VALUE;
+    private static final Pattern FORWARDED_APPROVAL = Pattern.compile("(?im)^\\s*(?:[【\\[])?"
+            + "(?:转发|合并转发|转述|引用|聊天记录|转寄|转载|forwarded|quoted)(?:[：:】\\]\\s]|$)");
     private static volatile NotificationCapture connected;
     private static NotificationReplay.NamedRequest namedRecovery;
     private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
-                           CourseChatGroups.Observation conversation) {}
+                           CourseChatGroups.Observation conversation, boolean approvalEnvelope) {}
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
@@ -201,7 +204,7 @@ public final class NotificationCapture extends NotificationListenerService {
                             result = store.captureNotification(source, payload.origin, payload.group, payload.text, payload.at,
                                     payload.conversation, named.kind(), named.chatPlatform());
                         } else {
-                            result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind());
+                            result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind(), payload.approvalEnvelope);
                         }
                         if (result.added()) count[1]++;
                         refs.addAll(result.refs());
@@ -418,7 +421,7 @@ public final class NotificationCapture extends NotificationListenerService {
             for (var payload : messages) {
                 if (!attached.getAsBoolean()) return;
                 boolean current = preferences.withAppNotice(binding, () -> {
-                    try { store.captureAppNotification(binding, payload.origin, payload.text, payload.at); }
+                    try { store.captureAppNotification(binding, payload.origin, payload.text, payload.at, null, payload.approvalEnvelope); }
                     catch (RuntimeException error) { Log.w("Luohui", "Could not save an application notification."); }
                 });
                 if (!current) return;
@@ -462,7 +465,7 @@ public final class NotificationCapture extends NotificationListenerService {
                     if (i != messages.length - 1) continue;
                     sentAt = timestamp;
                 }
-                read.add(new Payload(source, origin, group, message, sentAt, courseConversation));
+                read.add(new Payload(source, origin, group, message, sentAt, courseConversation, false));
             }
             if (!read.isEmpty()) {
                 return read.stream().sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
@@ -474,7 +477,18 @@ public final class NotificationCapture extends NotificationListenerService {
             CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
             if (lines != null && lines.length == 1) body = text(lines[0]);
         }
-        return body.isEmpty() ? List.of() : List.of(new Payload(source, origin, group, body, timestamp, courseConversation));
+        if (body.isEmpty()) return List.of();
+        boolean approvalEnvelope = source == Intake.Source.APP && !posted.isGroup() && conversation.isEmpty()
+                && (Build.VERSION.SDK_INT < 29 || posted.getPackageName().equals(posted.getOpPkg()))
+                && !extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
+                && !Notification.CATEGORY_MESSAGE.equals(notification.category)
+                && !Notification.MessagingStyle.class.getName().equals(extras.getString(Notification.EXTRA_TEMPLATE))
+                && !extras.containsKey(Notification.EXTRA_MESSAGES) && !extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES)
+                && !extras.containsKey(Notification.EXTRA_TEXT_LINES)
+                && !FORWARDED_APPROVAL.matcher(origin).find() && !FORWARDED_APPROVAL.matcher(body).find()
+                && !FORWARDED_APPROVAL.matcher(text(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))).find()
+                && !FORWARDED_APPROVAL.matcher(text(extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))).find();
+        return List.of(new Payload(source, origin, group, body, timestamp, courseConversation, approvalEnvelope));
     }
 
     private static CourseChatGroups.Observation chatConversation(StatusBarNotification posted, RankingMap ranking) {

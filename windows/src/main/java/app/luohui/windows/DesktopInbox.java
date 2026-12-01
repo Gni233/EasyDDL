@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.AgendaActivity;
 import app.luohui.core.ChatSignupChange;
 import app.luohui.core.AgendaUpdate;
+import app.luohui.core.ApprovalReceipts;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.IntakeFeedback;
@@ -872,7 +873,9 @@ final class DesktopInbox {
     }
 
     private Input applicationInput(AppNotice.Binding binding, WindowsNotifications.AppToast notice, Intake.Kind requiredKind) {
-        if (!binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return null;
+        var settings = applicationSettings.decoded();
+        if (binding == null || settings == null || !binding.equals(settings.bindings().get(binding.identity()))
+                || !binding.identity().equals(WindowsApplicationNotices.key(notice.identity()))) return null;
         String body = limited(AppNotice.original(notice.title(), notice.body()), 12_000);
         String origin = binding.context(notice.title());
         var result = binding.probe(origin, body, notice.time(), zone, rule.excludedKeywords());
@@ -1112,6 +1115,9 @@ final class DesktopInbox {
                 ? HomeworkMatch.articleAddress(body) : null;
         Evidence source = new Evidence(input.channel, origin, body, input.time, article == null ? candidate.link() : article,
                 key, false).withSource(sourceKey, input.time);
+        var approval = input.sample || candidate.kind() != Kind.OTHER ? null
+                : reconcileApproval(working, source, sourceKey, input.intakeRoute, events);
+        if (approval != null) return approval;
         var copy = input.sample ? null : NoticeCopies.incoming(candidate, ItemRules.Source.valueOf(input.channel.name()), body, input.time, input.feed);
         var published = !input.sample && input.channel == Channel.WEB ? SignupMatch.incoming(input.feed, body, input.time, zone) : null;
         var forwarded = !input.sample && input.feed == null && candidate.kind() == Kind.EVENT && !candidate.isChange()
@@ -1339,6 +1345,49 @@ final class DesktopInbox {
                 old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
         var result = new Result(old.id, true, amend);
         return reobservedCourse ? result : result.withEvidence(key);
+    }
+
+    private Result reconcileApproval(List<Item> working, Evidence receipt, String applicationKey, Rule intakeRoute,
+                                     Map<Long, List<AgendaActivity>> events) {
+        if (receipt.channel != Channel.APP || applicationKey.isEmpty() || intakeRoute == null) return null;
+        var approved = ApprovalReceipts.approved(receipt.body, receipt.time, zone);
+        if (approved == null) return null;
+        var settings = applicationSettings.decoded();
+        if (settings == null) return null;
+        var binding = settings.bindings().values().stream().filter(app -> AgendaSource.applicationKey(app.identity()).equals(applicationKey))
+                .findFirst().orElse(null);
+        if (binding == null || !binding.route(rule.excludedKeywords()).equals(intakeRoute) || !hasVisualTitle(binding, receipt)) return null;
+        var bound = Set.of(binding.identity());
+        var originals = new ArrayList<ApprovalReceipts.Original>();
+        for (var item : working) {
+            for (var original : item.evidence) {
+                if (receipt.key.equals(original.key)) return null;
+                if (!item.sample && item.kind == Kind.OTHER && !item.general.status().sourceClosed()
+                        && original.channel == Channel.APP && !original.approximate
+                        && agendaReceipts(original, bound).containsKey(applicationKey) && hasVisualTitle(binding, original)) {
+                    originals.add(new ApprovalReceipts.Original(item.id, applicationKey, original.body, original.time));
+                }
+            }
+        }
+        var match = ApprovalReceipts.match(applicationKey, approved, originals, zone);
+        if (match == null) return null;
+        for (int index = 0; index < working.size(); index++) {
+            var item = working.get(index);
+            if (item.id != match.itemId()) continue;
+            if (!match.settle()) return new Result(item.id, false, false);
+            var sources = new ArrayList<>(item.evidence);
+            sources.add(receipt);
+            working.set(index, withEvidence(withDone(item, true, item.submitted, match.completedAt()), sources));
+            recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, match.completedAt()));
+            return new Result(item.id, true, false).withEvidence(receipt.key);
+        }
+        return null;
+    }
+
+    private static boolean hasVisualTitle(AppNotice.Binding binding, Evidence original) {
+        // Application input preserves the native title separately in its context.
+        return original.body.lines().findFirst().filter(title -> !title.isBlank())
+                .map(title -> original.origin.equals(binding.context(title))).orElse(false);
     }
 
     private static Item withEvidence(Item item, List<Evidence> sources) {

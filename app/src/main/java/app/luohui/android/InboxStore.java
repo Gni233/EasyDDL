@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.AgendaActivity;
+import app.luohui.core.ApprovalReceipts;
 import app.luohui.core.ChatSignupChange;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.AgendaUpdate;
@@ -80,6 +81,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 final class InboxStore extends SQLiteOpenHelper {
+    private static final String APPROVAL_ENVELOPE = "approval-envelope=";
     static final long HOUR = 60L * 60L * 1_000L;
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
     private static final String ENTRY_COLUMNS =
@@ -723,7 +725,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var parts = ChatNoticeParts.split(source, origin, body, timestamp, zone);
         Result result = parts.isEmpty()
                 ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, null, "", requiredKind, restoring)
+                        conversation, null, null, "", requiredKind, restoring, "")
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
                                 .map(ChatNoticeParts.Part::body).toList(), requiredKind, restoring);
@@ -752,22 +754,80 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     Result captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp, Intake.Kind requiredKind) {
-        String text = trim(app.luohui.core.AppNotice.original(title, body), 12_000);
+        return captureAppNotification(binding, title, body, timestamp, requiredKind, false);
+    }
+
+    Result captureAppNotification(app.luohui.core.AppNotice.Binding binding, String title, String body, long timestamp,
+                                  Intake.Kind requiredKind, boolean approvalEnvelope) {
+        String original = app.luohui.core.AppNotice.original(title, body);
+        String text = trim(original, 12_000);
         String origin = binding.context(title);
         var rule = preferences.rule();
-        var result = binding.probe(origin, text, timestamp, ZoneId.systemDefault(), rule.excludedKeywords());
+        var zone = ZoneId.systemDefault();
+        var result = binding.probe(origin, text, timestamp, zone, rule.excludedKeywords());
         var candidate = result.candidate();
         if (requiredKind != null && (candidate == null || candidate.kind() != requiredKind)) return Result.IGNORED;
         if (binding.scope().requireAllKeywords()) IntakeFeedback.observe(context.getFilesDir().toPath(),
                 IntakeFeedback.application(binding, rule, result, origin, text, timestamp), System.currentTimeMillis());
         if (!result.included()) return Result.IGNORED;
-        var saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
-                null, null, null, candidate, null, binding.identity());
+        String envelope = approvalEnvelope && original.length() <= 12_000 && candidate.kind() == Intake.Kind.OTHER && preferences.capturing()
+                && binding.equals(preferences.appNotices().get(binding.identity()))
+                ? CourseProgress.hash("direct-approval-envelope\n" + binding.identity()) : "";
+        var approval = envelope.isEmpty() ? null : ApprovalReceipts.approved(text, timestamp, zone);
+        Result saved = approval == null ? null : captureApproval(binding, origin, text, timestamp, approval, envelope, zone);
+        if (saved == null) saved = capture(Intake.Source.APP, origin, text, timestamp, null, false, false, null, null,
+                null, null, null, candidate, null, binding.identity(), null, false, approval == null ? envelope : "");
         if (saved.added()) {
             preferences.recordNotification(Intake.Source.APP, System.currentTimeMillis());
             changed();
         }
         return saved;
+    }
+
+    private Result captureApproval(app.luohui.core.AppNotice.Binding binding, String origin, String text, long timestamp,
+                                   ApprovalReceipts.Approval approval, String envelope, ZoneId zone) {
+        String appKey = AgendaSource.applicationKey(binding.identity());
+        String fingerprint = digest("live:approval\n" + appKey + '\n' + approval.identity() + '\n' + approval.completedAt());
+        var database = getWritableDatabase();
+        long id;
+        database.beginTransaction();
+        try {
+            var originals = new ArrayList<ApprovalReceipts.Original>();
+            try (var rows = database.rawQuery("""
+                    SELECT v.entry_id, v.body, v.timestamp, v.provenance
+                    FROM evidence v JOIN entries e ON e.id = v.entry_id
+                    WHERE v.source = 'APP' AND e.kind = 'OTHER' AND e.demo = 0 AND instr(v.provenance, ?) > 0
+                    """, new String[]{envelopePrefix(envelope)})) {
+                while (rows.moveToNext()) {
+                    String proof = rows.getString(3);
+                    long observed = approvalEnvelopeAt(proof, envelope);
+                    if (observed > 0 && AgendaSource.receipts(proof, rows.getLong(2)).containsKey(appKey)) {
+                        originals.add(new ApprovalReceipts.Original(rows.getLong(0), appKey, rows.getString(1), observed));
+                    }
+                }
+            }
+            var match = ApprovalReceipts.match(appKey, approval, originals, zone);
+            if (match == null) return null;
+            id = match.itemId();
+            if (!match.settle() || hasOriginal(database, fingerprint)) return new Result(id, false, false);
+            var entry = find(database, "id", Long.toString(id));
+            if (entry == null || entry.general().status().sourceClosed()) return null;
+            insertEvidence(database, id, Intake.Source.APP, trim(origin, 240), text, timestamp, entry.link(),
+                    fingerprint, false, null, appKey, "", envelope);
+            if (!entry.done()) {
+                var values = new ContentValues();
+                values.put("done", 1);
+                values.put("completed_at", match.completedAt());
+                database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
+            }
+            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.APPROVAL_CONFIRMED, ItemRules.Source.APP, match.completedAt()));
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        Reminders.dismiss(context, id);
+        Reminders.schedule(context);
+        return new Result(id, true, false);
     }
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
@@ -789,7 +849,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             for (String part : parts) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, afterCommit, "", requiredKind, restoring);
+                        conversation, null, afterCommit, "", requiredKind, restoring, "");
                 refs.addAll(saved.refs());
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
@@ -877,20 +937,13 @@ final class InboxStore extends SQLiteOpenHelper {
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit) {
         return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
-                conversation, imported, afterCommit, "");
-    }
-
-    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
-                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
-                           CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage) {
-        return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
-                conversation, imported, afterCommit, appPackage, null, false);
+                conversation, imported, afterCommit, "", null, false, "");
     }
 
     private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage,
-                           Intake.Kind requiredKind, boolean restoring) {
+                           Intake.Kind requiredKind, boolean restoring, String approvalEnvelope) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -966,7 +1019,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation, timestamp);
+                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation,
+                            timestamp, approvalEnvelope);
                 }
             }
             if (known != null && !platform) {
@@ -1041,7 +1095,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             String article = web && assignment != null && feed != null && feed.article() != null ? HomeworkMatch.articleAddress(text) : null;
             if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp,
-                    article == null ? candidate.link() : article, fingerprint, web, null, sourceKey, homeworkConversation);
+                    article == null ? candidate.link() : article, fingerprint, web, null, sourceKey, homeworkConversation, approvalEnvelope);
             else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
                 clock.put("body", text);
@@ -1432,6 +1486,12 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static void insertEvidence(SQLiteDatabase database, long id, Intake.Source source, String context, String body,
                                        long time, String link, String fingerprint, boolean web, String actionKey, String sourceKey, String conversationKey) {
+        insertEvidence(database, id, source, context, body, time, link, fingerprint, web, actionKey, sourceKey, conversationKey, "");
+    }
+
+    private static void insertEvidence(SQLiteDatabase database, long id, Intake.Source source, String context, String body,
+                                       long time, String link, String fingerprint, boolean web, String actionKey, String sourceKey,
+                                       String conversationKey, String envelope) {
         var evidence = new ContentValues();
         evidence.put("entry_id", id);
         evidence.put("source", web ? "WEB" : source.name());
@@ -1441,14 +1501,20 @@ final class InboxStore extends SQLiteOpenHelper {
         evidence.put("link", link);
         evidence.put("fingerprint", fingerprint);
         evidence.put("action_key", actionKey);
-        if (!sourceKey.isEmpty()) evidence.put("provenance", receipts("", time, sourceKey, conversationKey, time));
+        if (!sourceKey.isEmpty()) evidence.put("provenance", retainApprovalEnvelope(
+                receipts("", time, sourceKey, conversationKey, time), envelope, time));
         database.insertOrThrow("evidence", null, evidence);
     }
 
     private static void attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey,
                                      String conversationKey, long observedAt) {
+        attachSource(database, fingerprint, known, originalTime, sourceKey, conversationKey, observedAt, "");
+    }
+
+    private static void attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey,
+                                     String conversationKey, long observedAt, String envelope) {
         if (sourceKey.isEmpty()) return;
-        String updated = receipts(known, originalTime, sourceKey, conversationKey, observedAt);
+        String updated = retainApprovalEnvelope(receipts(known, originalTime, sourceKey, conversationKey, observedAt), envelope, observedAt);
         if (updated.equals(known)) return;
         var values = new ContentValues();
         values.put("provenance", updated);
@@ -1458,6 +1524,25 @@ final class InboxStore extends SQLiteOpenHelper {
     private static String receipts(String known, long originalTime, String sourceKey, String conversationKey, long observedAt) {
         String named = AgendaSource.withReceipt(known, originalTime, sourceKey, observedAt);
         return AgendaSource.withReceipt(named, originalTime, conversationKey, observedAt);
+    }
+
+    private static String envelopePrefix(String envelope) { return APPROVAL_ENVELOPE + envelope + ':'; }
+
+    // Approval-envelope provenance is local metadata, separate from keys used by app rules and queries.
+    private static long approvalEnvelopeAt(String provenance, String envelope) {
+        if (provenance == null || envelope.isEmpty()) return 0;
+        String prefix = envelopePrefix(envelope);
+        for (var line : provenance.split("\\n")) {
+            if (!line.startsWith(prefix)) continue;
+            try { return Long.parseLong(line.substring(prefix.length())); }
+            catch (NumberFormatException invalid) { return 0; }
+        }
+        return 0;
+    }
+
+    private static String retainApprovalEnvelope(String provenance, String envelope, long observedAt) {
+        return envelope.isEmpty() || observedAt <= 0 || approvalEnvelopeAt(provenance, envelope) > 0
+                ? provenance : provenance + '\n' + envelopePrefix(envelope) + observedAt;
     }
 
     private static void absorbEvidence(SQLiteDatabase database, long from, long to) {
@@ -1503,7 +1588,7 @@ final class InboxStore extends SQLiteOpenHelper {
         change.put("before_time", event.before() == null ? null : event.before().encode());
         change.put("after_time", event.after() == null ? null : event.after().encode());
         if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0
-                && event.type() != AgendaActivity.Type.SUBMITTED) {
+                && event.type() != AgendaActivity.Type.SUBMITTED && event.type() != AgendaActivity.Type.APPROVAL_CONFIRMED) {
             database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0 AND done = 0",
                     new Object[]{event.key().encode(), id});
         }
