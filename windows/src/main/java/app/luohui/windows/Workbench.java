@@ -5348,7 +5348,10 @@ public final class Workbench {
         updateCourseStatus();
         updateChatStatuses();
         updateWebStatus();
-        if (changes.web()) scheduleWebRefresh(3500);
+        if (changes.web()) {
+            checkPendingWebsite();
+            scheduleWebRefresh(3500);
+        }
         if (changes.courses()) refreshCourses(false);
         if (changes.notifications().isEmpty()) return;
         var rule = inbox.rule();

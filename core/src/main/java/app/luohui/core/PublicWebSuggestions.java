@@ -105,7 +105,7 @@ public final class PublicWebSuggestions {
         };
     }
 
-    private static URI publicHost(String input) {
+    static URI publicHost(String input) {
         URI address = FeedReader.address(input);
         String host = address.getHost().toLowerCase(Locale.ROOT);
         if ((address.getPort() != -1 && address.getPort() != 443) || !DOMAIN.matcher(host).matches()

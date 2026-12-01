@@ -3776,7 +3776,8 @@ public final class MainActivity extends Activity {
     }
 
     private void editPendingWebsite(AlertDialog dialog, String id, boolean retry) {
-        preferences.editPendingWebsite(id, retry);
+        try { preferences.editPendingWebsite(id, retry); }
+        catch (IllegalStateException unavailable) { toast(unavailable.getMessage()); return; }
         WebFeedJob.scheduleVerification(this, false);
         dialog.dismiss();
         render(true);

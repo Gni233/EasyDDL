@@ -9,11 +9,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** The settings shared between devices. Addresses, pending connections and login state stay local. */
-public record SyncRules(Intake.Rule intake, ItemRules items) {
+/** The settings shared between devices and the local observation of confirmed public websites. */
+public record SyncRules(Intake.Rule intake, ItemRules items, PublicWebSync.Observation publicWebsites) {
+    public SyncRules(Intake.Rule intake, ItemRules items) {
+        this(intake, items, new PublicWebSync.Observation(Map.of(), Set.of(), Set.of()));
+    }
+
     public SyncRules {
         intake = withLocalWeb(intake, Map.of(), Set.of(), Map.of());
         java.util.Objects.requireNonNull(items);
+        java.util.Objects.requireNonNull(publicWebsites);
+    }
+
+    public static SyncRules capture(Intake.Rule rule, ItemRules items, List<String> feeds, List<PendingWebsites.Pending> waiting,
+                                    Set<String> rememberedWebsites) {
+        return new SyncRules(rule, items, PublicWebSync.capture(rule, feeds, waiting, rememberedWebsites));
     }
 
     public Intake.Rule restoreIntake(Intake.Rule local) {
@@ -25,8 +35,13 @@ public record SyncRules(Intake.Rule intake, ItemRules items) {
     }
 
     public static SourceChanges sourceChanges(Intake.Rule before, Intake.Rule after, List<String> localFeeds) {
-        if (before.equals(after)) return new SourceChanges(Map.of(), false, false);
-        boolean web = before.sources().contains(Intake.Source.IMPORT) != after.sources().contains(Intake.Source.IMPORT)
+        return sourceChanges(before, after, localFeeds, false);
+    }
+
+    public static SourceChanges sourceChanges(Intake.Rule before, Intake.Rule after, List<String> localFeeds, boolean webConnectionsChanged) {
+        if (before.equals(after)) return new SourceChanges(Map.of(), false, webConnectionsChanged);
+        boolean web = webConnectionsChanged
+                || before.sources().contains(Intake.Source.IMPORT) != after.sources().contains(Intake.Source.IMPORT)
                 || localFeeds.stream().anyMatch(address -> before.usesWeb(address) != after.usesWeb(address)
                         || after.usesWeb(address) && !FeedRefresh.Target.from(before, address).matches(after));
         boolean courses = !CourseProgress.scope(before).equals(CourseProgress.scope(after));

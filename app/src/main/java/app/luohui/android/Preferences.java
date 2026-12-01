@@ -13,6 +13,7 @@ import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PublicWebSync;
 import app.luohui.core.PendingWebAddress;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.ItemRules;
@@ -31,6 +32,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 final class Preferences {
@@ -79,13 +81,29 @@ final class Preferences {
 
     String syncAgendaReceipt() { return store.getString("syncAgendaReceipt", ""); }
 
+    private Set<String> rememberedPublicWebsites() {
+        return PublicWebSync.decodeRemembered(store.getString("rememberedPublicWebsites", ""));
+    }
+
+    SyncRules syncRules() {
+        return SyncRules.capture(rule(), itemRules(), webFeeds(), pendingWebsites(), rememberedPublicWebsites());
+    }
+
     void applySyncSettings(SyncState state, String agendaReceipt) throws Exception {
         var updates = state.rules();
         var localRule = rule();
-        boolean rulesChanged = updates != null && !updates.equals(new SyncRules(localRule, itemRules()));
-        if (!rulesChanged && agendaReceipt.isEmpty()) return;
-        var editor = rulesChanged ? ruleEditor(updates.restoreIntake(localRule), false, webFeeds(), pendingWebsites())
-                .putString("itemRules", updates.items().json().toString()) : store.edit();
+        var feeds = webFeeds();
+        var waiting = pendingWebsites();
+        var remembered = rememberedPublicWebsites();
+        var nextRule = updates == null ? localRule : updates.restoreIntake(localRule);
+        var nextItems = updates == null ? itemRules() : updates.items();
+        var websites = PublicWebSync.restore(state.publicWebsites(), nextRule, feeds, waiting, remembered);
+        boolean settingsChanged = !websites.rule().equals(localRule) || !nextItems.equals(itemRules())
+                || !websites.feeds().equals(feeds) || !websites.pending().equals(waiting) || !websites.remembered().equals(remembered);
+        if (!settingsChanged && agendaReceipt.isEmpty()) return;
+        var editor = settingsChanged ? ruleEditor(websites.rule(), false, websites.feeds(), websites.pending())
+                .putString("itemRules", nextItems.json().toString())
+                .putString("rememberedPublicWebsites", PublicWebSync.encodeRemembered(websites.remembered())) : store.edit();
         if (!agendaReceipt.isEmpty()) {
             editor.putString("instructionMemory", state.restoreMemory(instructionMemory()).encoded())
                     .putString("syncAgendaReceipt", agendaReceipt);
@@ -330,8 +348,11 @@ final class Preferences {
 
     void editPendingWebsite(String id, boolean retry) {
         synchronized (WEB_SETTINGS) {
-            var waiting = PendingWebsites.edit(pendingWebsites(), id, retry);
-            store.edit().putString("pendingWebsites", PendingWebsites.encode(waiting)).apply();
+            var before = pendingWebsites();
+            var waiting = PendingWebsites.edit(before, id, retry);
+            if (!before.equals(waiting) && !store.edit().putString("pendingWebsites", PendingWebsites.encode(waiting)).commit()) {
+                throw new IllegalStateException("无法保存网页核对设置，请重试。");
+            }
         }
     }
 

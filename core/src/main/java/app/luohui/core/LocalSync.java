@@ -80,7 +80,8 @@ public final class LocalSync {
             }
         }
         SyncRules baseline = object.has("intake") ? new SyncRules(SyncRules.decodeIntake(object.getJSONObject("intake")),
-                ItemRules.response(object.getJSONObject("rules").toString())) : null;
+                ItemRules.response(object.getJSONObject("rules").toString()),
+                new PublicWebSync.Observation(PublicWebSync.readBaseline(object.optJSONObject("nativeWebsites")), Set.of(), Set.of())) : null;
         var pending = object.optJSONObject("pendingAgendaDefaults");
         var nativeAgenda = new AgendaMemory(readDefaults(object.optJSONObject("nativeAgendaDefaults")),
                 readQueries(object.optJSONObject("nativeSavedQueries")));
@@ -98,6 +99,13 @@ public final class LocalSync {
         var object = new JSONObject().put("workspace", workspace.toString()).put("device", device.toString())
                 .put("state", state.encode()).put("links", entries);
         if (nativeRules != null) object.put("intake", SyncRules.encodeIntake(nativeRules.intake())).put("rules", nativeRules.items().json());
+        if (nativeRules != null && !nativeRules.publicWebsites().confirmed().isEmpty()) {
+            var websites = new JSONObject();
+            for (var entry : new java.util.TreeMap<>(nativeRules.publicWebsites().confirmed()).entrySet()) {
+                websites.put(entry.getKey(), PublicWebSync.encode(entry.getValue()));
+            }
+            object.put("nativeWebsites", websites);
+        }
         if (!nativeAgenda.defaults.isEmpty()) object.put("nativeAgendaDefaults", encodeDefaults(nativeAgenda.defaults));
         if (!nativeAgenda.queries.isEmpty()) object.put("nativeSavedQueries", encodeQueries(nativeAgenda.queries));
         if (pendingAgenda != null) {
@@ -317,7 +325,9 @@ public final class LocalSync {
         agenda.queries.forEach((key, query) -> {
             if (!query.equals(nativeAgenda.queries.get(key))) queryChanges.put(key, query);
         });
-        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, defaultChanges, queryChanges),
+        var websiteChanges = PublicWebSync.changes(state.publicWebsites(), nativeRules == null ? Map.of() : nativeRules.publicWebsites().confirmed(),
+                rules.publicWebsites());
+        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, defaultChanges, queryChanges, websiteChanges),
                 retained, rules, agenda, null);
     }
 

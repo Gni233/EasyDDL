@@ -102,6 +102,78 @@ public final class SyncStateCases {
         verifyFutureVersion();
         verifyActionIdentity();
         verifyLegacyActions();
+        verifyPublicWebsites();
+    }
+
+    private static void verifyPublicWebsites() throws Exception {
+        String school = "https://bkjy.ucas.edu.cn/";
+        String go = "https://go.dev/blog/feed.atom";
+        String query = "https://go.dev/blog/?token=fixture-secret";
+        String opaque = "https://go.dev/feeds/private-fixture-secret";
+        var schedule = new Intake.Scope(EnumSet.of(Intake.Kind.SCHEDULE), List.of(), List.of("广告"), List.of());
+        var articles = new Intake.Scope(EnumSet.of(Intake.Kind.REFERENCE), List.of("compiler"));
+        var blog = new PublicWebSuggestions.Candidate("Go", go, articles, PublicWebSuggestions.Section.BLOG);
+        var calendar = new Intake.Scope(EnumSet.of(Intake.Kind.SCHEDULE), List.of(), List.of(), List.of(), true);
+        var rule = Intake.Rule.defaults().withWebScopes(Map.of(school, schedule, go, articles, query, articles, opaque, articles, PRIVATE_FEED, calendar))
+                .withWebsiteVerification(Set.of(go, query, opaque), Map.of(
+                        go, new PublicWebSuggestions.WebsiteName("Go", PublicWebSuggestions.Section.BLOG, go),
+                        query, new PublicWebSuggestions.WebsiteName("Go", PublicWebSuggestions.Section.BLOG, query),
+                        opaque, new PublicWebSuggestions.WebsiteName("Go", PublicWebSuggestions.Section.BLOG, opaque)));
+        var localFeeds = List.of(school, go, query, opaque, PRIVATE_FEED);
+        var rules = SyncRules.capture(rule, ItemRules.empty(), localFeeds, List.of(), Set.of());
+        var origin = LocalSync.open("", WORKSPACE).observe(Map.of(), id -> id, rules, InstructionMemory.empty());
+        var exported = origin.state();
+        require(exported.publicWebsites().websites().keySet().equals(Set.of(school, go)), "export only the two eligible public recipes");
+        require(exported.publicWebsites().websites().get(school).scope().equals(schedule)
+                && exported.publicWebsites().websites().get(go).equals(blog), "keep the site-specific kinds and literal exclusion");
+        require(!exported.encode().toString().contains("fixture-secret") && !exported.encode().toString().contains(PRIVATE_FEED),
+                "private paths, queries and calendars remain outside the payload");
+        var imported = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, exported));
+        require(imported.sameRevision(exported) && imported.encode().getInt("format") == 9
+                && initial().encode().getInt("format") < 9, "public recipes round trip in the latest format and old states retain their format");
+        var before = new java.util.ArrayList<>(List.of(PRIVATE_FEED));
+        var nativeRule = Intake.Rule.defaults().withWebScopes(Map.of(PRIVATE_FEED, calendar));
+        var restored = PublicWebSync.restore(imported.publicWebsites(), nativeRule, before, List.of(), Set.of());
+        require(restored.feeds().equals(before) && restored.pending().size() == 2
+                && restored.rule().calendarFeed(PRIVATE_FEED), "the receiver only queues publisher verification and keeps its local calendar");
+        var replay = PublicWebSync.restore(imported.publicWebsites(), restored.rule(), restored.feeds(), restored.pending(), restored.remembered());
+        require(replay.equals(restored), "a repeated sync retains both verification attempts");
+
+        var schoolCheck = restored.pending().stream().filter(pending -> pending.candidate().address().equals(school)).findFirst().orElseThrow();
+        var receiver = LocalSync.open("", WORKSPACE).applied(imported, Map.of(), Map.of(),
+                SyncRules.capture(restored.rule(), ItemRules.empty(), restored.feeds(), restored.pending(), restored.remembered()), InstructionMemory.empty());
+        receiver = LocalSync.open(receiver.encode(), WORKSPACE);
+        require(receiver.observe(Map.of(), id -> id, SyncRules.capture(restored.rule(), ItemRules.empty(), restored.feeds(), restored.pending(),
+                restored.remembered()), InstructionMemory.empty()).state().sameRevision(imported), "pending restoration is not published twice");
+        var cancelled = PendingWebsites.edit(restored.pending(), schoolCheck.id(), false);
+        var cancelledState = receiver.observe(Map.of(), id -> id, SyncRules.capture(restored.rule(), ItemRules.empty(), restored.feeds(), cancelled,
+                restored.remembered()), InstructionMemory.empty()).state();
+        require(cancelledState.merge(imported).publicWebsites().removed().equals(Set.of(school))
+                && PublicWebSync.restore(imported.publicWebsites(), restored.rule(), restored.feeds(), cancelled, restored.remembered())
+                .pending().equals(cancelled), "a local stop prevents an old sync from queuing it again");
+        var narrower = new PublicWebSuggestions.Candidate("Go", go,
+                new Intake.Scope(EnumSet.of(Intake.Kind.REFERENCE), List.of("compiler"), List.of("广告"), List.of()), PublicWebSuggestions.Section.BLOG);
+        var changedBlog = PendingWebsites.approve(restored.pending(), List.of(narrower), List.of(), before);
+        var otherDevice = LocalSync.open("", WORKSPACE).applied(imported, Map.of(), Map.of(),
+                SyncRules.capture(restored.rule(), ItemRules.empty(), restored.feeds(), restored.pending(), restored.remembered()), InstructionMemory.empty());
+        var changedState = otherDevice.observe(Map.of(), id -> id, SyncRules.capture(restored.rule(), ItemRules.empty(), restored.feeds(), changedBlog,
+                restored.remembered()), InstructionMemory.empty()).state();
+        var both = cancelledState.merge(changedState).publicWebsites();
+        require(both.removed().equals(Set.of(school)) && both.websites().equals(Map.of(go, narrower)),
+                "deleting one website and editing another merge independently");
+
+        var wrong = new PublicWebSuggestions.Candidate("Another publisher", go, articles, PublicWebSuggestions.Section.BLOG);
+        var competing = PendingWebsites.approve(List.of(), List.of(wrong), List.of(), before);
+        var conflicted = PublicWebSync.restore(imported.publicWebsites(), nativeRule, before, competing, Set.of());
+        require(conflicted.pending().stream().anyMatch(competing.getFirst()::equals)
+                && !conflicted.remembered().contains(go), "a local choice for another publisher is not silently replaced");
+        var stillConfigured = SyncRules.capture(nativeRule, ItemRules.empty(), List.of(PRIVATE_FEED, school), cancelled, restored.remembered());
+        require(receiver.observe(Map.of(), id -> id, stillConfigured, InstructionMemory.empty()).state().sameRevision(imported),
+                "a configured page with changed local proof or scope is not treated as removed");
+        var hasSiteChange = SyncRules.sourceChanges(nativeRule, nativeRule, before, true);
+        require(hasSiteChange.web() && hasSiteChange.notifications().isEmpty(), "new pending websites wake only the website reader");
+        require(!PublicWebSync.validKey(query) && !PublicWebSync.validKey("https://127.0.0.1/"),
+                "reject credential query and non-public host keys in the portable format");
     }
 
     private static void verifySourceChanges() {
@@ -253,7 +325,7 @@ public final class SyncStateCases {
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Base64.getUrlDecoder().decode(KEY), "AES"), new GCMParameterSpec(128, nonce));
         cipher.updateAAD(header);
-        byte[] encoded = cipher.doFinal("{\"format\":9,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = cipher.doFinal("{\"format\":999,\"clock\":0,\"items\":[]}".getBytes(StandardCharsets.UTF_8));
         var repo = new MemoryRepository(null);
         repo.payload = ByteBuffer.allocate(header.length + nonce.length + encoded.length).put(header).put(nonce).put(encoded).array();
         try {

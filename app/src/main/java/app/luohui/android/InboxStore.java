@@ -248,6 +248,8 @@ final class InboxStore extends SQLiteOpenHelper {
         var dismissed = new ArrayList<Long>();
         var result = preferences.withSyncSettings(() -> {
             var previousRule = preferences.rule();
+            var previousFeeds = preferences.webFeeds();
+            var previousPending = preferences.pendingWebsites();
             var database = getWritableDatabase();
             LocalSync savedJournal;
             database.beginTransaction();
@@ -292,7 +294,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     locations.put(entry.getKey(), saved);
                     if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
                 }
-                var rules = new SyncRules(previousRule, preferences.itemRules());
+                var rules = preferences.syncRules();
                 var memory = preferences.instructionMemory();
                 var journal = local.applied(exchanged, locations, syncProjection(rules.items()), rules, memory);
                 if (attachRestored(database, workspace, dismissed)) {
@@ -303,7 +305,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 database.setTransactionSuccessful();
             } finally { database.endTransaction(); }
             preferences.applySyncSettings(savedJournal.state(), savedJournal.agendaReceipt());
-            return new AppliedSync(savedJournal.state(), SyncRules.sourceChanges(previousRule, preferences.rule(), preferences.webFeeds()));
+            var feeds = preferences.webFeeds();
+            boolean webConnectionsChanged = !previousFeeds.equals(feeds) || !previousPending.equals(preferences.pendingWebsites());
+            return new AppliedSync(savedJournal.state(), SyncRules.sourceChanges(previousRule, preferences.rule(), feeds, webConnectionsChanged));
         });
         for (long id : dismissed) Reminders.dismiss(context, id);
         var sources = result.sources();
@@ -331,7 +335,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var local = LocalSync.open(readSyncField(database, "stored"), workspace)
                 .acknowledgeAgendaMemory(preferences.syncAgendaReceipt());
         attachRestored(database, workspace, dismissed);
-        var rules = new SyncRules(preferences.rule(), preferences.itemRules());
+        var rules = preferences.syncRules();
         return local.prepare(syncProjection(rules.items()), id -> transferredSyncId(database, id), rules,
                 preferences.instructionMemory(), syncSeparations(database));
     }

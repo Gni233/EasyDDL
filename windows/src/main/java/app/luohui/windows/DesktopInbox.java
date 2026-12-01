@@ -56,6 +56,7 @@ import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Source;
 import app.luohui.core.ModelRules;
 import app.luohui.core.PendingWebsites;
+import app.luohui.core.PublicWebSync;
 import app.luohui.core.PendingWebAddress;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
@@ -193,6 +194,7 @@ final class DesktopInbox {
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
+    private Set<String> rememberedPublicWebsites = Set.of();
     private boolean calendarAddressPending;
     private List<PendingWebAddress.Entry> pendingWebAddresses = List.of();
     private long nextId = 1;
@@ -307,7 +309,8 @@ final class DesktopInbox {
     SyncState prepareSync(UUID workspace) throws IOException {
         try {
             var local = observeSync(workspace);
-            saveSync(local.journal(), items, nextId, rule, itemRules, instructionMemory, Map.of());
+            saveSync(local.journal(), items, nextId, new PublicWebSync.Restored(rule, feeds, pendingWebsites, rememberedPublicWebsites),
+                    itemRules, instructionMemory, Map.of());
             return local.outgoing();
         } catch (SyncState.NewerVersion update) {
             throw update;
@@ -358,10 +361,11 @@ final class DesktopInbox {
             }
             var rules = merged.rules();
             var nextRule = rules == null ? rule : rules.restoreIntake(rule);
+            var websites = PublicWebSync.restore(merged.publicWebsites(), nextRule, feeds, pendingWebsites, rememberedPublicWebsites);
             var nextItems = rules == null ? itemRules : rules.items();
             var nextMemory = merged.restoreMemory(instructionMemory);
             var updated = new ArrayList<>(working.values());
-            var synchronizedRules = new SyncRules(nextRule, nextItems);
+            var synchronizedRules = SyncRules.capture(websites.rule(), nextItems, websites.feeds(), websites.pending(), websites.remembered());
             var journal = local.applied(merged, locations, syncProjection(updated, Set.copyOf(locations.values()), nextItems),
                     synchronizedRules, nextMemory);
             var homeworkTransfers = HomeworkMerge.attachRestored(updated, workspace, keptApart);
@@ -373,7 +377,7 @@ final class DesktopInbox {
             }
             var transfers = new HashMap<>(actionLayout.transfers());
             transfers.putAll(homeworkTransfers);
-            saveSync(journal, updated, next, nextRule, nextItems, nextMemory, transfers);
+            saveSync(journal, updated, next, websites, nextItems, nextMemory, transfers);
             return journal.state();
         } catch (SyncState.NewerVersion | LocalSync.SeparationConflict update) {
             throw update;
@@ -385,7 +389,8 @@ final class DesktopInbox {
     private LocalSync.Prepared observeSync(UUID workspace) throws Exception {
         var local = LocalSync.open(syncJournal, workspace);
         return local.prepare(syncProjection(items, Set.copyOf(local.locations().values()), itemRules),
-                id -> transferredId(id, itemTransfers), new SyncRules(rule, itemRules), instructionMemory, keptApart);
+                id -> transferredId(id, itemTransfers),
+                SyncRules.capture(rule, itemRules, feeds, pendingWebsites, rememberedPublicWebsites), instructionMemory, keptApart);
     }
 
     void verifySync(UUID workspace, SyncState incoming) throws Exception {
@@ -446,20 +451,24 @@ final class DesktopInbox {
                 change.reminderChanged() ? remote.reminderMinutes() : local.reminderOverride, applied.correction());
     }
 
-    private void saveSync(LocalSync journal, List<Item> updated, long next, Rule newRule, ItemRules rules,
+    private void saveSync(LocalSync journal, List<Item> updated, long next, PublicWebSync.Restored websites, ItemRules rules,
                           InstructionMemory memory, Map<Long, Long> transfers) throws Exception {
         String encoded = journal.encode();
-        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(newRule) && itemRules.equals(rules)
+        if (syncJournal.equals(encoded) && items.equals(updated) && rule.equals(websites.rule()) && itemRules.equals(rules)
+                && feeds.equals(websites.feeds()) && pendingWebsites.equals(websites.pending()) && rememberedPublicWebsites.equals(websites.remembered())
                 && instructionMemory.equals(memory) && transfers.isEmpty()) return;
         String previous = syncJournal;
+        var previousWebsites = rememberedPublicWebsites;
         syncJournal = encoded;
+        rememberedPublicWebsites = websites.remembered();
         try {
-            commit(updated, newRule, feeds, pendingWebsites, next, rules, memory, recentAgenda, agendaSelection,
+            commit(updated, websites.rule(), websites.feeds(), websites.pending(), next, rules, memory, recentAgenda, agendaSelection,
                     recentlyOpened, discussion, transfers, Map.of(), 0);
             syncWorkspace = journal.workspace();
             indexSyncReferences(journal);
         } catch (Exception unavailable) {
             syncJournal = previous;
+            rememberedPublicWebsites = previousWebsites;
             throw unavailable;
         }
     }
@@ -2067,6 +2076,7 @@ final class DesktopInbox {
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
             feeds = List.copyOf(addresses);
             pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
+            rememberedPublicWebsites = PublicWebSync.decodeRemembered(values.getProperty("rememberedPublicWebsites", ""));
             calendarAddressPending = Boolean.parseBoolean(values.getProperty("calendarAddressPending", "false"));
             pendingWebAddresses = PendingWebAddress.decode(values.getProperty("pendingWebAddress", ""));
             ArrayList<Item> saved = new ArrayList<>();
@@ -2306,6 +2316,7 @@ final class DesktopInbox {
         values.setProperty("rule.currentQqCourses", Boolean.toString(newRule.currentQqCourses()));
         put(values, "feeds", newFeeds.size());
         put(values, "pendingWebsites", PendingWebsites.encode(waiting));
+        if (!rememberedPublicWebsites.isEmpty()) put(values, "rememberedPublicWebsites", PublicWebSync.encodeRemembered(rememberedPublicWebsites));
         if (awaitingCalendarAddress) put(values, "calendarAddressPending", true);
         if (!awaitingWebAddresses.isEmpty()) put(values, "pendingWebAddress", PendingWebAddress.encode(awaitingWebAddresses));
         for (int i = 0; i < newFeeds.size(); i++) put(values, "feed." + i, newFeeds.get(i));

@@ -82,8 +82,11 @@ final class DesktopSync {
             @Override public void apply(UUID workspace, SyncState incoming) throws Exception {
                 onUi(() -> {
                     var previous = inbox.rule();
+                    var previousFeeds = inbox.feeds();
+                    var previousPending = inbox.pendingWebsites();
                     inbox.applySync(workspace, incoming);
-                    updated.accept(SyncRules.sourceChanges(previous, inbox.rule(), inbox.feeds()));
+                    boolean webConnectionsChanged = !previousFeeds.equals(inbox.feeds()) || !previousPending.equals(inbox.pendingWebsites());
+                    updated.accept(SyncRules.sourceChanges(previous, inbox.rule(), inbox.feeds(), webConnectionsChanged));
                     return null;
                 });
             }

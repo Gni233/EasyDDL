@@ -24,6 +24,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_APPLICATION_QUERIES = 6;
     private static final int FORMAT_WITH_COURSE_MATCHED_CHAT = 7;
     private static final int FORMAT_WITH_CONJUNCTIVE_KEYWORDS = 8;
+    private static final int FORMAT_WITH_PUBLIC_WEBSITES = 9;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -166,12 +167,15 @@ public final class SyncState {
     private final Field<ItemRules> itemRules;
     private final Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults;
     private final Map<String, Field<SavedAgendaQuery>> savedQueries;
+    private final Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites;
 
     private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules,
                       Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults, Map<UUID, UUID> redirects,
-                      Map<String, Field<SavedAgendaQuery>> savedQueries) {
+                      Map<String, Field<SavedAgendaQuery>> savedQueries,
+                      Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites) {
         if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
         if (savedQueries.size() > MAX_SAVED_QUERY_RECORDS) throw new IllegalArgumentException("常用查询同步记录超出范围。");
+        if (publicWebsites.size() > PublicWebSync.MAX_RECORDS) throw new IllegalArgumentException("公开网页来源超出范围。");
         this.clock = clock;
         this.redirects = Map.copyOf(redirects);
         this.resolvedRows = resolveRows(Map.copyOf(rows), this.redirects);
@@ -189,9 +193,10 @@ public final class SyncState {
         this.itemRules = itemRules;
         this.agendaDefaults = Map.copyOf(agendaDefaults);
         this.savedQueries = Map.copyOf(savedQueries);
+        this.publicWebsites = Map.copyOf(publicWebsites);
     }
 
-    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of()); }
+    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of()); }
 
     private static boolean actionKind(Row row) { return row != null && (row.deleted != null || SyncFields.actionKind(row.summary.value.kind)); }
 
@@ -229,7 +234,7 @@ public final class SyncState {
             }
             aliases.put(from, to);
         });
-        return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases, savedQueries);
+        return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases, savedQueries, publicWebsites);
     }
 
     public Map<UUID, Item> items() {
@@ -250,6 +255,16 @@ public final class SyncState {
 
     public SyncRules rules() {
         return intake == null ? null : new SyncRules(intake.value, itemRules.value);
+    }
+
+    public PublicWebSync.Catalog publicWebsites() {
+        var sites = new LinkedHashMap<String, PublicWebSuggestions.Candidate>();
+        var removed = new java.util.LinkedHashSet<String>();
+        publicWebsites.forEach((key, entry) -> {
+            if (entry.value == null) removed.add(key);
+            else sites.put(key, entry.value);
+        });
+        return new PublicWebSync.Catalog(sites, removed);
     }
 
     public InstructionMemory restoreMemory(InstructionMemory local) {
@@ -278,6 +293,12 @@ public final class SyncState {
 
     SyncState edit(UUID device, Map<UUID, Item> changes, Set<UUID> removals, SyncRules rules,
                    Map<Intake.Kind, AgendaQuery> defaultChanges, Map<String, SavedAgendaQuery> queryChanges) {
+        return edit(device, changes, removals, rules, defaultChanges, queryChanges, Map.of());
+    }
+
+    SyncState edit(UUID device, Map<UUID, Item> changes, Set<UUID> removals, SyncRules rules,
+                   Map<Intake.Kind, AgendaQuery> defaultChanges, Map<String, SavedAgendaQuery> queryChanges,
+                   Map<String, PublicWebSuggestions.Candidate> websiteChanges) {
         if (changes.keySet().stream().anyMatch(removals::contains)) throw new IllegalArgumentException("Conflicting item change");
         var revision = new Stamp(clock + 1, device);
         var next = new LinkedHashMap<>(rows);
@@ -308,9 +329,16 @@ public final class SyncState {
             }
             queries.put(key, Field.edit(queries.get(key), query, revision));
         });
+        var websites = new LinkedHashMap<>(publicWebsites);
+        websiteChanges.forEach((key, site) -> {
+            if (!PublicWebSync.validKey(key) || site != null && (!site.address().equals(key) || !PublicWebSync.portable(site))) {
+                throw new IllegalArgumentException("同步的公开网页来源无效。");
+            }
+            websites.put(key, Field.edit(websites.get(key), site, revision));
+        });
         if (next.equals(rows) && collection == intake && processing == itemRules && defaults.equals(agendaDefaults)
-                && queries.equals(savedQueries)) return this;
-        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries);
+                && queries.equals(savedQueries) && websites.equals(publicWebsites)) return this;
+        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries, websites);
     }
 
     private static boolean validQueryKey(String key) {
@@ -325,19 +353,21 @@ public final class SyncState {
         other.agendaDefaults.forEach((kind, field) -> defaults.merge(kind, field, Field::merge));
         var queries = new LinkedHashMap<>(savedQueries);
         other.savedQueries.forEach((key, field) -> queries.merge(key, field, Field::merge));
+        var websites = new LinkedHashMap<>(publicWebsites);
+        other.publicWebsites.forEach((key, field) -> websites.merge(key, field, Field::merge));
         var aliases = new LinkedHashMap<>(redirects);
         other.redirects.forEach((from, to) -> aliases.merge(from, to, (first, second) -> {
             if (!first.equals(second)) throw new IllegalArgumentException("旧事项的归并证据不一致。");
             return first;
         }));
         return new SyncState(Math.max(clock, other.clock), combined,
-                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases, queries);
+                Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases, queries, websites);
     }
 
     boolean sameRevision(SyncState other) {
         return clock == other.clock && rows.equals(other.rows) && Objects.equals(intake, other.intake)
                 && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults) && redirects.equals(other.redirects)
-                && savedQueries.equals(other.savedQueries);
+                && savedQueries.equals(other.savedQueries) && publicWebsites.equals(other.publicWebsites);
     }
 
     JSONObject encode() throws Exception {
@@ -373,6 +403,7 @@ public final class SyncState {
             format = FORMAT_WITH_COURSE_MATCHED_CHAT;
         }
         if (intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) format = FORMAT_WITH_CONJUNCTIVE_KEYWORDS;
+        if (!publicWebsites.isEmpty()) format = FORMAT_WITH_PUBLIC_WEBSITES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (intake != null) {
@@ -401,12 +432,20 @@ public final class SyncState {
             }
             data.put("savedQueries", queries);
         }
+        if (!publicWebsites.isEmpty()) {
+            var websites = new JSONObject();
+            for (var entry : new TreeMap<>(publicWebsites).entrySet()) {
+                var field = entry.getValue();
+                websites.put(entry.getKey(), encodeField(field, field.value == null ? JSONObject.NULL : PublicWebSync.encode(field.value)));
+            }
+            data.put("publicWebsites", websites);
+        }
         return data;
     }
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_CONJUNCTIVE_KEYWORDS) throw new NewerVersion();
+        if (format > FORMAT_WITH_PUBLIC_WEBSITES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
@@ -477,8 +516,19 @@ public final class SyncState {
         if (format < FORMAT_WITH_CONJUNCTIVE_KEYWORDS && intake != null && SyncRules.hasConjunctiveKeywords(intake.value)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
+        var websites = new LinkedHashMap<String, Field<PublicWebSuggestions.Candidate>>();
+        if (format == FORMAT_WITH_PUBLIC_WEBSITES) {
+            var encoded = data.getJSONObject("publicWebsites");
+            if (encoded.length() == 0 || encoded.length() > PublicWebSync.MAX_RECORDS) throw new IllegalArgumentException("公开网页来源超出范围。");
+            for (var keys = encoded.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                if (!PublicWebSync.validKey(key)) throw new IllegalArgumentException("同步的公开网页来源无效。");
+                websites.put(key, readField(encoded, key, clock, array -> array.isNull(2) ? null
+                        : PublicWebSync.decode(key, array.getJSONObject(2))));
+            }
+        } else if (data.has("publicWebsites")) throw new IllegalArgumentException("同步格式与数据不匹配。");
         return new SyncState(clock, rows, intake, data.has("rules") ? readField(data, "rules", clock,
-                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries);
+                array -> ItemRules.response(array.getJSONObject(2).toString())) : null, defaults, aliases, queries, websites);
     }
 
     private static Map<ItemRules.Source, Long> readReceipts(JSONObject row, int format) throws JSONException {
