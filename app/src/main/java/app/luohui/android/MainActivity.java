@@ -108,6 +108,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private static final String APP_BODY_MISSING = "最近一条系统通知未提供正文。";
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
     private static final List<Provider> COURSE_PLATFORMS = List.of(Provider.UCAS, Provider.CHAOXING);
     private static final int AXIS_DAY = 68;
@@ -1247,7 +1248,7 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.text("汇入状态", 19, Paper.INK, true), 0);
         LinearLayout capture = ui.panel(Paper.SURFACE);
         ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
-        boolean configured = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING).stream().anyMatch(rule::usesSource);
+        boolean configured = notificationSourcesConfigured(rule);
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
         boolean connected = NotificationCapture.isConnected();
@@ -1367,6 +1368,10 @@ public final class MainActivity extends Activity {
         if (!granted) return "需要系统授权";
         if (!enabled) return "通知采集已暂停";
         return connected ? "已接入 · 等待系统提供通知正文" : "已授权 · 通知服务等待连接";
+    }
+
+    private boolean notificationSourcesConfigured(Intake.Rule rule) {
+        return !preferences.appNotices().isEmpty() || NotificationReplay.SOURCES.stream().anyMatch(rule::usesSource);
     }
 
     private String notificationSourceCoverage(Intake.Source source, Intake.Rule rule) {
@@ -1851,6 +1856,10 @@ public final class MainActivity extends Activity {
         for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label))
                 .collect(java.util.stream.Collectors.toList())) {
             ui.add(card, ui.text(binding.label() + " · " + binding.scope().summary(), 13, Paper.MUTED, false), 6);
+            if (preferences.appNoticeMissingBody(binding.identity())) {
+                ui.add(card, ui.text(APP_BODY_MISSING, 13, Paper.MUTED, false), 3);
+                ui.add(card, ui.button("导入原文", false, () -> importDialog("", binding.label())), 3);
+            }
             ui.add(card, ui.button("停止汇入「" + binding.label() + "」", false, () -> new AlertDialog.Builder(this)
                     .setTitle("停止汇入「" + binding.label() + "」").setNegativeButton("取消", null)
                     .setPositiveButton("停止汇入", (dialog, which) -> {
@@ -2087,6 +2096,14 @@ public final class MainActivity extends Activity {
         }
         var dialog = builder.setPositiveButton(caption, null).show();
         var button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        var importOriginal = named.chat() ? null : ui.button("导入原文", false, () -> {
+            dialog.dismiss();
+            importDialog("", named.label());
+        });
+        if (importOriginal != null) {
+            importOriginal.setVisibility(preferences.appNoticeMissingBody(named.identity()) ? View.VISIBLE : View.GONE);
+            ui.add(body, importOriginal, 5);
+        }
         var result = ui.text("", 13, Paper.MUTED, false);
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -2104,6 +2121,7 @@ public final class MainActivity extends Activity {
             lines.set(connection, notificationCoverageState(true, listenerGranted(), preferences.capturing(), NotificationCapture.isConnected()));
             lines.set(retainedLine, retainedNotification(named));
             details.setText(String.join("\n", lines));
+            if (importOriginal != null) importOriginal.setVisibility(preferences.appNoticeMissingBody(named.identity()) ? View.VISIBLE : View.GONE);
             button.setEnabled(!pending);
             if (!pending) button.setText(namedNotificationAction(named));
         }, refs -> bindRecovered(recovered, dialog, refs));
@@ -2193,8 +2211,9 @@ public final class MainActivity extends Activity {
     }
 
     private String retainedNotification(SourceCoverage.Named named) {
-        return named.chatPlatform() ? notificationSourceCoverage(named.source(), preferences.rule())
-                : SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date);
+        if (named.chatPlatform()) return notificationSourceCoverage(named.source(), preferences.rule());
+        String retained = SourceCoverage.retained(store.recentSourceOriginal(named), Reminders::date);
+        return !named.chat() && preferences.appNoticeMissingBody(named.identity()) ? retained + "\n" + APP_BODY_MISSING : retained;
     }
 
     private final class NamedNotificationCheck {
@@ -2366,7 +2385,7 @@ public final class MainActivity extends Activity {
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
             var sources = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
             var lines = new ArrayList<String>();
-            boolean configured = sources.stream().anyMatch(rule::usesSource);
+            boolean configured = notificationSourcesConfigured(rule);
             lines.add(notificationCoverageState(configured, granted, enabled, connected));
             for (var source : sources) lines.add(source.label + " · " + notificationSourceCoverage(source, rule));
             addCoverage(content, dialog, "系统通知", String.join("\n", lines),

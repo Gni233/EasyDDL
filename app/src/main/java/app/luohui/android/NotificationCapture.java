@@ -174,7 +174,9 @@ public final class NotificationCapture extends NotificationListenerService {
                     if (named.chatPlatform() || group.equals(ChatGroups.key(payload.group))) retained.add(payload);
                 }
             } else if (source == Intake.Source.APP && actual == null && named.identity().equals(posted.getPackageName())) {
-                retained.addAll(payloads(posted, source, null));
+                var messages = payloads(posted, source, null);
+                observeAppNoticeBody(preferences, binding, posted, messages, current);
+                retained.addAll(messages);
             }
         }
         int limit = NotificationReplay.MAX_MESSAGES_PER_SOURCE;
@@ -342,8 +344,10 @@ public final class NotificationCapture extends NotificationListenerService {
         for (var posted : active) {
             if (source(posted) != null || !android.os.Process.myUserHandle().equals(posted.getUser())) continue;
             var binding = approved.get(posted.getPackageName());
-            if (binding != null) byApp.computeIfAbsent(binding, ignored -> new LinkedHashSet<>())
-                    .addAll(payloads(posted, Intake.Source.APP, null));
+            if (binding == null) continue;
+            var messages = payloads(posted, Intake.Source.APP, null);
+            observeAppNoticeBody(preferences, binding, posted, messages, attached);
+            byApp.computeIfAbsent(binding, ignored -> new LinkedHashSet<>()).addAll(messages);
         }
         byApp.forEach((binding, retained) -> {
             var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed())
@@ -365,7 +369,11 @@ public final class NotificationCapture extends NotificationListenerService {
         if (source == null) {
             if (!android.os.Process.myUserHandle().equals(posted.getUser())) return;
             var binding = preferences.appNotices().get(posted.getPackageName());
-            if (binding != null) saveAppNotices(context, preferences, binding, payloads(posted, Intake.Source.APP, null), attached);
+            if (binding != null) {
+                var messages = payloads(posted, Intake.Source.APP, null);
+                observeAppNoticeBody(preferences, binding, posted, messages, attached);
+                saveAppNotices(context, preferences, binding, messages, attached);
+            }
             return;
         }
         var conversation = chatConversation(posted, ranking);
@@ -384,6 +392,16 @@ public final class NotificationCapture extends NotificationListenerService {
                 if (!current) return;
             }
         }
+    }
+
+    private static void observeAppNoticeBody(Preferences preferences, AppNotice.Binding binding, StatusBarNotification posted,
+                                             List<Payload> messages, BooleanSupplier attached) {
+        if ((posted.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+        preferences.withAppNotice(binding, () -> {
+            if (attached.getAsBoolean() && preferences.recordAppNoticeBody(binding, posted.getPostTime(), !messages.isEmpty())) {
+                InboxStore.changed();
+            }
+        });
     }
 
     private static void saveAppNotices(Context context, Preferences preferences, AppNotice.Binding binding, List<Payload> messages,

@@ -106,7 +106,7 @@ public final class IntakeExamples {
         examples.forEach((target, rows) -> {
             rows.sort(java.util.Comparator.comparing(Example::changed).reversed());
             sections.add(target.label + "\n" + (rows.isEmpty() ? "暂无可核对的近期原文，待观察。"
-                    : String.join("\n\n", rows.stream().map(Example::text).toList())));
+                    : rows.stream().map(Example::text).collect(java.util.stream.Collectors.joining("\n\n"))));
         });
         if (sections.isEmpty()) return "暂无可核对的近期原文，待观察。";
         if (targets.size() > DISPLAY_LIMIT) sections.add("已展示前 " + DISPLAY_LIMIT + " 个来源的样例。");

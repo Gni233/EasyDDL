@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Confirmed notification filters for one installed application. */
 public final class AppNotice {
@@ -92,11 +93,11 @@ public final class AppNotice {
     public static Combined combined(List<Request> requests, List<Draft> drafts, InstructionPlan.Snapshot before,
                                     DedicatedModel dedicatedModel, ScopeModel scopeModel) throws Exception {
         String instruction = dedicatedInstruction(requests);
-        var groups = requests.stream().map(Request::chatFilter).filter(Objects::nonNull).toList();
+        var groups = requests.stream().map(Request::chatFilter).filter(Objects::nonNull).collect(Collectors.toList());
         var plan = instruction.isEmpty() ? null : dedicatedPlan(instruction, before, dedicatedModel);
         if (!groups.isEmpty()) {
             if (plan == null) plan = new InstructionPlan(before, null, "", null);
-            plan = plan.withChatFilters(groups, String.join("，", requests.stream().map(Request::clause).toList()));
+            plan = plan.withChatFilters(groups, requests.stream().map(Request::clause).collect(Collectors.joining("，")));
         }
         if (plan != null && drafts.isEmpty()) plan = plan.retainOtherSources();
         return new Combined(plan, preview(drafts, scopeModel));

@@ -78,7 +78,9 @@ public final class ApplicationIntake {
         var groups = new ArrayList<java.util.regex.MatchResult>();
         var namedGroups = ChatGroups.NAMED_GROUP.matcher(text);
         while (namedGroups.find()) groups.add(namedGroups.toMatchResult());
-        var keywordClauses = KEYWORD_CLAUSE.matcher(text).results().toList();
+        var keywordClauses = new ArrayList<java.util.regex.MatchResult>();
+        var keywords = KEYWORD_CLAUSE.matcher(text);
+        while (keywords.find()) keywordClauses.add(keywords.toMatchResult());
         var apps = new ArrayList<Hint>();
         var uniqueNames = new LinkedHashSet<String>();
         for (String name : localNames) uniqueNames.add(name);
@@ -147,7 +149,8 @@ public final class ApplicationIntake {
         String plain = scope.topic();
         var keywords = scope.keywords();
         String filter;
-        if (scope.kinds().size() > 1) filter = "只收" + String.join("、", scope.kinds().stream().map(kind -> kind.label).toList());
+        if (scope.kinds().size() > 1) filter = "只收" + scope.kinds().stream().map(kind -> kind.label)
+                .collect(java.util.stream.Collectors.joining("、"));
         else if (!scope.kinds().isEmpty()) filter = plain;
         else if (ScheduleMatch.requested(plain)) {
             if (keywords != null && !scope.requireAllKeywords()) throw new IllegalArgumentException("具体会议名称已作为关键词，可用「同时包含」添加其他条件。");

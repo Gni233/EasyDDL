@@ -214,7 +214,8 @@ public final class SourceCoverage {
         for (var app : apps.entrySet()) if (Intake.normalize(app.getKey()).equals(Intake.normalize(label))) {
             return new Named(Intake.Source.APP, app.getKey(), app.getValue());
         }
-        var hits = apps.entrySet().stream().filter(entry -> Intake.normalize(entry.getValue()).equals(Intake.normalize(label))).toList();
+        var hits = apps.entrySet().stream().filter(entry -> Intake.normalize(entry.getValue()).equals(Intake.normalize(label)))
+                .collect(java.util.stream.Collectors.toList());
         if (hits.size() > 1) throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
         if (hits.isEmpty()) return new Named(Intake.Source.APP, "", label);
         var hit = hits.get(0);

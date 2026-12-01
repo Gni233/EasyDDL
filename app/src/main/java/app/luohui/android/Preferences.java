@@ -422,6 +422,7 @@ final class Preferences {
         var next = AppNotice.Settings.read(store.getString("appNotices", ""), store.getString("appNoticeNames", "")).change(changes);
         if (next == null) return false;
         editor.putString("appNotices", AppNotice.encode(next.bindings())).putString("appNoticeNames", new JSONObject(next.names()).toString());
+        for (var change : changes) if (change.after() == null) editor.remove("appNoticeBody." + change.identity());
         return true;
     }
 
@@ -439,6 +440,20 @@ final class Preferences {
 
     void recordNotification(Intake.Source source, long timestamp) {
         store.edit().putLong("notification." + source.name(), timestamp).apply();
+    }
+
+    boolean appNoticeMissingBody(String identity) {
+        return store.getLong("appNoticeBody." + identity, 0) < 0;
+    }
+
+    boolean recordAppNoticeBody(AppNotice.Binding binding, long timestamp, boolean hasBody) {
+        String key = "appNoticeBody." + binding.identity();
+        long previous = store.getLong(key, 0);
+        // The signed timestamp keeps a replay of older notifications from masking a newer observation.
+        long observed = hasBody ? timestamp : -timestamp;
+        if (timestamp <= 0 || observed == previous || timestamp < Math.abs(previous) || timestamp == previous) return false;
+        store.edit().putLong(key, observed).apply();
+        return (previous < 0) != (observed < 0);
     }
 
     private String homeworkPatternText = "";
