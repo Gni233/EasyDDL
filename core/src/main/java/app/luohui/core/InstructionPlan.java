@@ -422,13 +422,27 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     private static List<AppItemRules.Request> applicationRules(String text, Snapshot before) {
         if (!AppItemRules.asksForRule(text)) return List.of();
-        var parts = split(text);
+        var parts = split(AppItemRules.mentionsOriginal(text) ? AppItemRules.withoutPreserveTail(text) : text);
         var requested = new ArrayList<AppItemRules.Request>();
-        for (var clause : parts.clauses) {
-            var request = AppItemRules.read(parts.restore(clause), before.applications);
+        int clauses = 0;
+        for (int i = 0; i < parts.clauses.size(); i++) {
+            String clause = parts.restore(parts.clauses.get(i));
+            if (AppItemRules.mentionsOriginal(clause) && i + 1 < parts.clauses.size()
+                    && AppItemRules.continuesOriginal(parts.clauses.get(i + 1))) {
+                clause += "，" + parts.restore(parts.clauses.get(++i));
+            }
+            if (AppItemRules.mentionsOriginal(clause) && !AppItemRules.asksForRule(clause) && i + 1 < parts.clauses.size()) {
+                String action = parts.restore(parts.clauses.get(i + 1));
+                if (AppItemRules.isOriginalAction(action)) {
+                    clause += "，" + action;
+                    i++;
+                }
+            }
+            clauses++;
+            var request = AppItemRules.read(clause, before.applications);
             if (request != null) requested.add(request);
         }
-        if (!requested.isEmpty() && requested.size() != parts.clauses.size()) {
+        if (!requested.isEmpty() && requested.size() != clauses) {
             throw new IllegalArgumentException("请把应用事项规则与其他要求分开，逐条写明应用名称。");
         }
         return List.copyOf(requested);

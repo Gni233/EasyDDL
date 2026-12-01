@@ -116,6 +116,7 @@ public final class AppItemRulesCases {
                 && newTitles.apply(item(OTHER, "报销")).title().startsWith(DAY.toString()), "combine two private model results in one preview");
         preservesUnchangedAppOrder();
         matchesOneVerifiedOriginal();
+        compilesOriginalTextActions();
         System.out.println("PASS app-specific local rules, ambiguous and absent targets, scoped model fallback, protected settings and order");
     }
 
@@ -219,6 +220,73 @@ public final class AppItemRulesCases {
         rejected("原文关键词", () -> ItemRules.applicationResponse("{\"rules\":[{\"priority\":\"HIGH\",\"originalText\":{\"all\":[1]}}]}"));
         rejected("保留已确认", () -> InstructionPlan.model("fixture", "把钉钉的审批标题加日期", snapshot(rules, APPS),
                 ignored -> "{\"rules\":[{\"contains\":\"审批\",\"title\":\"{date} {title}\"}]}"));
+    }
+
+    private static void compilesOriginalTextActions() throws Exception {
+        String instruction = "钉钉审批原文同时有“校内”和“竞赛”、且不含“广告”时排前面，其它仍按原规则";
+        var previous = InstructionPlan.local("把钉钉的审批排后面，把协作样例的审批提前两小时提醒", snapshot(ItemRules.empty(), APPS)).items();
+        var before = snapshot(previous, APPS);
+        require(InstructionPlan.applicationItemRule(instruction, before), "both native intake entry points route the full compound phrase");
+        require(!InstructionPlan.applicationItemRule("把标题带「原文涉及」的报名排前面", before),
+                "a quoted example in a generic heading is not an application-original condition");
+        var local = InstructionPlan.local(instruction, before);
+        require(local.before().equals(before) && local.intake() == null && local.items().rules().subList(0, 2).equals(previous.rules())
+                        && local.items().rules().getLast().originalText().equals(new ItemRules.OriginalText(List.of("校内", "竞赛"), List.of("广告"))),
+                "natural command preserves other rules and proposes one app-bound condition before any commit");
+        var model = InstructionPlan.model("fixture", instruction, before, ignored -> {
+            throw new AssertionError("a recognizable compound priority needs no model");
+        });
+        require(model.items().equals(local.items()) && model.items().apply(item(DING, "校内竞赛审批")).priority() == ItemRules.Priority.HIGH
+                        && model.items().apply(item(DING, "校内竞赛审批广告")).priority() == ItemRules.Priority.LOW,
+                "local and model-enabled entry points agree on positive and excluded examples");
+        var same = InstructionPlan.local("把应用‘钉钉’的审批原文同时包含 ‘竞赛’ 和 “校内”，且不含「广告」的事项排前面",
+                snapshot(local.items(), APPS)).items();
+        require(same.equals(local.items()),
+                "quote style, app label and set order do not create additional scopes");
+        var reminded = InstructionPlan.local("钉钉的审批原文同时有「校内」和「竞赛」、排除‘广告’时提前半小时提醒",
+                snapshot(local.items(), APPS)).items();
+        require(reminded.reminderMinutes(item(DING, "校内竞赛审批"), 90) == 30 && reminded.reminderMinutes(item(DING, "校内审批"), 90) == 90,
+                "fixed reminder consumes the same compound scope");
+        var muted = InstructionPlan.local("钉钉审批原文同时有「校内」且有「竞赛」、不含「广告」时不再提醒", snapshot(reminded, APPS)).items();
+        require(muted.reminderMinutes(item(DING, "校内竞赛审批"), 90) == 0,
+                "an explicitly named fixed mute remains local");
+        var reset = InstructionPlan.local("钉钉审批原文同时有「校内」和「竞赛」、不含「广告」时恢复默认提醒", snapshot(muted, APPS)).items();
+        require(reset.equals(local.items()), "resetting the exact conditional reminder leaves earlier rules intact");
+        var continued = InstructionPlan.local("钉钉的审批原文同时有「校内」和「竞赛」，且不含「广告」，排前面", before).items();
+        require(continued.equals(local.items()), "a separate punctuation mark before a recognized action is still part of the same app rule");
+
+        String conditional = "钉钉的审批原文同时有‘校内’和‘竞赛’且不含“广告”时把标题改为突出日期的方式";
+        var current = snapshot(reminded, APPS);
+        String scope = "\"contains\":\"审批\",\"originalText\":{\"all\":[\"校内\",\"竞赛\"],\"none\":[\"广告\"]}";
+        String rule = "{" + scope + ",\"title\":\"{date} · {title}\"}";
+        var compiled = InstructionPlan.model("fixture", conditional, current, payload -> {
+            String content = payload.getJSONArray("messages").getJSONObject(1).getString("content");
+            var user = new JSONObject(content);
+            var confirmed = user.getJSONObject("confirmedScope");
+            require(user.getString("actionField").equals("title") && confirmed.getString("contains").equals("审批")
+                            && confirmed.getJSONObject("originalText").getJSONArray("all").length() == 2
+                            && !content.contains(DING) && !content.contains(OTHER) && !content.contains("钉钉") && !content.contains("私有记忆"),
+                    "fallback receives only definitive local conditions and requested action");
+            return "{\"rules\":[" + rule + "]}";
+        }).items();
+        var sample = item(DING, "校内竞赛审批");
+        require(compiled.apply(sample).equals(new ItemRules.Display(DAY + " · 一条事项", ItemRules.Priority.HIGH, 30))
+                        && compiled.apply(item(OTHER, "校内竞赛审批")).equals(reminded.apply(item(OTHER, "校内竞赛审批"))),
+                "model inserts only the requested title action and keeps prior priority and reminders");
+
+        for (String invalid : List.of(rule.replace(",\"竞赛\"", ""), rule.replace("\"none\":[\"广告\"]", "\"none\":[]"),
+                rule.replace("\"all\":[\"校内\",\"竞赛\"],\"none\":[\"广告\"]", "\"all\":[\"广告\"],\"none\":[\"校内\",\"竞赛\"]"),
+                rule.replace("\"contains\":\"审批\",", ""), rule.replace("\"title\":", "\"priority\":\"HIGH\",\"title\":"),
+                rule.replace("\"title\":", "\"source\":\"APP\",\"application\":{\"key\":\"" + AgendaSource.applicationKey(OTHER) + "\",\"label\":\"别的应用\"},\"title\":"),
+                rule + ",{\"title\":\"{title}\"}", rule + "," + rule)) {
+            rejected("", () -> InstructionPlan.model("fixture", conditional, current, ignored -> "{\"rules\":[" + invalid + "]}"));
+        }
+        rejected("已接入", () -> InstructionPlan.model("fixture", instruction, snapshot(previous, Map.of()), ignored -> {
+            throw new AssertionError("unbound application cannot be inferred by the model");
+        }));
+        rejected("引号", () -> InstructionPlan.model("fixture", instruction.replace("和“竞赛”", "或“竞赛”"), before, ignored -> {
+            throw new AssertionError("unclear conditions cannot be simplified by a model");
+        }));
     }
 
     private static ItemRules.Facts item(String id, String original) {

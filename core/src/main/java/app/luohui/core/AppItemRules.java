@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.json.JSONObject;
 
 /** Binds an explicit application name before compiling its item behavior. */
 final class AppItemRules {
@@ -19,10 +20,10 @@ final class AppItemRules {
     private static final String LEAD = "(?:(?:请|帮我|我想|我希望|以后|今后|将来|同时|另外|并且|并|把|将|让|只给|给|再)\\s*){0,8}";
     private static final Pattern HEADER = Pattern.compile("^(?:事项规则\\s*[:：]?\\s*)?" + LEAD);
     private static final Pattern OTHER_ACTION = Pattern.compile("^(?:汇入|接入|收集|收录|跟进|同步|查查|查一下|看看|查看|列出|核对|为什么|记住|记下|清除|删除|停用)");
-    private static final Pattern APP = Pattern.compile("^应用(?:程序)?(?=\\s|[「『“\"])\\s*");
+    private static final Pattern APP = Pattern.compile("^应用(?:程序)?(?=\\s|[「『“‘\"])\\s*");
     private static final Pattern FRONT = Pattern.compile("^(关闭|取消|恢复)\\s*");
     private static final Pattern FRONT_REMINDER = Pattern.compile("^(.*?)(?:的)?((?:默认|原来(?:的)?|截止)?提醒)$");
-    private static final Pattern QUOTED_NAME = Pattern.compile("^(?:「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")");
+    private static final Pattern QUOTED_NAME = Pattern.compile("^(?:「[^」]+」|『[^』]+』|“[^”]+”|‘[^’]+’|\"[^\"]+\")");
     private static final Pattern POSSESSIVE = Pattern.compile("\\s*(?:里面的|里边的|中的|上的|里的|的)\\s*");
     private static final Pattern STANDARD_TARGET = Pattern.compile(
             "(?:网页|网站|日历|课程平台|手动导入|系统通知|刚才|前面|之前|上次|刚才那类|(?:上|下|本|这)周|今天|明天|昨天|"
@@ -34,8 +35,29 @@ final class AppItemRules {
             + "(?:不包含|不含|包含|包括|含有|含|带有|带|写有|提到|有|是|为|以)\\s*\\S.*"
             + "|(?:有|没有|无|带有|带|不带)(?:明确)?(?:截止日期|截止时间|到期时间|链接|附件|提交入口)"
             + "|待(?:处理|确认|提交)|刚(?:发布|收到)|(?:我|自己)发(?:布)?|.+(?:相关|有关))");
-    private static final Pattern ATTACHED = Pattern.compile("^(?:(?:审批|报销|作业|(?:活动)?报名|资料|会议|日程|通知|事项)(?:通知|事项)?"
+    private static final String ATTACHED_TOPIC = "(?:审批|报销|作业|(?:活动)?报名|资料|会议|日程|通知|事项)(?:通知|事项)?";
+    private static final Pattern ATTACHED = Pattern.compile("^(?:" + ATTACHED_TOPIC
             + "(?:都|的)?\\s*)?(?=(?:" + CUE.pattern() + "))");
+    private static final String ORIGINAL_WORDS = "(?:(?:同时\\s*)?(?:包含|含有|含|有))";
+    private static final String EXCLUSION = "(?:不包含|不含|不包括|排除)";
+    private static final Pattern ORIGINAL_CUE = Pattern.compile("原文(?:中|里)?\\s*(?:" + ORIGINAL_WORDS
+            + "|同时|必须|需要|没有|不包含|不含|不包括|排除|涉及|提到|出现)");
+    private static final Pattern ATTACHED_ORIGINAL = Pattern.compile("^(?:" + ATTACHED_TOPIC + ")?\\s*原文(?:中|里)?\\s*" + ORIGINAL_WORDS);
+    private static final String TERM = "(?:「[^」\\r\\n]{1,24}」|『[^』\\r\\n]{1,24}』|“[^”\\r\\n]{1,24}”|‘[^’\\r\\n]{1,24}’|\"[^\"\\r\\n]{1,24}\")";
+    private static final Pattern WORDS = Pattern.compile(TERM + "(?:\\s*(?:以及|和|与|及|、|并且|且)\\s*(?:含有|包含|含|有)?\\s*" + TERM + ")*");
+    private static final Pattern WORD = Pattern.compile(TERM);
+    private static final Pattern ORIGINAL_HEAD = Pattern.compile("^(.*?)\\s*原文(?:中|里)?\\s*" + ORIGINAL_WORDS + "\\s*");
+    private static final Pattern ORIGINAL_EXCLUSION = Pattern.compile("^[，,、]?\\s*(?:并且|而且|且|并)?\\s*" + EXCLUSION + "\\s*");
+    private static final Pattern PRESERVE_TAIL = Pattern.compile("[，,；;、]\\s*(?:其它|其他|其余)(?:事项|规则)?\\s*(?:仍|继续|都)?\\s*"
+            + "(?:按照|按)(?:原有|原来(?:的)?|之前的|原)规则[。！!\\s]*$");
+    private static final Pattern ACTION_LEAD = Pattern.compile("^[，,、]?\\s*(?:时|的事项|的通知|的消息)?\\s*(?:就|则)?\\s*");
+    private static final Pattern TITLE_ACTION = Pattern.compile("^(?:(?:把|将|给)\\s*(?:(?:这些|该|它的)\\s*(?:事项)?\\s*)?(?:的)?\\s*)?"
+            + "标题(?:格式|改|用|换|加|前|后|开头|结尾|显示|都|写|统一|设|调整).*");
+    private static final Pattern REMINDER_ACTION = Pattern.compile("^(?:(?:提前|到期前|截止(?:时间)?前|关闭|取消|恢复).{0,60}提醒(?:我)?"
+            + "|提醒时间(?:改|设|调整).{1,60})$");
+    private static final Pattern PRIORITY_ACTION = Pattern.compile("^排序(?:改为|设为|使用|用).*优先级$");
+    private static final Pattern EXTRA_RULE_ACTION = Pattern.compile("[，,；;。]|(?:同时|并且|并|以及|或者|还要|再)\\s*(?:把|将|给|设置|排|放|提前|标题|提醒|排序|置顶)");
+    private static final Pattern QUOTED_TEXT = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"");
     private static final Pattern TOPIC = Pattern.compile("[\\p{L}\\p{N}_· -]{1,40}");
     private static final Pattern MULTIPLE_TOPICS = Pattern.compile(".*(?:以及|或者|同时|除了|或|和|与|的|都|只|通常|暂时).*");
 
@@ -43,10 +65,26 @@ final class AppItemRules {
 
     record Request(String identity, String label, String phrase, String front) {}
     private record Name(String text, String phrase, List<Map.Entry<String, String>> matches) {}
-    private record Scope(Intake.Kind kind, String contains) {}
+    private record Scope(Intake.Kind kind, String contains, ItemRules.OriginalText originalText) {
+        Scope(Intake.Kind kind, String contains) { this(kind, contains, null); }
+
+        boolean matches(ItemRules.Rule rule) {
+            return rule.kind() == kind && rule.timing() == null && Intake.normalize(rule.contains()).equals(Intake.normalize(contains))
+                    && (originalText == null ? rule.originalText() == null : originalText.sameWords(rule.originalText()));
+        }
+    }
     private record Reminder(Scope scope, AgendaReminder change) {}
+    private record Compound(Scope scope, String action) {}
+    private enum Action { TITLE, PRIORITY, REMINDER }
 
     static boolean asksForRule(String text) { return CUE.matcher(text).find(); }
+    static boolean mentionsOriginal(String text) { return ORIGINAL_CUE.matcher(QUOTED_TEXT.matcher(text).replaceAll(" ")).find(); }
+    static boolean continuesOriginal(String text) { return ORIGINAL_EXCLUSION.matcher(text).find(); }
+    static String withoutPreserveTail(String text) { return PRESERVE_TAIL.matcher(text).replaceFirst(""); }
+    static boolean isOriginalAction(String text) {
+        return priority(text) != null || TITLE_ACTION.matcher(text).matches() || PRIORITY_ACTION.matcher(text).matches()
+                || REMINDER_ACTION.matcher(text).matches() || localReminder(text, null) != null;
+    }
 
     static Request read(String text, Map<String, String> applications) {
         String body = HEADER.matcher(text.strip()).replaceFirst("");
@@ -61,6 +99,7 @@ final class AppItemRules {
         var name = name(body, applications);
         if (name == null) {
             String input = Intake.normalize(body);
+            if (mentionsOriginal(body)) throw new IllegalArgumentException("请写明已接入的应用全名或系统标识，再设置原文条件。");
             if (asksForRule(first + body) && (explicit || applications.entrySet().stream()
                     .flatMap(entry -> java.util.stream.Stream.of(entry.getKey(), entry.getValue()))
                     .filter(value -> !AppNotice.builtIn(value)).map(Intake::normalize)
@@ -71,7 +110,10 @@ final class AppItemRules {
         }
         if (!asksForRule(first + name.phrase)) return null;
         String normalized = Intake.normalize(name.text);
-        if (!explicit && AppNotice.builtIn(normalized)) return null;
+        if (!explicit && AppNotice.builtIn(normalized)) {
+            if (mentionsOriginal(name.phrase)) throw new IllegalArgumentException("请为原文条件指定已接入的应用。");
+            return null;
+        }
         if (name.matches.size() > 1) {
             throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
         }
@@ -87,7 +129,7 @@ final class AppItemRules {
     private static Name name(String body, Map<String, String> applications) {
         var quoted = QUOTED_NAME.matcher(body);
         if (quoted.find()) {
-            String text = InstructionMemory.unquote(quoted.group());
+            String text = body.substring(1, quoted.end() - 1);
             String following = body.substring(quoted.end()).stripLeading();
             var separator = POSSESSIVE.matcher(following);
             if (separator.lookingAt()) following = following.substring(separator.end());
@@ -120,7 +162,7 @@ final class AppItemRules {
                 String text = body.substring(0, limit);
                 if (!Intake.normalize(value).equals(Intake.normalize(text))) continue;
                 String phrase = body.substring(limit);
-                if (!ATTACHED.matcher(phrase).find()) continue;
+                if (!ATTACHED.matcher(phrase).find() && !ATTACHED_ORIGINAL.matcher(phrase).find()) continue;
                 exact = new Name(text, phrase, matches(text, applications));
                 longest = limit;
             }
@@ -138,20 +180,71 @@ final class AppItemRules {
 
     static ItemRules local(Request request, ItemRules current) {
         var scoped = current.forApplication(request.identity);
-        String phrase = request.phrase.strip().replaceFirst("[。.!！?？]+$", "").replaceFirst("(?:吧|一下)$", "").strip();
+        String phrase = phrase(request);
+        var compound = compound(phrase);
+        if (compound != null) {
+            if (!request.front.isEmpty()) throw originalConditionError();
+            String action = compound.action;
+            var priority = priority(action);
+            if (priority != null) return bind(request, current, edit(scoped, compound.scope, null, priority, null));
+            var reminder = localReminder(action, compound.scope.kind);
+            if (reminder != null) return bind(request, current, edit(scoped, compound.scope, null, null, reminder));
+            actionType(action);
+            return null;
+        }
         var order = ORDER.matcher(phrase);
         if (request.front.isEmpty() && order.matches()) {
             var scope = scope(order.group("topic"));
             if (scope != null) {
-                String action = order.group("order");
-                var priority = action.matches(HIGH) ? ItemRules.Priority.HIGH
-                        : action.matches(LOW) ? ItemRules.Priority.LOW : ItemRules.Priority.NORMAL;
-                return bind(request, current, edit(scoped, scope, priority, null));
+                return bind(request, current, edit(scoped, scope, null, priority(order.group("order")), null));
             }
         }
         var reminder = reminder(request.front, phrase);
         if (reminder == null) return null;
-        return bind(request, current, edit(scoped, reminder.scope, null, reminder.change));
+        return bind(request, current, edit(scoped, reminder.scope, null, null, reminder.change));
+    }
+
+    private static String phrase(Request request) {
+        return request.phrase.strip().replaceFirst("[。.!！?？]+$", "").replaceFirst("(?:吧|一下)$", "").strip();
+    }
+
+    private static ItemRules.Priority priority(String text) {
+        if (text.matches(HIGH)) return ItemRules.Priority.HIGH;
+        if (text.matches(LOW)) return ItemRules.Priority.LOW;
+        return text.matches(NORMAL) ? ItemRules.Priority.NORMAL : null;
+    }
+
+    private static Compound compound(String text) {
+        if (!mentionsOriginal(text)) return null;
+        var start = ORIGINAL_HEAD.matcher(text);
+        if (!start.find()) throw originalConditionError();
+        var topic = scope(start.group(1));
+        if (topic == null) throw originalConditionError();
+        var required = WORDS.matcher(text).region(start.end(), text.length());
+        if (!required.lookingAt()) throw originalConditionError();
+        int end = required.end();
+        List<String> excluded = List.of();
+        var exclusion = ORIGINAL_EXCLUSION.matcher(text).region(end, text.length());
+        if (exclusion.lookingAt()) {
+            var negative = WORDS.matcher(text).region(exclusion.end(), text.length());
+            if (!negative.lookingAt()) throw originalConditionError();
+            excluded = quotedWords(negative.group());
+            end = negative.end();
+        }
+        String action = ACTION_LEAD.matcher(text.substring(end)).replaceFirst("").strip();
+        var filter = new ItemRules.OriginalText(quotedWords(required.group()), excluded);
+        return new Compound(new Scope(topic.kind, topic.contains, filter), action);
+    }
+
+    private static List<String> quotedWords(String text) {
+        var words = new ArrayList<String>();
+        var matcher = WORD.matcher(text);
+        while (matcher.find()) words.add(text.substring(matcher.start() + 1, matcher.end() - 1));
+        return words;
+    }
+
+    private static IllegalArgumentException originalConditionError() {
+        return new IllegalArgumentException("请用引号标出原文必含和排除的词，并写明一种要执行的动作。");
     }
 
     private static Reminder reminder(String front, String phrase) {
@@ -170,14 +263,18 @@ final class AppItemRules {
         }
         var scope = scope(topic);
         if (scope == null) return null;
-        if (change.matches("不(?:再|需要)?提醒(?:我)?")) change = "不用提醒";
-        var local = AgendaReminder.localItem(change, scope.kind);
+        var local = localReminder(change, scope.kind);
         return local == null ? null : new Reminder(scope, local);
+    }
+
+    private static AgendaReminder localReminder(String change, Intake.Kind kind) {
+        if (change.matches("不(?:再|需要)?提醒(?:我)?")) change = "不用提醒";
+        return AgendaReminder.localItem(change, kind);
     }
 
     private static Scope scope(String raw) {
         String text = raw.strip().replaceFirst("^(?:所有|全部)\\s*", "").replaceFirst("的$", "").strip();
-        String literal = InstructionMemory.unquote(text);
+        String literal = QUOTED_NAME.matcher(text).matches() ? text.substring(1, text.length() - 1) : text;
         if (literal.equals(text)) {
             if (text.matches("|事项|消息|通知")) return new Scope(null, "");
             for (var kind : Intake.Kind.values()) {
@@ -193,24 +290,29 @@ final class AppItemRules {
                 ? null : new Scope(null, literal);
     }
 
-    private static ItemRules edit(ItemRules scoped, Scope scope, ItemRules.Priority priority, AgendaReminder reminder) {
+    private static ItemRules edit(ItemRules scoped, Scope scope, String title, ItemRules.Priority priority, AgendaReminder reminder) {
         var rows = new ArrayList<ItemRules.Rule>();
         int position = -1;
+        var originalText = scope.originalText;
         for (var rule : scoped.rules()) {
-            if (rule.originalText() == null && rule.kind() == scope.kind && Intake.normalize(rule.contains()).equals(Intake.normalize(scope.contains))
-                    && rule.timing() == null) {
-                if (priority != null && rule.priority() != null || reminder != null && rule.reminderMinutes() != null) position = rows.size();
+            if (scope.matches(rule)) {
+                originalText = rule.originalText();
+                if (title != null && !rule.title().isEmpty() || priority != null && rule.priority() != null
+                        || reminder != null && rule.reminderMinutes() != null) position = rows.size();
+                var priorTitle = title == null ? rule.title() : "";
                 var priorPriority = priority == null ? rule.priority() : null;
                 var priorReminder = reminder == null ? rule.reminderMinutes() : null;
-                if (!rule.title().isEmpty() || priorPriority != null || priorReminder != null) {
-                    rows.add(new ItemRules.Rule(rule.kind(), null, rule.contains(), null, rule.title(), priorPriority, "", priorReminder));
+                if (!priorTitle.isEmpty() || priorPriority != null || priorReminder != null) {
+                    rows.add(new ItemRules.Rule(rule.kind(), null, rule.contains(), null, priorTitle, priorPriority, "", priorReminder,
+                            null, rule.originalText()));
                 }
             } else rows.add(rule);
         }
         Integer minutes = reminder == null ? null : reminder.minutes();
-        if (priority != null || minutes != null) {
+        if (title != null || priority != null || minutes != null) {
             rows.add(position < 0 ? rows.size() : position,
-                    new ItemRules.Rule(scope.kind, null, scope.contains, null, "", priority, "", minutes));
+                    new ItemRules.Rule(scope.kind, null, scope.contains, null, title == null ? "" : title, priority, "", minutes,
+                            null, originalText));
         }
         return new ItemRules(rows);
     }
@@ -218,6 +320,8 @@ final class AppItemRules {
     static ItemRules model(String model, Request request, ItemRules current, InstructionPlan.Complete complete) throws Exception {
         var local = local(request, current);
         if (local != null) return local;
+        var compound = compound(phrase(request));
+        if (compound != null) return modelCompound(model, request, current, compound, complete);
         var projected = current.forApplication(request.identity);
         String instruction = request.front + request.phrase;
         var prompt = ItemRules.request(model, instruction, projected, "", "", InstructionMemory.empty());
@@ -245,6 +349,54 @@ final class AppItemRules {
             }
         }
         return bind(request, current, next);
+    }
+
+    private static ItemRules modelCompound(String model, Request request, ItemRules current, Compound compound,
+                                          InstructionPlan.Complete complete) throws Exception {
+        Action action = actionType(compound.action);
+        var scope = compound.scope;
+        var condition = new ItemRules.Rule(scope.kind, null, scope.contains, null, "", null, "", null, null, scope.originalText);
+        var prompt = ItemRules.request(model, compound.action, ItemRules.empty(), "", "", InstructionMemory.empty());
+        var messages = prompt.getJSONArray("messages");
+        var system = messages.getJSONObject(0);
+        system.put("content", """
+                Propose exactly one item rule in {"rules":[{...}]} for the requested action. Copy every field in confirmedScope
+                unchanged, including originalText.all and originalText.none. Add exactly one field for the requested action.
+                The allowed action is given as actionField. For title retain {title}, optionally using {date}, {course}, {source},
+                or {kind}; priority is HIGH, NORMAL or LOW; reminderMinutes is an integer from 0 to 10080. Never add an app,
+                source, deadlineMarker, timing field or any other rule. If the action cannot be expressed, return {"unsupported":true}.
+                """);
+        String field = switch (action) { case TITLE -> "title"; case PRIORITY -> "priority"; case REMINDER -> "reminderMinutes"; };
+        var user = new JSONObject().put("instruction", compound.action).put("actionField", field)
+                .put("confirmedScope", new ItemRules(List.of(condition)).json().getJSONArray("rules").getJSONObject(0));
+        messages.getJSONObject(1).put("content", user.toString());
+        var response = ModelRules.object(complete.run(prompt));
+        if (!response.has("unsupported") && (response.length() != 1 || response.getJSONArray("rules").length() != 1)) throw originalScopeError();
+        var proposed = ItemRules.applicationResponse(response.toString());
+        var rule = proposed.rules().get(0);
+        boolean hasTitle = !rule.title().isEmpty();
+        boolean hasPriority = rule.priority() != null;
+        boolean hasReminder = rule.reminderMinutes() != null;
+        if (!scope.matches(rule) || rule.source() != null || !rule.deadlineMarker().isEmpty()
+                || hasTitle != (action == Action.TITLE) || hasPriority != (action == Action.PRIORITY) || hasReminder != (action == Action.REMINDER)) {
+            throw originalScopeError();
+        }
+        var scoped = current.forApplication(request.identity);
+        var reminder = hasReminder ? new AgendaReminder(rule.reminderMinutes(), scope.kind) : null;
+        return bind(request, current, edit(scoped, scope, hasTitle ? rule.title() : null, rule.priority(), reminder));
+    }
+
+    private static Action actionType(String text) {
+        if (!EXTRA_RULE_ACTION.matcher(QUOTED_TEXT.matcher(text).replaceAll(" ")).find()) {
+            if (TITLE_ACTION.matcher(text).matches()) return Action.TITLE;
+            if (PRIORITY_ACTION.matcher(text).matches()) return Action.PRIORITY;
+            if (REMINDER_ACTION.matcher(text).matches()) return Action.REMINDER;
+        }
+        throw originalConditionError();
+    }
+
+    private static IllegalArgumentException originalScopeError() {
+        return new IllegalArgumentException("模型提案没有保留完整的原文条件和动作，请重新生成。");
     }
 
     private static ItemRules bind(Request request, ItemRules current, ItemRules projected) {

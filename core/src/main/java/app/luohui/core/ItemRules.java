@@ -127,6 +127,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
         private OriginalScope scope() { return new OriginalScope(keys(all), keys(none)); }
 
+        boolean sameWords(OriginalText other) { return other != null && scope().equals(other.scope()); }
+
         private boolean matches(String normalized) {
             return Intake.missingWord(all, normalized) == null && !Intake.matchesAny(none, normalized);
         }
