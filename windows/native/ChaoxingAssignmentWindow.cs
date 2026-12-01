@@ -92,9 +92,12 @@ internal sealed class ChaoxingAssignmentWindow : Form
         view.Settings.IsWebMessageEnabled = false;
         bool returning = false;
         bool openedAssignment = false;
+        ulong? assignmentNavigation = null;
         Uri receiptPage = null;
         ulong? receiptNavigation = null;
         TaskCompletionSource<bool> receiptLoaded = null;
+        Func<ulong, Uri, bool> assignmentCurrent = (navigation, page) =>
+            !IsDisposed && !returning && assignmentNavigation == navigation && view.Source == page.AbsoluteUri;
         view.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args) { args.Cancel = true; };
         view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
         {
@@ -106,7 +109,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 else if (receiptNavigation == args.NavigationId && receiptLoaded != null) receiptLoaded.TrySetResult(false);
                 return;
             }
-            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri)) return;
+            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri))
+            {
+                assignmentNavigation = args.NavigationId;
+                return;
+            }
             args.Cancel = true;
             string secure = ChaoxingNavigation.SecureTarget(args.Uri);
             if (secure != null && Uri.TryCreate(secure, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri))
@@ -126,7 +133,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (receiptNavigation == args.NavigationId && receiptLoaded != null) receiptLoaded.TrySetResult(args.IsSuccess);
                 return;
             }
-            if (!args.IsSuccess || IsDisposed) return;
+            if (!args.IsSuccess || IsDisposed || args.NavigationId != assignmentNavigation) return;
             Uri uri;
             if (!Uri.TryCreate(view.Source, UriKind.Absolute, out uri)) return;
             if (uri.IdnHost.StartsWith("passport", StringComparison.OrdinalIgnoreCase) || uri.IdnHost == "sep.ucas.ac.cn")
@@ -147,10 +154,10 @@ internal sealed class ChaoxingAssignmentWindow : Form
             openedAssignment |= workPage;
             try
             {
-                for (int attempt = 0; attempt < 6 && !IsDisposed && !returning && view.Source == uri.AbsoluteUri; attempt++)
+                for (int attempt = 0; attempt < 6 && assignmentCurrent(args.NavigationId, uri); attempt++)
                 {
                     string detail = await view.ExecuteScriptAsync(workPage ? detailScript : statusScript);
-                    if (IsDisposed || returning || view.Source != uri.AbsoluteUri) return;
+                    if (!assignmentCurrent(args.NavigationId, uri)) return;
                     if (detail != "null")
                     {
                         if (!workPage)
@@ -169,7 +176,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     }
                     await Task.Delay(500);
                 }
-                if (workPage && !IsDisposed && previousDetail == null && view.Source == uri.AbsoluteUri)
+                if (workPage && previousDetail == null && assignmentCurrent(args.NavigationId, uri))
                     state.Text = "请核对官方页面提示。入口失效时可返回轻松汇重新同步。";
             }
             catch (InvalidOperationException) { }
