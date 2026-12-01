@@ -9,13 +9,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class HomeworkTiming {
     private static final List<String> MARKERS = List.of("作答关门时间", "平台关闭时间", "系统关闭时间", "入口关闭时间",
             "提交窗口关闭时间", "停止接收时间", "收件停止时间", "关闭提交时间", "作答结束时间", "收卷时间",
             "上交时间", "交卷时间", "交件时间", "补交时间", "交齐时间", "收齐时间", "提交时间", "统一收作业");
-    private static final Pattern FIELD = Pattern.compile("^\\s*(?:[-*•·]\\s*)?(" + String.join("|", MARKERS)
-            + ")\\s*(?::|为|是|到|至)\\s*(.+)$");
+    private static final List<String> SIGNUP_MARKERS = List.of("报名关门时间", "报名入口关闭时间", "报名窗口关闭",
+            "登记窗口关闭", "停止报名时间", "停止登记时间", "报名表关闭时间", "报名通道关闭");
+    private static final Pattern FIELD = field(MARKERS);
+    private static final Pattern SIGNUP_FIELD = field(SIGNUP_MARKERS);
     private static final Pattern UNSURE = Pattern.compile("[？?]|暂定|待定|可能|预计|是否|如果|示例|原定"
             + "|已经提交|已提交|提交成功|提交记录|提交于|作答记录|(?:请勿|不要|不会|并非|不是).{0,10}(?:提交|关闭|关门)");
     private static final Pattern GROUP = Pattern.compile("[a-f0-9]{64}");
@@ -23,21 +26,37 @@ public final class HomeworkTiming {
 
     private HomeworkTiming() {}
 
-    public record Rule(String group, String marker) {
+    public record Rule(Intake.Kind kind, String group, String marker) {
+        public Rule(String group, String marker) { this(Intake.Kind.HOMEWORK, group, marker); }
         public Rule {
-            if (!GROUP.matcher(group).matches() || !MARKERS.contains(marker)) throw new IllegalArgumentException("无效的作业截止样式。");
+            if (!GROUP.matcher(group).matches() || !(kind == Intake.Kind.HOMEWORK && MARKERS.contains(marker)
+                    || kind == Intake.Kind.EVENT && SIGNUP_MARKERS.contains(marker))) throw new IllegalArgumentException("无效的截止样式。");
         }
+
+        String fingerprint() { return kind == Intake.Kind.HOMEWORK ? "Rule[group=" + group + ", marker=" + marker + "]" : toString(); }
     }
 
     public record Sample(String assignment, Rule rule, HomeworkDates.Date reported, long reference) {}
     private record Field(Rule rule, HomeworkDates.Date time) {}
 
     public static String verifiedGroup(ItemRules.Source source, String provenance, long observedAt) {
+        return verifiedGroup(source, provenance, observedAt, "");
+    }
+
+    public static String verifiedGroup(ItemRules.Source source, String provenance, long observedAt, String displayGroup) {
         if (source != ItemRules.Source.QQ && source != ItemRules.Source.WECHAT) return "";
         var receipts = AgendaSource.receipts(provenance, observedAt);
-        if (receipts.size() != 1) return "";
-        var first = receipts.entrySet().iterator().next();
-        return first.getValue() == observedAt ? first.getKey() : "";
+        if (receipts.size() == 1) {
+            var first = receipts.entrySet().iterator().next();
+            return first.getValue() == observedAt ? first.getKey() : "";
+        }
+        if (displayGroup.isEmpty()) return "";
+        // Android records the displayed group and the device's conversation ID for the same post.
+        String named = AgendaSource.groupKey(Intake.Source.valueOf(source.name()), displayGroup);
+        if (!java.util.Objects.equals(receipts.get(named), observedAt)) return "";
+        var conversations = receipts.entrySet().stream().filter(entry -> entry.getValue() == observedAt && !entry.getKey().equals(named))
+                .map(java.util.Map.Entry::getKey).limit(2).collect(Collectors.toList());
+        return conversations.size() == 1 ? conversations.get(0) : "";
     }
 
     public static List<Sample> samples(String assignment, Collection<HomeworkDates.Evidence> originals, long since, ZoneId zone) {
@@ -47,7 +66,21 @@ public final class HomeworkTiming {
         var result = new ArrayList<Sample>();
         for (var evidence : originals) {
             if (evidence.observedAt() < since) continue;
-            for (var field : fields(evidence, zone)) result.add(new Sample(assignment, field.rule, field.time, reference));
+            for (var field : fields(evidence, zone, Intake.Kind.HOMEWORK)) result.add(new Sample(assignment, field.rule, field.time, reference));
+        }
+        return result;
+    }
+
+    public static List<Sample> signupSamples(SignupMatch.Published published, Collection<HomeworkDates.Evidence> originals,
+                                             long since, ZoneId zone) {
+        if (published.form() == null) return List.of();
+        var result = new ArrayList<Sample>();
+        for (var evidence : originals) {
+            if (evidence.observedAt() < since || evidence.observedAt() > published.key().deadline()
+                    || evidence.group().isEmpty() || !SignupMatch.learningCopy(evidence.body(), published)) continue;
+            for (var field : fields(evidence, zone, Intake.Kind.EVENT)) {
+                result.add(new Sample(published.form(), field.rule, field.time, published.key().deadline()));
+            }
         }
         return result;
     }
@@ -59,30 +92,48 @@ public final class HomeworkTiming {
             var readings = entry.getValue();
             if (readings.stream().anyMatch(sample -> !sample.reported.day().equals(Instant.ofEpochMilli(sample.reference).atZone(zone).toLocalDate())
                     || sample.reported.time() != null && sample.reported.time() != sample.reference)) return false;
-            var exact = readings.stream().filter(sample -> sample.reported.time() != null).collect(java.util.stream.Collectors.toList());
+            var exact = readings.stream().filter(sample -> sample.reported.time() != null).collect(Collectors.toList());
             return exact.stream().map(Sample::assignment).distinct().count() >= 2
                     && exact.stream().mapToLong(Sample::reference).distinct().count() >= 2;
         }).map(java.util.Map.Entry::getKey).sorted(Comparator.comparing(Rule::marker).thenComparing(Rule::group)).limit(LIMIT)
-                .collect(java.util.stream.Collectors.toList());
+                .collect(Collectors.toList());
     }
 
     static List<HomeworkDates.Date> dates(HomeworkDates.Evidence evidence, ZoneId zone, Set<Rule> rules) {
         if (rules.isEmpty()) return List.of();
-        return fields(evidence, zone).stream().filter(field -> rules.contains(field.rule)).map(Field::time)
-                .collect(java.util.stream.Collectors.toList());
+        return fields(evidence, zone, Intake.Kind.HOMEWORK).stream().filter(field -> rules.contains(field.rule)).map(Field::time)
+                .collect(Collectors.toList());
     }
 
-    private static List<Field> fields(HomeworkDates.Evidence evidence, ZoneId zone) {
+    public static DeadlineBasis signupDeadline(Collection<HomeworkDates.Evidence> originals, ZoneId zone, Set<Rule> rules) {
+        DeadlineBasis result = DeadlineBasis.empty();
+        for (var evidence : originals) for (var field : fields(evidence, zone, Intake.Kind.EVENT)) {
+            if (!rules.contains(field.rule)) continue;
+            if (result.date() != null && !HomeworkDates.compatible(result.date(), field.time)) return DeadlineBasis.conflict();
+            if (result.date() == null || result.date().time() == null) {
+                result = DeadlineBasis.observed(field.time, DeadlineBasis.Kind.LEARNED_NOTICE, evidence);
+            }
+        }
+        return result;
+    }
+
+    private static Pattern field(List<String> labels) {
+        return Pattern.compile("^\\s*(?:[-*•·]\\s*)?(" + String.join("|", labels) + ")\\s*(?::|为|是|到|至)\\s*(.+)$");
+    }
+
+    private static List<Field> fields(HomeworkDates.Evidence evidence, ZoneId zone, Intake.Kind kind) {
         if (evidence.group().isEmpty()) return List.of();
         String body = Intake.normalize(Intake.withoutLinks(evidence.body()));
         if (UNSURE.matcher(body).find() || HomeworkPatterns.question(body) || HomeworkDates.revisionCue(body)
-                || HomeworkMatch.signatures(body).size() > 1 || Intake.assignmentLinks(evidence.body()).size() > 1) return List.of();
+                || kind == Intake.Kind.EVENT && (!GeneralItems.openingNotice(body) || Intake.signupLinks(evidence.body()).size() > 1)
+                || kind == Intake.Kind.HOMEWORK && (HomeworkMatch.signatures(body).size() > 1 || Intake.assignmentLinks(evidence.body()).size() > 1)) return List.of();
+        var syntax = kind == Intake.Kind.EVENT ? SIGNUP_FIELD : FIELD;
         var result = new ArrayList<Field>();
         for (String clause : body.split("[,，;；。\\r\\n]+")) {
-            var match = FIELD.matcher(clause.strip());
+            var match = syntax.matcher(clause.strip());
             if (!match.matches()) continue;
             var date = HomeworkDates.timingValue(match.group(2).strip(), evidence.observedAt(), zone);
-            if (date != null) result.add(new Field(new Rule(evidence.group(), match.group(1)), date));
+            if (date != null) result.add(new Field(new Rule(kind, evidence.group(), match.group(1)), date));
         }
         return result;
     }

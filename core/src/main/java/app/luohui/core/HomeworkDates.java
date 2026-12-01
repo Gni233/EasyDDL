@@ -157,7 +157,7 @@ public final class HomeworkDates {
         return !compatible(previous, next) || previous.time() == null && next.time() != null;
     }
 
-    private static boolean compatible(Date left, Date right) {
+    static boolean compatible(Date left, Date right) {
         return left.day().equals(right.day()) && (left.time() == null || right.time() == null || Objects.equals(left.time(), right.time()));
     }
 

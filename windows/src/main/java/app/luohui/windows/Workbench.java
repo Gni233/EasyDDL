@@ -4051,7 +4051,7 @@ public final class Workbench {
     }
 
     private void learnHomework() {
-        if (learning || modelBusy || runningChat != null || !inbox.rule().includesKind(Kind.HOMEWORK) || System.currentTimeMillis() < nextLearning) return;
+        if (learning || modelBusy || runningChat != null || System.currentTimeMillis() < nextLearning) return;
         var corpus = inbox.homeworkCorpus();
         if (!corpus.usable() || corpus.fingerprint().equals(inbox.homeworkPatterns().fingerprint())) return;
         DesktopModel.Configuration configuration;
@@ -4074,7 +4074,6 @@ public final class Workbench {
                     updateChatStatuses();
                     queueNotificationReplay(NotificationReplay.learnedHomework(inbox.rule(), previous, learned), inbox.rule());
                     if (timingChanged) reminders();
-                    if (learned.count() > 0) status.setText("已学习 " + learned.count() + " 条作业通知规则");
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (Exception unavailable) {
@@ -4086,7 +4085,7 @@ public final class Workbench {
 
     private void updateLearnedStatus() {
         int count = inbox.homeworkPatterns().count();
-        learnedStatus.setText(count == 0 ? "作业规则将在模型配置完成后自动学习" : "已保存 " + count + " 条模型学习的作业规则");
+        learnedStatus.setText(count == 0 ? "连接模型后会从已核对的通知学习" : "已保存 " + count + " 条通知规则");
     }
 
     private void manageChat(Channel chat) {

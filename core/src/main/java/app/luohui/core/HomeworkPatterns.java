@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class HomeworkPatterns {
     private static final Pattern ANNOUNCEMENT = Pattern.compile("群公告|截止|截至|作业(?:要求|布置|提交|题目|如下|内容|[：:])|交作业|提交(?:到|至|前)|请.{0,20}(?:提交|完成|上交|补交)|可(?:以)?补交|开放补交|第.{1,8}次作业|必做|作业安排|作业范围|共.{1,5}题");
@@ -60,7 +61,8 @@ public final class HomeworkPatterns {
         public boolean usable() { return !timing.isEmpty() || !notices.isEmpty() && !assignments.isEmpty(); }
         public String fingerprint() {
             String existing = "1\n" + String.join("\n", notices) + "\n\n" + String.join("\n", assignments);
-            return timing.isEmpty() ? existing : "2\n" + CourseProgress.hash(existing + "\n" + timing);
+            return timing.isEmpty() ? existing : "2\n" + CourseProgress.hash(existing + "\n"
+                    + timing.stream().map(HomeworkTiming.Rule::fingerprint).collect(Collectors.toList()));
         }
     }
 
@@ -72,6 +74,8 @@ public final class HomeworkPatterns {
         public static Rules empty() { return new Rules("", Collections.emptyList()); }
 
         public int count() { return mappings.size() + timing.size(); }
+
+        public boolean knowsSignupDeadline() { return timing.stream().anyMatch(field -> field.kind() == Intake.Kind.EVENT); }
 
         public Set<String> recognitionShapes() {
             var shapes = new LinkedHashSet<String>();
@@ -99,7 +103,11 @@ public final class HomeworkPatterns {
             var data = new JSONObject().put("fingerprint", fingerprint).put("rules", examples(mappings));
             if (!timing.isEmpty()) {
                 var array = new JSONArray();
-                for (var field : timing) array.put(new JSONObject().put("group", field.group()).put("marker", field.marker()));
+                for (var field : timing) {
+                    var row = new JSONObject().put("group", field.group()).put("marker", field.marker());
+                    if (field.kind() != Intake.Kind.HOMEWORK) row.put("kind", field.kind().name());
+                    array.put(row);
+                }
                 data.put("timing", array);
             }
             return data;
@@ -143,31 +151,48 @@ public final class HomeworkPatterns {
     public static JSONObject request(String model, Corpus corpus) throws Exception {
         var examples = new JSONObject().put("群聊通知样式", new JSONArray(corpus.notices()))
                 .put("正式标题样式", new JSONArray(corpus.assignments())).put("已确认对应", examples(corpus.confirmed()));
-        if (!corpus.timing().isEmpty()) examples.put("候选截止标签", new JSONArray(corpus.timing().stream()
-                .map(HomeworkTiming.Rule::marker).distinct().collect(java.util.stream.Collectors.toList())));
+        var homeworkLabels = labels(corpus, Intake.Kind.HOMEWORK);
+        var signupLabels = labels(corpus, Intake.Kind.EVENT);
+        if (!homeworkLabels.isEmpty()) examples.put("候选截止标签", new JSONArray(homeworkLabels));
+        if (!signupLabels.isEmpty()) examples.put("候选报名截止标签", new JSONArray(signupLabels));
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", """
                 从匿名通知与正式标题样式中提炼可复用的作业识别规则。优先使用已确认对应。
                 {n} 表示一个编号，槽位的数量和顺序需要保留。题型、章节、阶段、子编号都应对应。排除提问、泛泛提醒和不确定的关系。
                 notice 必须从群聊通知样式中原样选取。assignment 必须从正式标题样式中原样选取。
                 如果给出候选截止标签，每个标签出现在“标签：{日期时间}”的独立字段中，都有本机重复核对的记录。
                 仅选语义可能表示最后允许作答或接收的标签。跳过只表示提交记录、开始时间或含义不清的说法。
-                deadlineLabels 必须从候选原样选取。没有候选时返回空数组。
+                deadlineLabels 必须从候选截止标签原样选取。没有候选时返回空数组。
                 只返回 JSON，格式为 {"rules":[{"notice":"作业{n}已经发布","assignment":"作业{n}"}],"deadlineLabels":[]}。rules 最多 10 条。
-                """)).put(new JSONObject().put("role", "user").put("content", examples.toString()));
+                """ + (signupLabels.isEmpty() ? "" : """
+                候选报名截止标签经过本机与正式活动公告重复核对。只选表示最后允许报名、登记的独立字段。
+                另加 signupDeadlineLabels 数组，从候选报名截止标签中原样选取，跳过开始、活动时间和记录时间。
+                """))).put(new JSONObject().put("role", "user").put("content", examples.toString()));
         return ModelRules.jsonRequest(model, messages, 1400);
     }
 
     public static Rules response(String content, Corpus corpus) throws Exception {
         var object = ModelRules.object(content);
-        var labels = object.optJSONArray("deadlineLabels");
-        if (labels == null && !corpus.timing().isEmpty()) throw new IllegalArgumentException("模型未返回要核对的截止标签。");
+        var homework = chosen(object, "deadlineLabels", corpus, Intake.Kind.HOMEWORK);
+        var signups = chosen(object, "signupDeadlineLabels", corpus, Intake.Kind.EVENT);
+        var timing = new LinkedHashSet<HomeworkTiming.Rule>();
+        for (var field : corpus.timing()) {
+            if ((field.kind() == Intake.Kind.HOMEWORK ? homework : signups).contains(field.marker())) timing.add(field);
+        }
+        return new Rules(corpus.fingerprint(), decode(object.getJSONArray("rules"), corpus), timing);
+    }
+
+    private static List<String> labels(Corpus corpus, Intake.Kind kind) {
+        return corpus.timing().stream().filter(field -> field.kind() == kind).map(HomeworkTiming.Rule::marker).distinct().collect(Collectors.toList());
+    }
+
+    private static Set<String> chosen(JSONObject result, String key, Corpus corpus, Intake.Kind kind) {
+        var labels = result.optJSONArray(key);
+        if (labels == null && !labels(corpus, kind).isEmpty()) throw new IllegalArgumentException("模型未返回要核对的截止标签。");
         var chosen = new LinkedHashSet<String>();
         if (labels != null) for (int i = 0; i < Math.min(labels.length(), HomeworkTiming.LIMIT); i++) {
             if (labels.opt(i) instanceof String label) chosen.add(label);
         }
-        var timing = new LinkedHashSet<HomeworkTiming.Rule>();
-        for (var field : corpus.timing()) if (chosen.contains(field.marker())) timing.add(field);
-        return new Rules(corpus.fingerprint(), decode(object.getJSONArray("rules"), corpus), timing);
+        return chosen;
     }
 
     private static Set<HomeworkTiming.Rule> storedTiming(JSONArray rules) {
@@ -175,7 +200,8 @@ public final class HomeworkPatterns {
         if (rules != null) for (int i = 0; i < Math.min(rules.length(), HomeworkTiming.LIMIT); i++) {
             var entry = rules.optJSONObject(i);
             if (entry == null) continue;
-            try { result.add(new HomeworkTiming.Rule(entry.optString("group"), entry.optString("marker"))); }
+            try { result.add(new HomeworkTiming.Rule(Intake.Kind.valueOf(entry.optString("kind", "HOMEWORK")),
+                    entry.optString("group"), entry.optString("marker"))); }
             catch (IllegalArgumentException invalid) { /* Keep other rules when one stored rule is damaged. */ }
         }
         return result;

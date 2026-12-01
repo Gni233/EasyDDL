@@ -1289,11 +1289,9 @@ final class InboxStore extends SQLiteOpenHelper {
             var item = outcome.item();
             boolean replacedClock = item.replacedClock(before);
             HomeworkDates.Date previousRuleDeadline = null;
-            if (previous != null && replacedClock && before.due() == null && before.state().deadlineDay() == null) {
+            if (previous != null && (replacedClock || chatOutcome != null) && before.due() == null && before.state().deadlineDay() == null) {
                 var itemRules = preferences.itemRules();
-                if (itemRules.hasDeadlineMarker(previous.kind())) {
-                    previousRuleDeadline = recoveredDeadline(previous, itemRules, CourseChatGroups.roster(context));
-                }
+                previousRuleDeadline = recoveredDeadline(previous, itemRules, CourseChatGroups.roster(context));
             }
             var values = new ContentValues();
             values.put("due", item.due());
@@ -1358,8 +1356,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (change != null && previousRuleDeadline != null) change = change.withPreviousDate(previousRuleDeadline);
                 recordActivity(database, id, change);
             }
-            else if (chatOutcome != null) recordActivity(database, id, AgendaActivity.transition(before, item, timestamp,
-                    ItemRules.Source.valueOf(source.name())));
+            else if (chatOutcome != null) {
+                var change = AgendaActivity.transition(before, item, timestamp, ItemRules.Source.valueOf(source.name()));
+                if (change != null && previousRuleDeadline != null) change = change.withPreviousDate(previousRuleDeadline);
+                recordActivity(database, id, change);
+            }
             cancelled = item.state().status() == GeneralItems.Status.CANCELLED
                     && (previous == null || previous.general().status() != GeneralItems.Status.CANCELLED);
             result = new Result(id, !knownFeed, outcome.alert());
@@ -1560,8 +1561,13 @@ final class InboxStore extends SQLiteOpenHelper {
         var timing = new ArrayList<HomeworkTiming.Sample>();
         var zone = ZoneId.systemDefault();
         long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
+        boolean learnSignups = preferences.rule().includesKind(Intake.Kind.EVENT);
         for (Entry item : all()) {
-            if (item.demo() || item.kind() != Intake.Kind.HOMEWORK) continue;
+            if (item.demo()) continue;
+            if (learnSignups && item.kind() == Intake.Kind.EVENT && item.updated() >= since) {
+                timing.addAll(signupTiming(item, since, zone));
+            }
+            if (item.kind() != Intake.Kind.HOMEWORK) continue;
             var sources = evidence(item.id());
             var assignment = CourseLinks.assignmentKey(item.link());
             boolean platform = assignment != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
@@ -1576,6 +1582,17 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         return HomeworkPatterns.corpus(notices, titles, pairs, timing, zone);
+    }
+
+    private List<HomeworkTiming.Sample> signupTiming(Entry item, long since, ZoneId zone) {
+        if (item.due() == null || item.attention() || item.general().status() != GeneralItems.Status.OPEN) return List.of();
+        var originals = evidence(item.id());
+        var latest = originals.stream().filter(original -> original.web() && original.timestamp() >= since && SignupMatch.inspected(original.context()))
+                .max(java.util.Comparator.comparingLong(Evidence::timestamp)).orElse(null);
+        if (latest == null) return List.of();
+        var proof = SignupMatch.learningPublication(latest.context(), latest.body(), latest.link(), item.due(), latest.timestamp(), zone,
+                item.general(), item.link());
+        return proof == null ? List.of() : HomeworkTiming.signupSamples(proof, deadlineEvidence(originals), since, zone);
     }
 
     List<Entry> all() {
@@ -1988,13 +2005,18 @@ final class InboxStore extends SQLiteOpenHelper {
         if (entry.due() == null && entry.general().deadlineDay() != null && !entry.general().status().sourceClosed()) {
             return DeadlineBasis.stored(entry.general().dateOnlyDeadline());
         }
-        if (entry.kind() != Intake.Kind.HOMEWORK && (!rules.hasDeadlineMarker(entry.kind()) || entry.attention()
+        var learned = preferences.homeworkPatterns();
+        boolean learnedSignup = entry.kind() == Intake.Kind.EVENT && entry.due() == null && learned.knowsSignupDeadline();
+        if (entry.kind() != Intake.Kind.HOMEWORK && ((!rules.hasDeadlineMarker(entry.kind()) && !learnedSignup) || entry.attention()
                 || entry.general().allDay() != null || entry.general().status().sourceClosed())) return DeadlineBasis.empty();
         var originals = read.get();
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
-        return entry.kind() == Intake.Kind.HOMEWORK ? homeworkDeadline(entry, markers, originals)
-                : HomeworkDates.explainMarked(deadlineEvidence(originals), ZoneId.systemDefault(), markers);
+        if (entry.kind() == Intake.Kind.HOMEWORK) return homeworkDeadline(entry, markers, originals);
+        var evidence = deadlineEvidence(originals);
+        var zone = ZoneId.systemDefault();
+        var marked = HomeworkDates.explainMarked(evidence, zone, markers);
+        return learnedSignup && marked.proofs().isEmpty() ? HomeworkTiming.signupDeadline(evidence, zone, learned.timing()) : marked;
     }
 
     DeadlineBasis deadlineBasis(Entry entry, ItemRules rules, CourseRoster roster) {
@@ -2008,7 +2030,7 @@ final class InboxStore extends SQLiteOpenHelper {
         return originals.stream().map(source -> {
             var platform = source.web() ? ItemRules.Source.WEB : ItemRules.Source.valueOf(source.source().name());
             return new HomeworkDates.Evidence(source.body(), source.timestamp(), platform,
-                    HomeworkTiming.verifiedGroup(platform, source.provenance(), source.timestamp()), source.key());
+                    HomeworkTiming.verifiedGroup(platform, source.provenance(), source.timestamp(), source.context()), source.key());
         })
                 .collect(java.util.stream.Collectors.toList());
     }

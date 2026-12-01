@@ -83,8 +83,58 @@ public final class DeadlineBasisCases {
                 ZONE, List.of(new ItemRules.DeadlineMarker(WECHAT, "预约关门")));
         check(marker.date().exactTime().equals(time("2026-12-01T19:00")) && marker.proofs().equals(List.of(proof(RULE, WECHAT, "rule"))),
                 "a non-homework deadline can point to a configured notice field");
+        signupLearning(verifiedGroup, rule);
         questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void signupLearning(String group, HomeworkTiming.Rule homework) throws Exception {
+        String marker = "报名窗口关闭";
+        var signup = new HomeworkTiming.Rule(Intake.Kind.EVENT, group, marker);
+        String formOne = "https://wj.qq.com/s2/11111/abcd/";
+        String formTwo = "https://wj.qq.com/s2/22222/efgh/";
+        String titleOne = "公共数据实践工作坊";
+        String titleTwo = "声音设计体验工作坊";
+        String page = "https://www.example.org/notice/1.htm";
+        var state = new GeneralItems.State("page1", "https://www.example.org", FIRST, GeneralItems.Status.OPEN);
+        long firstDate = time("2026-12-01T19:00");
+        long secondDate = time("2026-12-02T20:00");
+        var published = SignupMatch.learningPublication("官网" + AnnouncementDetails.ARTICLE_SUFFIX,
+                titleOne + "报名通知\n" + page + "\n报名入口 " + formOne + "\n报名截止时间：2026年12月1日19:00", page,
+                firstDate, FIRST, ZONE, state, formOne);
+        check(published != null && published.key().deadline() == firstDate, "only inspected publication with the same signup form sets the reference");
+        var second = new SignupMatch.Published(new SignupMatch.Key(titleTwo, secondDate), GeneralItems.signupKey(formTwo));
+        var firstCopy = new HomeworkDates.Evidence(titleOne + "报名通知\n" + marker + "：12月1日19:00\n报名入口：" + formOne, FIRST, WECHAT, group, "copy1");
+        var secondCopy = new HomeworkDates.Evidence(titleTwo + "报名通知\n" + marker + "：12月2日20:00\n报名入口：" + formTwo, NEXT, WECHAT, group, "copy2");
+        var samples = new java.util.ArrayList<>(HomeworkTiming.signupSamples(published, List.of(firstCopy), FIRST, ZONE));
+        check(samples.size() == 1 && HomeworkTiming.candidates(samples, ZONE).isEmpty(), "one pair cannot teach the field");
+        samples.addAll(HomeworkTiming.signupSamples(second, List.of(new HomeworkDates.Evidence(secondCopy.body().replace(formTwo, formOne),
+                NEXT, WECHAT, group, "wrong"), secondCopy), FIRST, ZONE));
+        check(samples.size() == 2 && HomeworkTiming.candidates(samples, ZONE).equals(List.of(signup)), "only independent matching forms from the same group teach");
+        var corpus = new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(homework, signup));
+        String message = HomeworkPatterns.request("fixture", corpus).getJSONArray("messages").getJSONObject(1).getString("content");
+        check(message.contains(marker) && !message.contains(group) && !message.contains(titleOne) && !message.contains(formOne),
+                "learning sends only candidate labels, no group, times or links");
+        var learned = HomeworkPatterns.response("{\"rules\":[],\"deadlineLabels\":[\"作答关门时间\"],\"signupDeadlineLabels\":[\"报名窗口关闭\",\"开场时间\"]}", corpus);
+        check(HomeworkPatterns.Rules.read(learned.json().toString()).equals(learned) && learned.timing().equals(Set.of(homework, signup)),
+                "kind survives old rule format and an unproven label is excluded");
+        var later = new HomeworkDates.Evidence("项目交流晚会报名通知\n" + marker + "：明晚八点", NEXT, WECHAT, group, "new");
+        var result = HomeworkTiming.signupDeadline(List.of(later), ZONE, learned.timing());
+        check(result.date().exactTime().equals(time("2026-11-27T20:00")) && result.proofs().equals(List.of(proof(LEARNED_NOTICE, WECHAT, "new"))),
+                "new original uses its own post time and points to the original");
+        var otherGroup = new HomeworkDates.Evidence(later.body(), NEXT, WECHAT, "b".repeat(64), "other");
+        var question = new HomeworkDates.Evidence(later.body() + "？", NEXT, WECHAT, group, "question");
+        var conflict = new HomeworkDates.Evidence(later.body().replace("八点", "九点"), NEXT, WECHAT, group, "conflict");
+        check(HomeworkTiming.signupDeadline(List.of(otherGroup, question), ZONE, learned.timing()).date() == null
+                        && HomeworkTiming.signupDeadline(List.of(later, conflict), ZONE, learned.timing()).equals(DeadlineBasis.conflict()),
+                "other groups, questions and conflicting notices do not provide a clock");
+        String label = "同名活动群";
+        String named = AgendaSource.groupKey(Intake.Source.WECHAT, label);
+        String receipts = AgendaSource.withReceipt(named, NEXT, group, NEXT);
+        check(HomeworkTiming.verifiedGroup(WECHAT, receipts, NEXT, label).equals(group)
+                        && HomeworkTiming.verifiedGroup(WECHAT, receipts, NEXT, "其他群").isEmpty()
+                        && HomeworkTiming.verifiedGroup(WECHAT, AgendaSource.withReceipt(receipts, NEXT, "b".repeat(64), NEXT), NEXT, label).isEmpty(),
+                "use the one verified conversation alongside the visible group, with no match when two are possible");
     }
 
     private static void questions(DeadlineBasis merged, DeadlineBasis revised, DeadlineBasis corrected, DeadlineBasis restored,

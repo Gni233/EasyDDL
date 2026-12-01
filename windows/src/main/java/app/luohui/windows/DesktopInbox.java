@@ -526,12 +526,15 @@ final class DesktopInbox {
         if (item.due == null && item.general.deadlineDay() != null && !item.general.status().sourceClosed()) {
             return DeadlineBasis.stored(item.general.dateOnlyDeadline());
         }
-        if (item.kind != Kind.HOMEWORK && (!rules.hasDeadlineMarker(item.kind) || item.attention
+        boolean learnedSignup = item.kind == Kind.EVENT && item.due == null && homeworkPatterns.knowsSignupDeadline();
+        if (item.kind != Kind.HOMEWORK && ((!rules.hasDeadlineMarker(item.kind) && !learnedSignup) || item.attention
                 || item.general.allDay() != null || item.general.status().sourceClosed())) return DeadlineBasis.empty();
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : rules.deadlineMarkers(itemFacts(item, roster, null));
-        return item.kind == Kind.HOMEWORK ? homeworkDeadline(item, markers)
-                : HomeworkDates.explainMarked(deadlineEvidence(item), zone, markers);
+        if (item.kind == Kind.HOMEWORK) return homeworkDeadline(item, markers);
+        var originals = deadlineEvidence(item);
+        var marked = HomeworkDates.explainMarked(originals, zone, markers);
+        return learnedSignup && marked.proofs().isEmpty() ? HomeworkTiming.signupDeadline(originals, zone, homeworkPatterns.timing()) : marked;
     }
 
     DeadlineBasis deadlineBasis(Item item, CourseRoster roster) {
@@ -730,7 +733,11 @@ final class DesktopInbox {
         var timing = new ArrayList<HomeworkTiming.Sample>();
         long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         for (Item item : items) {
-            if (item.sample || item.kind != Kind.HOMEWORK) continue;
+            if (item.sample) continue;
+            if (item.kind == Kind.EVENT && item.updated >= since && rule.includesKind(Kind.EVENT)) {
+                timing.addAll(signupTiming(item, since));
+            }
+            if (item.kind != Kind.HOMEWORK) continue;
             boolean formal = HomeworkMerge.official(item);
             if (formal) {
                 titles.add(item.title);
@@ -745,6 +752,17 @@ final class DesktopInbox {
             }
         }
         return HomeworkPatterns.corpus(notices, titles, examples, timing, zone);
+    }
+
+    private List<HomeworkTiming.Sample> signupTiming(Item item, long since) {
+        if (item.due == null || item.attention || item.general.status() != GeneralItems.Status.OPEN) return List.of();
+        var latest = item.evidence.stream().filter(original -> original.channel == Channel.WEB && !original.approximate
+                        && original.time >= since && SignupMatch.inspected(original.origin))
+                .max(java.util.Comparator.comparingLong(Evidence::time)).orElse(null);
+        if (latest == null) return List.of();
+        var proof = SignupMatch.learningPublication(latest.origin, latest.body, latest.link, item.due, latest.time, zone,
+                item.general, item.link);
+        return proof == null ? List.of() : HomeworkTiming.signupSamples(proof, deadlineEvidence(item), since, zone);
     }
 
     void saveHomeworkPatterns(HomeworkPatterns.Rules learned) throws Exception {
@@ -1469,12 +1487,16 @@ final class DesktopInbox {
             boolean publisherTime = replacedClock || old.general.status().awaitingDeadline() || old.general.deadlineDay() != null
                     || candidate.kind() != Kind.EVENT && resolved.state().articleDecision();
             var change = AgendaActivity.transition(previous, resolved, publisherTime ? input.time : now);
-            if (change != null && replacedClock && change.before() == null && itemRules.hasDeadlineMarker(old.kind)) {
+            if (change != null && replacedClock && change.before() == null) {
                 change = change.withPreviousDate(recoveredDeadline(old, itemRules, CourseRoster.read(directory(), now)));
             }
             recordActivity(events, old.id, change);
         } else if (chatOutcome != null) {
-            recordActivity(events, old.id, AgendaActivity.transition(previous, resolved, input.time, ItemRules.Source.valueOf(input.channel.name())));
+            var change = AgendaActivity.transition(previous, resolved, input.time, ItemRules.Source.valueOf(input.channel.name()));
+            if (change != null && change.before() == null) {
+                change = change.withPreviousDate(recoveredDeadline(old, itemRules, CourseRoster.read(directory(), now)));
+            }
+            recordActivity(events, old.id, change);
         }
         if (old == null) {
             working.add(new Item(id, candidate.kind(), candidate.title(), identity, resolved.due(), resolved.link(), input.time,

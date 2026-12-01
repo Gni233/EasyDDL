@@ -1350,8 +1350,8 @@ public final class MainActivity extends Activity {
         LinearLayout provider = ui.panel(Paper.SURFACE);
         ModelClient.Configuration config = model.configuration();
         ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
-        ui.add(provider, ui.text(config.url().isEmpty() ? "连接兼容模型后可生成汇入规则并学习作业通知样式。" :
-                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条作业规则", 13, Paper.MUTED, false), 4);
+        ui.add(provider, ui.text(config.url().isEmpty() ? "连接模型后可生成汇入规则，并从已核对的通知学习。" :
+                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条通知规则", 13, Paper.MUTED, false), 4);
         var modelOptions = ui.row();
         modelOptions.addView(ui.button("配置兼容模型", false, this::configureModel));
         ui.marginButton(modelOptions, ui.button("模型用量", false, () -> new AlertDialog.Builder(this)

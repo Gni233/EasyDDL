@@ -54,6 +54,22 @@ public final class SignupMatch {
 
     public static boolean inspected(String origin) { return origin.endsWith(AnnouncementDetails.ARTICLE_SUFFIX); }
 
+    public static Published learningPublication(String origin, String body, String link, Long due, long observedAt, ZoneId zone,
+                                                GeneralItems.State state, String action) {
+        if (state.status() != GeneralItems.Status.OPEN || state.reference().isEmpty() || state.publisher().isEmpty()
+                || !state.publisher().equals(GeneralItems.origin(link))) return null;
+        var proof = stored(origin, body, link, due, observedAt, zone);
+        return proof != null && proof.form() != null && proof.form().equals(GeneralItems.signupKey(action)) ? proof : null;
+    }
+
+    static boolean learningCopy(String original, Published proof) {
+        var links = Intake.signupLinks(original);
+        if (links.size() != 1 || !proof.form().equals(GeneralItems.signupKey(links.get(0)))) return false;
+        var lines = HEADLINE_BREAK.split(original.strip(), 2);
+        if (lines.length == 2 && PREFIX.matcher(Intake.normalize(lines[0])).matches()) lines = HEADLINE_BREAK.split(lines[1], 2);
+        return lines.length == 2 && proof.key().title().equals(reviewTitle(lines[0]));
+    }
+
     static Key linked(String body, String action, long observedAt, ZoneId zone) {
         String form = GeneralItems.signupKey(action);
         if (form == null) return null;
