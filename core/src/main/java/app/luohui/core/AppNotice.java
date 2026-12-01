@@ -227,7 +227,7 @@ public final class AppNotice {
     }
 
     public static Request request(String spoken) {
-        var command = COMMAND.matcher(spoken.strip());
+        var command = COMMAND.matcher(ChatGroups.intakeTargets(spoken.strip()));
         return command.matches() ? sourceClause(command.group(1).strip()) : null;
     }
 
@@ -242,7 +242,7 @@ public final class AppNotice {
     }
 
     public static List<Request> requests(String spoken) {
-        String text = spoken.strip();
+        String text = ChatGroups.intakeTargets(spoken.strip());
         Request whole = request(text);
         if (!COMMAND.matcher(text).matches()) return List.of();
         var result = new ArrayList<Request>();

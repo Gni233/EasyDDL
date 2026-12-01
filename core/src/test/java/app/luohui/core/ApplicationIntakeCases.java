@@ -70,6 +70,7 @@ public final class ApplicationIntakeCases {
         verifyConjunctiveKeywords();
         verifyFirstNamedChatIntake();
         verifyFirstConnectorIntake();
+        verifyUnquotedChatTargets();
         System.out.println("PASS routed application spans, individually specified and shared scopes, source coverage, link masking and merged intake preview");
     }
 
@@ -153,6 +154,69 @@ public final class ApplicationIntakeCases {
         var requests = input == null ? List.<AppNotice.Request>of() : input.local();
         return requests.isEmpty() ? InstructionPlan.local(instruction, before)
                 : AppNotice.localCombined(requests, before, List.of()).plan();
+    }
+
+    private static void verifyUnquotedChatTargets() throws Exception {
+        var defaults = Intake.Rule.defaults();
+        var fresh = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty(),
+                false, List.of(), java.util.Map.of(), true);
+        var existing = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+        var qq = Intake.Source.QQ;
+        var wechat = Intake.Source.WECHAT;
+        String exact = "只汇入指定 QQ 群 C 语言作业";
+        for (String text : List.of(exact, "汇入 QQ 群 C 语言 的 作业", "汇入 QQ 群「C 语言」的作业")) {
+            var rule = connectorPlan(text, fresh).prepare().rule();
+            require(rule.chatRoutes(qq, "C 语言").stream().anyMatch(route -> route.kinds().equals(Set.of(Intake.Kind.HOMEWORK)))
+                            && rule.chatRoutes(qq, "C 语言旁听").isEmpty() && rule.chatRoutes(qq, "").isEmpty(),
+                    "clear bare and quoted names produce the same verified QQ scope");
+        }
+        var modeled = InstructionPlan.model("fixture", exact, fresh, ignored -> {
+            throw new AssertionError("a completely grounded command does not require a model fallback");
+        });
+        require(modeled.prepare().rule().chatRoutes(qq, "其他群").isEmpty(), "the same exact local scope is used in model mode");
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var modeledAddition = InstructionPlan.model("fixture", "再收 QQ 群 C 语言的作业", fresh, input -> {
+            String scope = input.getJSONArray("messages").getJSONObject(1).getString("content");
+            require(scope.contains("「C 语言」"), "model routing and compilation see the grounded exact name");
+            return switch (requests.getAndIncrement()) {
+                case 0 -> "{\"routes\":[\"INTAKE\"]}";
+                case 1 -> "{\"additions\":[{\"source\":\"QQ\",\"groups\":[\"C 语言\"],\"kinds\":[\"HOMEWORK\"],\"keywords\":[]}]}";
+                default -> throw new AssertionError("unexpected model stage");
+            };
+        }).prepare().rule();
+        require(requests.get() == 2 && modeledAddition.chatRoutes(qq, "C 语言").size() == 1
+                        && modeledAddition.chatRoutes(qq, "").isEmpty(), "modeled intake also retains only the named target");
+        for (String uncertain : List.of("只汇入指定 QQ 群的作业", "只汇入指定 QQ 群 C 语言或者软件测试的作业",
+                "汇入 QQ 群 C 语言作业", "汇入 QQ 群「C 语言的作业")) {
+            try {
+                AppNotice.requests(uncertain);
+                throw new AssertionError("unclear group target reached the ordinary application router");
+            } catch (IllegalArgumentException expected) { require(expected.getMessage().contains("完整群名"), "single recovery hint"); }
+            try {
+                InstructionPlan.model("fixture", uncertain, fresh, ignored -> {
+                    throw new AssertionError("unclear group target reached the configured model");
+                });
+                throw new AssertionError("unclear group target produced a rule");
+            } catch (IllegalArgumentException expected) { require(expected.getMessage().contains("完整群名"), "same hint in model mode"); }
+        }
+        for (String general : List.of("汇入所有 QQ 群的作业", "汇入QQ群作业", "汇入 QQ 群最近发布的作业")) {
+            require(!connectorPlan(general, fresh).prepare().rule().chatRoutes(qq, "其他群").isEmpty(),
+                    "an explicitly platform-wide or plainly generic message retains its scope");
+        }
+        var additive = connectorPlan("再收 QQ 群 C 语言的作业", existing).prepare().rule();
+        require(additive.forSource(qq).equals(defaults.forSource(qq)), "an existing authorized broad route stays available during an addition");
+        var course = connectorPlan("汇入 QQ 群 C 语言的作业和学习通的作业", fresh).prepare();
+        require(course.connections().course() == IntakeConnections.Course.CHAOXING && course.rule().chatRoutes(qq, "其他群").isEmpty(),
+                "the other explicit connector remains in the same confirmation");
+        var homeworkGroup = connectorPlan("汇入 QQ 群 作业交流 的作业", fresh).prepare().rule();
+        require(homeworkGroup.chatRoutes(qq, "作业交流").size() == 1 && homeworkGroup.chatRoutes(qq, "其他群").isEmpty(),
+                "an explicit linker preserves topic words inside a group name");
+        var filter = connectorPlan("汇入微信群 物理实验的作业，关键词是光路，排除转发", fresh).prepare().rule();
+        require(filter.chatRoutes(wechat, "物理实验").stream().anyMatch(route -> route.keywords().equals(List.of("光路"))
+                        && route.excludedKeywords().equals(List.of("转发"))), "the unquoted name does not absorb filters");
+        var term = connectorPlan("汇入本学期 QQ 课程群作业，再收微信群 物理实验的作业", fresh).prepare().rule();
+        require(term.usesAutomaticQqCourses() && term.chatRoutes(wechat, "别的实验群").isEmpty(),
+                "semester matching and unrelated-group rejection coexist");
     }
 
     private static void verifyLocal(ApplicationIntake.Input input) {

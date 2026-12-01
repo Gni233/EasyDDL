@@ -24,6 +24,26 @@ public final class ChatGroups {
     private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");
     private static final Pattern GROUP = Pattern.compile("^(qq|微信)\\s*(?:群聊|群)\\s*");
     static final Pattern NAMED_GROUP = Pattern.compile("(?:qq|微信)\\s*群(?:聊)?\\s*([「『“\"][^」』”\"]+[」』”\"])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern INTAKE_COMMAND = Pattern.compile("^\\s*(?:(?:请|帮我|我想|我希望|以后|今后|后续|顺便|另外|同时)\\s*)*"
+            + "(?:(?:只|仅|再|也|还)\\s*)?(?:汇入|接入|同步|收录|收集|跟进|留意|关注|盯着|追加|新增|收(?=\\s*(?:指定|qq|微信)))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern GROUP_TOKEN = Pattern.compile("https?://[^\\s<>「」『』“”\"，。；、！？]+|[「『“\"][^」』”\"\\r\\n]*[」』”\"]"
+            + "|(?<platform>(?<![a-z0-9_./-])(?:qq|微信)\\s*群(?:聊(?!天))?)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SPECIFIC_TARGET = Pattern.compile("(?:指定|具体|特定|这个|那个|某个|该)\\s*$");
+    private static final Pattern GENERAL_TARGET = Pattern.compile("(?:所有|全部|每个|各个|任意|不限)\\s*$");
+    private static final String INTAKE_TOPIC = "(?:课程作业|作业|课后练习|习题|实验报告|活动报名|报名|资料|会议|例会|日程|公告|排班|工单|审批|通知|消息)";
+    private static final String BARE_GROUP_NAME = "(?<name>[\\p{L}\\p{N} +#_.()（）-]{2,60}?)";
+    private static final Pattern GROUP_CLAUSE_END = Pattern.compile("[，,、。；;！？!?\\r\\n]|(?:和|与|及|以及|还有|同时)\\s*"
+            + "(?=(?:指定\\s*)?(?:qq|微信|国科大在线|学习通|超星|网页|网站|日历))", Pattern.CASE_INSENSITIVE);
+    private static final Pattern GROUP_WITH_TOPIC = Pattern.compile(BARE_GROUP_NAME + "\\s*的\\s*(?=" + INTAKE_TOPIC + ")");
+    private static final Pattern SPECIFIED_HOMEWORK = Pattern.compile(BARE_GROUP_NAME + "\\s*作业(?:通知)?");
+    private static final Pattern GENERAL_GROUP_TOPIC = Pattern.compile("^(?:的|里|中|内|聊天|最近|刚刚|今天|昨天|历史|全体|全部|所有|不限)"
+            + "|^(?:(?:新发布|发布|发(?:布|来)?|新的?)\\s*的?\\s*)?" + INTAKE_TOPIC
+            + "(?:通知|提醒|消息)?(?=$|\\s|等|(?:和|与|及)\\s*" + INTAKE_TOPIC + ")");
+    private static final Pattern GENERAL_GROUP_LABEL = Pattern.compile("(?:(?:里|中|内|里面)?(?:最近|刚刚|今天|昨天|刚|新|最新)?"
+            + "(?:发(?:布|来)?|新|最新|所有|全部)?)");
+    private static final Pattern UNCLEAR_BARE_NAME = Pattern.compile("(?:以及|还有|或者|另一个|同时|都收|只收|(?<=\\p{L})[和与及或](?=\\p{L}))");
+    private static final Pattern UNCLEAR_HOMEWORK_BOUNDARY = Pattern.compile("作业|已提交|新发布|的");
 
     public record Addition(Source source, List<String> groups, Intake.Scope scope, boolean exclusive, boolean requiresCourseMatch) {
         public Addition(Source source, List<String> groups, Intake.Scope scope) { this(source, groups, scope, false, false); }
@@ -184,6 +204,46 @@ public final class ChatGroups {
     }
 
     private ChatGroups() {}
+
+    static String intakeTargets(String instruction) {
+        if (!INTAKE_COMMAND.matcher(instruction).find()) return instruction;
+        var scan = GROUP_TOKEN.matcher(instruction);
+        var normalized = new StringBuilder();
+        int copied = 0;
+        while (scan.find()) {
+            if (scan.group("platform") == null || GENERAL_TARGET.matcher(instruction).region(0, scan.start()).find()) continue;
+            int nameStart = scan.end();
+            while (nameStart < instruction.length() && (instruction.charAt(nameStart) == ' '
+                    || instruction.charAt(nameStart) == '\t' || Character.isSpaceChar(instruction.charAt(nameStart)))) nameStart++;
+            if (nameStart < instruction.length() && "「『“\"".indexOf(instruction.charAt(nameStart)) >= 0) {
+                if (NAMED_GROUP.matcher(instruction).region(scan.start(), instruction.length()).lookingAt()) continue;
+                throw groupNameNeeded();
+            }
+            var selector = SPECIFIC_TARGET.matcher(instruction).region(0, scan.start());
+            boolean specific = selector.find();
+            var boundary = GROUP_CLAUSE_END.matcher(instruction).region(nameStart, instruction.length());
+            int end = boundary.find() ? boundary.start() : instruction.length();
+            var clause = instruction.substring(nameStart, end).trim();
+            var linked = GROUP_WITH_TOPIC.matcher(clause);
+            var homework = SPECIFIED_HOMEWORK.matcher(clause);
+            boolean hasLinker = linked.lookingAt();
+            String name = hasLinker ? linked.group("name").trim()
+                    : specific && nameStart > scan.end() && homework.matches() ? homework.group("name").trim() : "";
+            if (GENERAL_GROUP_LABEL.matcher(key(name)).matches()) name = "";
+            if (!specific && name.isEmpty() && (clause.isEmpty() || GENERAL_GROUP_TOPIC.matcher(clause).find())) continue;
+            if (key(name).length() < 2 || UNCLEAR_BARE_NAME.matcher(name).find()
+                    || !hasLinker && UNCLEAR_HOMEWORK_BOUNDARY.matcher(name).find()) throw groupNameNeeded();
+            if (specific) normalized.append(instruction, copied, selector.start());
+            normalized.append(instruction, specific ? scan.start() : copied, nameStart).append('「').append(name).append('」');
+            if (!hasLinker) normalized.append('的');
+            copied = nameStart + name.length();
+        }
+        return copied == 0 ? instruction : normalized.append(instruction, copied, instruction.length()).toString();
+    }
+
+    private static IllegalArgumentException groupNameNeeded() {
+        return new IllegalArgumentException("请用「」标出完整群名，例如“只汇入 QQ 群「C 语言」的作业”。");
+    }
 
     public static boolean supports(Source source) { return source == Source.QQ || source == Source.WECHAT; }
 

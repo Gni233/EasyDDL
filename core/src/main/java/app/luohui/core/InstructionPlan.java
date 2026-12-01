@@ -440,7 +440,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static InstructionPlan local(String instruction, Snapshot before, AgendaQuery previous) {
         String original = validate(instruction);
-        String text = validate(PREFIX.matcher(original).replaceFirst(""));
+        String text = validate(ChatGroups.intakeTargets(PREFIX.matcher(original).replaceFirst("")));
         var resumed = addressFollowUp(text, before);
         if (resumed != null) return resumed;
         var learned = before.memory.learnAlias(text);
@@ -546,7 +546,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         String original = validate(instruction);
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
-        String text = validate(itemHint ? original.substring(prefix.end()) : original);
+        String requestText = itemHint ? original.substring(prefix.end()) : original;
+        String text = validate(ChatGroups.intakeTargets(requestText));
+        if (!itemHint && !text.equals(requestText)
+                && ApplicationIntake.initialConnectorRequests(text).stream().anyMatch(AppNotice.Request::namedChat)) {
+            return local(original, before, previous);
+        }
         var resumed = addressFollowUp(text, before);
         if (resumed != null) return resumed;
         var learned = before.memory.learnAlias(text);

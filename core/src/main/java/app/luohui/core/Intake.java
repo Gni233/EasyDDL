@@ -641,6 +641,7 @@ public final class Intake {
     private Intake() {}
 
     public static Rule interpret(String instruction, Rule current) {
+        instruction = ChatGroups.intakeTargets(instruction);
         String phrase = normalize(instruction);
         if (phrase.isEmpty()) throw new IllegalArgumentException("请输入汇入要求。");
         if (ChatGroups.stopping(instruction)) return ChatGroups.stopRequest(current, instruction).localTarget().applyTo(current);

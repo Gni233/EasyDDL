@@ -73,6 +73,7 @@ public final class ApplicationIntake {
 
     private static Input input(String instruction, Iterable<String> localNames, boolean includeIndependentConnectors) {
         if (!mayRoute(instruction)) return null;
+        instruction = ChatGroups.intakeTargets(instruction);
         StringBuilder masked = new StringBuilder();
         var links = new ArrayList<Link>();
         var addresses = ADDRESS.matcher(instruction);
