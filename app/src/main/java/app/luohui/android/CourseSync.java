@@ -8,6 +8,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseNoticeChecks;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.HomeworkDates;
@@ -41,6 +42,8 @@ final class CourseSync {
         }
         boolean verified() { return state == State.READY || checked > 0; }
     }
+
+    record NoticeReview(CourseBackfill.Target target, String scope, Map<Long, String> keys) {}
 
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
@@ -97,12 +100,13 @@ final class CourseSync {
     CourseChecks.Detail checkDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {
         if (item == null || item.demo() || item.kind() != Intake.Kind.HOMEWORK) return null;
         boolean pendingLink = CourseLinks.assignmentKey(item.link()) == null;
-        var provider = pendingLink ? pendingCourseProvider(item, rule, now) : provider(item.link());
+        if (pendingLink) return noticeDetail(item, rule, checking, now);
+        var provider = provider(item.link());
         if (provider == null) return null;
         var zone = ZoneId.systemDefault();
         String state = state(provider);
         CourseChecks.Condition condition;
-        if (!pendingLink && !rule.courseHomework(provider)
+        if (!rule.courseHomework(provider)
                 && CourseReview.target(provider, item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone)) == null) {
             condition = CourseChecks.Condition.OUTSIDE;
         } else if (checking == provider || CourseSyncJob.checking(provider)) condition = CourseChecks.Condition.CHECKING;
@@ -110,19 +114,77 @@ final class CourseSync {
         else if (state.equals(State.UNAVAILABLE.name()) || state.equals(State.PARTIAL.name())) condition = CourseChecks.Condition.UNAVAILABLE;
         else if (!hasSession(provider)) condition = CourseChecks.Condition.CONNECT;
         else condition = CourseChecks.Condition.WAITING;
-        return pendingLink ? new CourseChecks.Detail(provider, null, condition, true)
-                : CourseChecks.detail(context.getFilesDir().toPath(), provider, item.link(), now, zone, condition);
+        return CourseChecks.detail(context.getFilesDir().toPath(), provider, item.link(), now, zone, condition);
     }
 
-    private Provider pendingCourseProvider(InboxStore.Entry item, Intake.Rule rule, long now) {
-        if (item.updated() < CourseReview.cutoff(now, ZoneId.systemDefault())) return null;
+    private CourseChecks.Detail noticeDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {
+        var review = noticeReview(item, rule, now);
+        if (review == null) return null;
+        var provider = review.target().provider();
+        var outcome = noticeChecks().get(review.keys().get(item.id()), now);
+        CourseChecks.Condition condition;
+        if (checking == provider || CourseSyncJob.checking(review.target())) condition = CourseChecks.Condition.CHECKING;
+        else if (state(provider).equals(State.LOGIN.name())) condition = CourseChecks.Condition.LOGIN;
+        else if (!hasSession(provider)) condition = CourseChecks.Condition.CONNECT;
+        else condition = CourseChecks.Condition.WAITING;
+        return new CourseChecks.Detail(provider, null, condition, true, outcome);
+    }
+
+    NoticeReview noticeReview(InboxStore.Entry item, Intake.Rule rule, long now) {
+        if (item == null || item.demo() || item.kind() != Intake.Kind.HOMEWORK || CourseLinks.assignmentKey(item.link()) != null
+                || item.updated() < CourseReview.cutoff(now, ZoneId.systemDefault())) return null;
         var checkedGroups = CourseChatGroups.verifiedTargets(context, rule, CourseChatGroups.roster(context));
         try (var inbox = new InboxStore(context)) {
             var target = inbox.courseBackfillTarget(item.id(), checkedGroups, now);
-            if (target == null) return null;
-            var provider = target.provider();
-            return rule.courseHomework(provider) || CourseReview.includes(reviewCourses(rule, provider), target.course())
-                    ? provider : null;
+            if (target == null || !CourseReview.exactClass(target.course())) return null;
+            var reviewed = reviewCourses(rule, target.provider());
+            if (!noticeAllowed(rule, target, reviewed)) return null;
+            String scope = CourseReview.scope(rule, target.provider(), reviewed);
+            var keys = inbox.courseNoticeKeys(checkedGroups, scope, now).get(target);
+            return keys == null || !keys.containsKey(item.id()) ? null : new NoticeReview(target, scope, Map.copyOf(keys));
+        }
+    }
+
+    List<NoticeReview> noticeReviews(Intake.Rule rule, Provider provider, Set<String> reviewed, long now) {
+        String scope = CourseReview.scope(rule, provider, reviewed);
+        var groups = CourseChatGroups.verifiedTargets(context, rule, CourseChatGroups.roster(context));
+        try (var inbox = new InboxStore(context)) {
+            var plans = new ArrayList<NoticeReview>();
+            inbox.courseNoticeKeys(groups, scope, now).forEach((target, keys) -> {
+                if (target.provider() == provider && noticeAllowed(rule, target, reviewed)) {
+                    plans.add(new NoticeReview(target, scope, Map.copyOf(keys)));
+                }
+            });
+            return plans;
+        }
+    }
+
+    static boolean noticeAllowed(Intake.Rule rule, CourseBackfill.Target target, Set<String> reviewed) {
+        return rule.courseHomework(target.provider()) || CourseReview.includes(reviewed, target.course());
+    }
+
+    CourseNoticeChecks noticeChecks() { return new CourseNoticeChecks(context.getFilesDir().toPath(), ZoneId.systemDefault()); }
+
+    long noticeDue(NoticeReview review, CourseNoticeChecks checks, long now) {
+        long earliest = Long.MAX_VALUE;
+        for (String key : review.keys().values()) {
+            var last = checks.get(key, now);
+            if (last == null) return now;
+            if (last.result() == CourseNoticeChecks.Result.INCOMPLETE) earliest = Math.min(earliest, last.at() + RETRY);
+        }
+        return earliest;
+    }
+
+    void noticeSession(NoticeReview review, State state) {
+        String key = review.target().provider().name();
+        if (state == State.LOGIN) {
+            values.edit().putString(key + ".state", State.LOGIN.name()).apply();
+        } else if (state == State.READY) {
+            var edit = values.edit().putLong(key + ".catalog", System.currentTimeMillis());
+            if (this.state(review.target().provider()).equals(State.LOGIN.name())) edit.remove(key + ".state");
+            if (!values.contains(key + ".scope")) edit.putString(key + ".scope", CourseProgress.hash(review.scope()))
+                    .putLong(key + ".next", System.currentTimeMillis() + INTERVAL);
+            edit.apply();
         }
     }
 
@@ -349,6 +411,68 @@ final class CourseSync {
         });
     }
 
+    static void saveNoticeAssessments(Context context, List<NoticeReview> plans, CourseBackfill.Coverage coverage,
+                                      boolean focused, Consumer<List<AgendaSelection.Ref>> done) {
+        if (plans.isEmpty()) { done.accept(List.of()); return; }
+        var app = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            var refs = new ArrayList<AgendaSelection.Ref>();
+            var sync = new CourseSync(app);
+            var preferences = new Preferences(app);
+            long now = System.currentTimeMillis();
+            try (var inbox = new InboxStore(app)) {
+                for (var plan : plans) {
+                    var target = plan.target();
+                    boolean complete = coverage.complete(target);
+                    if (!focused && !complete) continue;
+                    var rule = preferences.rule();
+                    var reviewed = sync.reviewCourses(rule, target.provider());
+                    if (!noticeAllowed(rule, target, reviewed)) continue;
+                    java.util.function.Supplier<List<AgendaSelection.Ref>> save = () ->
+                            sync.saveNoticeAssessment(inbox, plan, preferences.rule(), coverage, complete, now);
+                    var saved = reviewed.isEmpty()
+                            ? preferences.withCurrentCourseScope(target.provider(), plan.scope(), save, List.of())
+                            : preferences.withCurrentCourseReview(target.provider(), plan.scope(), reviewed, save, List.of());
+                    refs.addAll(saved);
+                }
+            } catch (RuntimeException unavailable) {
+                System.err.println("Class assignment check unavailable: " + unavailable.getClass().getSimpleName());
+            }
+            main.post(() -> { InboxStore.changed(); done.accept(List.copyOf(refs)); });
+        });
+    }
+
+    private List<AgendaSelection.Ref> saveNoticeAssessment(InboxStore inbox, NoticeReview plan, Intake.Rule rule,
+                                                           CourseBackfill.Coverage coverage, boolean complete, long now) {
+        var target = plan.target();
+        var groups = CourseChatGroups.verifiedTargets(context, rule, CourseChatGroups.roster(context));
+        var current = inbox.courseNoticeKeys(groups, plan.scope(), now).get(target);
+        if (current == null) return List.of();
+        current.entrySet().removeIf(entry -> !entry.getValue().equals(plan.keys().get(entry.getKey())));
+        if (current.isEmpty()) return List.of();
+        try {
+            var checks = noticeChecks();
+            if (!complete) {
+                checks.record(current.values(), CourseNoticeChecks.Result.INCOMPLETE, now);
+                return List.of();
+            }
+            var rows = coverage.rows(target);
+            var result = inbox.reviewCourseNotices(rows, groups, current.keySet());
+            if (!result.refs().isEmpty()) {
+                inbox.recordCourseChecks(target.provider(), rows, now);
+                var waiting = inbox.courseNoticeKeys(groups, plan.scope(), now).getOrDefault(target, Map.of());
+                current.keySet().retainAll(waiting.keySet());
+            }
+            var outcomes = new LinkedHashMap<String, CourseNoticeChecks.Result>();
+            current.forEach((id, key) -> outcomes.put(key, result.unconfirmed().contains(id)
+                    ? CourseNoticeChecks.Result.STATUS_UNCONFIRMED : CourseNoticeChecks.Result.NO_UNIQUE_MATCH));
+            checks.record(outcomes, now);
+            return result.refs();
+        } catch (IOException unavailable) {
+            return List.of();
+        }
+    }
     static void saveWorkDetail(Context context, String key, String raw) {
         var detail = CourseDiscovery.object(raw);
         if (detail == null) return;

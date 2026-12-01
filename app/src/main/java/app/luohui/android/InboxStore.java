@@ -681,7 +681,10 @@ final class InboxStore extends SQLiteOpenHelper {
                         origin, body, result.id() > 0, timestamp), System.currentTimeMillis());
             }
         }
-        if (conversation != null && result.id() > 0 && full.courseGroup(source, group)) CourseSyncJob.schedule(context);
+        if (conversation != null && result.id() > 0) {
+            var item = find(result.id());
+            if (item != null && item.kind() == Intake.Kind.HOMEWORK) CourseSyncJob.schedule(context);
+        }
         if (result.added()) {
             new Preferences(context).recordNotification(source, System.currentTimeMillis());
             changed();
@@ -2677,6 +2680,28 @@ final class InboxStore extends SQLiteOpenHelper {
         return CourseBackfill.reviewTarget(backfillLocals(items, checkedGroups, cutoff), id, zone, now);
     }
 
+    Map<CourseBackfill.Target, Map<Long, String>> courseNoticeKeys(Map<String, String> checkedGroups, String scope, long now) {
+        var zone = ZoneId.systemDefault();
+        long cutoff = CourseReview.cutoff(now, zone);
+        var items = query("kind = 'HOMEWORK' AND demo = 0 AND updated >= ?", new String[]{Long.toString(cutoff)}, "id");
+        var targets = CourseBackfill.reviewTargets(backfillLocals(items, checkedGroups, cutoff), zone, now);
+        var grouped = new LinkedHashMap<CourseBackfill.Target, Map<Long, String>>();
+        for (var item : items) {
+            var target = targets.get(item.id());
+            if (target != null && CourseReview.exactClass(target.course())) grouped.computeIfAbsent(target, ignored -> new LinkedHashMap<>())
+                    .put(item.id(), courseNoticeKey(item, target, scope));
+        }
+        return grouped;
+    }
+
+    private String courseNoticeKey(Entry item, CourseBackfill.Target target, String scope) {
+        String sources = evidence(item.id()).stream().map(original -> original.key() + '\t' + String.join(",",
+                        new java.util.TreeSet<>(AgendaSource.receipts(original.provenance(), original.timestamp()).keySet())))
+                .sorted().collect(java.util.stream.Collectors.joining("\n"));
+        return CourseProgress.hash(target.provider().name() + '\n' + target.course() + '\n' + item.id() + '\n'
+                + item.updated() + '\n' + item.title() + '\n' + item.due() + '\n' + preferences.homeworkPatterns().fingerprint() + '\n' + scope + '\n' + sources);
+    }
+
     private List<CourseBackfill.Local> backfillLocals(List<Entry> items, Map<String, String> checkedGroups, long cutoff) {
         var candidates = new ArrayList<CourseBackfill.Local>();
         var learned = preferences.homeworkPatterns();
@@ -2714,6 +2739,17 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) {
+        return saveCourseBackfill(rows, checkedGroups, completeRun, null).refs();
+    }
+
+    record NoticeBackfill(List<AgendaSelection.Ref> refs, Set<Long> unconfirmed) {}
+
+    NoticeBackfill reviewCourseNotices(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, Set<Long> focusedItems) {
+        return saveCourseBackfill(rows, checkedGroups, false, focusedItems);
+    }
+
+    private NoticeBackfill saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                              boolean completeRun, Set<Long> focusedItems) {
         var database = getWritableDatabase();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
@@ -2721,15 +2757,16 @@ final class InboxStore extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         long cutoff = CourseReview.cutoff(now, zone);
         var refs = new ArrayList<AgendaSelection.Ref>();
+        CourseBackfill.Matches matches;
         database.beginTransaction();
         try {
             var items = query("kind = 'HOMEWORK' AND demo = 0", null, "id");
             if (items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
                 database.setTransactionSuccessful();
-                return List.of();
+                return new NoticeBackfill(List.of(), Set.of());
             }
             items.forEach(item -> current.put(item.id(), item));
-            CourseBackfill.restoredRows(syncWorkspace(database), rows, preferences.rule()).forEach((identity, work) -> {
+            if (focusedItems == null) CourseBackfill.restoredRows(syncWorkspace(database), rows, preferences.rule()).forEach((identity, work) -> {
                 var item = find(database, "item_key", identity);
                 if (item != null && current.containsKey(item.id()) && item.updated() >= cutoff && item.link() == null) {
                     attachCourseRow(database, item, work, zone, dismissed, refs);
@@ -2737,7 +2774,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             });
             var candidates = backfillLocals(new ArrayList<>(current.values()), checkedGroups, cutoff);
-            for (var binding : CourseBackfill.match(candidates, rows, zone, now, completeRun).entrySet()) {
+            matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun);
+            for (var binding : matches.bindings().entrySet()) {
+                if (focusedItems != null && !focusedItems.contains(binding.getKey())) continue;
                 var notice = current.get(binding.getKey());
                 if (notice == null) continue;
                 var work = binding.getValue();
@@ -2762,7 +2801,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally { database.endTransaction(); }
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (!refs.isEmpty()) { changed(); Reminders.schedule(context); }
-        return List.copyOf(refs);
+        return new NoticeBackfill(List.copyOf(refs), matches.unconfirmed());
     }
 
     private void attachCourseRow(SQLiteDatabase database, Entry anchor, CourseBackfill.Work work, ZoneId zone,

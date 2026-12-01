@@ -65,6 +65,8 @@ final class CourseDiscovery {
     private final boolean rosterOnly;
     private final Set<String> reviewedCourses;
     private final Set<String> trackedCourses;
+    private final CourseSync.NoticeReview focusedNotice;
+    private final List<CourseSync.NoticeReview> noticePlans;
     private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
     private final Set<String> missingCourses = new HashSet<>();
     private final Set<String> supplementalCourses = new HashSet<>();
@@ -97,6 +99,7 @@ final class CourseDiscovery {
     private int navigation;
     private int remainingPreviews = CoursePreviews.LIMIT;
     private boolean loading;
+    private boolean pageFailed;
     private boolean partial;
     private boolean currentTerm = true;
     private boolean verifiedPrimary;
@@ -111,27 +114,39 @@ final class CourseDiscovery {
     private CourseRoster roster;
 
     CourseDiscovery(Activity owner, Provider provider, Consumer<Report> result) throws IOException {
-        this(owner, owner.findViewById(android.R.id.content), provider, false, result);
+        this(owner, provider, null, result);
+    }
+
+    CourseDiscovery(Activity owner, Provider provider, CourseSync.NoticeReview notice, Consumer<Report> result) throws IOException {
+        this(owner, owner.findViewById(android.R.id.content), provider, false, notice, result);
     }
 
     CourseDiscovery(Context service, Provider provider, Consumer<Report> result) throws IOException {
-        this(service.getApplicationContext(), null, provider, true, result);
+        this(service, provider, null, result);
     }
 
-    private CourseDiscovery(Context owner, FrameLayout parent, Provider provider, boolean resume, Consumer<Report> result) throws IOException {
+    CourseDiscovery(Context service, Provider provider, CourseSync.NoticeReview notice, Consumer<Report> result) throws IOException {
+        this(service.getApplicationContext(), null, provider, true, notice, result);
+    }
+
+    private CourseDiscovery(Context owner, FrameLayout parent, Provider provider, boolean resume,
+                            CourseSync.NoticeReview notice, Consumer<Report> result) throws IOException {
         this.context = owner.getApplicationContext();
         this.parent = parent;
         this.provider = provider;
         this.result = result;
         this.resume = resume;
+        focusedNotice = notice;
         sync = new CourseSync(owner);
         journal = sync.progress(provider);
         var rule = new Preferences(owner).rule();
         reviewedCourses = sync.reviewCourses(rule, provider);
         trackedCourses = provider == Provider.UCAS && rule.courseHomework(provider) ? sync.trackedCourses(provider) : reviewedCourses;
-        scope = CourseReview.scope(rule, provider, reviewedCourses);
+        scope = notice == null ? CourseReview.scope(rule, provider, reviewedCourses) : notice.scope();
         retryScope = CourseReview.retryScope(rule, provider, reviewedCourses);
-        rosterOnly = reviewedCourses.isEmpty() && CourseSync.rosterOnly(rule, provider);
+        rosterOnly = notice == null && reviewedCourses.isEmpty() && CourseSync.rosterOnly(rule, provider);
+        noticePlans = notice == null && !rosterOnly
+                ? sync.noticeReviews(rule, provider, reviewedCourses, System.currentTimeMillis()) : List.of();
         String raw = CourseSync.asset(owner, "chaoxing-courses.js");
         catalogScript = frames(raw.replace("__LUOHUI_ACTION__", "list"), true);
         allTermsScript = frames(raw.replace("__LUOHUI_ACTION__", "review-all"), true);
@@ -164,7 +179,7 @@ final class CourseDiscovery {
             }
 
             @Override public void onPageFinished(WebView web, String url) {
-                if (!closed && url.equals(view.getUrl())) { loading = false; again(350); }
+                if (!closed && !pageFailed && url.equals(view.getUrl())) { loading = false; again(350); }
             }
 
             @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) {
@@ -208,6 +223,7 @@ final class CourseDiscovery {
     private void navigate(String address, Step next) {
         if (closed) return;
         step = next;
+        pageFailed = false;
         if (!provider.accepts(address) || !CourseLinks.studyPage(address)) { failedPage(); return; }
         since = SystemClock.elapsedRealtime();
         loading = true;
@@ -218,11 +234,11 @@ final class CourseDiscovery {
 
     private void again(long delay) {
         main.removeCallbacks(check);
-        if (!closed) main.postDelayed(check, delay);
+        if (!closed && !pageFailed) main.postDelayed(check, delay);
     }
 
     private void check() {
-        if (closed) return;
+        if (closed || pageFailed) return;
         if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
         long now = SystemClock.elapsedRealtime();
         if (now - started > (assignmentKey == null ? 240_000L : 20_000L)) {
@@ -240,7 +256,7 @@ final class CourseDiscovery {
             case ASSIGNMENTS -> assignmentsScript;
         };
         view.evaluateJavascript(script, raw -> {
-            if (closed || page != navigation || expected != step) return;
+            if (closed || pageFailed || page != navigation || expected != step) return;
             if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
             JSONObject data = object(raw);
             if (data == null) { again(550); return; }
@@ -311,8 +327,15 @@ final class CourseDiscovery {
 
     private void finishPrimaryCatalog() {
         courses.addAll(found.values());
-        sync.catalogReached(provider);
         verifiedPrimary = !partial && currentTerm && courses.stream().noneMatch(course -> course.title().isBlank());
+        if (focusedNotice != null) {
+            sync.noticeSession(focusedNotice, State.READY);
+            courses.removeIf(course -> !verifiedPrimary || !focusedNotice.target().course().equals(course.target()));
+            if (courses.size() != 1) { finish(State.PARTIAL); return; }
+            advance();
+            return;
+        }
+        sync.catalogReached(provider);
         if (provider == Provider.UCAS && verifiedPrimary) {
             roster = CourseRoster.fromCatalog(term, courses.stream().map(course -> new CourseRoster.Card(course.title(), course.target()))
                     .collect(java.util.stream.Collectors.toList()), System.currentTimeMillis());
@@ -375,7 +398,8 @@ final class CourseDiscovery {
         try { roster.save(context.getFilesDir().toPath()); }
         catch (IOException unavailable) { return false; }
         if (before == null || !before.scope().equals(roster.scope()) || !before.targets().equals(roster.targets())) {
-            NotificationCapture.refreshActive(List.of(Intake.Source.QQ));
+            NotificationCapture.refreshActive(List.of(Intake.Source.QQ, Intake.Source.WECHAT));
+            CourseSyncJob.schedule(context);
             InboxStore.changed();
         }
         return true;
@@ -540,6 +564,10 @@ final class CourseDiscovery {
         var classRead = CourseBackfill.classRead(provider, courses.get(courseIndex).target(), courseLists,
                 completeClass ? verifiedRows : courseRows, completeClass);
         classCoverage.add(classRead);
+        if (focusedNotice != null) {
+            settleCourse(classCoverage.complete(focusedNotice.target()), null);
+            return;
+        }
         if (classRead != null && classRead.conflicting()) {
             backfillIncomplete = true;
             settleCourse(false, null);
@@ -557,7 +585,7 @@ final class CourseDiscovery {
     }
 
     private boolean courseStatusOnly() {
-        return !reviewedCourses.isEmpty() || supplementalCourses.contains(courses.get(courseIndex).key());
+        return focusedNotice != null || !reviewedCourses.isEmpty() || supplementalCourses.contains(courses.get(courseIndex).key());
     }
 
     private void settleCourse(boolean complete, CourseBackfill.Target checkpoint) {
@@ -570,13 +598,15 @@ final class CourseDiscovery {
     }
 
     private void failedPage() {
-        if (closed) return;
+        if (closed || pageFailed) return;
+        // An HTTP error can be followed by a page-finished callback for its body.
+        pageFailed = true;
+        main.removeCallbacks(check);
         if (assignmentKey != null) { finish(State.UNAVAILABLE); return; }
         if (step == Step.CATALOG && !seekingTrackedCourses && found.isEmpty()) { finish(State.UNAVAILABLE); return; }
         partial = true;
-        int page = navigation;
         main.post(() -> {
-            if (closed || page != navigation) return;
+            if (closed || !pageFailed) return;
             if (step == Step.CATALOG && seekingTrackedCourses) finishCatalog();
             else if (step == Step.CATALOG) finishPrimaryCatalog();
             else finishCourse(false, false);
@@ -609,6 +639,16 @@ final class CourseDiscovery {
             return;
         }
         boolean current = currentScope();
+        if (focusedNotice != null) {
+            if (state != State.READY) classCoverage.clear();
+            close();
+            var focusedReport = new Report(state, term, checked, 1, 0);
+            if (!current) { result.accept(focusedReport); return; }
+            if (state == State.LOGIN) sync.noticeSession(focusedNotice, state);
+            CourseSync.saveNoticeAssessments(context, List.of(focusedNotice), classCoverage, true,
+                    refs -> result.accept(new Report(focusedReport.state(), focusedReport.term(), focusedReport.checked(), 1, 0, refs)));
+            return;
+        }
         if (current && rosterOnly && state == State.READY && !saveRoster()) {
             state = State.PARTIAL;
             checked = 0;
@@ -649,7 +689,11 @@ final class CourseDiscovery {
                 catch (IOException unavailable) { System.err.println("Course resume progress unavailable"); }
             }
         }
-        result.accept(report);
+        CourseSync.saveNoticeAssessments(context, noticePlans, classCoverage, false, refs -> {
+            for (var ref : refs) recovered.put(ref.id(), ref);
+            result.accept(new Report(report.state(), report.term(), report.checked(), report.total(), report.added(),
+                    List.copyOf(recovered.values())));
+        });
     }
 
     private void clearJournal() {

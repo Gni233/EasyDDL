@@ -25,6 +25,8 @@ public final class CoursePageActivity extends Activity {
     static final String CONNECT = "courseProvider";
     static final String RECOVERY_SCOPE = "courseRecoveryScope";
     static final String RECOVERED = "courseRecovered";
+    static final String NOTICE = "courseNotice";
+    static final String NOTICE_CLASS = "courseNoticeClass";
     private static final int PICK_FILE = 21;
     private WebView page;
     private ValueCallback<Uri[]> fileRequest;
@@ -40,9 +42,12 @@ public final class CoursePageActivity extends Activity {
     private boolean refreshEntry;
     private boolean resolvingDiscovery;
     private boolean visible;
+    private int discoveryGeneration;
     private CourseDiscovery discovery;
     private String recoveryScope;
     private String recovered;
+    private AgendaSelection.Ref notice;
+    private String noticeClass;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -50,6 +55,13 @@ public final class CoursePageActivity extends Activity {
         if (!CourseLinks.coursePage(address)) { finish(); return; }
         provider = CourseSync.provider(address);
         connecting = provider.name().equals(getIntent().getStringExtra(CONNECT));
+        String noticeExtra = getIntent().getStringExtra(NOTICE);
+        if (noticeExtra != null) {
+            var original = AgendaSelection.Opened.stored(noticeExtra);
+            noticeClass = getIntent().getStringExtra(NOTICE_CLASS);
+            if (!connecting || original == null || !app.luohui.core.CourseReview.exactClass(noticeClass)) { finish(); return; }
+            notice = original.ref();
+        }
         recoveryScope = getIntent().getStringExtra(RECOVERY_SCOPE);
         if (saved != null && saved.containsKey(RECOVERED)) {
             recovered = saved.getString(RECOVERED);
@@ -74,7 +86,7 @@ public final class CoursePageActivity extends Activity {
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.weight(bar, heading);
-        String sync = connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
+        String sync = notice != null ? "核对作业" : connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
         ui.marginButton(bar, ui.button(sync, true, () -> {
             if (connecting || assignmentKey != null) startDiscovery(true);
             else if (recoveryScope == null) importPage(true);
@@ -113,7 +125,7 @@ public final class CoursePageActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
                 if (!url.equals(view.getUrl()) || !CourseLinks.studyPage(url)) return;
-                if (recoveryScope == null) importPage(false);
+                if (recoveryScope == null && notice == null) importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
                         && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
                 if (connecting) discoverAfterLogin(url, 0);
@@ -159,6 +171,7 @@ public final class CoursePageActivity extends Activity {
     @Override protected void onStop() {
         visible = false;
         if (discovery != null) {
+            discoveryGeneration++;
             discovery.close();
             discovery = null;
             automaticStarted = false;
@@ -241,8 +254,12 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void runDiscovery(boolean requested, String list) {
+        var focused = notice == null ? null : noticeReview();
+        if (notice != null && focused == null) { finish(); return; }
+        int attempt = ++discoveryGeneration;
         try {
-            discovery = new CourseDiscovery(this, provider, report -> {
+            discovery = new CourseDiscovery(this, provider, focused, report -> {
+                if (attempt != discoveryGeneration) return;
                 discovery = null;
                 if (isFinishing() || isDestroyed()) return;
                 if (report.state() == CourseSync.State.LOGIN) {
@@ -250,6 +267,7 @@ public final class CoursePageActivity extends Activity {
                     toast("请在轻松汇内完成课程平台登录");
                     return;
                 }
+                if (focused != null) { finish(); return; }
                 if (recoveryScope != null && currentRecovery() && (report.verified() || !report.refs().isEmpty())) {
                     recordRecovered(report);
                 }
@@ -284,6 +302,13 @@ public final class CoursePageActivity extends Activity {
         if (recoveryScope == null) return true;
         var rule = new Preferences(this).rule();
         return CourseSync.needed(rule, provider) && recoveryScope.equals(CourseProgress.scope(rule, provider));
+    }
+
+    private CourseSync.NoticeReview noticeReview() {
+        try (var inbox = new InboxStore(this)) {
+            var plan = new CourseSync(this).noticeReview(inbox.rememberedEntry(notice), new Preferences(this).rule(), System.currentTimeMillis());
+            return plan != null && plan.target().provider() == provider && plan.target().course().equals(noticeClass) ? plan : null;
+        }
     }
 
     private void recordRecovered(CourseSync.Report report) {

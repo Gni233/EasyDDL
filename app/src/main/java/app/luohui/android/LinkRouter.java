@@ -2,6 +2,8 @@ package app.luohui.android;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseBackfill;
+import app.luohui.core.AgendaSelection;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -29,6 +31,14 @@ final class LinkRouter {
     static void connect(Context context, CourseLinks.Provider provider) {
         context.startActivity(new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
                 .putExtra(CoursePageActivity.CONNECT, provider.name()));
+    }
+
+    static void connectForNotice(Activity activity, CourseBackfill.Target target, AgendaSelection.Ref ref, long now) {
+        var provider = target.provider();
+        activity.startActivity(new Intent(activity, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
+                .putExtra(CoursePageActivity.CONNECT, provider.name())
+                .putExtra(CoursePageActivity.NOTICE, new AgendaSelection.Opened(ref, now).encode())
+                .putExtra(CoursePageActivity.NOTICE_CLASS, target.course()));
     }
 
     static void recoverCourse(Activity activity, CourseLinks.Provider provider) {

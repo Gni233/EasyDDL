@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.util.Log;
+import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseReview;
 
@@ -20,12 +21,15 @@ public final class CourseSyncJob extends JobService {
     private static final int ID = 7223;
     private static final String PLATFORM = "platform";
     private static final String EARLIEST = "earliest";
+    private static final String CLASS = "courseClass";
     private static final long INTERACTIVE_DELAY = 2 * 60_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final IdentityHashMap<Object, Provider> INTERACTIVE = new IdentityHashMap<>();
     private static CourseSyncJob active;
 
-    private record Check(Provider provider, String scope, long earliest) {}
+    private record Check(Provider provider, String scope, long earliest, CourseSync.NoticeReview notice) {
+        String courseClass() { return notice == null ? "" : notice.target().course(); }
+    }
 
     private JobParameters running;
     private Check selected;
@@ -49,7 +53,8 @@ public final class CourseSyncJob extends JobService {
         var rule = new Preferences(app).rule();
         var reviewed = new CourseSync(app).reviewCourses(rule, check.provider());
         return CourseSync.needed(rule, check.provider(), reviewed)
-                && check.scope().equals(CourseReview.scope(rule, check.provider(), reviewed));
+                && check.scope().equals(CourseReview.scope(rule, check.provider(), reviewed))
+                && (check.notice() == null || CourseSync.noticeAllowed(rule, check.notice().target(), reviewed));
     }
 
     static void beginInteractive(Context context, Object owner, Provider provider) {
@@ -66,18 +71,32 @@ public final class CourseSyncJob extends JobService {
         return active != null && active.selected.provider() == provider;
     }
 
+    static boolean checking(CourseBackfill.Target target) {
+        return checking(target.provider()) && (active.selected.notice() == null || active.selected.notice().target().equals(target));
+    }
+
     private static Check next(Context context, long now) {
         var rule = new Preferences(context).rule();
         var sync = new CourseSync(context);
+        var noticeChecks = sync.noticeChecks();
         Check next = null;
         for (var provider : Provider.values()) {
             var reviewed = sync.reviewCourses(rule, provider);
             if (!CourseSync.needed(rule, provider, reviewed)) continue;
             var scope = CourseReview.scope(rule, provider, reviewed);
             long earliest = sync.nextCheck(provider, now, scope);
-            if (earliest < 0) continue;
-            if (INTERACTIVE.containsValue(provider)) earliest = Math.max(earliest, now + INTERACTIVE_DELAY);
-            if (next == null || earliest < next.earliest()) next = new Check(provider, scope, earliest);
+            long heldUntil = INTERACTIVE.containsValue(provider) ? now + INTERACTIVE_DELAY : 0;
+            if (earliest >= 0) {
+                long planned = Math.max(earliest, heldUntil);
+                if (next == null || planned < next.earliest()) next = new Check(provider, scope, planned, null);
+            }
+            if (!sync.hasSession(provider)) continue;
+            for (var notice : sync.noticeReviews(rule, provider, reviewed, now)) {
+                long planned = Math.max(sync.noticeDue(notice, noticeChecks, now), heldUntil);
+                if (planned != Long.MAX_VALUE && (next == null || planned < next.earliest())) {
+                    next = new Check(provider, scope, planned, notice);
+                }
+            }
         }
         return next;
     }
@@ -93,13 +112,15 @@ public final class CourseSyncJob extends JobService {
                 return;
             }
             long earliest = next.earliest() <= now ? 0 : next.earliest();
-            if (pending != null && next.provider().name().equals(pending.getExtras().getString(PLATFORM))) {
+            if (pending != null && next.provider().name().equals(pending.getExtras().getString(PLATFORM))
+                    && next.courseClass().equals(pending.getExtras().getString(CLASS, ""))) {
                 long scheduled = pending.getExtras().getLong(EARLIEST);
                 if (scheduled == earliest || (INTERACTIVE.containsValue(next.provider())
                         && scheduled > now && scheduled <= earliest)) return;
             }
             var extras = new PersistableBundle();
             extras.putString(PLATFORM, next.provider().name());
+            extras.putString(CLASS, next.courseClass());
             extras.putLong(EARLIEST, earliest);
             var job = new JobInfo.Builder(ID, new ComponentName(context, CourseSyncJob.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setExtras(extras);
@@ -131,11 +152,19 @@ public final class CourseSyncJob extends JobService {
         if (running != params) return;
         if (!current(this, due)) { finish(); return; }
         try {
-            discovery = new CourseDiscovery(getApplicationContext(), due.provider(), report -> finish());
+            discovery = new CourseDiscovery(getApplicationContext(), due.provider(), due.notice(), report -> {
+                if (running == params && selected == due) finish();
+            });
             discovery.start();
         } catch (IOException | RuntimeException unavailable) {
-            new CourseSync(this).record(due.provider(), new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), due.scope());
-            finish();
+            if (due.notice() == null) {
+                new CourseSync(this).record(due.provider(), new CourseSync.Report(CourseSync.State.UNAVAILABLE, "", 0, 0, 0), due.scope());
+                finish();
+            } else {
+                CourseSync.saveNoticeAssessments(this, java.util.List.of(due.notice()), new CourseBackfill.Coverage(), true, refs -> {
+                    if (running == params && selected == due) finish();
+                });
+            }
         }
     }
 

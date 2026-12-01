@@ -70,6 +70,7 @@ public final class CourseBackfill {
         }
 
         public boolean complete(Target target) { return complete.containsKey(target); }
+        public List<Work> rows(Target target) { return List.copyOf(complete.getOrDefault(target, List.of())); }
         public List<Work> rows() { return complete.values().stream().flatMap(List::stream).collect(java.util.stream.Collectors.toList()); }
         public void clear() { complete.clear(); incomplete.clear(); }
     }

@@ -2821,9 +2821,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("查看详情", (window, button) -> openAnswerDetails(facts.ref(), null, fromQuery)).create();
         boolean asksEntry = question.asks(AgendaItemQuery.Field.ENTRY);
         boolean asksSubmission = question.asks(AgendaItemQuery.Field.SUBMISSION);
-        boolean updates = asksSubmission || question.asksTimeBasis();
-        var item = asksEntry || asksSubmission ? store.rememberedEntry(facts.ref()) : null;
-        var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
+        boolean updates = asksEntry || asksSubmission || question.asks(AgendaItemQuery.Field.TIME) || question.asksTimeBasis();
         var fields = ui.column();
         ui.add(content, fields, 0);
         Runnable readAnswer = () -> {
@@ -2832,17 +2830,22 @@ public final class MainActivity extends Activity {
             fields.removeAllViews();
             if (current == null) { ui.add(fields, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 8); return; }
             if (updates) title.setText(agendaItemTitle(current));
-            var check = asksSubmission ? courses.checkDetail(store.rememberedEntry(current.ref()), preferences.rule(), checkingCourse, now) : null;
+            var item = updates ? store.rememberedEntry(current.ref()) : null;
+            var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
+            var check = updates && (asksSubmission || CourseLinks.assignmentKey(current.link()) == null)
+                    ? courses.checkDetail(item, preferences.rule(), checkingCourse, now) : null;
             addAnswerFields(fields, dialog, question.answer(current, ZoneId.systemDefault(), entry, check), current, question, fromQuery);
-            if (asksSubmission) addCourseAnswerAction(fields, current.ref(), check, now);
+            addCourseAnswerAction(fields, current.ref(), check, now);
+            if (entry != null) ui.add(fields, ui.button(entry.label(), false, () -> {
+                dialog.dismiss();
+                openItemEntry(current.ref(), entry, fromQuery);
+            }), 8);
         };
         readAnswer.run();
-        if (entry != null) ui.add(content, ui.button(entry.label(), false, () -> {
-            dialog.dismiss();
-            openItemEntry(facts.ref(), entry, fromQuery);
-        }), 8);
-        if (updates) showUpdatingAnswerDialog(dialog, readAnswer);
-        else dialog.show();
+        if (updates) {
+            showUpdatingAnswerDialog(dialog, readAnswer);
+            if (CourseLinks.assignmentKey(facts.link()) == null && facts.kind() == Intake.Kind.HOMEWORK) CourseSyncJob.schedule(this);
+        } else dialog.show();
     }
 
     private void addAnswerFields(LinearLayout panel, AlertDialog dialog, List<AgendaItemQuery.Answer> answers,
@@ -2912,20 +2915,24 @@ public final class MainActivity extends Activity {
         if (check == null || check.action() == null || !check.pendingLink() && !courseReviewable(item, check.provider(), now)) return;
         var provider = check.provider();
         if (!courses.tracksAssignments(rule, provider)) return;
+        var notice = check.pendingLink() ? courses.noticeReview(item, rule, now) : null;
+        if (check.pendingLink() && notice == null) return;
         if (check.action() != CourseChecks.Action.REVIEW) {
-            if (check.pendingLink() && CourseSync.needed(rule, provider)) LinkRouter.recoverCourse(this, provider);
+            if (notice != null) LinkRouter.connectForNotice(this, notice.target(), ref, now);
             else LinkRouter.connect(this, provider);
             return;
         }
         if (courseDiscovery != null || resolvingReturned) { toast("正在核对课程，稍后可重试。"); return; }
         CourseSyncJob.beginInteractive(this, this, provider);
         try {
-            courseDiscovery = new CourseDiscovery(this, provider, report -> finishAnswerCheck());
+            courseDiscovery = new CourseDiscovery(this, provider, notice, report -> finishAnswerCheck());
             checkingCourse = provider;
             courseDiscovery.start();
             courseAnswersChanged.run();
         } catch (java.io.IOException | RuntimeException unavailable) {
             if (courseDiscovery != null) courseDiscovery.close();
+            if (notice != null) CourseSync.saveNoticeAssessments(this, List.of(notice),
+                    new app.luohui.core.CourseBackfill.Coverage(), true, refs -> CourseSyncJob.schedule(this));
             finishAnswerCheck();
             toast("课程网页暂不可用，可重试。");
         }
