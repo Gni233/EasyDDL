@@ -117,6 +117,7 @@ public final class AppItemRulesCases {
         preservesUnchangedAppOrder();
         matchesOneVerifiedOriginal();
         compilesOriginalTextActions();
+        keepsDeadlineRequestsWithTheirApplication();
         System.out.println("PASS app-specific local rules, ambiguous and absent targets, scoped model fallback, protected settings and order");
     }
 
@@ -292,6 +293,63 @@ public final class AppItemRulesCases {
     private static ItemRules.Facts item(String id, String original) {
         return new ItemRules.Facts(Intake.Kind.OTHER, "一条事项", "", Set.of(ItemRules.Source.APP), DAY,
                 Map.of(AgendaSource.applicationKey(id), List.of(original)));
+    }
+
+    private static void keepsDeadlineRequestsWithTheirApplication() throws Exception {
+        var prior = InstructionPlan.local("把协作样例的审批排前面", snapshot(ItemRules.empty(), APPS)).items();
+        var before = snapshot(prior, APPS);
+        String message = "暂不支持从指定应用的原文中提取截止时间";
+        String natural = "钉钉的审批通知中『有效期至』后是截止时间";
+        for (String request : List.of(natural, "事项规则：" + natural,
+                "钉钉的审批通知中，『有效期至』后是截止时间", "钉钉签到通知在『有效期至』后找截止",
+                "钉钉的审批通知的截止提示语是『有效期至』", "钉钉的审批截止时间取自原文的『有效期至』",
+                "钉钉审批原文含『校内』且不含『广告』时从『有效期至』提取截止时间")) {
+            require(InstructionPlan.applicationItemRule(request, before), "composer selects the already-bound application path");
+            rejected(message, () -> InstructionPlan.local(request, before));
+            var requests = new int[1];
+            rejected(message, () -> InstructionPlan.model("fixture", request, before, ignored -> {
+                if (requests[0]++ == 0) return "{\"routes\":[\"ITEMS\"]}";
+                return "{\"rules\":[{\"kind\":\"OTHER\",\"contains\":\"审批\",\"deadlineMarker\":\"有效期至\"}]}";
+            }));
+            require(requests[0] == 0 && before.items().equals(prior), "no generic model routing or replacement of existing rules");
+        }
+        var direct = AppItemRules.read(natural, APPS);
+        require(direct != null && direct.identity().equals(DING), "application compilation keeps the exact identity");
+        rejected(message, () -> AppItemRules.local(direct, prior));
+        rejected(message, () -> AppItemRules.model("fixture", direct, prior, ignored -> {
+            throw new AssertionError("no direct model call for the unsupported action");
+        }));
+        rejected("同名", () -> InstructionPlan.applicationItemRule(natural, snapshot(prior, Map.of(DING, "钉钉", OTHER, "钉钉"))));
+        rejected("还没有确认", () -> InstructionPlan.applicationItemRule(natural, snapshot(prior, Map.of())));
+        rejected("还没有确认", () -> InstructionPlan.applicationItemRule("钉钉审批企业版的通知里『有效期至』后是截止时间", before));
+        rejected(message, () -> InstructionPlan.model("fixture", "把协作样例的审批标题加日期，" + natural, before, ignored -> {
+            throw new AssertionError("unsupported action is detected before any adjacent scoped model edits");
+        }));
+
+        String homework = "QQ 作业中『交卷最晚』后是截止时间";
+        require(!InstructionPlan.applicationItemRule(homework, before)
+                && InstructionPlan.local(homework, before).items().rules().getLast().source() == ItemRules.Source.QQ,
+                "a supported generic homework label still works locally");
+        var generalCalls = new int[1];
+        var general = InstructionPlan.model("fixture", "把作业里的『交卷最晚』后面的日期作为截止时间", before, ignored -> {
+            if (generalCalls[0]++ == 0) return "{\"routes\":[\"ITEMS\"]}";
+            return "{\"rules\":[{\"kind\":\"HOMEWORK\",\"deadlineMarker\":\"交卷最晚\"}]}";
+        });
+        require(generalCalls[0] == 2 && general.items().hasDeadlineMarker(Intake.Kind.HOMEWORK)
+                && general.items().forApplication(OTHER).equals(prior.forApplication(OTHER)), "generic model keeps supported deadlines and unrelated app rules");
+        require(!InstructionPlan.applicationItemRule("查看钉钉已截止的审批", before)
+                && InstructionPlan.local("查看逾期作业", before).query() != null, "ordinary deadline queries remain queries");
+        var queryCalls = new int[1];
+        var query = InstructionPlan.model("fixture", "查看已截止的作业", before, ignored -> {
+            if (queryCalls[0]++ == 0) return "{\"routes\":[\"QUERY\"]}";
+            return "{\"kinds\":[\"HOMEWORK\"],\"sources\":[],\"keywords\":[],\"status\":\"OPEN\",\"period\":\"OVERDUE\",\"dateBy\":\"DEADLINE\"}";
+        });
+        require(queryCalls[0] == 2 && query.query() != null && !query.changesItems(), "model deadline questions do not alter rules");
+        String title = "把钉钉的审批标题写成『截止时间 · {title}』";
+        var titled = InstructionPlan.model("fixture", title, before, ignored ->
+                "{\"rules\":[{\"contains\":\"审批\",\"title\":\"截止时间 · {title}\"}]}");
+        require(titled.items().apply(item(DING, "审批")).title().equals("截止时间 · 一条事项")
+                && !titled.items().hasDeadlineMarker(Intake.Kind.OTHER), "a quoted title remains literal text");
     }
 
     private static void rejected(String text, Throwing action) throws Exception {

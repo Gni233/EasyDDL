@@ -431,10 +431,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                     && AppItemRules.continuesOriginal(parts.clauses.get(i + 1))) {
                 clause += "，" + parts.restore(parts.clauses.get(++i));
             }
-            if (AppItemRules.mentionsOriginal(clause) && !AppItemRules.asksForRule(clause) && i + 1 < parts.clauses.size()) {
+            if (!AppItemRules.asksForRule(clause) && i + 1 < parts.clauses.size()) {
                 String action = parts.restore(parts.clauses.get(i + 1));
-                if (AppItemRules.isOriginalAction(action)) {
-                    clause += "，" + action;
+                String combined = clause + "，" + action;
+                if (AppItemRules.mentionsOriginal(clause) && AppItemRules.isOriginalAction(action)
+                        || AppItemRules.continuesDeadline(action) && AppItemRules.read(combined, before.applications) != null) {
+                    clause = combined;
                     i++;
                 }
             }
@@ -574,6 +576,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (saved != null) return queryOnly(before, saved.query(), original);
         var applicationRules = applicationRules(text, before);
         if (!applicationRules.isEmpty()) {
+            applicationRules.forEach(AppItemRules::requireSupported);
             var draft = before.items;
             for (var request : applicationRules) draft = AppItemRules.model(name, request, draft, complete);
             return new InstructionPlan(before, null, "", draft, original, null, null, null, null);

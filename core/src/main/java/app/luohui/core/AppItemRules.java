@@ -16,7 +16,7 @@ final class AppItemRules {
     private static final Pattern REMINDER = Pattern.compile("^(?<topic>.*?)(?:都)?\\s*(?<change>(?:提前|截止(?:时间)?前|到期前|"
             + "关闭|取消|不用|不再|不需要|不要|不|别|恢复)[^。！？!?]{0,38}提醒(?:我)?)$");
     private static final Pattern CUE = Pattern.compile(HIGH + "|" + LOW + "|排序|标题(?:格式|改|用|换|加|前|后|开头|结尾|显示|都|包含|写|统一|设|调整)"
-            + "|截止提示语|(?:提前|到期前|截止(?:时间)?前|关闭|取消|不|别|恢复)[^，,；;。！？!?]{0,42}提醒|提醒(?:时间|改|设)");
+            + "|(?:提前|到期前|截止(?:时间)?前|关闭|取消|不|别|恢复)[^，,；;。！？!?]{0,42}提醒|提醒(?:时间|改|设)");
     private static final String LEAD = "(?:(?:请|帮我|我想|我希望|以后|今后|将来|同时|另外|并且|并|把|将|让|只给|给|再)\\s*){0,8}";
     private static final Pattern HEADER = Pattern.compile("^(?:事项规则\\s*[:：]?\\s*)?" + LEAD);
     private static final Pattern OTHER_ACTION = Pattern.compile("^(?:汇入|接入|收集|收录|跟进|同步|查查|查一下|看看|查看|列出|核对|为什么|记住|记下|清除|删除|停用)");
@@ -26,7 +26,8 @@ final class AppItemRules {
     private static final Pattern QUOTED_NAME = Pattern.compile("^(?:「[^」]+」|『[^』]+』|“[^”]+”|‘[^’]+’|\"[^\"]+\")");
     private static final Pattern POSSESSIVE = Pattern.compile("\\s*(?:里面的|里边的|中的|上的|里的|的)\\s*");
     private static final Pattern STANDARD_TARGET = Pattern.compile(
-            "(?:网页|网站|日历|课程平台|手动导入|系统通知|刚才|前面|之前|上次|刚才那类|(?:上|下|本|这)周|今天|明天|昨天|"
+            "(?:网页|网站|日历|课程平台|手动导入|系统通知|作业|报名(?:通知|事项)?|资料(?:事项)?|其他(?:主题)?事项|日程|"
+            + "刚才|前面|之前|上次|刚才那类|(?:上|下|本|这)周|今天|明天|昨天|"
             + "(?:未来|近期|近|最近|接下来)(?:[0-9一二两三四五六七八九十]+[天日周])?"
             + "|(?:有|没有|无)(?:明确)?(?:截止)?日期|有截止时间|没截止时间|已(?:完成|处理|提交)|未(?:完成|处理|提交)"
             + "|.*(?:课程|课堂|学科|班级|课|群|群聊|学期|官网|公告栏)|(?:qq|tim|微信)(?:\\s*群.*)|https://.*)");
@@ -58,6 +59,15 @@ final class AppItemRules {
     private static final Pattern PRIORITY_ACTION = Pattern.compile("^排序(?:改为|设为|使用|用).*优先级$");
     private static final Pattern EXTRA_RULE_ACTION = Pattern.compile("[，,；;。]|(?:同时|并且|并|以及|或者|还要|再)\\s*(?:把|将|给|设置|排|放|提前|标题|提醒|排序|置顶)");
     private static final Pattern QUOTED_TEXT = Pattern.compile("「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"");
+    private static final String QUOTED_FIELD = "⟦引用字段⟧";
+    private static final String DEADLINE = "截止(?:时间|日期|时刻)?";
+    private static final Pattern DEADLINE_RULE = Pattern.compile("截止提示语|(?:(?:后面|之后|后)\\s*(?:的?\\s*(?:日期|时间|时刻|值)\\s*)?|"
+            + QUOTED_FIELD + "\\s*)(?:就是|是|为|作为|当作|设为|取作|提取|读取|查找|找|识别|解析)\\s*" + DEADLINE
+            + "|" + DEADLINE + "\\s*(?:取自|读取自|提取自|从|按|根据)\\s*(?:原文(?:中|里)?的?\\s*)?" + QUOTED_FIELD);
+    private static final Pattern DEADLINE_CONTINUATION = Pattern.compile("^(?:并|再|请|把|将|从|在|按|根据)?\\s*(?:原文(?:中|里)?\\s*)?"
+            + "(?:" + TERM + "|(?:设置|修改|使用)?截止提示语)");
+    private static final Pattern ATTACHED_DEADLINE = Pattern.compile("^(?:" + ATTACHED_TOPIC + "|签到(?:提醒|通知|事项)?)\\s*"
+            + "(?=中|里|原文|的?截止提示语|(?:在|从|按|根据)?\\s*" + TERM + ")");
     private static final Pattern TOPIC = Pattern.compile("[\\p{L}\\p{N}_· -]{1,40}");
     private static final Pattern MULTIPLE_TOPICS = Pattern.compile(".*(?:以及|或者|同时|除了|或|和|与|的|都|只|通常|暂时).*");
 
@@ -77,12 +87,14 @@ final class AppItemRules {
     private record Compound(Scope scope, String action) {}
     private enum Action { TITLE, PRIORITY, REMINDER }
 
-    static boolean asksForRule(String text) { return CUE.matcher(text).find(); }
+    static boolean asksForRule(String text) { return CUE.matcher(text).find() || deadlineRule(text); }
+    private static boolean deadlineRule(String text) { return DEADLINE_RULE.matcher(QUOTED_TEXT.matcher(text).replaceAll(QUOTED_FIELD)).find(); }
+    static boolean continuesDeadline(String text) { return DEADLINE_CONTINUATION.matcher(text).find() && deadlineRule(text); }
     static boolean mentionsOriginal(String text) { return ORIGINAL_CUE.matcher(QUOTED_TEXT.matcher(text).replaceAll(" ")).find(); }
     static boolean continuesOriginal(String text) { return ORIGINAL_EXCLUSION.matcher(text).find(); }
     static String withoutPreserveTail(String text) { return PRESERVE_TAIL.matcher(text).replaceFirst(""); }
     static boolean isOriginalAction(String text) {
-        return priority(text) != null || TITLE_ACTION.matcher(text).matches() || PRIORITY_ACTION.matcher(text).matches()
+        return deadlineRule(text) || priority(text) != null || TITLE_ACTION.matcher(text).matches() || PRIORITY_ACTION.matcher(text).matches()
                 || REMINDER_ACTION.matcher(text).matches() || localReminder(text, null) != null;
     }
 
@@ -118,7 +130,8 @@ final class AppItemRules {
             throw new IllegalArgumentException("找到同名应用，请用包名或 Windows 应用标识指定。");
         }
         if (name.matches.isEmpty()) {
-            if (!explicit && (STANDARD_TARGET.matcher(normalized).matches() || DESCRIPTIVE_TARGET.matcher(normalized).matches())) return null;
+            if (!explicit && (STANDARD_TARGET.matcher(normalized).matches() || DESCRIPTIVE_TARGET.matcher(normalized).matches()
+                    || deadlineRule(body) && QUOTED_TEXT.matcher(name.text).find())) return null;
             if (name.text.length() > 120) throw new IllegalArgumentException("请填写已接入的应用名称或系统标识。");
             throw new IllegalArgumentException("本机还没有确认「" + name.text + "」这一应用来源。请先汇入它的通知，或核对应用名和系统标识。");
         }
@@ -162,7 +175,8 @@ final class AppItemRules {
                 String text = body.substring(0, limit);
                 if (!Intake.normalize(value).equals(Intake.normalize(text))) continue;
                 String phrase = body.substring(limit);
-                if (!ATTACHED.matcher(phrase).find() && !ATTACHED_ORIGINAL.matcher(phrase).find()) continue;
+                if (!ATTACHED.matcher(phrase).find() && !ATTACHED_ORIGINAL.matcher(phrase).find()
+                        && !(deadlineRule(phrase) && ATTACHED_DEADLINE.matcher(phrase).find()) && !continuesDeadline(phrase)) continue;
                 exact = new Name(text, phrase, matches(text, applications));
                 longest = limit;
             }
@@ -178,7 +192,12 @@ final class AppItemRules {
                 .filter(entry -> Intake.normalize(entry.getValue()).equals(normalized)).collect(Collectors.toList()) : ids;
     }
 
+    static void requireSupported(Request request) {
+        if (deadlineRule(request.phrase)) throw new IllegalArgumentException("暂不支持从指定应用的原文中提取截止时间。");
+    }
+
     static ItemRules local(Request request, ItemRules current) {
+        requireSupported(request);
         var scoped = current.forApplication(request.identity);
         String phrase = phrase(request);
         var compound = compound(phrase);
