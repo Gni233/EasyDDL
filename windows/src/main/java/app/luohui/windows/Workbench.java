@@ -3628,9 +3628,22 @@ public final class Workbench {
             return;
         }
         add(form, button(chatOpenLabel(chat), false, event -> openChatClient(chat)), 7);
+        add(form, button(automaticChatHistoryLabel(chat), false, event -> apply(() -> {
+            var action = (JButton) event.getSource();
+            if (setChatHistoryAutomatic(chat, true)) {
+                action.setText(chat.label + "自动补收已开启");
+                action.setEnabled(false);
+            } else action.setText(automaticChatHistoryLabel(chat));
+        })), 7);
         for (var route : routes) {
             add(form, scopedChatButton(chat, route, () -> requestChatHistory(chat, route)), 7);
         }
+    }
+
+    private String automaticChatHistoryLabel(Channel chat) {
+        var routes = inbox.rule().chatRoutes(chat.source);
+        boolean allGroups = routes.stream().anyMatch(route -> !route.kinds().isEmpty() && !namedChatRoute(chat, route));
+        return "允许" + (chat == Channel.QQ ? " QQ " : chat.label) + (allGroups ? "所有群聊" : "") + "自动补收";
     }
 
     private static boolean namedChatRoute(Channel chat, Rule route) {
@@ -4242,15 +4255,34 @@ public final class Workbench {
         int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
         if (choice == 0) requestChatHistory(chat);
-        if (choice == 1) apply(() -> {
-            if (!enabled && !ask("允许自动补收聊天历史", "电脑空闲时会切到" + chat.label + "，客户端会显示搜索过程。", "允许自动补收")) return;
-            settings.setAutomatic(!enabled);
-            status.setText(chat.label + (enabled ? "自动补收已暂停。" : "自动补收已开启 · 等待电脑空闲。"));
-            updateChatStatuses();
-        });
+        if (choice == 1) apply(() -> setChatHistoryAutomatic(chat, !enabled));
         if (choice == 2 && legacyCourse) editQqCourse(settings);
         if (choice == 2 && chat == Channel.QQ && !legacyCourse) draft();
         if (choice == 2 && chat == Channel.WECHAT) previousWechatRecognition(inbox.previousWechatRecognition());
+    }
+
+    private boolean setChatHistoryAutomatic(Channel chat, boolean enabled) throws IOException {
+        var settings = chatSettings.get(chat);
+        if (settings.automatic() == enabled) return true;
+        if (enabled) {
+            var routes = inbox.rule().chatRoutes(chat.source);
+            var scopes = routes.stream().filter(route -> !route.kinds().isEmpty()).map(route -> namedChatRoute(chat, route)
+                    ? SourceCoverage.chatRange(route, chat.source) : "所有群聊 · " + route.filterScope().summary()).distinct().toList();
+            if (scopes.isEmpty()) return false;
+            var summary = area(String.join("\n", scopes), Math.min(5, scopes.size() + 1));
+            summary.setColumns(36);
+            summary.setEditable(false);
+            Object[] confirmation = {"空闲时电脑会切到" + chat.label + "搜索以下范围，搜索过程会显示在屏幕上。", scroll(summary)};
+            if (!ask("允许" + chat.label + "自动补收", confirmation, "允许自动补收")) return false;
+            if (!routes.equals(inbox.rule().chatRoutes(chat.source))) {
+                status.setText("群聊范围已更新，请重新确认。");
+                return false;
+            }
+        }
+        settings.setAutomatic(enabled);
+        status.setText(chat.label + (enabled ? "自动补收已开启 · 等待电脑空闲。" : "自动补收已暂停。"));
+        updateChatStatuses();
+        return true;
     }
 
     private void requestChatHistory(Channel chat) {
