@@ -226,6 +226,7 @@ public final class Workbench {
     private final EnumMap<Channel, ChatPanel> chatPanels = new EnumMap<>(Channel.class);
     private Channel channel;
     private long selected = -1;
+    private long axisSelected = -1;
     private long expandedOriginals = -1;
     private boolean rendering;
     private boolean syncing;
@@ -234,7 +235,7 @@ public final class Workbench {
     private Map<FeedRefresh.Target, CompletableFuture<FeedRefresh.Report>> webReports = Map.of();
     private Runnable namedWebCoverageChanged;
 
-    private record AgendaPosition(LocalDate day, long selected, AgendaSelection.Ref item, long originals,
+    private record AgendaPosition(LocalDate day, long selected, AgendaSelection.Ref item, boolean openedFromAxis, long originals,
                                   Point axis, Point list, Point detail) {}
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous) {}
     private record UpdateReview(AgendaSelection.Ref item, AgendaPosition previous, AgendaUpdate.Position position) {}
@@ -612,6 +613,7 @@ public final class Workbench {
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
                 updateReview = null;
+                axisSelected = -1;
                 long previous = selected;
                 Item item = list.getSelectedValue();
                 selected = item == null ? -1 : item.id();
@@ -687,7 +689,10 @@ public final class Workbench {
         long wanted = reviewing == null ? preferred : reviewing.id();
         int index = -1;
         for (int i = 0; i < visible.size(); i++) if (visible.get(i).id() == wanted) index = i;
-        if (reviewing != null) {
+        boolean outsideSelectedDay = reviewing == null && preferred >= 0 && preferred == axisSelected && index < 0
+                && pending.stream().anyMatch(item -> item.id() == preferred);
+        if (reviewing == null && !outsideSelectedDay) axisSelected = -1;
+        if (reviewing != null || outsideSelectedDay) {
             list.setSelectedIndex(index);
             selected = wanted;
         } else if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
@@ -733,7 +738,8 @@ public final class Workbench {
     }
 
     private AgendaPosition agendaPosition() {
-        return new AgendaPosition(dayFilter, selected, selected < 0 ? null : inbox.itemRef(selected), expandedOriginals,
+        return new AgendaPosition(dayFilter, selected, selected < 0 ? null : inbox.itemRef(selected),
+                selected >= 0 && axisSelected == selected, expandedOriginals,
                 dateScroll.getViewport().getViewPosition(), ((javax.swing.JViewport) list.getParent()).getViewPosition(),
                 ((javax.swing.JViewport) details.getParent()).getViewPosition());
     }
@@ -741,8 +747,10 @@ public final class Workbench {
     private void restoreAgendaPosition(AgendaPosition previous) {
         dayFilter = previous.day();
         var item = previous.item() == null ? null : inbox.rememberedItem(previous.item());
+        long preferred = item == null ? previous.selected() : item.id();
+        axisSelected = previous.openedFromAxis() ? preferred : -1;
         expandedOriginals = item != null && previous.originals() == previous.selected() ? item.id() : previous.originals();
-        render(item == null ? previous.selected() : item.id());
+        render(preferred);
         SwingUtilities.invokeLater(() -> {
             if (recoveredView != null || updateReview != null || !frame.isDisplayable()) return;
             restoreViewport(dateScroll.getViewport(), previous.axis());
@@ -1095,8 +1103,11 @@ public final class Workbench {
     }
 
     private void openAxisItem(Item item) {
-        dayFilter = point(item).day();
+        var viewport = (javax.swing.JViewport) list.getParent();
+        var position = viewport.getViewPosition();
+        axisSelected = item.id();
         openDetails(item.id());
+        restoreViewport(viewport, position);
     }
 
     private void rememberOpened(long id) {
@@ -6117,6 +6128,7 @@ public final class Workbench {
                 if (day.count() == 0) showCompleted(day.date(), completed);
                 else {
                     updateReview = null;
+                    axisSelected = -1;
                     dayFilter = day.date().equals(dayFilter) ? null : day.date();
                     render(selected);
                 }

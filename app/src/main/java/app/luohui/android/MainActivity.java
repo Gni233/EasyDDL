@@ -1045,10 +1045,7 @@ public final class MainActivity extends Activity {
         block.setContentDescription("打开事项 " + title + "，" + timing);
         block.setTooltipText(title);
         block.setFocusable(true);
-        block.setOnClickListener(view -> {
-            dayFilter = point.day();
-            openDetails(item.id());
-        });
+        block.setOnClickListener(view -> openDetails(item.id()));
         addAxisView(block, left + ui.dp(AXIS_DOT + 6), ui.dp(y),
                 2 * dayWidth - ui.dp(AXIS_DOT + 6), ui.dp(rowHeight - 2));
     }
