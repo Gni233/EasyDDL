@@ -115,7 +115,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private List<Long> withdrawnSignupReminders = List.of();
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 18);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 19);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -155,7 +155,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 18) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 19) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -189,6 +189,13 @@ final class InboxStore extends SQLiteOpenHelper {
         if (oldVersion < 16) createSyncActionRefs(database);
         if (oldVersion < 17) createDuplicateSeparations(database);
         if (oldVersion < 18) withdrawnSignupReminders = repairSignupDeadlines(database);
+        if (oldVersion < 19) {
+            if (oldVersion >= 12) {
+                database.execSQL("DROP TRIGGER clear_processed_receipt");
+                createProcessedUpdateTrigger(database);
+            }
+            database.execSQL("DELETE FROM agenda_updates WHERE entry_id IN (SELECT id FROM entries WHERE done <> 0)");
+        }
     }
 
     @Override public void onOpen(SQLiteDatabase database) {
@@ -567,10 +574,14 @@ final class InboxStore extends SQLiteOpenHelper {
                     change_key TEXT
                 )
                 """);
+        createProcessedUpdateTrigger(database);
+    }
+
+    private static void createProcessedUpdateTrigger(SQLiteDatabase database) {
         database.execSQL("""
                 CREATE TRIGGER clear_processed_receipt AFTER UPDATE OF done ON entries WHEN NEW.done <> 0
                 BEGIN
-                    DELETE FROM agenda_updates WHERE entry_id = NEW.id AND change_key IS NULL;
+                    DELETE FROM agenda_updates WHERE entry_id = NEW.id;
                 END
                 """);
     }
@@ -1465,7 +1476,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     AND (agenda_updates.change_key IS NULL OR agenda_updates.seq < forwarded.seq)
                 )
                 """, new Object[]{to, from});
-        database.execSQL("UPDATE OR IGNORE agenda_updates SET entry_id = ? WHERE entry_id = ? AND change_key IS NOT NULL", new Object[]{to, from});
+        database.execSQL("UPDATE OR IGNORE agenda_updates SET entry_id = ? WHERE entry_id = ? AND change_key IS NOT NULL"
+                + " AND EXISTS (SELECT 1 FROM entries WHERE id = ? AND done = 0)", new Object[]{to, from, to});
         database.execSQL("""
                 INSERT OR IGNORE INTO agenda_activity(entry_id, kind, source, occurred_at, before_time, after_time)
                 SELECT ?, kind, source, occurred_at, before_time, after_time FROM agenda_activity WHERE entry_id = ?
@@ -1491,7 +1503,7 @@ final class InboxStore extends SQLiteOpenHelper {
         change.put("before_time", event.before() == null ? null : event.before().encode());
         change.put("after_time", event.after() == null ? null : event.after().encode());
         if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0) {
-            database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0",
+            database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0 AND done = 0",
                     new Object[]{event.key().encode(), id});
         }
     }

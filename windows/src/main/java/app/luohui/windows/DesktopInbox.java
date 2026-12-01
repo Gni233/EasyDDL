@@ -2172,7 +2172,7 @@ final class DesktopInbox {
                 if (!events.isEmpty()) savedActivity.put(saved.getLast().id, events);
                 var item = saved.getLast();
                 var update = AgendaUpdate.stored(item.id, values.getProperty(p + "update", ""));
-                if (update != null && !item.sample && (update.change() != null || !item.done)) savedUpdates.put(item.id, update);
+                if (update != null && !item.sample && !item.done) savedUpdates.put(item.id, update);
             }
             items = List.copyOf(saved);
             activity = Map.copyOf(savedActivity);
@@ -2290,16 +2290,16 @@ final class DesktopInbox {
         var kept = new HashMap<Long, AgendaUpdate>();
         long sequence = updateSequence;
         for (var item : updated) {
-            if (item.sample) continue;
+            if (item.sample || item.done) continue;
             var mark = marks.get(item.id);
-            if (item.id >= nextId && !item.done) mark = new AgendaUpdate(++sequence, item.id, null);
+            if (item.id >= nextId) mark = new AgendaUpdate(++sequence, item.id, null);
             if (changed) {
                 var existing = transferredHistory.getOrDefault(item.id, List.of());
                 for (var event : history.getOrDefault(item.id, List.of())) {
                     if (existing.stream().noneMatch(old -> old.key().equals(event.key()))) mark = new AgendaUpdate(++sequence, item.id, event.key());
                 }
             }
-            if (mark != null && (mark.change() != null || !item.done)) kept.put(item.id, mark);
+            if (mark != null) kept.put(item.id, mark);
         }
         return new PendingChanges(kept, sequence);
     }
