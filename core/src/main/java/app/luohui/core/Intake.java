@@ -971,6 +971,26 @@ public final class Intake {
         return date;
     }
 
+    static boolean legacySignupTimeFromOtherField(String text, long received, ZoneId zone, Long saved) {
+        var clauses = text.split("[\\r\\n，,。；;]+");
+        boolean empty = false;
+        boolean other = false;
+        Long earlier = null;
+        for (String clause : clauses) {
+            String field = clause.strip();
+            empty |= AnnouncementDetails.emptySignupCutoff(field);
+            boolean otherField = OTHER_EVENT_TIME.matcher(field).find();
+            Long reading = otherField || DEADLINE.matcher(field).find() ? deadline(field, received, zone) : null;
+            if (reading == null) continue;
+            if (otherField) other |= saved.equals(reading);
+            if (!DEADLINE.matcher(field).find()) continue;
+            if (!otherField || earlier != null && !earlier.equals(reading)) return false;
+            earlier = reading;
+        }
+        // The earlier parser searched the whole notice when the cutoff clauses contained no time.
+        return empty && other && saved.equals(earlier == null ? deadline(text, received, zone) : earlier);
+    }
+
     private static Long revisedEventDeadline(String text, long received, ZoneId zone) {
         Long date = null;
         for (String clause : text.split("[\\r\\n，,。；;]+")) {

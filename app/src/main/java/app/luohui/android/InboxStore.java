@@ -11,6 +11,7 @@ import app.luohui.core.IntakeFeedback;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
 import app.luohui.core.SyncFields;
+import app.luohui.core.SignupDeadlineRepair;
 import app.luohui.core.PublicWebSync;
 import app.luohui.core.SyncRules;
 import app.luohui.core.SourceCoverage;
@@ -111,9 +112,10 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private final Context context;
     private final Preferences preferences;
+    private List<Long> withdrawnSignupReminders = List.of();
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 17);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 18);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -153,7 +155,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 17) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 18) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -186,6 +188,39 @@ final class InboxStore extends SQLiteOpenHelper {
         if (oldVersion < 15) createSyncReceipts(database);
         if (oldVersion < 16) createSyncActionRefs(database);
         if (oldVersion < 17) createDuplicateSeparations(database);
+        if (oldVersion < 18) withdrawnSignupReminders = repairSignupDeadlines(database);
+    }
+
+    @Override public void onOpen(SQLiteDatabase database) {
+        super.onOpen(database);
+        var withdrawn = withdrawnSignupReminders;
+        withdrawnSignupReminders = List.of();
+        for (long id : withdrawn) Reminders.dismissDeadline(context, id);
+    }
+
+    private static List<Long> repairSignupDeadlines(SQLiteDatabase database) {
+        var possible = new ArrayList<Entry>();
+        try (var rows = database.rawQuery("SELECT " + ENTRY_COLUMNS + " FROM entries WHERE demo = 0 AND kind = 'EVENT'"
+                + " AND due IS NOT NULL AND attention = 0 AND NOT EXISTS (SELECT 1 FROM sync_receipts"
+                + " WHERE entry_id = entries.id AND source = 'WEB')", null)) {
+            while (rows.moveToNext()) {
+                var entry = entry(rows);
+                if (SignupDeadlineRepair.eligible(generalItem(entry))) possible.add(entry);
+            }
+        }
+        var withdrawn = new ArrayList<Long>();
+        var zone = ZoneId.systemDefault();
+        for (var entry : possible) {
+            if (!SignupDeadlineRepair.usedWrongField(generalItem(entry), deadlineEvidence(evidence(database, entry.id())), zone)) continue;
+            var values = new ContentValues();
+            values.putNull("due");
+            if (entry.correctedDeadline() == null) {
+                if (Objects.equals(entry.reminderSentFor(), entry.due())) values.putNull("remind_sent_due");
+                withdrawn.add(entry.id());
+            }
+            database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+        }
+        return withdrawn;
     }
 
     private static void createDuplicateSeparations(SQLiteDatabase database) {
@@ -1939,8 +1974,12 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     List<Evidence> evidence(long id) {
+        return evidence(getReadableDatabase(), id);
+    }
+
+    private static List<Evidence> evidence(SQLiteDatabase database, long id) {
         ArrayList<Evidence> records = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().rawQuery(
+        try (Cursor cursor = database.rawQuery(
                 "SELECT source, context, body, timestamp, link, fingerprint, provenance FROM evidence WHERE entry_id = ? ORDER BY timestamp DESC, id DESC",
                 new String[]{Long.toString(id)})) {
             while (cursor.moveToNext()) {

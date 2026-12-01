@@ -281,6 +281,11 @@ final class AnnouncementDetails {
         return labelledDeadline(List.of(body.split("\\R")), sentAt, zone, CHAT_EVENT_CUTOFF, PREVIOUS_EVENT_TIME);
     }
 
+    static boolean emptySignupCutoff(String clause) {
+        var label = CHAT_EVENT_CUTOFF.matcher(clause);
+        return label.find() && LABEL_ONLY.matcher(clause.substring(label.end())).matches();
+    }
+
     private static DeadlineField labelledDeadline(List<String> lines, long published, ZoneId zone, Pattern marker, Pattern historical) {
         HomeworkDates.Date result = null;
         boolean labelledNextLine = false;

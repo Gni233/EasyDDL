@@ -61,6 +61,7 @@ import app.luohui.core.PendingWebAddress;
 import app.luohui.core.PastedMessages;
 import app.luohui.core.LocalSync;
 import app.luohui.core.SyncFields;
+import app.luohui.core.SignupDeadlineRepair;
 import app.luohui.core.SyncRules;
 import app.luohui.core.SyncState;
 
@@ -228,6 +229,7 @@ final class DesktopInbox {
         if (Files.exists(path)) {
             read();
             var working = new ArrayList<>(items);
+            working.replaceAll(this::repairSignupDeadline);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
             var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace, keptApart));
             HomeworkMerge.reconcile(working, homeworkPatterns, transfers, keptApart);
@@ -550,6 +552,15 @@ final class DesktopInbox {
             return new HomeworkDates.Evidence(source.body, source.time, platform,
                     HomeworkTiming.verifiedGroup(platform, source.provenance, source.time), source.key);
         }).toList();
+    }
+
+    private Item repairSignupDeadline(Item item) {
+        if (item.kind != Kind.EVENT || item.sample || syncedReceipts(item.id).containsKey(ItemRules.Source.WEB)
+                || !SignupDeadlineRepair.eligible(generalItem(item)) || !SignupDeadlineRepair.usedWrongField(generalItem(item), deadlineEvidence(item), zone)) return item;
+        Long reminded = item.correctedDeadline() == null && Objects.equals(item.remindedFor, item.due) ? null : item.remindedFor;
+        return new Item(item.id, item.kind, item.title, item.identity, null, item.link, item.updated, item.done,
+                item.attention, item.sample, item.amended, reminded, item.evidence, item.workDetail, item.completedAt,
+                item.submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
     private HomeworkDates.RevisionDecision homeworkRevision(Item item) {

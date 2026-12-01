@@ -61,10 +61,35 @@ public final class ChatNoticePartsCases {
                 "a bare date on the line after a cutoff label still works");
         var revision = "校园开放日报名延期通知\n报名截止时间延期至明晚八点\n活动开始：后天 14:30\n报名入口：" + FORM;
         require(parse(revision).due().equals(due(1, 20, 0)), "an amendment reads only its own cutoff clause");
+        legacySignup(noCutoff);
         var homework = split("第1次作业：截止明天 20:00\n第2次作业：截止后天 21:00");
         require(homework.size() == 2 && homework.stream().allMatch(part -> part.kind() == Kind.HOMEWORK), "homework uses the same entry");
         require(ChatNoticeParts.split(Source.IMPORT, ROOM, BODY, TIME, ZONE).isEmpty(), "ordinary manual text keeps its behavior");
         System.out.println("PASS mixed notification sections, precise actions, competing evidence and homework compatibility");
+    }
+
+    private static void legacySignup(String message) {
+        var clock = due(2, 14, 30);
+        var state = new GeneralItems.State("", "", TIME, GeneralItems.Status.OPEN);
+        var item = new GeneralItems.Item(clock, FORM, false, false, null, state);
+        var raw = new HomeworkDates.Evidence(message, TIME, ItemRules.Source.QQ, "", "original");
+        require(SignupDeadlineRepair.usedWrongField(item, List.of(raw), ZONE), "exact legacy reading of the opening field can be withdrawn");
+        var duplicate = new HomeworkDates.Evidence(message, TIME + 60000L, ItemRules.Source.WECHAT, "", "copy");
+        require(SignupDeadlineRepair.usedWrongField(item, List.of(duplicate, raw), ZONE), "later identical copy does not hide the actual original");
+        require(!SignupDeadlineRepair.usedWrongField(item, List.of(duplicate), ZONE), "arrival time must match the source of the saved clock");
+        var authority = new GeneralItems.Item(clock, FORM, false, false, null,
+                new GeneralItems.State("notice", "https://faculty.example.org", TIME, GeneralItems.Status.OPEN, true));
+        require(!SignupDeadlineRepair.usedWrongField(authority, List.of(raw), ZONE), "publisher's clock is independent");
+        var revised = new GeneralItems.Item(clock, FORM, false, false, null,
+                new GeneralItems.State("", "", TIME, GeneralItems.Status.RESCHEDULED));
+        require(!SignupDeadlineRepair.usedWrongField(revised, List.of(raw), ZONE), "an actual reschedule is protected");
+        var supported = new HomeworkDates.Evidence(message.replace("截止：\n", "截止：后天 14:30\n"), TIME + 1000L, ItemRules.Source.QQ);
+        var dayOnly = new HomeworkDates.Evidence(message.replace("截止：\n", "截止：后天\n"), TIME + 1000L, ItemRules.Source.QQ);
+        var unrelated = new HomeworkDates.Evidence(message.replace("开场：", ""), TIME, ItemRules.Source.QQ);
+        require(!SignupDeadlineRepair.usedWrongField(item, List.of(raw, supported), ZONE)
+                        && !SignupDeadlineRepair.usedWrongField(item, List.of(raw, dayOnly), ZONE)
+                        && !SignupDeadlineRepair.usedWrongField(item, List.of(unrelated), ZONE),
+                "independently supported and unattributed times are not removed");
     }
 
     private static void check(Intake.Candidate candidate, String title, String link, Long due) {

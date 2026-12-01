@@ -128,6 +128,10 @@ public final class Reminders extends BroadcastReceiver {
         notifications.cancel("change:" + id, 1);
     }
 
+    static void dismissDeadline(Context context, long id) {
+        context.getSystemService(NotificationManager.class).cancel("due:" + id, 1);
+    }
+
     static boolean enabled(Context context) {
         return context.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
