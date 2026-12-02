@@ -52,6 +52,8 @@ $sdkVersion = Get-ChildItem -LiteralPath $metadataRoot -Directory |
 if (-not $sdkVersion) { throw 'A Windows SDK with the WinRT metadata is required.' }
 $makeAppx = Join-Path $WindowsSdk ("bin/" + $sdkVersion.Name + "/x64/makeappx.exe")
 if (-not (Test-Path -LiteralPath $makeAppx)) { throw 'The Windows SDK makeappx tool is missing.' }
+$makePri = Join-Path (Split-Path $makeAppx -Parent) 'makepri.exe'
+if (-not (Test-Path -LiteralPath $makePri)) { throw 'The Windows SDK makepri tool is missing.' }
 $netFx = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $csc = Join-Path $netFx 'csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw 'The Windows .NET Framework compiler is missing.' }
@@ -177,9 +179,15 @@ try {
     Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
     [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
     $packageManifest.Package.Identity.Version = "$version.0"
-    $packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
+    $appxManifest = Join-Path $appDir 'AppxManifest.xml'
+    $packageManifest.Save($appxManifest)
     & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
     if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
+    $priConfig = Join-Path $work 'priconfig.xml'
+    & $makePri createconfig /cf $priConfig /dq en-US /o
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure Windows package resource indexing.' }
+    & $makePri new /pr $appDir /cf $priConfig /mn $appxManifest /of (Join-Path $appDir 'resources.pri') /o
+    if ($LASTEXITCODE -ne 0) { throw 'Could not index Windows package resources.' }
     $msix = Join-Path $work "easyddl-win-notifications-x64-$version.msix"
     & $makeAppx pack /d $appDir /p $msix /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }

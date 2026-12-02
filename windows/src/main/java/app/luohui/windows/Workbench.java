@@ -319,10 +319,7 @@ public final class Workbench {
                 if (args[0].equals("--write-icon")) {
                     writeWindowsIcon(output);
                 } else {
-                    Files.createDirectories(output);
-                    writeLogo(output.resolve("StoreLogo.png"), 50);
-                    writeLogo(output.resolve("Square44x44Logo.png"), 44);
-                    writeLogo(output.resolve("Square150x150Logo.png"), 150);
+                    writeMsixIcons(output);
                 }
                 return;
             } catch (IOException error) {
@@ -371,6 +368,19 @@ public final class Workbench {
 
     private static void writeLogo(Path destination, int size) throws IOException {
         ImageIO.write(icon(size), "png", destination.toFile());
+    }
+
+    private static void writeMsixIcons(Path destination) throws IOException {
+        Files.createDirectories(destination);
+        writeLogo(destination.resolve("StoreLogo.png"), 50);
+        writeLogo(destination.resolve("Square44x44Logo.png"), 44);
+        writeLogo(destination.resolve("Square150x150Logo.png"), 150);
+        for (int size : List.of(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)) {
+            String target = "Square44x44Logo.targetsize-" + size;
+            for (String variant : List.of("", "_altform-unplated", "_altform-lightunplated")) {
+                writeLogo(destination.resolve(target + variant + ".png"), size);
+            }
+        }
     }
 
     private static void writeWindowsIcon(Path destination) throws IOException {
