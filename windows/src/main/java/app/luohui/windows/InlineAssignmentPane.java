@@ -7,6 +7,7 @@ import java.awt.BorderLayout;
 import java.awt.Canvas;
 import java.awt.CardLayout;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
+import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -40,7 +42,12 @@ final class InlineAssignmentPane extends JPanel {
         this.message = message;
         setLayout(cards);
         add(details, "summary");
-        var work = new JPanel(new BorderLayout());
+        var work = new JPanel(new BorderLayout() {
+            @Override public void layoutContainer(Container parent) {
+                super.layoutContainer(parent);
+                clearFloatingNavigation(parent);
+            }
+        });
         work.setBackground(Theme.SURFACE);
         var header = new JPanel(new BorderLayout(12, 0));
         header.setBackground(Theme.SURFACE);
@@ -66,6 +73,17 @@ final class InlineAssignmentPane extends JPanel {
         form.addFocusListener(new FocusAdapter() {
             @Override public void focusGained(FocusEvent event) { transmit(active, "focus"); }
         });
+    }
+
+    private void clearFloatingNavigation(Container parent) {
+        if (!(SwingUtilities.getAncestorOfClass(WorkbenchPages.class, parent) instanceof WorkbenchPages pages)) return;
+        for (var component : pages.getComponentsInLayer(JLayeredPane.PALETTE_LAYER)) {
+            if (!(component instanceof FloatingNavigation dock) || !dock.isVisible()) continue;
+            var dockBounds = SwingUtilities.convertRectangle(dock.getParent(), dock.getBounds(), parent);
+            var formBounds = form.getBounds();
+            if (!formBounds.intersects(dockBounds)) continue;
+            form.setBounds(formBounds.x, formBounds.y, formBounds.width, Math.max(0, dockBounds.y - formBounds.y));
+        }
     }
 
     void select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
