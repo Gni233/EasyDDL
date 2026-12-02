@@ -61,8 +61,31 @@ public final class CourseChecksCases {
         targetedSubmissionTime(later);
         exactDetail(data, later);
         unconfirmed(data, later);
+        openActions(Files.createDirectory(data.resolve("open-actions")), later);
         noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void openActions(java.nio.file.Path directory, long now) throws Exception {
+        String key = CourseLinks.assignmentKey(WORK);
+        String other = CourseLinks.assignmentKey(OTHER_CLASS);
+        var assignments = Set.of(key, other);
+        require(CourseChecks.record(directory, PROVIDER, assignments,
+                List.of(row(WORK, "可补交", now), row(OTHER_CLASS, "待提交", now)), now, ZONE), "new makeup action becomes visible");
+        require(CourseChecks.openActions(directory, now, ZONE).equals(java.util.Map.of(key, "可补交")),
+                "only the exact class with an actionable receipt gets a label");
+        require(CourseChecks.openActions(directory, now + 86_400_001, ZONE).get(key).equals("上次核对可补交"),
+                "older observations are identified as historical");
+
+        long checked = now + 60_000;
+        require(CourseChecks.recordUnconfirmed(directory, PROVIDER, key, checked, checked, ZONE)
+                && CourseChecks.openActions(directory, checked, ZONE).isEmpty(), "a newer ambiguous check suppresses the claim");
+        long rework = checked + 60_000;
+        require(CourseChecks.record(directory, PROVIDER, assignments, List.of(row(WORK, "待重做", rework)), rework, ZONE)
+                && CourseChecks.openActions(directory, rework, ZONE).get(key).equals("待重做"), "new exact rework replaces the old action");
+        long closed = rework + 60_000;
+        require(CourseChecks.record(directory, PROVIDER, assignments, List.of(row(WORK, "已截止", closed)), closed, ZONE)
+                && CourseChecks.openActions(directory, closed, ZONE).isEmpty(), "closing the original assignment removes the action");
     }
 
     private static void exactDetail(java.nio.file.Path directory, long previous) throws Exception {

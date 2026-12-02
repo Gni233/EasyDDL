@@ -157,6 +157,7 @@ public final class MainActivity extends Activity {
     private Timeline.Rows dateRows;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
+    private Map<String, String> openCourseActions = Map.of();
     private ItemRules itemRules = ItemRules.empty();
     private CourseRoster itemRoster;
     private Button allDates;
@@ -881,6 +882,7 @@ public final class MainActivity extends Activity {
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
         long now = System.currentTimeMillis();
+        openCourseActions = CourseChecks.openActions(getFilesDir().toPath(), now, zone);
         var itemOrder = java.util.Comparator.comparing((InboxStore.Entry item) -> display(item).priority())
                 .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                 .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
@@ -991,6 +993,18 @@ public final class MainActivity extends Activity {
         if (!closed && (dateUnconfirmed(item) || applicationDeadlineConflict(item))) return Timeline.DeadlineStatus.UNDATED;
         return Timeline.deadlineStatus(point, exactDate(item), item.done() || item.submitted(), closed,
                 System.currentTimeMillis(), ZoneId.systemDefault());
+    }
+
+    private String courseAction(InboxStore.Entry item) {
+        if (openCourseActions.isEmpty() || item.kind() != Intake.Kind.HOMEWORK || item.demo() || item.done()
+                || item.submitted() || item.general().status().sourceClosed()) return "";
+        String key = CourseLinks.assignmentKey(item.link());
+        return key == null ? "" : openCourseActions.getOrDefault(key, "");
+    }
+
+    private String courseTiming(InboxStore.Entry item, String timing) {
+        String action = courseAction(item);
+        return action.isEmpty() ? timing : action + " · " + timing;
     }
 
     private Long axisOrder(InboxStore.Entry item) {
@@ -1251,7 +1265,7 @@ public final class MainActivity extends Activity {
         var point = point(item);
         String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
                 item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
-        var caption = ui.text(timing, 10, ui.colors.deadline(deadlineStatus(item, point)), false);
+        var caption = ui.text(courseTiming(item, timing), 10, ui.colors.deadline(deadlineStatus(item, point)), false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
         caption.setEllipsize(TextUtils.TruncateAt.END);
@@ -1376,7 +1390,7 @@ public final class MainActivity extends Activity {
         String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
         var deadline = deadlineStatus(item, point);
         boolean important = dateUnconfirmed(item) || deadline == Timeline.DeadlineStatus.URGENT;
-        ui.add(container, ui.text(caption, 12, ui.colors.deadline(deadline), important), 3);
+        ui.add(container, ui.text(courseTiming(item, caption), 12, ui.colors.deadline(deadline), important), 3);
         container.setFocusable(true);
         container.setTag(item.id());
         container.setOnClickListener(view -> openDetails(item.id(), visibleCompletionAnchor(item.id(), view)));
@@ -1415,9 +1429,13 @@ public final class MainActivity extends Activity {
         String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
         var status = deadlineStatus(entry, point(entry));
         int timingColor = ui.colors.deadline(status);
+        openCourseActions = CourseChecks.openActions(getFilesDir().toPath(), System.currentTimeMillis(), ZoneId.systemDefault());
+        String courseAction = courseAction(entry);
+        boolean originalDeadline = !courseAction.isEmpty() && status == Timeline.DeadlineStatus.PAST;
         ui.add(body, ui.text(title(entry), 27, ui.colors.ink(), true), 0);
         String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
+        if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.accentText(), true), 6);
         if (!cancelled && entry.general().allDay() != null) {
             ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, timingColor, true), 11);
         } else if (!cancelled && entry.correctedDeadline() != null) {
@@ -1430,12 +1448,13 @@ public final class MainActivity extends Activity {
             addDetailReminder(body, entry);
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
-                    : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
+                    : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : originalDeadline ? "原截止  " : "截止  ";
             ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, timingColor, true), 11);
             addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
+            if (originalDeadline && when.startsWith("截止")) when = "原" + when;
             ui.add(body, ui.text(when, 16, timingColor, true), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);

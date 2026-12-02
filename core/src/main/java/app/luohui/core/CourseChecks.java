@@ -170,14 +170,17 @@ public final class CourseChecks {
             var saved = read(file(directory, provider));
             for (var entry : saved.receipts.entrySet()) {
                 var key = entry.getKey();
-                var receipt = entry.getValue();
-                long unconfirmedAt = saved.unconfirmed.getOrDefault(key, 0L);
-                if (!receipt.reopens() || !recent(receipt, now, zone) || !CourseLinks.fullAssignmentIdentity(key)
-                        || unconfirmedAt > receipt.checkedAt && recent(unconfirmedAt, now, zone)) continue;
-                actions.put(key, (now - receipt.checkedAt > DAY_MILLIS ? "上次核对" : "") + receipt.status.label);
+                String action = openAction(key, entry.getValue(), saved.unconfirmed.getOrDefault(key, 0L), now, zone);
+                if (!action.isEmpty()) actions.put(key, action);
             }
         }
         return Map.copyOf(actions);
+    }
+
+    private static String openAction(String key, Receipt receipt, long unconfirmedAt, long now, ZoneId zone) {
+        if (receipt == null || !receipt.reopens() || !recent(receipt, now, zone) || !CourseLinks.fullAssignmentIdentity(key)
+                || unconfirmedAt > receipt.checkedAt && recent(unconfirmedAt, now, zone)) return "";
+        return (now - receipt.checkedAt > DAY_MILLIS ? "上次核对" : "") + receipt.status.label;
     }
 
     public static Receipt detailReceipt(CourseLinks.Provider provider, String assignment, JSONObject work, long now) {
@@ -308,21 +311,28 @@ public final class CourseChecks {
         return unconfirmedAt(provider, assignment, rows);
     }
 
-    public static synchronized void record(Path directory, CourseLinks.Provider provider, Set<String> assignments,
-                                           List<CourseBackfill.Work> rows, long now, ZoneId zone) throws IOException {
-        if (assignments.isEmpty() || rows == null || rows.isEmpty()) return;
+    /** Returns whether a visible makeup or rework label changed. */
+    public static synchronized boolean record(Path directory, CourseLinks.Provider provider, Set<String> assignments,
+                                              List<CourseBackfill.Work> rows, long now, ZoneId zone) throws IOException {
+        if (assignments.isEmpty() || rows == null || rows.isEmpty()) return false;
         Path file = file(directory, provider);
         var saved = read(file);
         boolean changed = saved.prune(now, zone);
+        boolean actionsChanged = false;
         for (String assignment : assignments) {
             var proof = rowReceipt(provider, assignment, rows);
+            if (proof != null && proof.reopens()) proof = reopenReceipt(provider, assignment, rows);
             if (proof == null) continue;
             var prior = saved.receipts.get(assignment);
             if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= proof.checkedAt) continue;
+            long unconfirmedAt = saved.unconfirmed.getOrDefault(assignment, 0L);
+            actionsChanged |= !openAction(assignment, prior, unconfirmedAt, now, zone)
+                    .equals(openAction(assignment, proof, unconfirmedAt, now, zone));
             saved.receipts.put(assignment, proof);
             changed = true;
         }
         if (changed) write(file, saved);
+        return actionsChanged;
     }
 
     /** Reads an assignment from rows of a verified class. */

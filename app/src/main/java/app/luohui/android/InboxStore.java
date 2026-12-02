@@ -3029,13 +3029,14 @@ final class InboxStore extends SQLiteOpenHelper {
         if (rows.isEmpty()) return;
         var zone = ZoneId.systemDefault();
         var matched = courseEntries(provider, now, Set.of()).stream().filter(entry -> {
-            var observed = CourseChecks.rowReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows);
-            return observed != null && !observed.reopens();
+            String key = CourseLinks.assignmentKey(entry.link());
+            var observed = CourseChecks.rowReceipt(provider, key, rows);
+            return observed != null && (!observed.reopens() || !entry.submitted());
         }).collect(Collectors.toList());
         retainPriorCourseSubmissions(provider, matched, now);
         var assignments = new HashSet<String>();
         for (var entry : matched) assignments.add(CourseLinks.assignmentKey(entry.link()));
-        CourseChecks.record(context.getFilesDir().toPath(), provider, assignments, rows, now, zone);
+        if (CourseChecks.record(context.getFilesDir().toPath(), provider, assignments, rows, now, zone)) changed();
     }
 
     boolean saveAssignmentReceipt(CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt) throws IOException {
