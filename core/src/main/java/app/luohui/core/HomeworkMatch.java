@@ -115,6 +115,10 @@ public final class HomeworkMatch {
         return CourseReview.exactClass(target) && verifiedClasses.equals(Set.of(target));
     }
 
+    public static boolean verifiedClassesAgree(Set<String> left, Set<String> right) {
+        return left.isEmpty() || right.isEmpty() || left.size() == 1 && left.equals(right);
+    }
+
     static boolean sameWork(Proof left, Proof right) {
         if (left.signatures().size() > 1 || right.signatures().size() > 1) return false;
         if (!left.signatures().isEmpty() && !right.signatures().isEmpty()) return left.signatures().equals(right.signatures());
