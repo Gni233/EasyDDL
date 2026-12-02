@@ -7,6 +7,7 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:scrollbarThumbVertical">@drawable/paper_scroll_thumb</item>
     </style>
     <style name="AppTheme" parent="AppThemeBase" />
     <style name="IntakeDialogMotion">

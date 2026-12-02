@@ -629,6 +629,7 @@ public final class Workbench {
         dateRowsRefresh.setRepeats(false);
         dateScroll.getHorizontalScrollBar().addAdjustmentListener(event -> dateRowsRefresh.restart());
         styleScrollPane(dateScroll);
+        installWheelNavigation(dateScroll, true);
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
@@ -638,13 +639,6 @@ public final class Workbench {
             @Override public void componentResized(ComponentEvent event) {
                 resizeTimelineTail();
                 dateRowsRefresh.restart();
-            }
-        });
-        dateScroll.addMouseWheelListener(event -> {
-            var bar = dateScroll.getHorizontalScrollBar();
-            if (bar.isVisible() && (event.isShiftDown() || !dateScroll.getVerticalScrollBar().isVisible())) {
-                bar.setValue(bar.getValue() + event.getWheelRotation() * DateCell.WIDTH);
-                event.consume();
             }
         });
         dateAxis.add(dateScroll, BorderLayout.CENTER);
@@ -678,6 +672,7 @@ public final class Workbench {
             }
         });
         JScrollPane detailScroll = scroll(details);
+        installWheelNavigation(detailScroll, false);
         detailScroll.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, EDGE));
         detailScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         detailScroll.getViewport().setBackground(SURFACE);
@@ -691,6 +686,7 @@ public final class Workbench {
             }
         });
         JScrollPane timeline = scroll(list);
+        installWheelNavigation(timeline, false);
         timeline.setBorder(null);
         timeline.setBackground(PAPER);
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);

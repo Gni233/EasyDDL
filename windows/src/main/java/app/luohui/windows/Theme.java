@@ -19,6 +19,7 @@ import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
+import java.awt.event.MouseWheelEvent;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import javax.imageio.ImageIO;
@@ -274,26 +275,129 @@ final class Theme {
         pane.getHorizontalScrollBar().setPreferredSize(new Dimension(0, 10));
     }
 
+    static void installWheelNavigation(JScrollPane pane, boolean dateAxis) {
+        var horizontal = new WheelPosition(pane.getHorizontalScrollBar());
+        var vertical = new WheelPosition(pane.getVerticalScrollBar());
+        pane.setWheelScrollingEnabled(false);
+        pane.addMouseWheelListener(event -> {
+            if (event.isControlDown() || event.isAltDown() || event.isMetaDown()) return;
+            double rotation = event.getPreciseWheelRotation();
+            if (!Double.isFinite(rotation) || rotation == 0) return;
+            var position = event.isShiftDown() || !vertical.bar.isVisible() ? horizontal : vertical;
+            var bar = position.bar;
+            if (!bar.isVisible() || !bar.isEnabled() || bar.getValueIsAdjusting()) return;
+            int direction = rotation > 0 ? 1 : -1;
+            boolean page = event.getScrollType() == MouseWheelEvent.WHEEL_BLOCK_SCROLL;
+            if (!page && event.getScrollAmount() <= 0) return;
+            double distance = page ? bar.getBlockIncrement(direction)
+                    : (double) bar.getUnitIncrement(direction) * (dateAxis ? 1 : event.getScrollAmount());
+            if (distance <= 0) return;
+            boolean easeWheel = rotation == Math.rint(rotation) && motionEnabled();
+            if (position.move(distance * rotation, easeWheel)) {
+                (position == horizontal ? vertical : horizontal).stop();
+                event.consume();
+            }
+        });
+    }
+
+    private static final class WheelPosition {
+        private final JScrollBar bar;
+        private final Timer motion = new Timer(15, event -> advance());
+        private double fraction;
+        private int start, target;
+        private long started;
+        private boolean applying;
+
+        WheelPosition(JScrollBar bar) {
+            this.bar = bar;
+            bar.addAdjustmentListener(event -> {
+                if (!applying) stop();
+            });
+        }
+
+        boolean move(double pixels, boolean easeWheel) {
+            int value = bar.getValue();
+            int minimum = bar.getMinimum();
+            int maximum = bar.getMaximum() - bar.getVisibleAmount();
+            double range = (double) maximum - minimum;
+            if (range <= 0 || pixels < 0 && value <= minimum || pixels > 0 && value >= maximum) {
+                stop();
+                return false;
+            }
+            double amount = Math.max(-range, Math.min(range, fraction + pixels));
+            int whole = (int) amount;
+            fraction = amount - whole;
+            if (whole == 0) return true;
+            int from = easeWheel && motion.isRunning() ? target : value;
+            target = (int) Math.max(minimum, Math.min(maximum, (long) from + whole));
+            if (target == minimum || target == maximum) fraction = 0;
+            if (easeWheel && target != value) {
+                start = value;
+                started = System.nanoTime();
+                motion.start();
+            } else {
+                motion.stop();
+                set(target);
+            }
+            return true;
+        }
+
+        private void advance() {
+            if (!bar.isDisplayable()) { stop(); return; }
+            float elapsed = Math.min(1f, (System.nanoTime() - started) / 110_000_000f);
+            set(start + Math.round((target - start) * ease(elapsed)));
+            if (elapsed >= 1f) motion.stop();
+        }
+
+        private void set(int value) {
+            applying = true;
+            try { bar.setValue(value); }
+            finally { applying = false; }
+        }
+
+        private void stop() {
+            fraction = 0;
+            motion.stop();
+        }
+    }
+
     private static BasicScrollBarUI scrollBar() {
         return new BasicScrollBarUI() {
             @Override protected JButton createDecreaseButton(int orientation) { return arrow(); }
             @Override protected JButton createIncreaseButton(int orientation) { return arrow(); }
-            @Override protected void paintTrack(Graphics g, javax.swing.JComponent c, Rectangle bounds) {
-                g.setColor(c.getParent().getBackground());
-                g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+            @Override protected Dimension getMinimumThumbSize() {
+                return horizontal() ? new Dimension(28, 10) : new Dimension(10, 28);
             }
+
+            @Override protected void paintTrack(Graphics g, javax.swing.JComponent c, Rectangle bounds) {
+                var base = c.getParent() instanceof JScrollPane pane ? pane.getViewport().getBackground() : c.getBackground();
+                g.setColor(base);
+                g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+                if (!isThumbRollover() && !isDragging) return;
+                g.setColor(blend(base, EDGE, .75f));
+                if (horizontal()) g.fillRect(bounds.x, bounds.y + bounds.height / 2 - 1, bounds.width, 2);
+                else g.fillRect(bounds.x + bounds.width / 2 - 1, bounds.y, 2, bounds.height);
+            }
+
             @Override protected void paintThumb(Graphics canvas, javax.swing.JComponent c, Rectangle bounds) {
-                if (bounds.isEmpty()) return;
+                if (bounds.isEmpty() || !scrollbar.isEnabled()) return;
+                boolean horizontal = horizontal();
+                boolean contrast = Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
+                int available = horizontal ? bounds.height : bounds.width;
+                int thickness = Math.min(available, isThumbRollover() || isDragging || contrast ? 6 : 4);
+                int x = bounds.x + (horizontal ? 2 : (bounds.width - thickness) / 2);
+                int y = bounds.y + (horizontal ? (bounds.height - thickness) / 2 : 2);
+                int width = horizontal ? bounds.width - 4 : thickness;
+                int height = horizontal ? thickness : bounds.height - 4;
                 var g = (Graphics2D) canvas.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(isThumbRollover() ? MUTED : EDGE);
-                boolean horizontal = scrollbar.getOrientation() == JScrollBar.HORIZONTAL;
-                int xInset = horizontal ? 0 : 2;
-                int yInset = horizontal ? 2 : 0;
-                g.fillRoundRect(bounds.x + xInset, bounds.y + yInset,
-                        Math.max(3, bounds.width - 2 * xInset), Math.max(3, bounds.height - 2 * yInset), 6, 6);
+                g.setColor(isDragging ? PEACH : isThumbRollover() || contrast ? MUTED : blend(EDGE, AXIS_LINE, .68f));
+                g.fillRoundRect(x, y, width, height, thickness, thickness);
                 g.dispose();
             }
+
+            private boolean horizontal() { return scrollbar.getOrientation() == JScrollBar.HORIZONTAL; }
+
             private JButton arrow() {
                 JButton button = new JButton();
                 button.setPreferredSize(new Dimension(0, 0));
