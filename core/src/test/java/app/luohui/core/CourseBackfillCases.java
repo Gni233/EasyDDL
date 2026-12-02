@@ -17,6 +17,7 @@ public final class CourseBackfillCases {
 
     public static void main(String[] args) throws Exception {
         verifyClassBoundaries();
+        verifyMisplacedNotices();
         verifyRestoredRows();
         var notice = local(3, "@全体成员作业 2 已发布", null, null, GROUP, CHAT);
         var first = local(1, "期中作业", link(49, 31), null, GROUP, CHAT);
@@ -150,6 +151,36 @@ public final class CourseBackfillCases {
                 && !HomeworkMatch.verifiedClassesAgree(expected, Set.of("882/50"))
                 && !HomeworkMatch.verifiedClassesAgree(expected, Set.of("882/49", "882/50")),
                 "two linkless conversations need the same unambiguous verified class");
+    }
+
+    private static void verifyMisplacedNotices() {
+        var current = work(49, 32, "第2次作业", "待提交");
+        var archive = work(50, 32, "第2次作业", "已提交");
+        var duplicate = work(49, 42, "第2次作业", "待提交");
+        var qq = new CourseBackfill.AttachedNotice("qq", archive.address(), CHAT, "882/49",
+                local(1, "作业2", null, null, GROUP, CHAT).proof(), null);
+        var wx = new CourseBackfill.AttachedNotice("wx", archive.address(), AgendaSource.groupKey(Intake.Source.WECHAT, GROUP),
+                "882/49", local(2, "第2次作业已发布", null, null, GROUP, CHAT).proof(), current.due(ZoneOffset.UTC));
+        var direct = new CourseBackfill.AttachedNotice("direct", archive.address(), CHAT, "882/49",
+                HomeworkMatch.describe("作业2", null, NOW, List.of(new HomeworkMatch.Original(GROUP,
+                        "作业2入口\n" + archive.address(), null, false, false)), HomeworkPatterns.Rules.empty()), null);
+        var alreadyCorrect = new CourseBackfill.AttachedNotice("correct", current.address(), CHAT, "882/49", qq.proof(), null);
+        var unknownClass = new CourseBackfill.AttachedNotice("unknown", archive.address(), CHAT, "882", qq.proof(), null);
+        var differentDay = new CourseBackfill.AttachedNotice("day", archive.address(), CHAT, "882/49", qq.proof(),
+                Instant.parse("2026-11-30T18:00:00Z").toEpochMilli());
+        var stale = new CourseBackfill.AttachedNotice("stale", archive.address(), CHAT, "882/49",
+                HomeworkMatch.describe("作业2", null, Instant.parse("2026-07-01T12:00:00Z").toEpochMilli(),
+                        List.of(new HomeworkMatch.Original(GROUP, "作业2已发布", null, false, false)), HomeworkPatterns.Rules.empty()), null);
+        var sources = List.of(qq, wx, direct, alreadyCorrect, unknownClass, differentDay, stale);
+        require(CourseBackfill.misplacedNotices(sources, Set.of(current, archive), ZoneOffset.UTC, NOW)
+                .equals(Map.of("qq", current, "wx", current)), "recover only recent linkless messages with an exact different class");
+        require(CourseBackfill.misplacedNotices(sources, Set.of(current, duplicate), ZoneOffset.UTC, NOW).isEmpty(),
+                "an unresolved duplicate in the same class never moves a previously attached source");
+        require(CourseBackfill.misplacedNotices(sources, Set.of(archive), ZoneOffset.UTC, NOW).isEmpty(),
+                "the wrong class list cannot replace a verified complete class list");
+        require(CourseBackfill.attachedNotice("two", archive.address(), Intake.Source.QQ,
+                new HomeworkMatch.Original(GROUP, "作业2已发布\n作业3已发布", null, false, false),
+                "882/49", NOW, ZoneOffset.UTC) == null, "an original that covers two homework numbers moves as neither separate assignment");
     }
 
     private static void verifyRestoredRows() {

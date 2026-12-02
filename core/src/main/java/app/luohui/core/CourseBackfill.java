@@ -55,6 +55,8 @@ public final class CourseBackfill {
     public record Target(CourseLinks.Provider provider, String course) {}
     public record ClassRead(Target target, List<Work> rows, boolean conflicting) {}
     public record Matches(Map<Long, Work> bindings, Set<Long> unconfirmed) {}
+    public record AttachedNotice(String fingerprint, String ownerAddress, String group, String verifiedClass,
+                                 HomeworkMatch.Proof proof, Long due) {}
 
     public static final class Coverage {
         private final Map<Target, List<Work>> complete = new LinkedHashMap<>();
@@ -239,6 +241,38 @@ public final class CourseBackfill {
 
     public static Map<Long, Work> match(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
         return inspectMatches(local, rows, zone, now, completeRun).bindings();
+    }
+
+    public static AttachedNotice attachedNotice(String fingerprint, String ownerAddress, Intake.Source source,
+                                                HomeworkMatch.Original original, String verifiedClass, long observedAt,
+                                                ZoneId zone) {
+        if (original.approximate() || original.web() || !ChatGroups.supports(source)
+                || HomeworkPatterns.question(original.body()) || HomeworkMatch.signatures(original.body()).size() > 1) return null;
+        var candidate = Intake.parse(source, original.context(), original.body(), observedAt, zone, Intake.Kind.HOMEWORK);
+        return new AttachedNotice(fingerprint, ownerAddress, AgendaSource.groupKey(source, original.context()), verifiedClass,
+                HomeworkMatch.describe(candidate.title(), original.link(), observedAt, List.of(original), HomeworkPatterns.Rules.empty()),
+                candidate.due());
+    }
+
+    /** Finds misplaced chat originals using only rows from fully read, exact classes. */
+    public static Map<String, Work> misplacedNotices(List<AttachedNotice> originals, Set<Work> exactClassRows,
+                                                     ZoneId zone, long now) {
+        if (exactClassRows.isEmpty()) return Map.of();
+        var detached = new ArrayList<Local>();
+        for (int index = 0; index < originals.size(); index++) {
+            var notice = originals.get(index);
+            var owner = target(notice.ownerAddress());
+            if (owner == null || owner.provider() != CourseLinks.Provider.UCAS || !CourseReview.exactClass(owner.course())
+                    || !CourseLinks.fullAssignmentIdentity(CourseLinks.assignmentKey(notice.ownerAddress()))
+                    || notice.group().isBlank() || !CourseReview.exactClass(notice.verifiedClass()) || owner.course().equals(notice.verifiedClass())
+                    || !notice.proof().links().isEmpty() || !HomeworkMatch.identifiesWork(notice.proof())) continue;
+            detached.add(new Local(index, null, notice.due(), notice.proof(), Set.of(notice.group()), Set.of(notice.verifiedClass())));
+        }
+        if (detached.isEmpty()) return Map.of();
+        var matches = inspectMatches(detached, List.copyOf(exactClassRows), zone, now, false, exactClassRows);
+        var result = new LinkedHashMap<String, Work>();
+        matches.bindings().forEach((index, work) -> result.put(originals.get(index.intValue()).fingerprint(), work));
+        return result;
     }
 
     public static Matches inspectMatches(List<Local> local, List<Work> rows, ZoneId zone, long now, boolean completeRun) {
