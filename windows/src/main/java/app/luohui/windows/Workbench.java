@@ -198,11 +198,12 @@ public final class Workbench {
     private final JList<Item> list = new JList<>(rows) {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
-    private final JTextField search = new SearchField();
+    private final SearchField search = new SearchField();
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final JButton updatesButton = button("", false, event -> showUpdates());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
+    private final JButton checkAllButton = checkButton();
     private final JButton moreActions = moreButton(event -> showActions());
     private final JPanel dateAxis = panel(PAPER);
     private final JPanel dateSlice = new JPanel(null);
@@ -258,6 +259,7 @@ public final class Workbench {
     private long expandedOriginals = -1;
     private boolean rendering;
     private boolean syncing;
+    private AllSourcesCheck allSources;
     private SwingWorker<Void, FeedRefresh.Result<WebFeeds.Loaded>> webRefresh;
     private CompletableFuture<Void> webRun;
     private Map<FeedRefresh.Target, CompletableFuture<FeedRefresh.Report>> webReports = Map.of();
@@ -618,6 +620,17 @@ public final class Workbench {
         page.setBorder(BorderFactory.createEmptyBorder(17, 26, 10, 26));
         JPanel header = column(PAPER);
         JPanel top = panel(PAPER);
+        top.setLayout(new BorderLayout() {
+            @Override public void layoutContainer(Container target) {
+                var left = getLayoutComponent(WEST);
+                var right = getLayoutComponent(EAST);
+                if (inboxActions.isVisible() && left != null && right != null) {
+                    int other = left.getPreferredSize().width + right.getPreferredSize().width - search.getPreferredSize().width;
+                    search.fitWidth(target.getWidth() - other - 8);
+                }
+                super.layoutContainer(target);
+            }
+        });
         JPanel brand = panel(PAPER);
         brand.add(new JLabel(new ImageIcon(brandIcon())), BorderLayout.WEST);
         JLabel title = label("EasyDDL", 19, INK, true);
@@ -634,6 +647,7 @@ public final class Workbench {
         actions.add(updatesButton);
         queryReturnButton.setVisible(false);
         actions.add(queryReturnButton);
+        actions.add(checkAllButton);
         actions.add(button("汇入", true, event -> draft()));
         actions.add(button("设置", false, event -> openSettings()));
         moreActions.setToolTipText("更多操作");
@@ -5562,6 +5576,7 @@ public final class Workbench {
     }
 
     private void refreshCourses(boolean requested) {
+        if (!requested && allSources != null && allSources.hasCourses()) return;
         if (courseRun != null || returnReview != null) return;
         long now = System.currentTimeMillis();
         var available = readyCourseProviders();
@@ -6309,6 +6324,267 @@ public final class Workbench {
         }.execute();
     }
 
+    private JButton checkButton() {
+        var button = button("检查全部", false, event -> checkAllSources());
+        var icon = new javax.swing.Icon() {
+            @Override public int getIconWidth() { return 12; }
+            @Override public int getIconHeight() { return 12; }
+            @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setStroke(new java.awt.BasicStroke(1.4f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));
+                g.setColor(component.isEnabled() ? component.getForeground() : MUTED);
+                g.drawArc(x + 1, y + 1, 10, 10, 40, 287);
+                g.drawPolyline(new int[]{x + 7, x + 11, x + 11}, new int[]{y + 4, y + 4, y}, 3);
+                g.dispose();
+            }
+        };
+        button.setIcon(icon);
+        button.setDisabledIcon(icon);
+        button.setIconTextGap(6);
+        button.setToolTipText("检查已接入的课程、系统通知、网页和日历");
+        return button;
+    }
+
+    private void checkAllSources() {
+        if (allSources != null || !frame.isDisplayable()) return;
+        allSources = new AllSourcesCheck();
+        allSources.start();
+    }
+
+    private enum SourceCheck {
+        CHECKED("已检查"), PARTIAL("部分覆盖"), RECENT("刚检查"),
+        CONNECT("待连接或授权"), BUSY("窗口占用"), RETRY("待重试"), CHANGED("范围已变");
+
+        final String label;
+        SourceCheck(String label) { this.label = label; }
+    }
+
+    private final class AllSourcesCheck {
+        private final long startedAt = System.currentTimeMillis();
+        private final int notificationConnection = notificationAttempt;
+        private final LinkedHashMap<Provider, String> courses = new LinkedHashMap<>();
+        private final EnumMap<Source, String> notices = new EnumMap<>(Source.class);
+        private final java.util.ArrayDeque<NotificationReplay.NamedRequest> apps = new java.util.ArrayDeque<>();
+        private final List<FeedRefresh.Target> feeds;
+        private final EnumMap<SourceCheck, Integer> counts = new EnumMap<>(SourceCheck.class);
+        private final Timer progress = new Timer(250, event -> advance());
+        private SwingWorker<WindowsNotifications.AppSnapshot, Void> appRead;
+        private CourseRun activeCourse;
+        private int remaining;
+
+        AllSourcesCheck() {
+            var rule = inbox.rule();
+            for (var provider : readyCourseProviders()) {
+                if (courseSync.snapshot(provider) != null || rule.courseProviders().contains(provider.core())
+                        || rule.courseCatalogOnly(provider.core()) || !reviewCourses(provider).isEmpty()) {
+                    courses.put(provider, courseScope(provider));
+                }
+            }
+            boolean connectedNotifications = notificationReady() || Files.isRegularFile(inbox.directory().resolve("notifications.enabled"));
+            var defaultRule = Rule.defaults();
+            for (var source : NotificationReplay.SOURCES) {
+                if (!toastScope(rule, source)) continue;
+                var scope = NotificationReplay.scope(rule, source);
+                if (connectedNotifications || !scope.equals(NotificationReplay.scope(defaultRule, source))) notices.put(source, scope);
+            }
+            var bindings = applicationNotices.bindings();
+            for (var binding : bindings.values()) {
+                var named = new SourceCoverage.Named(Source.APP, binding.identity(), binding.label());
+                var request = NotificationReplay.NamedRequest.begin(named, rule, bindings, startedAt);
+                if (request != null) apps.addLast(request);
+            }
+            feeds = rule.activeWebFeeds(inbox.feeds()).stream().map(address -> FeedRefresh.Target.from(rule, address)).toList();
+            remaining = courses.size() + notices.size() + apps.size() + feeds.size();
+        }
+
+        void start() {
+            status.setForeground(MUTED);
+            if (remaining == 0) {
+                finish("还没有可检查的来源，可从「汇入」添加。");
+                return;
+            }
+            status.setText("正在检查已接入的来源…");
+            checkAllButton.setEnabled(false);
+            if (canReadNotifications()) {
+                var missing = new EnumMap<Source, String>(notices);
+                missing.entrySet().removeIf(entry -> entry.getValue().equals(runningNotificationReplay.get(entry.getKey())));
+                queueNotificationReplay(missing, inbox.rule());
+            }
+            if (!feeds.isEmpty() && webRun == null) refreshFeeds(false, feeds.stream().map(FeedRefresh.Target::address).toList(), false);
+            for (var feed : feeds) {
+                recheckWebSource(feed, this::active).whenComplete((report, unavailable) -> record(unavailable != null ? SourceCheck.RETRY : switch (report.state()) {
+                    case CHECKED -> SourceCheck.CHECKED;
+                    case STALE -> SourceCheck.CHANGED;
+                    case FAILED, UNAVAILABLE -> SourceCheck.RETRY;
+                }));
+            }
+            nextApplication();
+            if (active()) {
+                progress.start();
+                advance();
+            }
+        }
+
+        private boolean active() { return frame.isDisplayable() && allSources == this; }
+        private boolean canReadNotifications() { return notificationConnection == notificationAttempt && notificationReady(); }
+        boolean hasCourses() { return activeCourse != null || !courses.isEmpty(); }
+
+        private void advance() {
+            if (!active()) { progress.stop(); return; }
+            var rule = inbox.rule();
+            var pending = notices.entrySet().iterator();
+            while (pending.hasNext()) {
+                var entry = pending.next();
+                var source = entry.getKey();
+                var scope = entry.getValue();
+                SourceCheck result;
+                if (!toastScope(rule, source) || !scope.equals(NotificationReplay.scope(rule, source))) result = SourceCheck.CHANGED;
+                else if (!canReadNotifications()) result = SourceCheck.CONNECT;
+                else if (scope.equals(waitingNotificationReplay.get(source)) || scope.equals(runningNotificationReplay.get(source))) continue;
+                else {
+                    var check = NotificationReplay.checked(inbox.directory(), rule, source);
+                    result = check == null || check.at() < startedAt ? SourceCheck.RETRY : notificationResult(check);
+                }
+                pending.remove();
+                record(result);
+            }
+            advanceCourses();
+            if (!hasCourses() && notices.isEmpty()) progress.stop();
+        }
+
+        private void nextApplication() {
+            while (active() && !apps.isEmpty()) {
+                var request = apps.removeFirst();
+                var named = request.named();
+                var bindings = applicationNotices.bindings();
+                if (!request.matches(inbox.rule(), bindings)) record(SourceCheck.CHANGED);
+                else if (!canReadNotifications()) record(SourceCheck.CONNECT);
+                else {
+                    var binding = bindings.get(named.identity());
+                    appRead = new SwingWorker<>() {
+                        @Override protected WindowsNotifications.AppSnapshot doInBackground() throws Exception {
+                            return WindowsNotifications.snapshotApplication(binding.identity());
+                        }
+
+                        @Override protected void done() {
+                            appRead = null;
+                            if (!active()) return;
+                            SourceCheck result = SourceCheck.RETRY;
+                            try {
+                                if (!canReadNotifications()) result = SourceCheck.CONNECT;
+                                else if (!request.matches(inbox.rule(), applicationNotices.bindings())) result = SourceCheck.CHANGED;
+                                else {
+                                    var snapshot = get();
+                                    if (snapshot.available()) {
+                                        var before = inbox.items();
+                                        var opened = inbox.itemRef(selected);
+                                        var check = inbox.replayApplication(binding, snapshot, named);
+                                        if (!before.equals(inbox.items())) renderAfterNotification(opened);
+                                        if (check.count().added() > 0) reminders();
+                                        result = notificationResult(check);
+                                    }
+                                }
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                            } catch (IOException | ExecutionException unavailable) {
+                                System.err.println("Could not check retained application notifications.");
+                            }
+                            record(result);
+                            nextApplication();
+                        }
+                    };
+                    appRead.execute();
+                    return;
+                }
+            }
+        }
+
+        private void advanceCourses() {
+            if (activeCourse != null) {
+                if (courseRun == activeCourse) return;
+                var finished = activeCourse;
+                activeCourse = null;
+                record(courseResult(finished));
+            }
+            if (returnReview != null) return;
+            if (courseRun != null) {
+                if (courseRun.background) {
+                    if (courseRun.notice == null && !courseRun.cancelled && courseRun.scope.equals(courses.get(courseRun.provider))) {
+                        activeCourse = courseRun;
+                        courses.remove(courseRun.provider);
+                    }
+                    return;
+                }
+                while (!courses.isEmpty()) {
+                    courses.pollFirstEntry();
+                    record(SourceCheck.BUSY);
+                }
+                return;
+            }
+            while (active() && !courses.isEmpty()) {
+                var next = courses.pollFirstEntry();
+                var provider = next.getKey();
+                var scope = next.getValue();
+                var saved = courseSync.snapshot(provider);
+                long now = System.currentTimeMillis();
+                if (!needsCourse(provider) || !scope.equals(courseScope(provider))) record(SourceCheck.CHANGED);
+                else if (!courseSync.canResume(provider)) record(SourceCheck.CONNECT);
+                else if (chaoxing.assignmentOpen(provider)) record(SourceCheck.BUSY);
+                else if (now < courseRetryAfter || (saved.problem() != null || saved.report() != null && saved.report().partial())
+                        && courseSync.nextCheck(provider, now, scope) > now) record(SourceCheck.RETRY);
+                else if (CourseProgress.hash(scope).equals(saved.reportScope()) && saved.lastCheckedAt() > now - 30_000
+                        && saved.lastCheckedAt() <= now) record(SourceCheck.RECENT);
+                else {
+                    launchChaoxing(provider, true);
+                    if (courseRun != null) {
+                        activeCourse = courseRun;
+                        return;
+                    }
+                    record(SourceCheck.RETRY);
+                }
+            }
+        }
+
+        private SourceCheck courseResult(CourseRun run) {
+            if (!run.scope.equals(courseScope(run.provider))) return SourceCheck.CHANGED;
+            if (run.cancelled || run.storageFailed) return SourceCheck.RETRY;
+            var saved = courseSync.snapshot(run.provider);
+            if (saved != null && saved.problem() == ChaoxingConnect.State.LOGIN) return SourceCheck.CONNECT;
+            if (saved == null || saved.problem() != null || saved.report() == null || !run.reported) return SourceCheck.RETRY;
+            return saved.report().partial() || !saved.report().unverified().isEmpty() ? SourceCheck.PARTIAL : SourceCheck.CHECKED;
+        }
+
+        private SourceCheck notificationResult(NotificationReplay.Check check) {
+            return switch (check.outcome()) {
+                case CHECKED -> SourceCheck.CHECKED;
+                case PARTIAL -> SourceCheck.PARTIAL;
+                case UNAVAILABLE -> SourceCheck.RETRY;
+            };
+        }
+
+        private void record(SourceCheck result) {
+            if (!active()) return;
+            counts.merge(result, 1, Integer::sum);
+            if (--remaining != 0) return;
+            var summary = new ArrayList<String>();
+            counts.forEach((outcome, count) -> summary.add(count + " 个来源" + outcome.label));
+            finish("本次检查 · " + String.join(" · ", summary));
+        }
+
+        private void finish(String message) {
+            progress.stop();
+            allSources = null;
+            checkAllButton.setEnabled(true);
+            status.setText(message);
+        }
+
+        void cancel() {
+            progress.stop();
+            if (appRead != null) appRead.cancel(true);
+        }
+    }
+
     private void refreshFeeds(boolean requested) {
         refreshFeeds(requested, inbox.feeds());
     }
@@ -6537,6 +6813,10 @@ public final class Workbench {
 
     private void shutdown() {
         syncTimer.stop();
+        if (allSources != null) {
+            allSources.cancel();
+            allSources = null;
+        }
         if (webRefresh != null) webRefresh.cancel(true);
         reminderTimer.stop();
         chatTimer.stop();
@@ -6606,6 +6886,8 @@ public final class Workbench {
     }
 
     private static final class SearchField extends JTextField {
+        private int widthLimit = Integer.MAX_VALUE;
+
         SearchField() {
             super(14);
             setFont(font(13, false));
@@ -6613,6 +6895,20 @@ public final class Workbench {
             setOpaque(false);
             setBorder(BorderFactory.createEmptyBorder(9, 12, 9, 12));
             getAccessibleContext().setAccessibleName("搜索事项");
+        }
+
+        void fitWidth(int space) {
+            var insets = getInsets();
+            int minimum = getFontMetrics(getFont()).stringWidth("搜索事项") + insets.left + insets.right;
+            int width = Math.min(super.getPreferredSize().width, Math.max(minimum, space));
+            if (width == getPreferredSize().width) return;
+            widthLimit = width;
+            revalidate();
+        }
+
+        @Override public Dimension getPreferredSize() {
+            var natural = super.getPreferredSize();
+            return new Dimension(Math.min(natural.width, widthLimit), natural.height);
         }
 
         @Override protected void paintComponent(Graphics g) {
