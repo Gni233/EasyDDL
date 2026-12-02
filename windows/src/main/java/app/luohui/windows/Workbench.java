@@ -72,6 +72,7 @@ import app.luohui.windows.DesktopInbox.Item;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -639,6 +640,7 @@ public final class Workbench {
                 selected = item == null ? -1 : item.id();
                 if (item != null) rememberOpened(item.id());
                 detail();
+                dateStrip.repaint();
                 if (item != null && previous != selected) details.reveal();
             }
         });
@@ -1251,7 +1253,7 @@ public final class Workbench {
         workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
-        pane.setBorder(BorderFactory.createEmptyBorder(26, 30, 21, 30));
+        pane.setBorder(BorderFactory.createEmptyBorder(22, DETAIL_PADDING, 21, DETAIL_PADDING));
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (item == null) {
@@ -1267,7 +1269,7 @@ public final class Workbench {
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
             String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
-            add(pane, detailTitle(title(item)), 10);
+            add(pane, detailTitle(title(item)), 8);
             String detailState = completion + (item.sample() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
             if (!detailState.isEmpty()) add(pane, label(detailState, 12, MUTED, false), 10);
             var course = item.evidence().reversed().stream().filter(source -> source.channel() == Channel.CHAOXING
@@ -1276,22 +1278,22 @@ public final class Workbench {
                 add(pane, label(course.origin(), 13, MUTED, false), 8);
             }
             if (!cancelled && item.general().allDay() != null) {
-                add(pane, label(item.general().allDay() + "  全天", 15, INK, true), 5);
+                add(pane, label(item.general().allDay() + "  全天", 15, INK, true), 3);
             } else if (!cancelled && item.correctedDeadline() != null) {
                 var correction = item.correctedDeadline();
-                add(pane, label("截止  " + DeadlineEdit.display(correction, zone), 15, INK, true), 5);
+                add(pane, label("截止  " + DeadlineEdit.display(correction, zone), 15, INK, true), 3);
                 var source = item.due() == null ? inbox.recoveredDeadline(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
                 String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
                 add(pane, wrapped(basis, SURFACE), 6);
                 addDetailReminder(pane, item);
             } else if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
-                add(pane, label(when + "  " + date(item.due()), 15, INK, true), 5);
+                add(pane, label(when + "  " + date(item.due()), 15, INK, true), 3);
                 addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
                 String when = found.point(zone).recoveredCaption(item.kind());
-                add(pane, label(when, 15, INK, true), 5);
+                add(pane, label(when, 15, INK, true), 3);
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
                 add(pane, label(basis, 12, MUTED, false), 6);
                 if (found.exactTime() != null) addDetailReminder(pane, item);
@@ -1302,25 +1304,24 @@ public final class Workbench {
             if (!cancelled && applicationDeadlineConflict(item)) add(pane, wrapped(Timeline.APP_DEADLINE_CONFLICT, PAPER), 8);
             else if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
-            if (!item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
-                add(pane, button(ItemActions.label(item.kind(), item.link(), item.submitted()), true, event -> openItemLink(item)), 8);
-                addWorkDetail(pane, item.workDetail());
+            JPanel actions = detailActions();
+            boolean courseAssignment = !item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK
+                    && ChaoxingConnect.assignmentLink(item.link());
+            if (courseAssignment) {
+                actions.add(button(ItemActions.label(item.kind(), item.link(), item.submitted()), true, event -> openItemLink(item)));
             } else if (!item.general().status().sourceClosed() && item.link() != null) {
                 var entry = item.kind() == Kind.EVENT ? itemEntry(item) : null;
                 String action = entry == null ? ItemActions.label(item.kind(), item.link()) : entry.label();
-                add(pane, button(action + "  ↗", true, event -> openItemLink(item)), 4);
-            } else if (item.kind() == Kind.HOMEWORK) {
-                if (item.link() == null && !item.sample() && item.updated() >= CourseReview.cutoff(System.currentTimeMillis(), zone)) {
-                    var platform = SourceCoverage.restoredCourseProvider(inbox.rule(), inbox.syncedReceipts(item.id()).keySet());
-                    if (platform != null) add(pane, button("从" + platform.label + "补齐作业", false,
-                            event -> launchChaoxing(Provider.valueOf(platform.name()), false, CourseRecovery.DETAIL)), 8);
-                }
-                add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
+                actions.add(button(action + "  ↗", true, event -> openItemLink(item)));
+            } else if (item.kind() == Kind.HOMEWORK && item.link() == null && !item.sample()
+                    && item.updated() >= CourseReview.cutoff(System.currentTimeMillis(), zone)) {
+                var platform = SourceCoverage.restoredCourseProvider(inbox.rule(), inbox.syncedReceipts(item.id()).keySet());
+                if (platform != null) actions.add(button("从" + platform.label + "补齐作业", false,
+                        event -> launchChaoxing(Provider.valueOf(platform.name()), false, CourseRecovery.DETAIL)));
             }
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
-                add(pane, button("模拟收到延期", false, event -> changeSample()), 11);
+                actions.add(button("模拟收到延期", false, event -> changeSample()));
             }
-            JPanel actions = row(SURFACE, FlowLayout.LEFT);
             if (!item.general().status().sourceClosed() && !item.submitted()) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
@@ -1341,7 +1342,11 @@ public final class Workbench {
             });
             more.getAccessibleContext().setAccessibleName("更多事项操作");
             actions.add(more);
-            add(pane, actions, 8);
+            add(pane, actions, 9);
+            if (courseAssignment) addWorkDetail(pane, item.workDetail());
+            else if (item.kind() == Kind.HOMEWORK && (item.link() == null || item.general().status().sourceClosed())) {
+                add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
+            }
             addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);
@@ -1349,10 +1354,41 @@ public final class Workbench {
         details.repaint();
     }
 
+    private static final int DETAIL_PADDING = 30;
+
+    private JPanel detailActions() {
+        var layout = new FlowLayout(FlowLayout.LEFT, 7, 3) {
+            @Override public Dimension preferredLayoutSize(Container target) {
+                var natural = super.preferredLayoutSize(target);
+                int width = details.getWidth() - 2 * DETAIL_PADDING;
+                if (width <= 0 || natural.width <= width) return natural;
+                int available = width - 2 * getHgap();
+                int height = 2 * getVgap();
+                int used = 0;
+                int rowHeight = 0;
+                for (var child : target.getComponents()) {
+                    if (!child.isVisible()) continue;
+                    var size = child.getPreferredSize();
+                    if (used > 0 && used + size.width > available) {
+                        height += rowHeight + getVgap();
+                        used = 0;
+                        rowHeight = 0;
+                    }
+                    used += size.width + getHgap();
+                    rowHeight = Math.max(rowHeight, size.height);
+                }
+                return new Dimension(width, height + rowHeight);
+            }
+        };
+        var actions = new JPanel(layout);
+        actions.setBackground(SURFACE);
+        return actions;
+    }
+
     private JTextArea detailTitle(String value) {
         JTextArea title = new JTextArea(value) {
             @Override public Dimension getPreferredSize() {
-                int width = details.getWidth() - 60;
+                int width = details.getWidth() - 2 * DETAIL_PADDING;
                 if (width <= 0) return super.getPreferredSize();
                 var text = getUI().getRootView(this);
                 text.setSize(width, Short.MAX_VALUE);
@@ -1379,8 +1415,19 @@ public final class Workbench {
         originals.setBackground(SURFACE);
         originals.setVisible(open);
         if (open) fillOriginals(originals, item, course, records);
-        pane.add(javax.swing.Box.createVerticalStrut(9));
-        var toggle = button(originalLabel(open, records.size()), false, event -> {
+        var provenance = column(SURFACE);
+        provenance.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        provenance.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, EDGE), BorderFactory.createEmptyBorder(5, 0, 0, 0)));
+        var toggle = new JButton(originalLabel(open, records.size()));
+        toggle.putClientProperty("html.disable", true);
+        toggle.setFont(font(12, false));
+        toggle.setForeground(MUTED);
+        toggle.setOpaque(false);
+        toggle.setContentAreaFilled(false);
+        toggle.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 5));
+        toggle.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        toggle.addActionListener(event -> {
             boolean expand = !originals.isVisible();
             expandedOriginals = expand ? item.id() : -1;
             if (expand && originals.getComponentCount() == 0) fillOriginals(originals, item, course, records);
@@ -1394,8 +1441,9 @@ public final class Workbench {
             else originals.settle();
         });
         disclosure(toggle, open);
-        add(pane, toggle, 8);
-        add(pane, originals, 0);
+        add(provenance, toggle, 8);
+        add(provenance, originals, 0);
+        add(pane, provenance, 0);
     }
 
     private static String originalLabel(boolean open, int count) {
@@ -1526,9 +1574,23 @@ public final class Workbench {
 
     private void changeDone(Item item) {
         apply(() -> {
+            boolean keepPosition = updateReview == null && !item.done();
+            var previousDay = dayFilter;
+            var viewport = (javax.swing.JViewport) list.getParent();
+            var position = viewport.getViewPosition();
+            long preferred = item.done() ? item.id() : -1;
+            if (keepPosition) {
+                int index = list.getSelectedIndex();
+                if (index < 0) index = list.getFirstVisibleIndex();
+                if (index >= 0 && rows.get(index).id() == item.id() && rows.size() > 1) {
+                    index = index + 1 < rows.size() ? index + 1 : index - 1;
+                }
+                if (index >= 0 && rows.get(index).id() != item.id()) preferred = rows.get(index).id();
+            }
             inbox.setDone(item.id(), !item.done());
-            if (updateReview == null) dayFilter = null;
-            render(item.done() ? item.id() : -1);
+            if (updateReview == null && item.done()) dayFilter = null;
+            render(preferred);
+            if (keepPosition && java.util.Objects.equals(previousDay, dayFilter)) restoreViewport(viewport, position);
         });
     }
 
@@ -6106,7 +6168,9 @@ public final class Workbench {
         if (item.done() || dateUnconfirmed(item)) return;
         Long reminderAt = inbox.reminderAt(item, itemRoster);
         if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
-            add(pane, label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false), 7);
+            var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false);
+            reminder.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
+            add(pane, reminder, 6);
         } else if (Integer.valueOf(0).equals(item.reminderOverride())) {
             add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
         }
@@ -6288,9 +6352,17 @@ public final class Workbench {
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         JButton preview = new JButton() {
             @Override protected void paintComponent(Graphics canvas) {
-                if (getModel().isRollover() || hasFocus()) {
-                    canvas.setColor(RAIL);
-                    canvas.fillRect(0, 0, getWidth(), getHeight());
+                boolean active = selected == item.id();
+                if (active || getModel().isRollover() || hasFocus()) {
+                    var g = (Graphics2D) canvas.create();
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g.setColor(active ? SELECTED : RAIL);
+                    g.fillRoundRect(0, 0, getWidth(), getHeight() - 1, 6, 6);
+                    if (hasFocus()) {
+                        g.setColor(OCHRE);
+                        g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 2, 6, 6);
+                    }
+                    g.dispose();
                 }
                 super.paintComponent(canvas);
             }

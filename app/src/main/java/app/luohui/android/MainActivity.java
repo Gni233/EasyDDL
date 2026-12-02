@@ -118,6 +118,7 @@ public final class MainActivity extends Activity {
     private static final int AXIS_DAY = 68;
     private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
+    private static final int DETAIL_WIDTH = 680;
     private static final int NAMED_NOTIFICATION_PERMISSION = 24;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -499,16 +500,6 @@ public final class MainActivity extends Activity {
         ui.add(root, masthead, 0);
         ui.line(root, 0);
 
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
-        LinearLayout contents = ui.column();
-        boolean reading = openedId >= 0 && !settingsOpen;
-        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
-        if (reading) scroll.setBackgroundColor(Paper.SURFACE);
-        scroll.addView(contents, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         InboxStore.Entry entry = openedId >= 0 ? store.find(openedId) : null;
         if (entry == null && openedId >= 0) {
             var opened = preferences.recentlyOpened();
@@ -517,6 +508,24 @@ public final class MainActivity extends Activity {
                 if (entry != null) openedId = entry.id();
             }
         }
+        boolean reading = entry != null && !settingsOpen;
+        scroll = new ScrollView(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                if (reading && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                    int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+                    getChildAt(0).getLayoutParams().width = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
+        LinearLayout contents = ui.column();
+        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
+        if (reading) scroll.setBackgroundColor(Paper.SURFACE);
+        scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (settingsOpen) settings(contents);
         else if (entry != null) detail(contents, entry);
         else {
@@ -1288,12 +1297,7 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         if (!entry.general().status().sourceClosed() && !entry.submitted()) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
             store.setDone(entry.id(), !entry.done());
-            if (!entry.done() && updatePosition == null) {
-                openedId = -1;
-                dayFilter = null;
-                axisScroll = -1;
-                inboxScroll = 0;
-            }
+            if (!entry.done() && updatePosition == null) openedId = -1;
             render(entry.done());
         }));
         ui.marginButton(actions, moreButton("更多事项操作", menu -> {
