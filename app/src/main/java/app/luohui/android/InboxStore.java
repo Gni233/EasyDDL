@@ -82,12 +82,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 final class InboxStore extends SQLiteOpenHelper {
     private static final String APPROVAL_ENVELOPE = "approval-envelope=";
     static final long HOUR = 60L * 60L * 1_000L;
     private static final CopyOnWriteArraySet<Runnable> OBSERVERS = new CopyOnWriteArraySet<>();
+    private static final AtomicLong CHANGE_VERSION = new AtomicLong();
     private static final String ENTRY_COLUMNS =
             "id, kind, title, due, updated, done, attention, demo, link, remind_sent_due, changed, completed_at, submitted, general_state, reminder_override, local_deadline";
     private static final String LOCAL_DEADLINE = "COALESCE(local_deadline, '') GLOB '[0-9]*'";
@@ -3743,8 +3745,11 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     static void changed() {
+        CHANGE_VERSION.incrementAndGet();
         for (Runnable observer : OBSERVERS) observer.run();
     }
+
+    static long changeVersion() { return CHANGE_VERSION.get(); }
 
     private static String trim(String text, int limit) {
         String clean = text == null ? "" : text.trim();

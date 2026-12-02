@@ -169,9 +169,11 @@ public final class HomeworkLearningJob extends JobService {
             if (count >= ATTEMPTS_PER_REQUEST) return false;
             long now = System.currentTimeMillis();
             if (attempt.waitTime(now) > 0) return true;
+            long version = currentCorpusVersion(context, observed);
+            if (version < 0) return !run.cancelled;
             boolean reserved = model.withTrainingConfiguration(settings, () -> preferences.withSyncSettings(() ->
                     !run.cancelled && scope.equals(Scope.read(preferences)) && preferences.homeworkPatterns().equals(training.local())
-                            && observed.equals(corpus(context)) && attempt.reserve(store, key, System.currentTimeMillis())));
+                            && InboxStore.changeVersion() == version && attempt.reserve(store, key, System.currentTimeMillis())));
             if (!reserved) return !run.cancelled;
 
             retry = count + 1 < ATTEMPTS_PER_REQUEST;
@@ -187,14 +189,23 @@ public final class HomeworkLearningJob extends JobService {
         try (var inbox = new InboxStore(context)) { return inbox.homeworkCorpus(); }
     }
 
+    private static long currentCorpusVersion(Context context, HomeworkPatterns.Corpus expected) {
+        // Some inbox writes read settings inside a database transaction, so take this snapshot before the settings locks.
+        long version = InboxStore.changeVersion();
+        return expected.equals(corpus(context)) && InboxStore.changeVersion() == version ? version : -1;
+    }
+
     private static boolean apply(Context context, Run run, ModelClient model, ModelClient.TrainingConfiguration settings,
                                  Preferences preferences, Scope scope, HomeworkPatterns.Corpus observed,
                                  HomeworkPatterns.Rules previous, HomeworkPatterns.Rules learned) throws Exception {
+        boolean unchanged = previous.equals(learned);
+        long version = unchanged ? InboxStore.changeVersion() : currentCorpusVersion(context, observed);
+        if (version < 0) return false;
         boolean applied = model.withTrainingConfiguration(settings, () -> preferences.withSyncSettings(() ->
                 !run.cancelled && scope.equals(Scope.read(preferences))
-                        && (previous.equals(learned) || observed.equals(corpus(context)))
+                        && (unchanged || InboxStore.changeVersion() == version)
                         && preferences.replaceHomeworkPatterns(previous, learned)));
-        if (!applied || previous.equals(learned)) return applied;
+        if (!applied || unchanged) return applied;
         NotificationCapture.replayChanges(context, NotificationReplay.learnedHomework(scope.rule(), previous, learned));
         if (!learned.timing().equals(previous.timing())) {
             InboxStore.changed();
