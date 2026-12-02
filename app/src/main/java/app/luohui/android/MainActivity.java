@@ -83,6 +83,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -140,6 +141,7 @@ public final class MainActivity extends Activity {
     private Runnable namedWebCoverageChanged;
     private RecoveredView recoveredView;
     private AgendaUpdate.Position updatePosition;
+    private CompletionAnchor completionAnchor;
     private int restoreScroll = -1;
     private boolean resumed;
     private LinearLayout root;
@@ -177,6 +179,7 @@ public final class MainActivity extends Activity {
     private record AgendaPosition(long opened, boolean settings, LocalDate day, int axis, int homeScroll,
                                   int screenScroll, int limit, long originals) {}
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
+    private record CompletionAnchor(long opened, long neighbor, int viewportY) {}
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable dateRowsRefresh = () -> {
         if (dateLayout != null && dateScroll != null) updateDateRows(dateScroll.getScrollX(), dateScroll.getWidth(), true);
@@ -401,6 +404,7 @@ public final class MainActivity extends Activity {
         } else if (intent.hasExtra(Reminders.OPEN_ENTRY)) {
             settingsOpen = false;
             openedId = intent.getLongExtra(Reminders.OPEN_ENTRY, -1);
+            completionAnchor = null;
             restoreScroll = -1;
             rememberOpened(openedId);
         }
@@ -411,8 +415,13 @@ public final class MainActivity extends Activity {
     }
 
     private void openDetails(long id) {
+        openDetails(id, null);
+    }
+
+    private void openDetails(long id, CompletionAnchor anchor) {
         boolean changed = openedId != id || settingsOpen;
         openedId = id;
+        completionAnchor = anchor;
         settingsOpen = false;
         rememberOpened(id);
         if (changed) navigate();
@@ -460,11 +469,16 @@ public final class MainActivity extends Activity {
     }
 
     private void render(boolean keepScroll) {
+        render(keepScroll, null);
+    }
+
+    private void render(boolean keepScroll, CompletionAnchor anchor) {
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
         itemRoster = itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(this);
         boolean home = !settingsOpen && openedId < 0;
+        if (home || settingsOpen) completionAnchor = null;
         int oldY = restoreScroll >= 0 ? restoreScroll : keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         restoreScroll = -1;
         pendingAxisPosition = null;
@@ -564,7 +578,26 @@ public final class MainActivity extends Activity {
             ui.add(root, navigation, 0);
         }
         ScrollView target = scroll;
-        if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
+        if (anchor != null) restoreCompletedListPosition(target, anchor, oldY);
+        else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
+    }
+
+    private void restoreCompletedListPosition(ScrollView target, CompletionAnchor anchor, int oldY) {
+        root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                // The horizontal offset can change the date strip height during its first layout.
+                if (scroll == target && dateScroll != null && dateScroll.getVisibility() == View.VISIBLE
+                        && dateScroll.getHeight() != dateScroll.getLayoutParams().height) return false;
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (scroll == target) {
+                    View neighbor = timeline == null ? null : timeline.findViewWithTag(anchor.neighbor());
+                    int offset = neighbor == null ? oldY : target.getScrollY() + rowViewportY(target, neighbor) - anchor.viewportY();
+                    target.scrollTo(0, offset);
+                    inboxScroll = target.getScrollY();
+                }
+                return true;
+            }
+        });
     }
 
     private Button moreButton(String description, java.util.function.Consumer<PopupMenu> actions) {
@@ -1323,8 +1356,35 @@ public final class MainActivity extends Activity {
         boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
         ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
         container.setFocusable(true);
-        container.setOnClickListener(view -> openDetails(item.id()));
+        container.setTag(item.id());
+        container.setOnClickListener(view -> openDetails(item.id(), visibleCompletionAnchor(item.id(), view)));
         return container;
+    }
+
+    private CompletionAnchor visibleCompletionAnchor(long opened, View row) {
+        if (recoveredView != null || updatePosition != null || timeline == null || scroll.getHeight() <= 0) return null;
+        int selected = timeline.indexOfChild(row);
+        if (selected < 0) return null;
+        CompletionAnchor previous = null;
+        for (int i = 0; i < timeline.getChildCount(); i++) {
+            View neighbor = timeline.getChildAt(i);
+            if (i == selected || !(neighbor.getTag() instanceof Long id)) continue;
+            int offset = rowViewportY(scroll, neighbor);
+            if (offset >= scroll.getHeight()) break;
+            if (offset + neighbor.getHeight() <= 0) continue;
+            var anchor = new CompletionAnchor(opened, id, offset);
+            if (i > selected) return anchor;
+            previous = anchor;
+        }
+        return previous;
+    }
+
+    private static int rowViewportY(ScrollView viewport, View row) {
+        var position = new int[2];
+        row.getLocationInWindow(position);
+        int rowY = position[1];
+        viewport.getLocationInWindow(position);
+        return rowY - position[1];
     }
 
     private DetailActions detail(LinearLayout body, InboxStore.Entry entry) {
@@ -1400,8 +1460,14 @@ public final class MainActivity extends Activity {
         if (!entry.general().status().sourceClosed() && !entry.submitted()) {
             completionAction = ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
                 store.setDone(entry.id(), !entry.done());
-                if (!entry.done() && updatePosition == null) openedId = -1;
-                render(entry.done());
+                if (!entry.done() && updatePosition == null) {
+                    var anchor = recoveredView == null && completionAnchor != null && completionAnchor.opened() == entry.id()
+                            ? completionAnchor : null;
+                    openedId = -1;
+                    render(false, anchor);
+                } else {
+                    render(entry.done());
+                }
             });
             ui.weight(actions, completionAction);
         }
@@ -4473,6 +4539,7 @@ public final class MainActivity extends Activity {
             if (!items.isEmpty()) {
                 settingsOpen = false;
                 openedId = items.size() == 1 ? items.get(0) : -1;
+                completionAnchor = null;
                 render(false);
             }
             int captured = (int) results.stream().filter(InboxStore.Result::added).count();
