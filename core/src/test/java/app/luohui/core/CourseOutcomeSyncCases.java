@@ -118,6 +118,9 @@ public final class CourseOutcomeSyncCases {
         var ancientDone = observe(LocalSync.open("", WORKSPACE), DONE, REWORK).state();
         require(ancientDone.items().values().iterator().next().completion().equals(OPEN),
                 "a native receipt repairs pre-rework manual state without assuming it is a new action");
+        authority = observe(authority, newManual, null);
+        require(authority.state().items().get(id).completion().equals(newManual),
+                "losing the native proof neither withdraws the known course stage nor blocks the new manual action");
     }
 
     private static void malformedWire() throws Exception {
@@ -140,6 +143,9 @@ public final class CourseOutcomeSyncCases {
         var manualClaim = state.encode();
         row(manualClaim, ITEM).getJSONArray("completion").getJSONArray(2).put(0, "SUBMITTED");
         rejects(() -> SyncState.decode(manualClaim), "manual claim of submission");
+        var deleted = state.edit(SOURCE, Map.of(), Set.of(ITEM), null).encode();
+        row(deleted, ITEM).put("completion", row(state.encode(), ITEM).getJSONArray("completion"));
+        rejects(() -> SyncState.decode(deleted), "deleted item with live completion");
     }
 
     private static SyncState.Item item(SyncState.Completion completion, SyncState.CourseOutcome outcome, Long basis) {

@@ -410,7 +410,7 @@ public final class LocalSync {
         var raw = agreed == null ? new SyncState.Completion(SyncState.Status.OPEN, null) : agreed.manualCompletion();
         Long basis = agreed == null ? null : agreed.manualCourseBasis();
         Long rework = outcome != null && outcome.status() == SyncState.CourseStatus.REWORK ? outcome.checkedAt() : null;
-        boolean nativeSourceTransition = !Objects.equals(observed, before == null ? null : verifiedCourseOutcome(before));
+        boolean nativeSourceTransition = observed != null && !observed.equals(before == null ? null : verifiedCourseOutcome(before));
         boolean explicit = rework != null && rework.equals(nativeItem.manualCourseBasis());
         boolean manualChanged = before == null || !actual.equals(before.manualCompletion())
                 || explicit && !Objects.equals(before.manualCourseBasis(), nativeItem.manualCourseBasis());

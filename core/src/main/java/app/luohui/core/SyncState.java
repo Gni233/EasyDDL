@@ -796,7 +796,8 @@ public final class SyncState {
         if (independent && row.has("deadline") || hasRegister && (!independent || row.has("deleted"))) {
             throw new IllegalArgumentException("截止时间同步格式与数据不匹配。");
         }
-        if (row.has("courseOutcome") && (!officialCourses || row.has("deleted"))) {
+        if (row.has("courseOutcome") && (!officialCourses || row.has("deleted"))
+                || officialCourses && row.has("deleted") && row.has("completion")) {
             throw new IllegalArgumentException("Invalid course outcome format");
         }
         if (row.has("deleted")) return Row.deleted(readStamp(row.getJSONArray("deleted"), clock));
