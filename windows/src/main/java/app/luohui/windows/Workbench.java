@@ -111,6 +111,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -206,6 +207,7 @@ public final class Workbench {
     private JScrollPane dateScroll;
     private JPanel dateTail;
     private Timeline.Layout dateLayout;
+    private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
     private Timeline.Rows dateRows;
     private final Timer dateRowsRefresh = new Timer(65, event -> {
         if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition());
@@ -1082,6 +1084,7 @@ public final class Workbench {
         dateStrip.removeAll();
         dateTail = null;
         dateLayout = null;
+        dateBranchRightEdges = Map.of();
         dateRows = null;
         if (days.isEmpty()) {
             dateHeight = 70;
@@ -1103,14 +1106,21 @@ public final class Workbench {
             dateLayout = layout;
             dateTail = new DateGap(axisY);
             addAxisView(dateTail, end, 0, 0, height);
+            int baseWidth = 2 * DateCell.WIDTH - DateCell.DOT_X - 12;
+            var widthLimits = layout.branchWidthLimits(12);
+            var rightEdges = new HashMap<LocalDate, Integer>();
             for (var slot : layout.slots()) {
                 var dayItems = branches.getOrDefault(slot.day().date(), List.of());
                 for (int i = 0; i < dayItems.size(); i++) {
                     int x = slot.left() + DateCell.DOT_X + 7;
-                    addAxisView(axisItem(dayItems.get(i)), x, axisItemTop(slot.above(), axisY, i),
-                            2 * DateCell.WIDTH - DateCell.DOT_X - 12, DateCell.ROW - 4);
+                    var preview = axisItem(dayItems.get(i));
+                    int itemWidth = Math.max(baseWidth,
+                            Math.min(widthLimits.get(slot.day().date()), preview.getPreferredSize().width));
+                    addAxisView(preview, x, axisItemTop(slot.above(), axisY, i), itemWidth, DateCell.ROW - 4);
+                    rightEdges.merge(slot.day().date(), x + itemWidth, Math::max);
                 }
             }
+            dateBranchRightEdges = Map.copyOf(rightEdges);
             int viewport = dateViewportWidth();
             int initialOffset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll, viewport, dayFilter == null) : scroll;
             updateDateRows(initialOffset, previousAxis);
@@ -1141,7 +1151,7 @@ public final class Workbench {
     }
 
     private void updateDateRows(int offset, Integer previousAxis) {
-        var rows = dateLayout.visibleRows(offset, dateViewportWidth());
+        var rows = dateLayout.visibleRows(offset, dateViewportWidth(), dateBranchRightEdges);
         if (rows.equals(dateRows)) return;
         dateRows = rows;
         dateHeight = 48 + (rows.upperRows() + rows.lowerRows()) * DateCell.ROW + 17;
@@ -1165,7 +1175,7 @@ public final class Workbench {
 
     private void resizeTimelineTail() {
         if (dateTail == null || dateRows == null) return;
-        int width = dateLayout.tail(dateScroll.getViewport().getWidth());
+        int width = dateLayout.tail(dateScroll.getViewport().getWidth(), dateBranchRightEdges);
         int height = dateTail.getHeight();
         int hiddenAbove = (dateLayout.upperRows() - dateRows.upperRows()) * DateCell.ROW;
         dateTail.setSize(width, height);

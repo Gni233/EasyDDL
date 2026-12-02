@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 public final class TimelineVisibleRowsCases {
     private static final LocalDate TODAY = LocalDate.of(2026, 12, 2);
@@ -10,6 +11,7 @@ public final class TimelineVisibleRowsCases {
         distantBranch(84, 852);
         distantBranch(68, 390);
         clippedBranches();
+        widenedBranches();
         processedHistory();
         extremeViewport();
         System.out.println("PASS timeline local row geometry");
@@ -40,6 +42,31 @@ public final class TimelineVisibleRowsCases {
                 && layout.visibleRows(2 * cell, 1).equals(new Timeline.Rows(0, 7)), "touching interval edges do not reserve rows");
         require(layout.visibleRows(2 * cell - 1, 2).equals(new Timeline.Rows(4, 7)), "partly visible branches reserve both sides");
         require(layout.visibleRows(4 * cell, cell).equals(new Timeline.Rows(0, 0)), "the empty tail has no branches");
+    }
+
+    private static void widenedBranches() {
+        int cell = 84;
+        var tomorrow = TODAY.plusDays(1);
+        var later = TODAY.plusDays(8);
+        var layout = Timeline.layout(List.of(new Timeline.Day(TODAY, 4), new Timeline.Day(tomorrow, 0),
+                new Timeline.Day(TODAY.plusDays(2), 1), new Timeline.Day(later, 1)), TODAY, TODAY, cell);
+        int expanded = 11 * cell / 4;
+        require(layout.branchWidthLimits(12).get(TODAY) == expanded && !layout.branchWidthLimits(12).containsKey(tomorrow),
+                "a wide label may borrow real empty space without altering future dots");
+        int firstRight = 20 + expanded;
+        require(layout.visibleRows(firstRight - 1, 1, Map.of(TODAY, firstRight)).equals(new Timeline.Rows(4, 1))
+                && layout.visibleRows(firstRight, 1, Map.of(TODAY, firstRight)).equals(new Timeline.Rows(0, 1)),
+                "keep the full visible height only until the widened card has actually left view");
+        require(layout.visibleRows(2 * cell - 1, 1, Map.of(TODAY, 20)).equals(layout.visibleRows(2 * cell - 1, 1)),
+                "short cards retain their previous clip allowance");
+        int lastRight = layout.slots().getLast().left() + 20 + expanded;
+        require(layout.tail(200, Map.of(later, lastRight)) == lastRight - layout.width(),
+                "the last card adds only as much horizontal travel as it needs");
+
+        var dense = Timeline.layout(List.of(new Timeline.Day(TODAY, 1), new Timeline.Day(tomorrow, 1),
+                new Timeline.Day(TODAY.plusDays(2), 1)), TODAY, TODAY, cell);
+        require(dense.branchWidthLimits(12).get(TODAY) == 2 * cell - 12,
+                "a nearby same-side stem limits the title without moving any date");
     }
 
     private static void processedHistory() {

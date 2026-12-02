@@ -76,6 +76,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.InputFilter;
+import android.text.Layout;
 import android.text.TextUtils;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -147,6 +148,7 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
+    private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
     private Timeline.Rows dateRows;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
@@ -470,6 +472,7 @@ public final class MainActivity extends Activity {
         timeline = null;
         dateTail = null;
         dateLayout = null;
+        dateBranchRightEdges = Map.of();
         dateRows = null;
         main.removeCallbacks(dateRowsRefresh);
 
@@ -571,7 +574,7 @@ public final class MainActivity extends Activity {
         axis.addView(allDates);
         dateScroll = new HorizontalScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if (dateTail != null) dateTail.getLayoutParams().width = dateLayout.tail(MeasureSpec.getSize(widthSpec));
+                if (dateTail != null) dateTail.getLayoutParams().width = dateLayout.tail(MeasureSpec.getSize(widthSpec), dateBranchRightEdges);
                 super.onMeasure(widthSpec, heightSpec);
             }
             @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -967,6 +970,7 @@ public final class MainActivity extends Activity {
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
+        dateBranchRightEdges = Map.of();
         dateRows = null;
         pendingAxisPosition = null;
         if (days.isEmpty()) return;
@@ -990,12 +994,20 @@ public final class MainActivity extends Activity {
         dateLayout = layout;
         dateTail = new AxisGap(this, width, axisY);
         addAxisView(dateTail, end, 0, layout.tail(dateScroll.getWidth()), height);
+        var widthLimits = layout.branchWidthLimits(ui.dp(12));
+        var branchRightEdges = new LinkedHashMap<LocalDate, Integer>();
         for (var slot : layout.slots()) {
-            var items = branches.getOrDefault(slot.day().date(), List.of());
+            var day = slot.day().date();
+            var items = branches.getOrDefault(day, List.of());
+            int standardExtent = 2 * width;
+            int limit = widthLimits.getOrDefault(day, standardExtent);
             for (int i = 0; i < items.size(); i++) {
-                addAxisItem(slot.left(), items.get(i), axisItemTop(slot.above(), axisY, rowHeight, i), width, rowHeight);
+                int right = addAxisItem(slot.left(), items.get(i), axisItemTop(slot.above(), axisY, rowHeight, i),
+                        standardExtent, limit, rowHeight);
+                if (right > slot.left() + standardExtent) branchRightEdges.merge(day, right, Math::max);
             }
         }
+        dateBranchRightEdges = Map.copyOf(branchRightEdges);
         HorizontalScrollView view = dateScroll;
         int widthHint = view.getWidth() > 0 ? view.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(36);
         int initialOffset = oldX < 0 ? layout.scrollStart(widthHint, dayFilter == null) : positionChanged
@@ -1025,7 +1037,7 @@ public final class MainActivity extends Activity {
 
     private void updateDateRows(int offset, int width, boolean preserveAxis) {
         if (width <= 0) return;
-        var rows = dateLayout.visibleRows(offset, width);
+        var rows = dateLayout.visibleRows(offset, width, dateBranchRightEdges);
         if (rows.equals(dateRows)) return;
         int rowHeight = axisRowHeight();
         int axisY = ui.dp(24 + rows.upperRows() * rowHeight);
@@ -1130,7 +1142,7 @@ public final class MainActivity extends Activity {
                 .setItems(titles, (dialog, position) -> openDetails(items.get(position).id())).setNegativeButton("关闭", null).show();
     }
 
-    private void addAxisItem(int left, InboxStore.Entry item, int y, int dayWidth, int rowHeight) {
+    private int addAxisItem(int left, InboxStore.Entry item, int y, int extent, int limit, int rowHeight) {
         var block = ui.column();
         String title = title(item);
         var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, Paper.INK, true);
@@ -1154,8 +1166,32 @@ public final class MainActivity extends Activity {
         block.setTooltipText(title);
         block.setFocusable(true);
         block.setOnClickListener(view -> openDetails(item.id()));
-        addAxisView(block, left + ui.dp(AXIS_DOT + 6), ui.dp(y),
-                2 * dayWidth - ui.dp(AXIS_DOT + 6), ui.dp(rowHeight - 2));
+        int inset = ui.dp(AXIS_DOT + 6);
+        int width = axisTitleWidth(text, extent - inset, limit - inset);
+        addAxisView(block, left + inset, ui.dp(y), width, ui.dp(rowHeight - 2));
+        return left + inset + width;
+    }
+
+    private static int axisTitleWidth(TextView title, int minimum, int maximum) {
+        if (maximum <= minimum || Layout.getDesiredWidth(title.getText(), title.getPaint()) <= minimum
+                || axisTitleFits(title, minimum)) return minimum;
+        if (!axisTitleFits(title, maximum)) return maximum;
+        int preferred = minimum + 1;
+        while (preferred < maximum) {
+            int testWidth = preferred + (maximum - preferred) / 2;
+            if (axisTitleFits(title, testWidth)) maximum = testWidth;
+            else preferred = testWidth + 1;
+        }
+        return preferred;
+    }
+
+    private static boolean axisTitleFits(TextView title, int width) {
+        title.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        var layout = title.getLayout();
+        int lastLine = layout.getLineCount() - 1;
+        return lastLine >= 0 && lastLine < title.getMaxLines() && layout.getEllipsisCount(lastLine) == 0
+                && layout.getLineEnd(lastLine) == title.length();
     }
 
     private final class AxisGap extends View {

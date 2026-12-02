@@ -7,7 +7,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
@@ -65,16 +67,39 @@ public final class Timeline {
     public record Rows(int upperRows, int lowerRows) {}
 
     public record Layout(List<Slot> slots, int width, int cellWidth, int anchor, int recentStart, int upperRows, int lowerRows) {
+        public Map<LocalDate, Integer> branchWidthLimits(int sameSideGap) {
+            if (cellWidth <= 0) return Map.of();
+            int cap = (int) Math.min(Integer.MAX_VALUE, 11L * cellWidth / 4);
+            int gap = Math.max(0, sameSideGap);
+            var limits = new HashMap<LocalDate, Integer>();
+            int nextAbove = -1;
+            int nextBelow = -1;
+            for (int i = slots.size() - 1; i >= 0; i--) {
+                var slot = slots.get(i);
+                if (slot.day.count <= 0) continue;
+                int next = slot.above ? nextAbove : nextBelow;
+                int limit = next < 0 ? cap : Math.max(0, Math.min(cap, next - slot.left - gap));
+                limits.put(slot.day.date, limit);
+                if (slot.above) nextAbove = slot.left;
+                else nextBelow = slot.left;
+            }
+            return Map.copyOf(limits);
+        }
+
         public Rows visibleRows(int viewportLeft, int viewportWidth) {
+            return visibleRows(viewportLeft, viewportWidth, Map.of());
+        }
+
+        public Rows visibleRows(int viewportLeft, int viewportWidth, Map<LocalDate, Integer> branchRightEdges) {
             if (viewportWidth <= 0 || cellWidth <= 0) return new Rows(0, 0);
             long viewportRight = (long) viewportLeft + viewportWidth;
-            // A branch extends to the right of its date and can remain visible after the date has scrolled away.
-            long branchWidth = 2L * cellWidth;
             int upper = 0;
             int lower = 0;
             for (Slot slot : slots) {
                 if (slot.left >= viewportRight) break;
-                if (slot.day.count <= 0 || slot.left + branchWidth <= viewportLeft) continue;
+                if (slot.day.count <= 0) continue;
+                long rightEdge = Math.max(slot.left + 2L * cellWidth, branchRightEdges.getOrDefault(slot.day.date, slot.left));
+                if (rightEdge <= viewportLeft) continue;
                 if (slot.above) upper = Math.max(upper, slot.day.count);
                 else lower = Math.max(lower, slot.day.count);
             }
@@ -106,7 +131,12 @@ public final class Timeline {
         }
 
         public int tail(int viewport) {
+            return tail(viewport, Map.of());
+        }
+
+        public int tail(int viewport, Map<LocalDate, Integer> branchRightEdges) {
             int itemRoom = slots.get(slots.size() - 1).day().count() > 0 ? cellWidth : 0;
+            for (int edge : branchRightEdges.values()) itemRoom = Math.max(itemRoom, edge - width);
             return Math.max(itemRoom, recentStart + viewport - width);
         }
     }
