@@ -8,6 +8,7 @@ import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseReview;
+import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.time.ZoneId;
 import java.util.UUID;
+import java.util.function.LongPredicate;
 import java.util.function.ToLongFunction;
 
 final class HomeworkMerge {
@@ -67,8 +69,11 @@ final class HomeworkMerge {
         return redirects;
     }
 
-    static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers,
-                                     Set<DuplicateResolution.Pair> keptApart, Map<String, String> checkedGroups, long cutoff, ZoneId zone) {
+    record Reconciled(Map<Long, Long> redirects, Map<Long, Channel> archived) {}
+
+    static Reconciled reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers,
+                                Set<DuplicateResolution.Pair> keptApart, Map<String, String> checkedGroups, long cutoff,
+                                long now, ZoneId zone, Rule rule, LongPredicate statusRecorded) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         var envelopes = new ArrayList<Work>();
@@ -79,7 +84,7 @@ final class HomeworkMerge {
                         ? Set.<String>of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff);
                 var work = new Work(item, proof, classes);
                 if (proof.course()) assignments.add(work);
-                else if (proof.signatures().size() > 1 || proof.links().size() > 1 || noticeEnvelope(item)) envelopes.add(work);
+                else if (ambiguousNotice(item, proof)) envelopes.add(work);
                 else notices.add(work);
             }
         }
@@ -107,12 +112,24 @@ final class HomeworkMerge {
                 }
             }
         }
-        for (Work envelope : envelopes) attachLinkedParts(envelope.item, assignments, updates, transfers, keptApart, cutoff, zone);
+        var archived = new LinkedHashMap<Long, Channel>();
+        for (Work envelope : envelopes) {
+            attachLinkedParts(envelope.item, assignments, updates, transfers, keptApart, cutoff, zone, rule, checkedGroups);
+            var current = updates.getOrDefault(envelope.item.id(), envelope.item);
+            if (!statusRecorded.test(current.id()) && untouchedEnvelope(current)) {
+                var original = current.evidence().getFirst();
+                var parts = ChatNoticeParts.split(original.channel().source, original.origin(), original.body(), original.time(), zone);
+                if (original.time() >= cutoff && HomeworkNoticeParts.allLinked(parts) && allPartsPresent(parts, current, items, updates, redirects, transfers, keptApart)) {
+                    updates.put(current.id(), DesktopInbox.withDone(current, true, false, now));
+                    archived.put(current.id(), original.channel());
+                }
+            }
+        }
         if (!updates.isEmpty()) {
             items.removeIf(item -> redirects.containsKey(item.id()));
             items.replaceAll(item -> updates.getOrDefault(item.id(), item));
         }
-        return redirects;
+        return new Reconciled(redirects, archived);
     }
 
     private static boolean separated(Set<DuplicateResolution.Pair> keptApart, Item first, Item other, Map<Long, Long> redirects) {
@@ -121,42 +138,79 @@ final class HomeworkMerge {
 
     static boolean noticeEnvelope(Item item) {
         return item.kind() == Kind.HOMEWORK && !official(item)
-                && (multipleTitleSignatures(item.title()) || item.evidence().stream()
-                        .anyMatch(source -> source.channel() != Channel.CHAOXING && multipleParts(source.body())));
+                && item.evidence().stream().anyMatch(source -> source.channel() != Channel.CHAOXING && noticeEnvelope(source.body()))
+                && item.evidence().stream().noneMatch(source -> verifiesAssignment(source, item.link()));
     }
 
-    static boolean noticeEnvelope(String title, String body) {
-        return multipleParts(body) || multipleTitleSignatures(title);
+    private static boolean verifiesAssignment(Evidence original, String link) {
+        if (link == null || original.approximate() || HomeworkNoticeParts.hasDistinctHeadings(original.body())) return false;
+        var addresses = Intake.assignmentLinks(original.body());
+        return addresses.size() == 1 && DesktopInbox.sameWorkLink(link, addresses.getFirst());
     }
 
-    private static boolean multipleTitleSignatures(String title) {
-        return HomeworkMatch.describe(title, null, 0, List.of(), HomeworkPatterns.Rules.empty()).signatures().size() > 1;
+    private static boolean ambiguousNotice(Item item, HomeworkMatch.Proof proof) {
+        return proof.links().size() > 1 || proof.links().isEmpty() && proof.signatures().size() > 1 || noticeEnvelope(item);
     }
 
-    private static boolean multipleParts(String body) {
+    static boolean noticeEnvelope(String body) {
         return HomeworkNoticeParts.hasDistinctHeadings(body) || Intake.assignmentLinks(body).size() > 1;
     }
 
     private static void attachLinkedParts(Item envelope, List<Work> assignments, Map<Long, Item> updates,
-                                          Map<Long, Long> transfers, Set<DuplicateResolution.Pair> keptApart, long cutoff, ZoneId zone) {
+                                          Map<Long, Long> transfers, Set<DuplicateResolution.Pair> keptApart, long cutoff,
+                                          ZoneId zone, Rule rule, Map<String, String> checkedGroups) {
         if (ChaoxingConnect.assignmentLink(envelope.link())) updates.put(envelope.id(), DesktopInbox.withoutWorkLink(envelope));
         for (Evidence original : envelope.evidence()) {
             if (original.approximate() || original.time() < cutoff) continue;
             var parts = ChatNoticeParts.split(original.channel().source, original.origin(), original.body(), original.time(), zone);
             if (!HomeworkNoticeParts.allLinked(parts)) continue;
             for (var part : parts) {
+                if (!allowsPart(rule, original, part.body(), checkedGroups)) continue;
                 String link = Intake.assignmentLinks(part.body()).getFirst();
                 var exact = assignments.stream().filter(work -> DesktopInbox.sameWorkLink(work.item.link(), link)).limit(2).toList();
                 if (exact.size() != 1 || separated(keptApart, exact.getFirst().item, envelope, transfers)) continue;
                 var source = DesktopInbox.legacyWorkPart(original, part.body(), link);
                 var target = updates.getOrDefault(exact.getFirst().item.id(), exact.getFirst().item);
-                if (target.evidence().stream().anyMatch(entry -> entry.key().equals(source.key()) || entry.channel() == source.channel()
-                        && entry.origin().equals(source.origin()) && entry.body().equals(source.body()) && entry.time() == source.time())) continue;
+                if (containsOriginal(target, source)) continue;
                 var sources = new ArrayList<>(target.evidence());
                 sources.add(source);
                 updates.put(target.id(), DesktopInbox.withEvidence(target, sources.stream().sorted(Comparator.comparingLong(Evidence::time)).toList()));
             }
         }
+    }
+
+    private static boolean allowsPart(Rule rule, Evidence original, String body, Map<String, String> checkedGroups) {
+        var source = original.channel().source;
+        String group = AgendaSource.groupKey(source, original.origin());
+        if (group.isEmpty() || !AgendaSource.receipts(original.provenance(), original.time()).containsKey(group)) return false;
+        return rule.chatRoutes(source, original.origin()).stream().anyMatch(route -> (!route.currentQqCourses() || checkedGroups.containsKey(group))
+                && route.accepts(source, Kind.HOMEWORK, original.origin(), body));
+    }
+
+    private static boolean untouchedEnvelope(Item item) {
+        return item.evidence().size() == 1 && !item.evidence().getFirst().approximate()
+                && !item.evidence().getFirst().provenance().isEmpty() && !item.done() && !item.submitted() && !item.amended()
+                && item.due() == null && item.completedAt() == null && item.remindedFor() == null && item.reminderOverride() == null
+                && item.localDeadline() == null && item.workDetail() == null && item.general().equals(GeneralItems.State.EMPTY);
+    }
+
+    private static boolean allPartsPresent(List<ChatNoticeParts.Part> parts, Item envelope, List<Item> items, Map<Long, Item> updates,
+                                           Map<Long, Long> redirects, Map<Long, Long> transfers, Set<DuplicateResolution.Pair> keptApart) {
+        var original = envelope.evidence().getFirst();
+        for (var part : parts) {
+            String link = Intake.assignmentLinks(part.body()).getFirst();
+            var source = DesktopInbox.legacyWorkPart(original, part.body(), link);
+            var targets = items.stream().filter(item -> item.id() != envelope.id() && item.kind() == Kind.HOMEWORK && !item.sample()
+                            && !redirects.containsKey(item.id())).map(item -> updates.getOrDefault(item.id(), item))
+                    .filter(item -> DesktopInbox.sameWorkLink(item.link(), link)).limit(2).toList();
+            if (targets.size() != 1 || separated(keptApart, targets.getFirst(), envelope, transfers) || !containsOriginal(targets.getFirst(), source)) return false;
+        }
+        return true;
+    }
+
+    private static boolean containsOriginal(Item target, Evidence source) {
+        return target.evidence().stream().anyMatch(entry -> entry.key().equals(source.key()) || entry.channel() == source.channel()
+                && entry.origin().equals(source.origin()) && entry.body().equals(source.body()) && entry.time() == source.time());
     }
 
     private static Work uniqueMatch(Work notice, List<Work> choices) {
@@ -281,7 +335,7 @@ final class HomeworkMerge {
         for (var item : items) {
             if (item.sample() || item.kind() != Kind.HOMEWORK || item.updated() < cutoff) continue;
             var proof = describe(item, learned);
-            if (!proof.course() && (proof.signatures().size() > 1 || proof.links().size() > 1 || noticeEnvelope(item))) continue;
+            if (!proof.course() && ambiguousNotice(item, proof)) continue;
             var chats = new LinkedHashSet<String>();
             var confirmedChats = new LinkedHashSet<String>();
             for (var original : item.evidence()) {

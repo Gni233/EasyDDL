@@ -247,9 +247,10 @@ final class DesktopInbox {
             working.replaceAll(this::repairSignupDeadline);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail, false));
             var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace, keptApart));
-            reconcileHomework(working, homeworkPatterns, transfers, null, Map.of());
+            var events = new HashMap<Long, List<AgendaActivity>>();
+            reconcileHomework(working, homeworkPatterns, transfers, null, Map.of(), events);
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
-            if (!working.equals(items)) commitMerged(working, nextId, transfers);
+            if (!working.equals(items)) commitMerged(working, nextId, transfers, events);
         }
     }
 
@@ -900,15 +901,17 @@ final class DesktopInbox {
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
         var transfers = new HashMap<Long, Long>();
-        reconcileHomework(working, learned, transfers, null, Map.of());
+        var events = new HashMap<Long, List<AgendaActivity>>();
+        reconcileHomework(working, learned, transfers, null, Map.of(), events);
         if (!working.equals(items)) {
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
-            commitMerged(working, nextId, transfers);
+            commitMerged(working, nextId, transfers, events);
         }
     }
 
     private Map<Long, Long> reconcileHomework(List<Item> working, HomeworkPatterns.Rules patterns, Map<Long, Long> transfers,
-                                              CourseRoster roster, Map<Path, ChatHistory.Saved> observedHistory) {
+                                              CourseRoster roster, Map<Path, ChatHistory.Saved> observedHistory,
+                                              Map<Long, List<AgendaActivity>> events) {
         long now = System.currentTimeMillis();
         CourseRoster known = roster == null ? CourseRoster.read(directory(), now) : roster;
         var groups = ChatHistory.verifiedCourseGroups(rule, known, (source, route) -> {
@@ -916,7 +919,12 @@ final class DesktopInbox {
             var observed = observedHistory.get(file);
             return observed == null ? ChatHistory.read(file) : observed;
         });
-        return HomeworkMerge.reconcile(working, patterns, transfers, keptApart, groups, CourseReview.cutoff(now, zone), zone);
+        var result = HomeworkMerge.reconcile(working, patterns, transfers, keptApart, groups, CourseReview.cutoff(now, zone), now, zone, rule,
+                id -> activity(id).stream().anyMatch(change -> change.type() == AgendaActivity.Type.NOTICE_SPLIT
+                        || change.type() == AgendaActivity.Type.NOTICE_STATUS_CHOSEN));
+        result.archived().forEach((id, channel) -> recordActivity(events, id,
+                new AgendaActivity(AgendaActivity.Type.NOTICE_SPLIT, ItemRules.Source.valueOf(channel.name()), now)));
+        return result.redirects();
     }
 
     Rule rule() {
@@ -1078,7 +1086,7 @@ final class DesktopInbox {
             var restored = HomeworkMerge.attachRestored(working, syncWorkspace, retainedSeparations(working, keptApart, transfers));
             redirects.putAll(restored);
             transfers.putAll(restored);
-            redirects.putAll(reconcileHomework(working, homeworkPatterns, transfers, roster, observedHistory));
+            redirects.putAll(reconcileHomework(working, homeworkPatterns, transfers, roster, observedHistory, events));
             var before = new HashMap<Long, Item>();
             for (var item : items) before.put(item.id, item);
             var reconciled = new HashMap<Long, HomeworkDates.RevisionDecision>();
@@ -1217,7 +1225,7 @@ final class DesktopInbox {
                 && !input.courseWork.status.equals("可补交") && !input.courseWork.status.equals("待重做")) return Result.skipped();
 
         boolean envelope = !input.sample && candidate.kind() == Kind.HOMEWORK && input.courseWork == null
-                && HomeworkMerge.noticeEnvelope(candidate.title(), body);
+                && HomeworkMerge.noticeEnvelope(body);
         if (envelope && ChaoxingConnect.assignmentLink(candidate.link())) {
             candidate = new Intake.Candidate(candidate.kind(), candidate.title(), candidate.key(), null, candidate.due(), candidate.isChange());
         }
@@ -1609,7 +1617,7 @@ final class DesktopInbox {
     }
 
     static Item withoutWorkLink(Item item) {
-        return new Item(item.id, item.kind, item.title, item.identity, item.due, null, item.updated, item.done,
+        return new Item(item.id, item.kind, item.title, item.identity, null, null, item.updated, item.done,
                 item.attention, item.sample, item.amended, item.remindedFor, item.evidence, boundWorkDetail(item, null),
                 item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
     }
@@ -1883,12 +1891,15 @@ final class DesktopInbox {
             if (item.done && !result.done && approvalItem(item)) {
                 recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.MANUAL_REOPENED_APPROVAL, ItemRules.Source.APP, now));
             }
+            if (item.done != result.done && HomeworkMerge.noticeEnvelope(item)) {
+                recordActivity(events, item.id, new AgendaActivity(AgendaActivity.Type.NOTICE_STATUS_CHOSEN, ItemRules.Source.IMPORT, now));
+            }
             return result;
         }).toList();
         commitMerged(updated, nextId, Map.of(), events);
     }
 
-    private static Item withDone(Item item, boolean done, boolean submitted, long now) {
+    static Item withDone(Item item, boolean done, boolean submitted, long now) {
         if (item.general.status().sourceClosed()) return item;
         if (item.done == done && item.submitted == submitted) return item;
         Long reminded = !done && item.submitted ? null : item.remindedFor;
