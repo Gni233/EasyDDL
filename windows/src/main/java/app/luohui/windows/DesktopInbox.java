@@ -856,22 +856,21 @@ final class DesktopInbox {
         var timing = new ArrayList<HomeworkTiming.Sample>();
         long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         for (Item item : items) {
-            if (item.sample) continue;
-            if (item.kind == Kind.EVENT && item.updated >= since && rule.includesKind(Kind.EVENT)) {
+            if (item.sample || item.updated < since) continue;
+            if (item.kind == Kind.EVENT && rule.includesKind(Kind.EVENT)) {
                 timing.addAll(signupTiming(item, since));
             }
             if (item.kind != Kind.HOMEWORK) continue;
             boolean formal = HomeworkMerge.official(item);
             if (formal) {
                 titles.add(item.title);
-                if (item.updated >= since) {
-                    Long detail = item.workDetail == null ? null : item.workDetail.deadline;
-                    if (detail != null && (item.general.status().awaitingDeadline() || !fitsStoredDay(item, detail))) detail = null;
-                    timing.addAll(HomeworkTiming.samples(CourseLinks.assignmentKey(item.link), deadlineEvidence(item), detail, since, zone));
-                }
+                Long detail = item.workDetail == null ? null : item.workDetail.deadline;
+                if (detail != null && (item.general.status().awaitingDeadline() || !fitsStoredDay(item, detail)
+                        || item.due != null && !item.due.equals(detail))) detail = null;
+                timing.addAll(HomeworkTiming.samples(CourseLinks.assignmentKey(item.link), deadlineEvidence(item), detail, since, zone));
             }
             for (Evidence source : item.evidence) {
-                if (source.approximate || source.channel == Channel.CHAOXING || HomeworkPatterns.question(source.body)) continue;
+                if (source.time < since || source.approximate || source.channel == Channel.CHAOXING || HomeworkPatterns.question(source.body)) continue;
                 notices.add(source.body);
                 if (formal) examples.add(new HomeworkPatterns.Example(source.body, item.title));
             }

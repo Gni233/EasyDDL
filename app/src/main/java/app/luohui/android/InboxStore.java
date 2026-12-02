@@ -1972,11 +1972,10 @@ final class InboxStore extends SQLiteOpenHelper {
         var zone = ZoneId.systemDefault();
         long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         boolean learnSignups = preferences.rule().includesKind(Intake.Kind.EVENT);
-        var items = includeNames ? all() : query("demo = 0 AND updated >= ? AND (kind = 'HOMEWORK' AND link IS NOT NULL OR kind = 'EVENT')",
-                new String[]{Long.toString(since)}, "id");
+        String homework = includeNames ? "kind = 'HOMEWORK'" : "kind = 'HOMEWORK' AND link IS NOT NULL";
+        var items = query("demo = 0 AND updated >= ? AND (" + homework + " OR kind = 'EVENT')", new String[]{Long.toString(since)}, "id");
         for (Entry item : items) {
-            if (item.demo()) continue;
-            if (learnSignups && item.kind() == Intake.Kind.EVENT && item.updated() >= since) {
+            if (learnSignups && item.kind() == Intake.Kind.EVENT) {
                 timing.addAll(signupTiming(item, since, zone));
             }
             if (item.kind() != Intake.Kind.HOMEWORK) continue;
@@ -1985,17 +1984,15 @@ final class InboxStore extends SQLiteOpenHelper {
             boolean platform = assignment != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
             if (platform) {
                 if (includeNames) titles.add(item.title());
-                if (item.updated() >= since) {
-                    var detail = workDetail(item);
-                    Long detailDeadline = detail == null ? null : detail.deadline();
-                    if (detailDeadline != null && (!fitsStoredDay(item, detailDeadline, zone)
-                            || item.due() != null && !item.due().equals(detailDeadline))) detailDeadline = null;
-                    timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), detailDeadline, since, zone));
-                }
+                var detail = workDetail(item);
+                Long detailDeadline = detail == null ? null : detail.deadline();
+                if (detailDeadline != null && (item.general().status().awaitingDeadline() || !fitsStoredDay(item, detailDeadline, zone)
+                        || item.due() != null && !item.due().equals(detailDeadline))) detailDeadline = null;
+                timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), detailDeadline, since, zone));
             }
             if (!includeNames) continue;
             for (Evidence source : sources) {
-                if (source.source() == Intake.Source.CHAOXING || source.body().contains("请问")) continue;
+                if (source.timestamp() < since || source.source() == Intake.Source.CHAOXING || source.body().contains("请问")) continue;
                 notices.add(source.body());
                 if (platform) pairs.add(new HomeworkPatterns.Example(source.body(), item.title()));
             }

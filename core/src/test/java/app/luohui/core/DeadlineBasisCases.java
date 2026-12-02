@@ -69,6 +69,7 @@ public final class DeadlineBasisCases {
         check(details.date().exactTime().equals(time("2026-12-02T18:00")) &&
                 details.proofs().equals(List.of(proof(COURSE_DETAIL, CHAOXING, null))), "detail is distinct from the list");
         structuredCourseDetail(course, clock, later, official);
+        verifiedDetailsTeachOneScopedRule();
 
         var saved = DeadlineBasis.explain(null, revised.date().time(), ZONE, false, () -> revised);
         check(saved.equals(revised), "persistent numeric value can still point at its original");
@@ -146,6 +147,62 @@ public final class DeadlineBasisCases {
         check(amended.proofs().equals(List.of(proof(REVISION, WECHAT, "extension")))
                         && HomeworkDates.courseDetailTime(List.of(dateOnly, revision), exact, ZONE) == null,
                 "an active group revision still controls the effective deadline");
+    }
+
+    private static void verifiedDetailsTeachOneScopedRule() throws Exception {
+        String group = "e".repeat(64);
+        String marker = "作答关门时间";
+        String page = "https://mooc.mooc.ucas.edu.cn/work/detail?courseId=438&clazzId=39&workId=";
+        long firstClock = time("2026-12-01T21:00");
+        long secondClock = time("2026-12-04T22:00");
+        var firstNotice = new HomeworkDates.Evidence("私有课程第一份作业\n" + marker + "：12月1日 21:00", FIRST, QQ, group);
+        var secondNotice = new HomeworkDates.Evidence("私有课程第二份作业\n" + marker + "：12月4日 22:00", NEXT, QQ, group);
+        var clockOnly = original("第一份作业\n剩余 5天9小时(抓取时)", FIRST, CHAOXING, "course-a");
+        var dayOnly = original("第二份作业\n截止时间 2026-12-04", NEXT, CHAOXING, "course-b");
+        var firstKey = CourseLinks.assignmentKey(page + "11");
+        var secondKey = CourseLinks.assignmentKey(page + "12");
+        var firstOriginals = List.of(firstNotice, clockOnly);
+        var secondOriginals = List.of(secondNotice, dayOnly);
+        check(HomeworkTiming.samples(firstKey, firstOriginals, FIRST, ZONE).isEmpty(), "a relative countdown alone cannot teach timing");
+        check(HomeworkTiming.samples(firstKey, List.of(firstNotice), firstClock, FIRST, ZONE).isEmpty(),
+                "a detail clock requires local formal course evidence and a verified group");
+        check(HomeworkTiming.samples(firstKey, List.of(firstNotice, original("旧同步摘要", 0, CHAOXING, "snapshot")),
+                firstClock, FIRST, ZONE).isEmpty(), "an untimed cached summary is not a local course reading");
+        check(HomeworkTiming.samples(secondKey, secondOriginals, firstClock, FIRST, ZONE).isEmpty(),
+                "a structured clock disagreeing with a formal date stays out of learning");
+        check(HomeworkTiming.samples(firstKey, firstOriginals, firstClock, FIRST + 1, ZONE).isEmpty(),
+                "new detail evidence does not bring an old group post into the learning period");
+        var revision = original("第一份作业延期到12月2日21:00", NEXT, WECHAT, "later-correction");
+        check(HomeworkTiming.samples(firstKey, List.of(firstNotice, clockOnly, revision), firstClock, FIRST, ZONE).isEmpty(),
+                "a stale detail clock and a confirmed revision do not teach a contradictory time");
+
+        var samples = new java.util.ArrayList<>(HomeworkTiming.samples(firstKey, firstOriginals, firstClock, FIRST, ZONE));
+        check(samples.size() == 1 && HomeworkTiming.candidates(samples, ZONE).isEmpty(), "a single verified assignment remains local");
+        var alias = CourseLinks.assignmentKey((page + "11").replace("clazzId", "classId").replace("/detail", "/task"));
+        var duplicated = new java.util.ArrayList<>(samples);
+        duplicated.addAll(HomeworkTiming.samples(alias, secondOriginals, secondClock, FIRST, ZONE));
+        check(HomeworkTiming.candidates(duplicated, ZONE).isEmpty(), "course aliases cannot provide a second independent assignment");
+        samples.addAll(HomeworkTiming.samples(secondKey, secondOriginals, secondClock, FIRST, ZONE));
+        var corpus = HomeworkPatterns.corpus(List.of(), List.of(), List.of(), samples, ZONE);
+        var field = new HomeworkTiming.Rule(group, marker);
+        check(corpus.timing().equals(List.of(field)), "two verified clocks teach one group-specific field");
+        var training = HomeworkPatterns.Rules.empty().training(corpus, Set.of());
+        var prompt = HomeworkPatterns.request("fixture", training.request()).toString();
+        check(prompt.contains(marker) && !prompt.contains(group) && !prompt.contains("私有课程")
+                        && !prompt.contains("courseId") && !prompt.contains("2026-12-"),
+                "official evidence stays local while the model receives the field label");
+        var learned = HomeworkPatterns.response("{\"rules\":[],\"deadlineLabels\":[\"作答关门时间\",\"无关标签\"]}", training.request());
+        var saved = training.finish(learned);
+        check(saved.timing().equals(Set.of(field)) && !saved.training(corpus, Set.of()).request().usable(),
+                "only corroborated labels survive and the unchanged corpus needs no new model call");
+        var next = new HomeworkDates.Evidence("第三份作业\n" + marker + "：12月5日 20:30", LATER, QQ, group, "next");
+        var sameGroup = HomeworkDates.explain(List.of(next), null, LATER, ZONE, List.of(), saved.timing());
+        check(sameGroup.date().exactTime().equals(time("2026-12-05T20:30"))
+                        && sameGroup.proofs().equals(List.of(proof(LEARNED_NOTICE, QQ, "next"))),
+                "subsequent messages use the approved rule without asking the model again");
+        var other = new HomeworkDates.Evidence(next.body(), LATER, QQ, "b".repeat(64));
+        check(HomeworkDates.explain(List.of(other), null, LATER, ZONE, List.of(), saved.timing()).date() == null,
+                "a different group cannot inherit the rule merely by using the same label");
     }
 
     private static void homeworkReplay(String group, HomeworkTiming.Rule rule) {

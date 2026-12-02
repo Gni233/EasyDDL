@@ -171,7 +171,7 @@ public final class HomeworkDates {
         if (reference == null || reference.exactTime() == null || reference.exactTime() <= 0) return null;
         boolean hasLocalCourse = false;
         for (var original : originals) {
-            if (original.source() != ItemRules.Source.CHAOXING) continue;
+            if (original.source() != ItemRules.Source.CHAOXING || original.observedAt() <= 0) continue;
             hasLocalCourse = true;
             var date = listDate(original.body(), original.observedAt(), zone);
             if (date != null && !compatible(date, reference)) return null;
