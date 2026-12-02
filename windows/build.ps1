@@ -197,7 +197,7 @@ try {
     $hostArguments = @('/nologo', '/LD', '/O2', '/MT', ('/Fo' + (Join-Path $work 'AssignmentHost.obj')),
         ('/Fe' + (Join-Path $appDir 'EasyDdlAssignmentHost.dll'))) +
         @($hostIncludes | ForEach-Object { '/I' + $_ }) +
-        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), '/link',
+        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), 'user32.lib', '/link',
             ('/IMPLIB:' + (Join-Path $work 'AssignmentHost.lib'))) +
         @($hostLibraries | ForEach-Object { '/LIBPATH:' + $_ })
     & $nativeCompiler @hostArguments

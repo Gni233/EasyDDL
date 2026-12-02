@@ -39,6 +39,7 @@ import app.luohui.core.AgendaUpdate;
 import app.luohui.core.AgendaAction;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
+import app.luohui.core.WidgetAgenda;
 import app.luohui.core.WorkBrief;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
@@ -178,6 +179,10 @@ public final class Workbench {
     private final ZoneId zone;
     private final DesktopAppearance appearance;
     private final JFrame frame = new JFrame("EasyDDL");
+    private final DesktopDeadlineCard desktopDeadlineCard;
+    private JButton desktopCardToggle;
+    private JCheckBox desktopCardPin;
+    private JLabel desktopCardState;
     private final IntakePage intakePage = new IntakePage(this::submitPageDraft, this::cancelIntakeDraft, this::configureIntakeModel);
     private IntakePage.Submission pageSubmission;
     private final JLabel status = label("", 12, MUTED, false);
@@ -319,6 +324,8 @@ public final class Workbench {
         this.deviceSync = new DesktopSync(inbox, this::synced, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
+        this.desktopDeadlineCard = new DesktopDeadlineCard(frame, inbox.directory(),
+                this::desktopCardEntries, this::openDesktopCardItem, this::updateDesktopCardSettings);
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         refreshCourseOpenActions(System.currentTimeMillis());
         build();
@@ -424,6 +431,7 @@ public final class Workbench {
     void show() {
         frame.setVisible(true);
         SwingUtilities.invokeLater(frame::repaint);
+        desktopDeadlineCard.start();
         installTray();
         reminderTimer.setInitialDelay(2500);
         reminderTimer.start();
@@ -506,6 +514,7 @@ public final class Workbench {
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
         add(setup, appearanceSettings(), 16);
+        add(setup, desktopCardSettings(), 16);
         add(setup, label("汇入状态", 18, INK, true), 12);
         add(setup, button("来源统计", false, event -> openSourceStatistics()), 8);
         add(setup, deviceSync.sourceActions(), 0);
@@ -625,6 +634,34 @@ public final class Workbench {
             }
         });
         return card;
+    }
+
+    private JPanel desktopCardSettings() {
+        var card = settingsCard("桌面卡片");
+        var controls = row(SURFACE, FlowLayout.LEFT);
+        desktopCardToggle = button("", false, event -> desktopDeadlineCard.toggle());
+        desktopCardPin = new JCheckBox("尝试固定到桌面");
+        desktopCardPin.setOpaque(false);
+        desktopCardPin.setToolTipText("尝试让卡片在按 Win+D 显示桌面时保留");
+        desktopCardPin.addActionListener(event -> desktopDeadlineCard.pin(desktopCardPin.isSelected()));
+        controls.add(desktopCardToggle);
+        controls.add(desktopCardPin);
+        add(card, controls, 0);
+        desktopCardState = label("", 12, MUTED, false);
+        add(card, desktopCardState, 0);
+        updateDesktopCardSettings();
+        return card;
+    }
+
+    private void updateDesktopCardSettings() {
+        if (desktopCardToggle == null) return;
+        boolean enabled = desktopDeadlineCard.enabled();
+        desktopCardToggle.setText(enabled ? "收起桌面卡片" : "添加桌面卡片");
+        desktopCardPin.setSelected(desktopDeadlineCard.pin());
+        desktopCardPin.setEnabled(enabled);
+        String message = desktopDeadlineCard.message();
+        desktopCardState.setText(message);
+        desktopCardState.setVisible(!message.isEmpty());
     }
 
     private void showModelUsage(Component owner) {
@@ -888,7 +925,39 @@ public final class Workbench {
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
+        desktopDeadlineCard.refresh();
         for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
+    }
+
+    private List<WidgetAgenda.Row> desktopCardEntries() {
+        var candidates = inbox.items().stream()
+                .filter(item -> item.evidence().stream().anyMatch(evidence -> !evidence.approximate()))
+                .filter(item -> !item.done() && !item.submitted() && !item.sample())
+                .map(item -> new WidgetAgenda.Candidate(inbox.itemRef(item.id()), title(item), item.kind(), "",
+                        displayedDeadline(item), item.general().status(), item.done(), item.submitted(),
+                        dateUnconfirmed(item), item.sample())).toList();
+        return WidgetAgenda.nextThree(candidates, System.currentTimeMillis(), zone);
+    }
+
+    private void openDesktopCardItem(AgendaSelection.Ref ref) {
+        var item = ref == null ? null : inbox.rememberedItem(ref);
+        if (item == null) {
+            openItems();
+            if (ref != null) {
+                status.setText("这条事项已移除");
+                desktopDeadlineCard.refresh();
+            }
+        } else {
+            if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+            recoveredView = null;
+            updateReview = null;
+            dayFilter = null;
+            channel = null;
+            search.setText("");
+            openDetails(item.id());
+        }
+        frame.setExtendedState(frame.getExtendedState() & ~JFrame.ICONIFIED);
+        frame.toFront();
     }
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
@@ -7097,6 +7166,7 @@ public final class Workbench {
     }
 
     private void shutdown() {
+        desktopDeadlineCard.stop();
         syncTimer.stop();
         if (allSources != null) {
             allSources.cancel();

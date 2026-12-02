@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 final class AssignmentHost {
+    enum DesktopOwner { PORTABLE, ATTACHED, PEER_LOST }
+
     private AssignmentHost() {}
 
     static long window(Canvas canvas) {
@@ -14,6 +16,30 @@ final class AssignmentHost {
     }
 
     private static native long nativeWindow(Canvas canvas);
+
+    static DesktopOwner desktopOwner(Canvas canvas, boolean attach) {
+        return desktopOwner(canvas, attach, true);
+    }
+
+    static void releaseDesktopOwner(Canvas canvas) {
+        desktopOwner(canvas, false, false);
+    }
+
+    private static DesktopOwner desktopOwner(Canvas canvas, boolean attach, boolean showWhenDetached) {
+        long handle = window(canvas);
+        if (handle == 0) return DesktopOwner.PORTABLE;
+        try {
+            return switch (nativeDesktopOwner(handle, attach, showWhenDetached)) {
+                case 1 -> DesktopOwner.ATTACHED;
+                case 2 -> DesktopOwner.PEER_LOST;
+                default -> DesktopOwner.PORTABLE;
+            };
+        } catch (UnsatisfiedLinkError unavailable) {
+            return DesktopOwner.PORTABLE;
+        }
+    }
+
+    private static native int nativeDesktopOwner(long handle, boolean attach, boolean showWhenDetached);
 
     private static class Library {
         private static final boolean AVAILABLE = load();

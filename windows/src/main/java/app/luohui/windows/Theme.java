@@ -239,6 +239,12 @@ final class Theme {
         return button;
     }
 
+    static JButton quietButton(String text, ActionListener action) {
+        var button = button(text, false, action);
+        button.putClientProperty("quietBorder", Boolean.TRUE);
+        return button;
+    }
+
     private static boolean motionEnabled() {
         return !Boolean.getBoolean("luohui.reduceMotion")
                 && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
@@ -302,8 +308,10 @@ final class Theme {
             visible = fill;
             g.setColor(fill);
             g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
-            g.setColor(hasFocus() ? (primary ? onAccent : ACCENT_TEXT) : primary ? fill : EDGE);
-            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+            if (hasFocus() || !Boolean.TRUE.equals(getClientProperty("quietBorder"))) {
+                g.setColor(hasFocus() ? (primary ? onAccent : ACCENT_TEXT) : primary ? fill : EDGE);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+            }
             g.dispose();
             super.paintComponent(canvas);
         }
