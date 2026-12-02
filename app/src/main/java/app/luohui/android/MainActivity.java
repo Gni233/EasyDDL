@@ -121,6 +121,7 @@ public final class MainActivity extends Activity {
     private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
     private static final int DETAIL_WIDTH = 680;
+    private static final int WIDE_DETAIL = 720;
     private static final int NAMED_NOTIFICATION_PERMISSION = 24;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -524,11 +525,16 @@ public final class MainActivity extends Activity {
             }
         }
         boolean reading = entry != null && !settingsOpen;
+        LinearLayout contents = ui.column();
+        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
+        var detailActions = reading ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if (reading && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                if (detailActions != null && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
                     int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
-                    getChildAt(0).getLayoutParams().width = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
+                    int columnWidth = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
+                    contents.getLayoutParams().width = columnWidth;
+                    detailActions.fit(available, columnWidth - contents.getPaddingLeft() - contents.getPaddingRight());
                 }
                 super.onMeasure(widthSpec, heightSpec);
             }
@@ -536,14 +542,11 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
-        LinearLayout contents = ui.column();
-        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
         if (reading) scroll.setBackgroundColor(Paper.SURFACE);
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (settingsOpen) settings(contents);
-        else if (entry != null) detail(contents, entry);
-        else {
+        else if (!reading) {
             openedId = -1;
             updatePosition = null;
             inbox(contents);
@@ -1324,7 +1327,7 @@ public final class MainActivity extends Activity {
         return container;
     }
 
-    private void detail(LinearLayout body, InboxStore.Entry entry) {
+    private DetailActions detail(LinearLayout body, InboxStore.Entry entry) {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
@@ -1360,18 +1363,25 @@ public final class MainActivity extends Activity {
         if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.text(Timeline.APP_DEADLINE_CONFLICT, 13, Paper.MUTED, false), 6);
         else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
 
+        Button primary = null;
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
-            ui.add(body, ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link())), 11);
+            primary = ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link()));
         } else if (!entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && entry.link() == null
                 && entry.updated() >= CourseReview.cutoff(System.currentTimeMillis(), ZoneId.systemDefault())) {
             var sources = store.syncedReceipts().getOrDefault(entry.id(), Map.of());
             var provider = SourceCoverage.restoredCourseProvider(preferences.rule(), sources.keySet());
-            if (provider != null) ui.add(body, ui.button("从" + provider.label + "补齐作业", false,
-                    () -> LinkRouter.recoverCourse(this, provider)), 11);
+            if (provider != null) primary = ui.button("从" + provider.label + "补齐作业", false,
+                    () -> LinkRouter.recoverCourse(this, provider));
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
+        }
+        LinearLayout primaryRow = null;
+        if (primary != null) {
+            primaryRow = ui.row();
+            ui.weight(primaryRow, primary);
+            ui.add(body, primaryRow, 11);
         }
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
@@ -1386,12 +1396,16 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout actions = ui.row();
-        if (!entry.general().status().sourceClosed() && !entry.submitted()) ui.weight(actions, ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
-            store.setDone(entry.id(), !entry.done());
-            if (!entry.done() && updatePosition == null) openedId = -1;
-            render(entry.done());
-        }));
-        ui.marginButton(actions, moreButton("更多事项操作", menu -> {
+        Button completionAction = null;
+        if (!entry.general().status().sourceClosed() && !entry.submitted()) {
+            completionAction = ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
+                store.setDone(entry.id(), !entry.done());
+                if (!entry.done() && updatePosition == null) openedId = -1;
+                render(entry.done());
+            });
+            ui.weight(actions, completionAction);
+        }
+        var more = moreButton("更多事项操作", menu -> {
             if (!entry.done() && !entry.submitted() && DeadlineEdit.eligible(entry.kind(), entry.general())) {
                 menu.getMenu().add("校正截止时间").setOnMenuItemClickListener(choice -> {
                     var target = store.deadlineTarget(entry.id());
@@ -1413,9 +1427,87 @@ public final class MainActivity extends Activity {
                         }).show();
                 return true;
             });
-        }));
-        ui.add(body, actions, 14);
-        addOriginals(body, entry);
+        });
+        more.setMinWidth(ui.dp(48));
+        more.setMinimumWidth(ui.dp(48));
+        var moreLayout = new LinearLayout.LayoutParams(-2, -2);
+        moreLayout.setMarginStart(ui.dp(8));
+        actions.addView(more, moreLayout);
+        var lastActions = ui.column();
+        ui.add(lastActions, actions, 0);
+        ui.add(body, lastActions, 14);
+        return new DetailActions(primaryRow, primary, lastActions, actions, completionAction, more, addOriginals(body, entry));
+    }
+
+    private final class DetailActions {
+        private final LinearLayout primaryRow;
+        private final Button primary;
+        private final LinearLayout lastActions;
+        private final LinearLayout actions;
+        private final Button completion;
+        private final Button more;
+        private final Button disclosure;
+        private final android.graphics.drawable.Drawable originalBackground;
+        private int measuredWidth = -1;
+        private boolean compact;
+        private boolean wide;
+
+        DetailActions(LinearLayout primaryRow, Button primary, LinearLayout lastActions, LinearLayout actions,
+                      Button completion, Button more, Button disclosure) {
+            this.primaryRow = primaryRow;
+            this.primary = primary;
+            this.lastActions = lastActions;
+            this.actions = actions;
+            this.completion = completion;
+            this.more = more;
+            this.disclosure = disclosure;
+            originalBackground = disclosure == null ? null : disclosure.getBackground();
+        }
+
+        void fit(int available, int contentWidth) {
+            if (available == measuredWidth) return;
+            measuredWidth = available;
+            boolean wider = available >= ui.dp(WIDE_DETAIL);
+            if (wider != wide) {
+                wide = wider;
+                if (disclosure != null) {
+                    disclosure.getLayoutParams().width = wide ? -2 : -1;
+                    disclosure.setTextColor(wide ? Paper.MUTED : Paper.INK);
+                    disclosure.setBackground(wide ? ui.touchSurface(android.graphics.Color.TRANSPARENT, 8) : originalBackground);
+                }
+            }
+            boolean fits = wide && naturalWidth(more) + naturalWidth(completion) + naturalWidth(primary) <= contentWidth;
+            if (compact == fits) return;
+            compact = fits;
+            var focused = actions.findFocus();
+            if (primary != null) {
+                buttonWidth(primary);
+                ((ViewGroup) actions.getParent()).removeView(actions);
+                if (compact) {
+                    var layout = new LinearLayout.LayoutParams(-2, -2);
+                    layout.setMarginStart(ui.dp(8));
+                    primaryRow.addView(actions, layout);
+                } else ui.add(lastActions, actions, 0);
+                lastActions.setVisibility(compact ? View.GONE : View.VISIBLE);
+            }
+            if (completion != null) buttonWidth(completion);
+            ((LinearLayout.LayoutParams) more.getLayoutParams()).setMarginStart(compact && completion == null ? 0 : ui.dp(8));
+            if (focused != null) focused.requestFocus();
+        }
+
+        private void buttonWidth(Button button) {
+            var layout = (LinearLayout.LayoutParams) button.getLayoutParams();
+            layout.width = compact ? -2 : 0;
+            layout.weight = compact ? 0 : 1;
+            button.setLayoutParams(layout);
+        }
+
+        private int naturalWidth(Button button) {
+            if (button == null) return 0;
+            int unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            button.measure(unspecified, unspecified);
+            return button.getMeasuredWidth() + (button == more ? 0 : ui.dp(8));
+        }
     }
 
     private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
@@ -1428,9 +1520,9 @@ public final class MainActivity extends Activity {
         ui.add(body, content, 4);
     }
 
-    private void addOriginals(LinearLayout body, InboxStore.Entry entry) {
+    private Button addOriginals(LinearLayout body, InboxStore.Entry entry) {
         List<InboxStore.Evidence> records = store.evidence(entry.id());
-        if (records.isEmpty()) return;
+        if (records.isEmpty()) return null;
         boolean open = expandedOriginals == entry.id();
         var originals = ui.column();
         originals.setVisibility(open ? View.VISIBLE : View.GONE);
@@ -1450,6 +1542,7 @@ public final class MainActivity extends Activity {
         ui.disclosure(toggle, open);
         ui.add(body, toggle, 9);
         ui.add(body, originals, 0);
+        return toggle;
     }
 
     private static String originalLabel(boolean open, int count) {
