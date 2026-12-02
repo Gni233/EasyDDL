@@ -1435,6 +1435,9 @@ public final class Workbench {
             }
         } else {
             boolean cancelled = item.general().status() == GeneralItems.Status.CANCELLED;
+            String courseAction = courseOpenAction(item);
+            boolean originalDeadline = !courseAction.isEmpty()
+                    && deadlineStatus(item, point(item), System.currentTimeMillis()) == Timeline.DeadlineStatus.PAST;
             String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
             add(pane, detailTitle(title(item)), 8);
             String detailState = completion + (item.sample() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
@@ -1458,12 +1461,14 @@ public final class Workbench {
                 add(pane, wrapped(basis, SURFACE), 6);
                 addDetailReminder(pane, item);
             } else if (!cancelled && item.due() != null) {
-                String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间" : item.kind() == Kind.EVENT ? "报名截止" : "截止";
+                String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间"
+                        : item.kind() == Kind.EVENT ? "报名截止" : originalDeadline ? "原截止" : "截止";
                 add(pane, detailDeadlineCaption(when + "  " + date(item.due()), 15, true, item), 3);
                 addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
                 String when = found.point(zone).recoveredCaption(item.kind());
+                if (originalDeadline && when.startsWith("截止")) when = "原" + when;
                 add(pane, detailDeadlineCaption(when, 15, true, item), 3);
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
                 add(pane, label(basis, 12, MUTED, false), 6);
@@ -1475,7 +1480,6 @@ public final class Workbench {
             if (!cancelled && applicationDeadlineConflict(item)) add(pane, wrapped(Timeline.APP_DEADLINE_CONFLICT, PAPER), 8);
             else if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
-            String courseAction = courseOpenAction(item);
             if (!courseAction.isEmpty()) add(pane, label(courseAction, 13, ACCENT_TEXT, true), 3);
             JPanel actions = detailActions();
             boolean courseAssignment = !item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK
@@ -1710,12 +1714,15 @@ public final class Workbench {
         if (!frame.isDisplayable()) return false;
         var item = returnedWork(ref, key, provider);
         if (item == null) return false;
+        var reading = item.id() == selected ? agendaPosition() : null;
         long now = System.currentTimeMillis();
         if (!inbox.saveCourseReceipt(item, provider.core(), receipt, now)) return false;
         refreshCourseOpenActions(now);
         boolean submitted = receipt.status() == CourseChecks.Status.SUBMITTED;
-        if (inbox.item(item.id()) != item) reminders();
-        render(selected);
+        var updated = inbox.item(item.id());
+        if (reading != null && !item.submitted() && updated != null && updated.submitted()) restoreAgendaPosition(reading);
+        else render(selected);
+        if (updated != item) reminders();
         updateCourseStatus();
         status.setText(submitted ? "课程平台已确认提交。" : receipt.reopens()
                 ? "课程平台更新了该作业，可再次处理。" : "已核对该作业的提交状态。");
