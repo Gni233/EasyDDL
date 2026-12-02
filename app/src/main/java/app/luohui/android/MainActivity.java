@@ -162,6 +162,7 @@ public final class MainActivity extends Activity {
     private long openedId = -1;
     private long expandedOriginals = -1;
     private int axisScroll = -1;
+    private Runnable pendingAxisPosition;
     private boolean settingsOpen;
     private boolean learning;
     private long learnAfter;
@@ -461,11 +462,12 @@ public final class MainActivity extends Activity {
         boolean home = !settingsOpen && openedId < 0;
         int oldY = restoreScroll >= 0 ? restoreScroll : keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         restoreScroll = -1;
+        pendingAxisPosition = null;
+        dateScroll = null;
         root.removeAllViews();
         updatesButton = null;
         queryReturnButton = null;
         timeline = null;
-        dateScroll = null;
         dateTail = null;
         dateLayout = null;
         dateRows = null;
@@ -572,10 +574,15 @@ public final class MainActivity extends Activity {
                 if (dateTail != null) dateTail.getLayoutParams().width = dateLayout.tail(MeasureSpec.getSize(widthSpec));
                 super.onMeasure(widthSpec, heightSpec);
             }
+            @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                if (dateScroll == this && pendingAxisPosition != null) pendingAxisPosition.run();
+            }
         };
         dateScroll.setHorizontalScrollBarEnabled(false);
         dateScroll.setContentDescription("横向日期时间轴");
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (dateScroll != view || pendingAxisPosition != null) return;
             axisScroll = x;
             if (x != oldX) scheduleDateRows();
         });
@@ -952,9 +959,8 @@ public final class MainActivity extends Activity {
         if (dateScroll == null) return;
         allDates.setVisibility(dayFilter == null ? View.GONE : View.VISIBLE);
         dateScroll.setVisibility(days.isEmpty() ? View.GONE : View.VISIBLE);
-        // A queued store refresh can rebuild the strip before its first layout restores the saved offset.
-        boolean newStrip = dateStrip.getChildCount() == 0 || !dateScroll.isLaidOut();
-        int oldX = newStrip ? axisScroll : dateScroll.getScrollX();
+        boolean newStrip = dateStrip.getChildCount() == 0;
+        int oldX = newStrip || pendingAxisPosition != null ? axisScroll : dateScroll.getScrollX();
         boolean positionChanged = !newStrip && !days.equals(previousDays);
         var previousLayout = dateLayout;
         previousDays = days;
@@ -962,6 +968,7 @@ public final class MainActivity extends Activity {
         dateTail = null;
         dateLayout = null;
         dateRows = null;
+        pendingAxisPosition = null;
         if (days.isEmpty()) return;
         int width = ui.dp(AXIS_DAY);
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
@@ -994,14 +1001,17 @@ public final class MainActivity extends Activity {
         int initialOffset = oldX < 0 ? layout.scrollStart(widthHint, dayFilter == null) : positionChanged
                 ? layout.scrollAfterChange(previousLayout, oldX, widthHint, dayFilter == null) : oldX;
         updateDateRows(initialOffset, widthHint, false);
-        view.post(() -> {
-            if (dateScroll == view && dateLayout == layout) {
-                int offset = oldX < 0 ? layout.scrollStart(view.getWidth(), dayFilter == null) : positionChanged
-                        ? layout.scrollAfterChange(previousLayout, oldX, view.getWidth(), dayFilter == null) : oldX;
-                view.scrollTo(offset, 0);
-                updateDateRows(view.getScrollX(), view.getWidth(), false);
-            }
-        });
+        // The previous offset can only be applied after the new strip has an actual scroll range.
+        pendingAxisPosition = () -> {
+            int viewport = view.getWidth();
+            if (dateScroll != view || dateLayout != layout || viewport <= 0 || dateStrip.getWidth() <= 0) return;
+            int offset = oldX < 0 ? layout.scrollStart(viewport, dayFilter == null) : positionChanged
+                    ? layout.scrollAfterChange(previousLayout, oldX, viewport, dayFilter == null) : oldX;
+            view.scrollTo(offset, 0);
+            axisScroll = view.getScrollX();
+            pendingAxisPosition = null;
+            updateDateRows(axisScroll, viewport, false);
+        };
     }
 
     private int axisRowHeight() {
