@@ -32,6 +32,7 @@ public final class HomeworkNoticePartsCases {
         require(split(FIRST + "\n" + firstLink + "\n" + SECOND + "\n" + firstLink).isEmpty(),
                 "two headings pointing to the same formal assignment stay together");
         linkedWithoutDates(firstLink, secondLink);
+        keepAnIncompleteNotice(firstLink);
         require(split(FIRST + "\n1. 第五题：写出过程\n2. 第六题：检查结果").isEmpty(), "exercise list stays together");
         require(split(FIRST + "\n第六次作业：日期待定").isEmpty(), "a date must belong to each passage");
         require(HomeworkNoticeParts.hasDistinctHeadings(FIRST + "\n第六次作业：日期待定")
@@ -44,6 +45,33 @@ public final class HomeworkNoticePartsCases {
         require(split("请问两项怎么交？\n" + FIRST + "\n" + SECOND).isEmpty(), "question is not a publication");
         require(HomeworkNoticeParts.split(Intake.Source.IMPORT, "粘贴", NOTICE, SENT, ZONE).isEmpty(), "manual intake keeps its existing behavior");
         System.out.println("PASS separate group assignments, relative and date-only deadlines, and ambiguous notice guards");
+    }
+
+    private static void keepAnIncompleteNotice(String firstLink) {
+        String original = FIRST + "\n" + firstLink + "\n第六次作业：要求等下一次通知。";
+        for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+            require(ChatNoticeParts.split(source, "C语言", original, SENT, ZONE).isEmpty(),
+                    "incomplete notice does not create made-up parts");
+            var candidate = Intake.parse(source, "C语言", original, SENT, ZONE, null);
+            require(candidate.kind() == Intake.Kind.HOMEWORK && candidate.title().equals("多项作业通知") && candidate.key() == null
+                            && candidate.link() == null && candidate.due() == null,
+                    "the whole notice keeps neither a single child's key nor its action and time");
+            var evidence = new HomeworkDates.Evidence(original, SENT, ItemRules.Source.valueOf(source.name()));
+            require(HomeworkDates.resolve(List.of(evidence), null, SENT, ZONE, List.of()) == null,
+                    "reopening the undivided original cannot recover only one child's deadline");
+        }
+        var savedOld = HomeworkMatch.describe("第五次作业", firstLink, SENT,
+                List.of(new HomeworkMatch.Original("C语言", original, firstLink, false, false)), HomeworkPatterns.Rules.empty());
+        var formal = HomeworkMatch.describe("第五次作业", firstLink, SENT,
+                List.of(new HomeworkMatch.Original("C语言", FIRST, firstLink, true, false)), HomeworkPatterns.Rules.empty());
+        require(HomeworkMatch.score(savedOld, formal) == 0, "a legacy first-heading title and cached action are not a formal match");
+        var withIndependentOriginal = HomeworkMatch.describe("第五次作业", firstLink, SENT, List.of(
+                new HomeworkMatch.Original("C语言", original, firstLink, false, false),
+                new HomeworkMatch.Original("C语言", FIRST + "\n" + firstLink, firstLink, false, false)), HomeworkPatterns.Rules.empty());
+        require(HomeworkMatch.score(withIndependentOriginal, formal) == 102,
+                "a clean exact original supplies its own proof even if an old envelope was kept alongside it");
+        var ordinary = Intake.parse(Intake.Source.QQ, "C语言", FIRST + " 可以参考第六次作业说明。\n" + firstLink, SENT, ZONE, null);
+        require(ordinary.link().equals(firstLink) && ordinary.due().equals(stamp(1, 20)), "referencing a different assignment in prose stays distinct");
     }
 
     private static void linkedWithoutDates(String firstLink, String secondLink) {

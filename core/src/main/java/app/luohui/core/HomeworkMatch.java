@@ -44,15 +44,19 @@ public final class HomeworkMatch {
 
     public static Proof describe(String title, String link, long updated, Collection<Original> originals, HomeworkPatterns.Rules rules) {
         boolean official = originals.stream().anyMatch(Original::course);
+        boolean hasEnvelope = !official && originals.stream().anyMatch(HomeworkMatch::combinedNotice);
+        String key = CourseLinks.assignmentKey(link);
+        boolean combined = hasEnvelope && (key == null || originals.stream().noneMatch(source -> independentLink(source, key)));
         var courses = new LinkedHashSet<String>();
         var sections = new LinkedHashSet<String>();
         var links = new LinkedHashSet<String>();
         var learned = new LinkedHashSet<>(rules.keys(title));
         var assignments = new LinkedHashSet<String>();
         var publications = new LinkedHashSet<String>();
-        var titleSignatures = signatures(title);
+        var titleSignatures = combined ? Set.<String>of() : signatures(title);
         addLink(links, link);
         for (var source : originals) {
+            if (hasEnvelope && !combined && combinedNotice(source)) continue;
             String[] lines = source.body().split("[\\r\\n]+", 3);
             if (source.web() && !source.approximate() && lines.length >= 2) {
                 String address = SignupMatch.inspected(source.context()) ? lines[1] : source.link();
@@ -76,9 +80,23 @@ public final class HomeworkMatch {
             for (var address : Intake.assignmentLinks(source.body())) addLink(links, address);
         }
         if (!titleSignatures.isEmpty()) assignments.addAll(titleSignatures);
+        if (combined) {
+            links.clear();
+            publications.clear();
+        }
         String titleKey = compact(Intake.normalize(title).replaceAll("(?:已经|现已|已)?(?:发布|布置)$", ""));
         return new Proof(updated, official, titleKey, Set.copyOf(courses), Set.copyOf(sections), Set.copyOf(assignments),
                 Set.copyOf(links), Set.copyOf(learned), Set.copyOf(publications));
+    }
+
+    private static boolean combinedNotice(Original source) {
+        return !source.web() && HomeworkNoticeParts.hasDistinctHeadings(source.body());
+    }
+
+    private static boolean independentLink(Original source, String key) {
+        if (source.approximate() || combinedNotice(source)) return false;
+        var addresses = Intake.assignmentLinks(source.body());
+        return addresses.size() == 1 && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(addresses.get(0))) == 2;
     }
 
     public static int score(Proof left, Proof right) {

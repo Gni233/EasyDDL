@@ -95,6 +95,7 @@ public final class HomeworkDates {
                 established = true;
                 continue;
             }
+            if (combinedChat(source)) continue;
             var text = Intake.normalize(Intake.withoutLinks(source.body()));
             if (revisionCue(text)) {
                 originals.merge(text, source, (left, right) -> left.observedAt() <= right.observedAt() ? left : right);
@@ -230,7 +231,7 @@ public final class HomeworkDates {
                     relative = DeadlineBasis.observed(clock, DeadlineBasis.Kind.COUNTDOWN, source);
                     lastRelative = source.observedAt();
                 }
-            } else if (!HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()
+            } else if (!combinedChat(source) && !HomeworkPatterns.question(source.body()) && !UNCLEAR.matcher(source.body()).find()
                     && !revisionCue(Intake.normalize(Intake.withoutLinks(source.body())))) {
                 var reading = noticeDate(source, zone, markers, !learned.isEmpty());
                 var date = reading.date();
@@ -265,6 +266,11 @@ public final class HomeworkDates {
         if (conflict) return DeadlineBasis.conflict();
         if (notice != null) return notice;
         return learnedNotice.date() == null ? learnedNotice : DeadlineBasis.empty();
+    }
+
+    private static boolean combinedChat(Evidence original) {
+        return (original.source() == ItemRules.Source.QQ || original.source() == ItemRules.Source.WECHAT)
+                && HomeworkNoticeParts.hasDistinctHeadings(original.body());
     }
 
     private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {

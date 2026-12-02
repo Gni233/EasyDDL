@@ -813,11 +813,19 @@ public final class Intake {
         }
         boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find() || kind == Kind.EVENT && SIGNUP_CHANGE.matcher(text).find();
         Long due = null;
-        if (kind == Kind.HOMEWORK) {
+        boolean combinedHomework = kind == Kind.HOMEWORK && ChatGroups.supports(source) && HomeworkNoticeParts.hasDistinctHeadings(body);
+        if (combinedHomework) {
+            subject = "多项作业通知";
+            changed = false;
+            link = null;
+        } else if (kind == Kind.HOMEWORK) {
             var revision = HomeworkDates.revision(body, received, zone);
             changed = revision != null;
             if (changed) due = revision.exactTime();
             else if (!HomeworkDates.revisionCue(text) && DEADLINE.matcher(text).find()) due = deadline(text, received, zone);
+            var assignments = assignmentLinks(body);
+            if (assignments.size() > 1) link = null;
+            else if (!assignments.isEmpty()) link = assignments.get(0);
         }
         if (kind == Kind.EVENT && !GeneralItems.question(text)) {
             var signup = signupLinks(body);
@@ -826,13 +834,8 @@ public final class Intake {
             if (changed) due = revisedEventDeadline(text, received, zone);
             else if (!changed) due = eventDeadline(text, received, zone);
         }
-        if (kind == Kind.HOMEWORK) {
-            var assignments = assignmentLinks(body);
-            if (assignments.size() > 1) link = null;
-            else if (!assignments.isEmpty()) link = assignments.get(0);
-        }
         if (kind == Kind.SCHEDULE) return new Candidate(kind, scheduleTitle, null, link, begins, false);
-        String key = identity(kind, text, subject, context, link);
+        String key = combinedHomework ? null : identity(kind, text, subject, context, link);
         return new Candidate(kind, subject, key, link, due, changed);
     }
 
