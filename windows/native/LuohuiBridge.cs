@@ -56,6 +56,9 @@ internal static class LuohuiBridge
                     args.Length == 8 && args[6] == "review", args.Length == 8 ? args[7].Split(',') : new string[0]);
             if (args.Length == 3 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2]);
+            if (args.Length == 5 && args[0] == "assignment-inline")
+                return ChaoxingAssignmentWindow.OpenEmbedded(args[1], args[2], new IntPtr(long.Parse(args[3], CultureInfo.InvariantCulture)),
+                    uint.Parse(args[4], CultureInfo.InvariantCulture));
             bool qq = args.Length > 0 && args[0] == "qq-history";
             int depth = 3;
             bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);
@@ -82,7 +85,7 @@ internal static class LuohuiBridge
             if (args.Length > 0 && (args[0] == "watch" || args[0] == "notification-snapshot" || args[0] == "notification-app-snapshot"))
                 Status("ERROR", error.GetType().Name + " 0x" + error.HResult.ToString("X8", CultureInfo.InvariantCulture));
             if (args.Length > 0 && args[0] == "chaoxing") Console.WriteLine("CHAO_ERROR");
-            if (args.Length > 0 && args[0] == "assignment") Console.WriteLine("WORK_ERROR");
+            if (args.Length > 0 && (args[0] == "assignment" || args[0] == "assignment-inline")) Console.WriteLine("WORK_ERROR");
             if (args.Length > 0 && args[0] == "wechat-history") Console.WriteLine("WECHAT_STATE\tERROR");
             if (args.Length > 0 && args[0] == "qq-history") Console.WriteLine("QQ_STATE\tERROR");
             return 1;

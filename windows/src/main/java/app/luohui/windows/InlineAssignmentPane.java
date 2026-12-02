@@ -1,0 +1,180 @@
+package app.luohui.windows;
+
+import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseLinks;
+
+import java.awt.BorderLayout;
+import java.awt.Canvas;
+import java.awt.CardLayout;
+import java.awt.Component;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+import javax.swing.BorderFactory;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+
+final class InlineAssignmentPane extends JPanel {
+    private static final int MAX_SESSIONS = 8;
+    private final Path directory;
+    private final Consumer<String> message;
+    private final Map<String, Session> sessions = new LinkedHashMap<>();
+    private final CardLayout cards = new CardLayout();
+    private final Canvas form = new Canvas();
+    private final JLabel caption = Theme.label("", 14, Theme.INK, true);
+    private Session active;
+    private final Timer resize = new Timer(35, event -> transmit(active, "resize"));
+
+    InlineAssignmentPane(Component details, Path directory, Consumer<String> message) {
+        super();
+        this.directory = directory;
+        this.message = message;
+        setLayout(cards);
+        add(details, "summary");
+        var work = new JPanel(new BorderLayout());
+        work.setBackground(Theme.SURFACE);
+        var header = new JPanel(new BorderLayout(12, 0));
+        header.setBackground(Theme.SURFACE);
+        header.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 4));
+        header.add(caption, BorderLayout.CENTER);
+        header.add(Theme.button("事项摘要", false, event -> summary()), BorderLayout.EAST);
+        work.add(header, BorderLayout.NORTH);
+        form.setBackground(Theme.SURFACE);
+        form.getAccessibleContext().setAccessibleName("官方作答页");
+        form.setFocusable(true);
+        work.add(form, BorderLayout.CENTER);
+        add(work, "assignment");
+
+        resize.setRepeats(false);
+        form.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { resize.restart(); }
+            @Override public void componentMoved(ComponentEvent event) { resize.restart(); }
+        });
+        form.addHierarchyBoundsListener(new java.awt.event.HierarchyBoundsAdapter() {
+            @Override public void ancestorMoved(java.awt.event.HierarchyEvent event) { resize.restart(); }
+            @Override public void ancestorResized(java.awt.event.HierarchyEvent event) { resize.restart(); }
+        });
+        form.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) { transmit(active, "focus"); }
+        });
+    }
+
+    void select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
+                Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
+        String key = CourseLinks.assignmentKey(link);
+        if (key == null) { summary(); return; }
+        if (active != null && active.key.equals(key)) return;
+        transmit(active, "hide");
+        active = null;
+        var session = sessions.get(key);
+        if (session == null && sessions.size() >= MAX_SESSIONS) { summary(); return; }
+
+        caption.setText(title);
+        caption.setToolTipText(title);
+        cards.show(this, "assignment");
+        if (session == null) {
+            long window = AssignmentHost.window(form);
+            if (window == 0) { summary(); return; }
+            try {
+                var process = ChaoxingConnect.openInlineAssignment(directory, link, window);
+                session = new Session(key, process);
+                sessions.put(key, session);
+                observe(session, link, detail, receipt, pending);
+            } catch (IOException unavailable) {
+                summary();
+                message.accept("作答页暂时无法嵌入，可以在新窗口打开。");
+                return;
+            }
+        }
+        active = session;
+        send(session, "show");
+        resize.restart();
+    }
+
+    void followSelection(String link) {
+        if (active != null && !active.key.equals(CourseLinks.assignmentKey(link))) summary();
+    }
+
+    void summary() {
+        var previous = active;
+        active = null;
+        transmit(previous, "hide");
+        cards.show(this, "summary");
+    }
+
+    private void observe(Session session, String link, Consumer<DesktopInbox.WorkDetail> detail,
+                         Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
+        Thread.ofVirtual().name("easyddl-inline-assignment").start(() -> {
+            try {
+                ChaoxingConnect.readAssignmentOutput(link, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
+                    if (sessions.get(session.key) != session) return;
+                    switch (event) {
+                        case "WORK_READY" -> { if (active == session) message.accept(""); }
+                        case "WORK_LOGIN" -> { if (active == session) message.accept("请在作答区内完成课程平台登录。"); }
+                        case "WORK_RETURN" -> pending.run();
+                        case "WORK_STALE" -> {
+                            if (active == session) message.accept("作业入口需要更新，可以同步课程后重试。");
+                            remove(session);
+                            pending.run();
+                        }
+                        case "WORK_ERROR", "WORK_INTERRUPTED" -> failed(session);
+                        case "WORK_FOCUS_NEXT" -> { if (active == session) form.transferFocus(); }
+                        case "WORK_FOCUS_PREVIOUS" -> { if (active == session) form.transferFocusBackward(); }
+                    }
+                }));
+            } finally {
+                SwingUtilities.invokeLater(() -> failed(session));
+            }
+        });
+    }
+
+    private void transmit(Session session, String command) {
+        if (session != null) send(session, command);
+    }
+
+    private void send(Session session, String command) {
+        try {
+            var input = session.process.getOutputStream();
+            input.write((command + '\n').getBytes(StandardCharsets.US_ASCII));
+            input.flush();
+        } catch (IOException unavailable) { failed(session); }
+    }
+
+    private void failed(Session session) {
+        if (sessions.get(session.key) != session) return;
+        if (active == session) message.accept("内嵌作答已中断，可以在新窗口打开。");
+        remove(session);
+    }
+
+    private void remove(Session session) {
+        if (!sessions.remove(session.key, session)) return;
+        if (active == session) {
+            active = null;
+            cards.show(this, "summary");
+        }
+        closeInput(session);
+    }
+
+    void close() {
+        resize.stop();
+        active = null;
+        sessions.values().forEach(InlineAssignmentPane::closeInput);
+        sessions.clear();
+    }
+
+    private static void closeInput(Session session) {
+        try { session.process.getOutputStream().close(); }
+        catch (IOException unavailable) { /* The helper may already have exited. */ }
+    }
+
+    private record Session(String key, Process process) {}
+}

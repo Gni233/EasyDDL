@@ -240,6 +240,7 @@ public final class Workbench {
     private java.util.Map<LocalDate, List<Item>> previousCompleted = java.util.Map.of();
     private int dateHeight = 70;
     private final DetailViewport details = new DetailViewport();
+    private InlineAssignmentPane inlineAssignment;
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
     private final Timer syncTimer = new Timer(3500, event -> {
         checkPendingWebsite();
@@ -717,13 +718,18 @@ public final class Workbench {
                 detail();
                 dateStrip.repaint();
                 if (item != null && previous != selected) details.reveal();
+                activateInlineAssignment(item);
             }
         });
         list.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
                 int index = list.locationToIndex(event.getPoint());
                 if (SwingUtilities.isLeftMouseButton(event) && index >= 0
-                        && list.getCellBounds(index, index).contains(event.getPoint())) rememberOpened(rows.get(index).id());
+                        && list.getCellBounds(index, index).contains(event.getPoint())) {
+                    Item item = rows.get(index);
+                    rememberOpened(item.id());
+                    if (item.id() == selected) activateInlineAssignment(item);
+                }
             }
         });
         JScrollPane detailScroll = scroll(details);
@@ -745,7 +751,8 @@ public final class Workbench {
         timeline.setBorder(null);
         timeline.setBackground(PAPER);
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, timeline, detailScroll);
+        inlineAssignment = new InlineAssignmentPane(detailScroll, inbox.directory(), text -> status.setText(text.isEmpty() ? " " : text));
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, timeline, inlineAssignment);
         split.setUI(new BasicSplitPaneUI() {
             @Override public BasicSplitPaneDivider createDefaultDivider() {
                 return new BasicSplitPaneDivider(this) {
@@ -1415,6 +1422,7 @@ public final class Workbench {
         rememberOpened(id);
         render(id);
         if (selected == id && previous != selected) details.reveal();
+        if (selected == id) activateInlineAssignment(inbox.item(id));
     }
 
     private void showCompleted(LocalDate date, List<Item> items) {
@@ -1502,6 +1510,7 @@ public final class Workbench {
         pane.setBorder(BorderFactory.createEmptyBorder(16, DETAIL_PADDING, 24, DETAIL_PADDING));
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
+        if (inlineAssignment != null) inlineAssignment.followSelection(embeddedAssignment(item) ? item.link() : null);
         if (item == null) {
             if (recoveredView != null) {
                 if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
@@ -1777,19 +1786,29 @@ public final class Workbench {
         else openLink(item.link());
     }
 
+    private static boolean embeddedAssignment(Item item) {
+        return item != null && !item.sample() && item.kind() == Kind.HOMEWORK && !item.general().status().sourceClosed()
+                && ChaoxingConnect.assignmentLink(item.link());
+    }
+
+    private void activateInlineAssignment(Item item) {
+        if (!frame.isShowing() || inlineAssignment == null || !embeddedAssignment(item)) return;
+        String link = item.link();
+        var ref = inbox.itemRef(item.id());
+        String key = CourseLinks.assignmentKey(link);
+        var provider = Provider.forAssignment(link);
+        inlineAssignment.select(link, title(item), work -> rememberWorkDetails(ref, key, provider, work),
+                receipt -> SwingUtilities.invokeLater(() -> apply(() -> saveWorkReceipt(ref, key, provider, receipt))),
+                () -> apply(() -> queueReturnReview(ref, key, provider)));
+    }
+
     private void openWork(long id, String link) {
         var ref = inbox.itemRef(id);
         var provider = Provider.forAssignment(link);
         String key = CourseLinks.assignmentKey(link);
         try {
-            boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> SwingUtilities.invokeLater(() -> apply(() -> {
-                if (!frame.isDisplayable()) return;
-                var current = inbox.item(id);
-                if (current == null || CourseLinks.assignmentMatch(CourseLinks.assignmentKey(link), CourseLinks.assignmentKey(current.link())) == 0) return;
-                inbox.setWorkDetail(id, work);
-                render(selected);
-                reminders();
-            })), receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
+            boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> rememberWorkDetails(ref, key, provider, work),
+                    receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
                 saveWorkReceipt(ref, key, provider, receipt);
             })), message -> SwingUtilities.invokeLater(() -> status.setText(message)),
                     () -> SwingUtilities.invokeLater(() -> apply(() -> queueReturnReview(ref, key, provider))));
@@ -1797,6 +1816,17 @@ public final class Workbench {
         } catch (IOException unavailable) {
             error(unavailable.getMessage());
         }
+    }
+
+    private void rememberWorkDetails(AgendaSelection.Ref ref, String key, Provider provider, DesktopInbox.WorkDetail work) {
+        SwingUtilities.invokeLater(() -> apply(() -> {
+            if (!frame.isDisplayable()) return;
+            var item = returnedWork(ref, key, provider);
+            if (item == null) return;
+            inbox.setWorkDetail(item.id(), work);
+            render(selected);
+            reminders();
+        }));
     }
 
     private Item returnedWork(AgendaSelection.Ref ref, String key, Provider provider) {
@@ -6514,6 +6544,7 @@ public final class Workbench {
         courseTimer.stop();
         deviceSync.stop();
         notifications.stop();
+        if (inlineAssignment != null) inlineAssignment.close();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
     }

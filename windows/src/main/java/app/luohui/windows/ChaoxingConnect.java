@@ -139,16 +139,36 @@ final class ChaoxingConnect {
     private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details,
                                 Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) {
         boolean needsReceipt = false;
+        try {
+            needsReceipt = readAssignmentOutput(link, workWindow, details, receipt, event -> {
+                switch (event) {
+                    case "WORK_READY" -> status.accept("已在EasyDDL内打开作答窗口。");
+                    case "WORK_STALE" -> status.accept("作业入口需要更新。");
+                    case "WORK_ERROR" -> status.accept("作答窗口启动失败，可以重新打开。");
+                    case "WORK_INTERRUPTED" -> status.accept("作业详情读取中断，可以重新打开。");
+                }
+            });
+        } finally {
+            closeInput(workWindow);
+            boolean owned;
+            synchronized (this) { owned = workWindows.remove(link, workWindow); }
+            if (owned && needsReceipt) pending.run();
+        }
+    }
+
+    static Process openInlineAssignment(Path directory, String link, long window) throws IOException {
+        Route route = route(link, true);
+        if (route == null || window == 0) throw new IOException("无法嵌入作答页。");
+        return WindowsBridge.start("assignment-inline", directory.resolve("chaoxing-webview").toString(), route.href,
+                Long.toString(window), Long.toString(ProcessHandle.current().pid()));
+    }
+
+    static boolean readAssignmentOutput(String link, Process workWindow, Consumer<WorkDetail> details,
+                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> event) {
+        boolean needsReceipt = false;
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
-                if (line.equals("WORK_READY")) status.accept("已在EasyDDL内打开作答窗口。");
-                else if (line.equals("WORK_RETURN")) needsReceipt = true;
-                else if (line.equals("WORK_STALE")) {
-                    needsReceipt = true;
-                    status.accept("作业入口需要更新。");
-                }
-                else if (line.equals("WORK_ERROR")) status.accept("作答窗口启动失败，可以重新打开。");
-                else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
+                if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
                     var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
                     if (result != null) {
                         needsReceipt = false;
@@ -163,16 +183,13 @@ final class ChaoxingConnect {
                     var result = provider == null ? null : CourseChecks.detailReceipt(provider.core(), CourseLinks.assignmentKey(link),
                             detail, System.currentTimeMillis());
                     if (result != null) receipt.accept(result);
+                } else {
+                    if (line.equals("WORK_RETURN") || line.equals("WORK_STALE")) needsReceipt = true;
+                    event.accept(line);
                 }
             }
-        } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) {
-            status.accept("作业详情读取中断，可以重新打开。");
-        } finally {
-            closeInput(workWindow);
-            boolean owned;
-            synchronized (this) { owned = workWindows.remove(link, workWindow); }
-            if (owned && needsReceipt) pending.run();
-        }
+        } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) { event.accept("WORK_INTERRUPTED"); }
+        return needsReceipt;
     }
 
     static CourseChecks.Receipt assignmentReceipt(String link, JSONObject page, long now) {

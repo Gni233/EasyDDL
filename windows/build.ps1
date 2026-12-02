@@ -3,6 +3,7 @@ param(
     [string] $JsonJar = '',
     [string] $WebView2Package = '',
     [string] $WindowsSdk = '',
+    [string] $VCTools = $env:VCToolsInstallDir,
     [string] $SigningThumbprint = '',
     [string] $GitHubAppClientId = $env:LUOHUI_GITHUB_APP_CLIENT_ID,
     [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG,
@@ -57,6 +58,19 @@ if (-not (Test-Path -LiteralPath $makePri)) { throw 'The Windows SDK makepri too
 $netFx = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $csc = Join-Path $netFx 'csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw 'The Windows .NET Framework compiler is missing.' }
+if (-not $VCTools) {
+    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($installation) {
+            $toolVersion = (Get-Content -LiteralPath (Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
+            $VCTools = Join-Path $installation ('VC/Tools/MSVC/' + $toolVersion)
+        }
+    }
+}
+if (-not $VCTools) { throw 'Install the Visual Studio x64 C++ build tools to package Windows assignment forms.' }
+$nativeCompiler = Join-Path $VCTools 'bin/Hostx64/x64/cl.exe'
+if (-not (Test-Path -LiteralPath $nativeCompiler)) { throw 'The Visual Studio x64 C compiler is missing.' }
 
 $jsonName = 'json-20251224.jar'
 $cache = Join-Path $PSScriptRoot 'build/dependencies'
@@ -174,6 +188,20 @@ try {
         ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $automation + $nativeSources
     & $csc @bridgeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
+
+    $sdkIncludes = Join-Path $WindowsSdk ('Include/' + $sdkVersion.Name)
+    $sdkLibraries = Join-Path $WindowsSdk ('Lib/' + $sdkVersion.Name)
+    $hostIncludes = @((Join-Path $Jdk 'include'), (Join-Path $Jdk 'include/win32'), (Join-Path $VCTools 'include')) +
+        @('shared', 'ucrt', 'um' | ForEach-Object { Join-Path $sdkIncludes $_ })
+    $hostLibraries = @((Join-Path $VCTools 'lib/x64'), (Join-Path $sdkLibraries 'um/x64'), (Join-Path $sdkLibraries 'ucrt/x64'))
+    $hostArguments = @('/nologo', '/LD', '/O2', '/MT', ('/Fo' + (Join-Path $work 'AssignmentHost.obj')),
+        ('/Fe' + (Join-Path $appDir 'EasyDdlAssignmentHost.dll'))) +
+        @($hostIncludes | ForEach-Object { '/I' + $_ }) +
+        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), '/link',
+            ('/IMPLIB:' + (Join-Path $work 'AssignmentHost.lib'))) +
+        @($hostLibraries | ForEach-Object { '/LIBPATH:' + $_ })
+    & $nativeCompiler @hostArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows assignment host.' }
 
     $zip = Join-Path $work "easyddl-win-x64-$version.zip"
     Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal

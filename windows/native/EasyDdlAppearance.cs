@@ -5,7 +5,7 @@ using System.Windows.Forms;
 internal static class EasyDdlAppearance
 {
     private static readonly bool Dark = Environment.GetEnvironmentVariable("EASYDDL_APPEARANCE") == "dark";
-    private static readonly Color Surface = Gray(Dark ? 0x1c : 0xff);
+    internal static readonly Color Surface = Gray(Dark ? 0x1c : 0xff);
     private static readonly Color Fill = Gray(Dark ? 0x2b : 0xf7);
     private static readonly Color Ink = Gray(Dark ? 0xf2 : 0x18);
     private static readonly Color Border = Gray(Dark ? 0x42 : 0xd9);

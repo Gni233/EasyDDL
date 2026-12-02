@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -16,6 +17,109 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private const int ReceiptPages = 10;
     private string previousDetail;
     private bool closeWithoutCheck;
+    private CoreWebView2Controller inline;
+    private bool inlineVisible;
+
+    internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner)
+    {
+        uint actual;
+        if (parent == IntPtr.Zero || GetWindowThreadProcessId(parent, out actual) == 0 || actual != owner)
+        {
+            Console.WriteLine("WORK_ERROR");
+            return 2;
+        }
+        var awareness = GetWindowDpiAwarenessContext(parent);
+        if (awareness != IntPtr.Zero) SetThreadDpiAwarenessContext(awareness);
+        Application.EnableVisualStyles();
+        using (var context = new ApplicationContext())
+        using (var window = new ChaoxingAssignmentWindow())
+        {
+            var ownerHandle = window.Handle;
+            window.Disposed += delegate
+            {
+                try { if (window.inline != null) window.inline.Close(); }
+                finally { context.ExitThread(); }
+            };
+            EventHandler begin = null;
+            begin = async delegate
+            {
+                Application.Idle -= begin;
+                window.ReadInlineCommands(parent);
+                try
+                {
+                    var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+                    if (window.IsDisposed) return;
+                    var controller = await environment.CreateCoreWebView2ControllerAsync(parent);
+                    if (window.IsDisposed) { controller.Close(); return; }
+                    window.inline = controller;
+                    controller.IsVisible = false;
+                    controller.DefaultBackgroundColor = EasyDdlAppearance.Surface;
+                    window.SetInlineBounds(parent);
+                    controller.MoveFocusRequested += delegate(object sender, CoreWebView2MoveFocusRequestedEventArgs args)
+                    {
+                        if (!window.inlineVisible) return;
+                        args.Handled = true;
+                        Console.WriteLine(args.Reason == CoreWebView2MoveFocusReason.Previous ? "WORK_FOCUS_PREVIOUS" : "WORK_FOCUS_NEXT");
+                    };
+                    await window.LoadAssignment(profile, reference, controller.CoreWebView2);
+                    if (!window.IsDisposed) controller.IsVisible = window.inlineVisible;
+                }
+                catch (Exception)
+                {
+                    if (window.IsDisposed) return;
+                    Console.WriteLine("WORK_ERROR");
+                    window.Dispose();
+                }
+            };
+            Application.Idle += begin;
+            Application.Run(context);
+        }
+        return 0;
+    }
+
+    private ChaoxingAssignmentWindow() {}
+
+    private async void ReadInlineCommands(IntPtr parent)
+    {
+        try
+        {
+            while (!IsDisposed)
+            {
+                string line = await Task.Run(() => Console.In.ReadLine());
+                if (line == null || IsDisposed) break;
+                if (line == "show" || line == "hide")
+                {
+                    inlineVisible = line == "show";
+                    if (inline != null)
+                    {
+                        if (inlineVisible) SetInlineBounds(parent);
+                        inline.IsVisible = inlineVisible;
+                    }
+                }
+                else if (inline != null && inlineVisible && line == "resize") SetInlineBounds(parent);
+                else if (inline != null && inlineVisible && line == "focus") inline.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+            }
+        }
+        catch (IOException) { }
+        catch (InvalidOperationException) { }
+        catch (COMException) { }
+        finally { if (!IsDisposed) Dispose(); }
+    }
+
+    private void SetInlineBounds(IntPtr parent)
+    {
+        NativeRect bounds;
+        if (!GetClientRect(parent, out bounds)) throw new InvalidOperationException("作答区域已关闭。");
+        inline.Bounds = Rectangle.FromLTRB(bounds.Left, bounds.Top, Math.Max(bounds.Right, 1), Math.Max(bounds.Bottom, 1));
+        inline.NotifyParentWindowPositionChanged();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { internal int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out NativeRect rectangle);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
     internal static int Open(string profile, string reference)
     {
@@ -64,12 +168,15 @@ internal sealed class ChaoxingAssignmentWindow : Form
         }
     }
 
-    private async Task LoadAssignment(string profile, string reference)
+    private async Task LoadAssignment(string profile, string reference, CoreWebView2 view = null)
     {
         var workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
-        await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
-        if (IsDisposed) return;
-        var view = browser.CoreWebView2;
+        if (view == null)
+        {
+            await browser.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
+            if (IsDisposed) return;
+            view = browser.CoreWebView2;
+        }
         var target = await workLinks.Resolve(view, reference);
         if (IsDisposed) return;
         if (target == null)
@@ -126,6 +233,36 @@ internal sealed class ChaoxingAssignmentWindow : Form
         };
         bool signedInAgain = false;
         bool continued = false;
+        bool wasOnWorkPage = false;
+        if (inline != null)
+        {
+            view.ProcessFailed += delegate(object sender, CoreWebView2ProcessFailedEventArgs args)
+            {
+                if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited
+                    || args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) Console.WriteLine("WORK_ERROR");
+            };
+            var watch = new Timer { Interval = 2000 };
+            bool reading = false;
+            watch.Tick += async delegate
+            {
+                Uri address;
+                if (reading || IsDisposed || !inlineVisible || !assignmentNavigation.HasValue || !Uri.TryCreate(view.Source, UriKind.Absolute, out address)
+                    || !ChaoxingWorkLinks.IsWorkPage(address) || !ChaoxingWorkLinks.SameWork(target.Reference, address.AbsoluteUri, false)
+                        && !ChaoxingWorkLinks.IssuedAnswerOf(target.Reference, address.AbsoluteUri)) return;
+                ulong navigation = assignmentNavigation.Value;
+                reading = true;
+                try
+                {
+                    string detail = await view.ExecuteScriptAsync(detailScript);
+                    if (detail != "null" && assignmentCurrent(navigation, address)) PublishDetail(detail);
+                }
+                catch (InvalidOperationException) { }
+                catch (COMException) { }
+                finally { reading = false; }
+            };
+            Disposed += delegate { watch.Dispose(); };
+            watch.Start();
+        }
         view.NavigationCompleted += async delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
         {
             if (returning)
@@ -133,13 +270,20 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (receiptNavigation == args.NavigationId && receiptLoaded != null) receiptLoaded.TrySetResult(args.IsSuccess);
                 return;
             }
-            if (!args.IsSuccess || IsDisposed || args.NavigationId != assignmentNavigation) return;
+            if (IsDisposed || args.NavigationId != assignmentNavigation) return;
+            if (!args.IsSuccess)
+            {
+                if (inline != null && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    Console.WriteLine("WORK_ERROR");
+                return;
+            }
             Uri uri;
             if (!Uri.TryCreate(view.Source, UriKind.Absolute, out uri)) return;
             if (uri.IdnHost.StartsWith("passport", StringComparison.OrdinalIgnoreCase) || uri.IdnHost == "sep.ucas.ac.cn")
             {
                 signedInAgain = true;
                 state.Text = "请在此窗口完成学校认证。";
+                if (inline != null) Console.WriteLine("WORK_LOGIN");
                 return;
             }
             if (signedInAgain && !continued && !ChaoxingWorkLinks.IsWorkPage(uri))
@@ -151,6 +295,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
             bool workPage = ChaoxingWorkLinks.IsWorkPage(uri);
             if (workPage && !ChaoxingWorkLinks.SameWork(target.Reference, uri.AbsoluteUri, false)
                 && !ChaoxingWorkLinks.IssuedAnswerOf(target.Reference, uri.AbsoluteUri)) return;
+            bool leftWork = wasOnWorkPage && !workPage;
+            wasOnWorkPage = workPage;
             openedAssignment |= workPage;
             try
             {
@@ -164,20 +310,18 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         {
                             var page = ParseReceiptPage(detail);
                             if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more")) SendReceipt(new[] { page });
+                            else if (inline != null && leftWork) Console.WriteLine("WORK_RETURN");
                             return;
                         }
                         state.Text = "";
-                        if (previousDetail != detail)
-                        {
-                            previousDetail = detail;
-                            Console.WriteLine("WORK_DETAIL\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
-                        }
+                        PublishDetail(detail);
                         return;
                     }
                     await Task.Delay(500);
                 }
                 if (workPage && previousDetail == null && assignmentCurrent(args.NavigationId, uri))
                     state.Text = "请核对官方页面提示。入口失效时可返回EasyDDL重新同步。";
+                if (inline != null && leftWork && assignmentCurrent(args.NavigationId, uri)) Console.WriteLine("WORK_RETURN");
             }
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }
@@ -213,7 +357,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }
         };
-        FormClosing += async delegate(object sender, FormClosingEventArgs args)
+        if (inline == null) FormClosing += async delegate(object sender, FormClosingEventArgs args)
         {
             if (closeWithoutCheck || !openedAssignment || args.CloseReason != CloseReason.UserClosing) return;
             args.Cancel = true;
@@ -238,6 +382,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
         };
         view.Navigate(target.Address);
         Console.WriteLine("WORK_READY");
+    }
+
+    private void PublishDetail(string detail)
+    {
+        if (previousDetail == detail) return;
+        previousDetail = detail;
+        Console.WriteLine("WORK_DETAIL\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
     }
 
     private static Dictionary<string, object> ParseReceiptPage(string raw)

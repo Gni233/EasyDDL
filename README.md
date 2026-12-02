@@ -314,7 +314,7 @@ Windows 事项、规则和模型设置保存在 `%LOCALAPPDATA%\Luohui`。模型
 
 ### Windows 构建
 
-在 Windows x64 安装 Windows SDK 和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX，成功后自动清理编译和打包中间文件。需要直接从构建目录启动程序时，可传入 `-KeepAppImage` 保留可运行目录。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
+在 Windows x64 安装 Windows SDK、Visual Studio x64 C++ 生成工具和 JDK 21 或更新版本后，用 PowerShell 运行 `./windows/build.ps1 -Jdk <JDK目录>`。脚本会输出便携 ZIP 和 Windows 11 通知 MSIX，成功后自动清理编译和打包中间文件。需要直接从构建目录启动程序时，可传入 `-KeepAppImage` 保留可运行目录。构建通知测试包时，可传入 `-SigningThumbprint <证书指纹>`，使用当前用户持有的 `CN=Luohui Development` 代码签名证书，并导出对应的公钥证书供测试安装。
 
 签名构建可加 `-DeliveryDirectory <已有目录>`，校验 MSIX 签名与版本、便携包版本及两份包的应用库后，将成品直接交付到该目录。目标中已有同名文件时，仅内容一致才沿用。成功或报错都会尝试自动清理当次中间文件并保留日志。排查时可加 `-KeepStaging` 保留当次中间文件。
 

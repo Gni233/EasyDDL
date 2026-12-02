@@ -82,7 +82,7 @@ final class WindowsBridge {
         }
     }
 
-    private static Path program() throws IOException {
+    static Path program() throws IOException {
         String override = System.getProperty("luohui.bridge");
         if (override != null && !override.isBlank()) return Path.of(override);
         try {
