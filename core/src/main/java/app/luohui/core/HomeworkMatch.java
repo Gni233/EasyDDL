@@ -108,6 +108,13 @@ public final class HomeworkMatch {
         return 0;
     }
 
+    /** Linkless inference must respect an already verified UCAS class. */
+    public static boolean verifiedClassAllows(String officialAddress, Set<String> verifiedClasses) {
+        if (verifiedClasses.isEmpty() || !CourseLinks.Provider.UCAS.accepts(officialAddress)) return true;
+        String target = CourseLinks.assignmentCourseTarget(officialAddress);
+        return CourseReview.exactClass(target) && verifiedClasses.equals(Set.of(target));
+    }
+
     static boolean sameWork(Proof left, Proof right) {
         if (left.signatures().size() > 1 || right.signatures().size() > 1) return false;
         if (!left.signatures().isEmpty() && !right.signatures().isEmpty()) return left.signatures().equals(right.signatures());
