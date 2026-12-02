@@ -6,7 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** Finds independently dated assignments in a single chat notice. */
+/** Finds independently identified assignments in a single chat notice. */
 public final class HomeworkNoticeParts {
     private static final String NUMBER = "[0-9０-９一二两三四五六七八九十零〇]{1,4}";
     private static final String LABEL = "(?:第" + NUMBER + "(?:次|份)?作业|作业\\h*" + NUMBER
@@ -45,15 +45,45 @@ public final class HomeworkNoticeParts {
             var assignments = Intake.assignmentLinks(part);
             if (signature.size() != 1 || !signatures.add(signature.iterator().next())
                     || !signature.equals(HomeworkMatch.signatures(Intake.withoutLinks(part)))
-                    || assignments.size() > 1
-                    || !assignments.isEmpty() && !links.add(CourseLinks.assignmentKey(assignments.get(0)))) return List.of();
+                    || assignments.size() > 1) return List.of();
+            String assignment = assignments.isEmpty() ? null : CourseLinks.assignmentKey(assignments.get(0));
+            if (assignment != null && (CourseLinks.matchesAssignment(assignment, links) || !links.add(assignment))) return List.of();
             var evidence = new HomeworkDates.Evidence(part, time, ItemRules.Source.valueOf(source.name()));
             var date = HomeworkDates.resolve(List.of(evidence), null, time, zone, List.of());
             var candidate = Intake.parse(source, origin, part, time, zone, null);
-            if (date == null || candidate == null || candidate.kind() != Intake.Kind.HOMEWORK
-                    || candidate.due() != null && !candidate.due().equals(date.exactTime())) return List.of();
+            if (candidate == null || candidate.kind() != Intake.Kind.HOMEWORK) return List.of();
+            if (date == null && !CourseLinks.assignedWorkIdentity(assignment)
+                    || candidate.due() != null && (date == null || !candidate.due().equals(date.exactTime()))) return List.of();
             parts.add(part);
         } while (more);
         return parts.size() > 1 ? List.copyOf(parts) : List.of();
+    }
+
+    /** Whether every parsed section has its own complete assignment address. */
+    public static boolean allLinked(List<ChatNoticeParts.Part> parts) {
+        if (parts.size() < 2) return false;
+        var identities = new HashSet<String>();
+        for (var part : parts) {
+            if (part.kind() != Intake.Kind.HOMEWORK) return false;
+            var addresses = Intake.assignmentLinks(part.body());
+            if (addresses.size() != 1) return false;
+            String key = CourseLinks.assignmentKey(addresses.get(0));
+            if (!CourseLinks.assignedWorkIdentity(key) || CourseLinks.matchesAssignment(key, identities)) return false;
+            identities.add(key);
+        }
+        return true;
+    }
+
+    /** A legacy envelope may describe several tasks without enough detail to split them. */
+    public static boolean hasDistinctHeadings(String body) {
+        if (body == null || body.length() > IntakeProbe.MAX_BODY) return false;
+        var headings = HEADING.matcher(body);
+        var found = new HashSet<String>();
+        while (headings.find()) {
+            var signature = HomeworkMatch.signatures(headings.group("label"));
+            if (signature.size() == 1) found.add(signature.iterator().next());
+            if (found.size() > 1) return true;
+        }
+        return false;
     }
 }

@@ -195,6 +195,17 @@ public final class CourseLinks {
         return fields.containsKey("courseid") && fields.containsKey("classid");
     }
 
+    static boolean assignedWorkIdentity(String key) {
+        int separator = key == null ? -1 : key.indexOf('|');
+        if (separator < 1) return false;
+        var fields = assignmentFields(key.substring(separator + 1));
+        if (!assigned(fields.get("courseid")) || !assigned(fields.get("classid"))) return false;
+        return assigned(fields.get("workid")) || assigned(fields.get("homeworkid")) || assigned(fields.get("workrelationid"))
+                || assigned(fields.get("answerid")) || assigned(fields.get("workanswerid"));
+    }
+
+    private static boolean assigned(String value) { return value != null && !unassigned(value); }
+
     static String assignmentCourseTarget(String address) {
         String key = assignmentKey(address);
         int separator = key == null ? -1 : key.indexOf('|');
