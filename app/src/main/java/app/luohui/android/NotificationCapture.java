@@ -421,14 +421,19 @@ public final class NotificationCapture extends NotificationListenerService {
             byApp.computeIfAbsent(binding, ignored -> new LinkedHashSet<>()).addAll(messages);
         }
         boolean checked = true;
-        for (var entry : byApp.entrySet()) {
-            var retained = entry.getValue();
+        for (var binding : approved.values()) {
+            if (!attached.getAsBoolean()) return false;
+            var review = preferences.appNoticeReview(binding, System.currentTimeMillis());
+            var retained = byApp.getOrDefault(binding, Set.of());
             var recent = retained.stream().sorted(Comparator.comparingLong(Payload::at).reversed())
                     .limit(NotificationReplay.MAX_MESSAGES_PER_SOURCE).sorted(Comparator.comparingLong(Payload::at))
                     .collect(java.util.stream.Collectors.toList());
-            if (!saveAppNotices(context, preferences, entry.getKey(), recent, attached)
-                    || retained.size() > recent.size()) checked = false;
+            boolean complete = saveAppNotices(context, preferences, binding, recent, attached) && retained.size() <= recent.size();
+            if (!attached.getAsBoolean()) return false;
+            preferences.rememberAppNoticeCheck(review, recent.size(), complete);
+            checked &= complete;
         }
+        InboxStore.changed();
         return checked && preferences.appNotices().entrySet().containsAll(approved.entrySet());
     }
 

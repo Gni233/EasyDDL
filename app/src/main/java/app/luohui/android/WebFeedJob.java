@@ -57,6 +57,13 @@ public final class WebFeedJob extends JobService {
 
     static FeedChecks checks(Context context) { return new FeedChecks(context.getFilesDir().toPath()); }
 
+    static boolean checking(FeedRefresh.Target target) {
+        synchronized (ACTIVE_FEEDS) {
+            var read = ACTIVE_FEEDS.get(target.address());
+            return read != null && target.equals(read.target());
+        }
+    }
+
     static CompletableFuture<FeedRefresh.Report> recheck(Context context, FeedRefresh.Target target) {
         return recheck(context, List.of(target)).get(0);
     }

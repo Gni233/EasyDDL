@@ -46,6 +46,9 @@ final class CourseSync {
     record NoticeReview(CourseBackfill.Target target, String scope, Map<Long, String> keys) {}
     record FirstImport(Provider provider, String action, String detail) {}
 
+    record SourceHealth(boolean active, boolean connected, String state, String term, long lastSuccessAt,
+                        int checked, int total, boolean currentCoverage, String scope) {}
+
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
@@ -92,6 +95,19 @@ final class CourseSync {
     }
 
     private String state(Provider provider) { return values.getString(provider.name() + ".state", ""); }
+
+    SourceHealth sourceHealth(Provider provider, Intake.Rule rule) {
+        String key = provider.name();
+        var reviewed = reviewCourses(rule, provider);
+        String scope = CourseReview.scope(rule, provider, reviewed);
+        String state = state(provider);
+        long success = values.getLong(key + ".success", 0);
+        String previous = values.getString(key + ".successScope",
+                state.equals(State.READY.name()) ? values.getString(key + ".scope", "") : "");
+        return new SourceHealth(needed(rule, provider, reviewed), hasSession(provider), state, values.getString(key + ".term", ""),
+                success, values.getInt(key + ".checked", 0), values.getInt(key + ".total", 0),
+                success > 0 && CourseProgress.hash(scope).equals(previous), scope);
+    }
 
     String openLabel(Provider provider) {
         if (state(provider).equals(State.LOGIN.name())) return "重新登录";

@@ -25,14 +25,14 @@ public final class CourseSyncJob extends JobService {
     private static final long INTERACTIVE_DELAY = 2 * 60_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final IdentityHashMap<Object, Provider> INTERACTIVE = new IdentityHashMap<>();
-    private static CourseSyncJob active;
+    private static volatile CourseSyncJob active;
 
     private record Check(Provider provider, String scope, long earliest, CourseSync.NoticeReview notice) {
         String courseClass() { return notice == null ? "" : notice.target().course(); }
     }
 
     private JobParameters running;
-    private Check selected;
+    private volatile Check selected;
     private CourseDiscovery discovery;
 
     static void schedule(Context context) {
@@ -72,7 +72,9 @@ public final class CourseSyncJob extends JobService {
     }
 
     static boolean checkingAll(Provider provider, String scope) {
-        return checking(provider) && active.selected.notice() == null && scope.equals(active.selected.scope());
+        var running = active;
+        var check = running == null ? null : running.selected;
+        return check != null && check.provider() == provider && check.notice() == null && scope.equals(check.scope());
     }
 
     static boolean checking(CourseBackfill.Target target) {

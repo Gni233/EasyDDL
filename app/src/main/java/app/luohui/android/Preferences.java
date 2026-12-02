@@ -13,6 +13,7 @@ import app.luohui.core.FeedRefresh;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkTiming;
 import app.luohui.core.ModelRules;
+import app.luohui.core.NotificationReplay;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.PublicWebSync;
 import app.luohui.core.PendingWebAddress;
@@ -21,6 +22,7 @@ import app.luohui.core.ItemRules;
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.InstructionMemory;
 import app.luohui.core.SavedAgendaQuery;
+import app.luohui.core.SourceCoverage;
 import app.luohui.core.SyncRules;
 import app.luohui.core.SyncState;
 
@@ -438,7 +440,9 @@ final class Preferences {
         var next = AppNotice.Settings.read(store.getString("appNotices", ""), store.getString("appNoticeNames", "")).change(changes);
         if (next == null) return false;
         editor.putString("appNotices", AppNotice.encode(next.bindings())).putString("appNoticeNames", new JSONObject(next.names()).toString());
-        for (var change : changes) if (change.after() == null) editor.remove("appNoticeBody." + change.identity());
+        for (var change : changes) if (change.after() == null) {
+            editor.remove("appNoticeBody." + change.identity()).remove("appNoticeCheck." + change.identity());
+        }
         return true;
     }
 
@@ -470,7 +474,37 @@ final class Preferences {
     }
 
     boolean appNoticeMissingBody(String identity) {
-        return store.getLong("appNoticeBody." + identity, 0) < 0;
+        return lastAppNoticeBody(identity) < 0;
+    }
+
+    long lastAppNoticeBody(String identity) { return store.getLong("appNoticeBody." + identity, 0); }
+
+    record AppNoticeCheck(long at, long lastSuccessAt, int readable, boolean complete) {}
+
+    NotificationReplay.NamedRequest appNoticeReview(AppNotice.Binding binding, long now) {
+        var named = new SourceCoverage.Named(Intake.Source.APP, binding.identity(), binding.label());
+        return NotificationReplay.NamedRequest.begin(named, rule(), Map.of(binding.identity(), binding), now);
+    }
+
+    AppNoticeCheck appNoticeCheck(NotificationReplay.NamedRequest review) {
+        if (review == null) return null;
+        var parts = store.getString("appNoticeCheck." + review.named().identity(), "").split("\t", -1);
+        if (parts.length != 5 || !review.scope().equals(parts[0])) return null;
+        try {
+            var check = new AppNoticeCheck(Long.parseLong(parts[1]), Long.parseLong(parts[2]), Integer.parseInt(parts[3]), "1".equals(parts[4]));
+            return check.at() > 0 && check.lastSuccessAt() >= 0 && check.lastSuccessAt() <= check.at() && check.readable() >= 0 ? check : null;
+        } catch (NumberFormatException invalid) { return null; }
+    }
+
+    void rememberAppNoticeCheck(NotificationReplay.NamedRequest review, int readable, boolean complete) {
+        synchronized (WEB_SETTINGS) {
+            if (review == null || !capturing() || !review.matches(rule(), appNotices())) return;
+            var previous = appNoticeCheck(review);
+            long at = System.currentTimeMillis();
+            long success = complete ? at : previous == null ? 0 : previous.lastSuccessAt();
+            store.edit().putString("appNoticeCheck." + review.named().identity(),
+                    review.scope() + "\t" + at + "\t" + success + "\t" + readable + (complete ? "\t1" : "\t0")).apply();
+        }
     }
 
     boolean recordAppNoticeBody(AppNotice.Binding binding, long timestamp, boolean hasBody) {
