@@ -4996,7 +4996,8 @@ public final class Workbench {
                             || !updated.plan().matches(current, settings.course(current), currentCourseRoster(current))
                             || !updated.plan().currentLearning(current, inbox.homeworkPatterns())
                             || (!manual && !settings.automatic())) return;
-                    var results = inbox.capture(scan.messages());
+                    // Use the new group evidence while keeping the saved cursor at the last successful import.
+                    var results = inbox.captureChatHistory(scan.messages(), next.path(), updated);
                     IntakeFeedback.observe(inbox.directory(), scan.feedback(), System.currentTimeMillis());
                     long imported = results.stream().filter(DesktopInbox.Result::added).count();
                     if (!updated.equals(saved)) {
@@ -5056,7 +5057,7 @@ public final class Workbench {
 
         ChatSettings(Path directory, Channel chat) {
             String prefix = chat == Channel.QQ ? "qq-history" : "wechat-history";
-            planFile = directory.resolve(prefix + ".properties");
+            planFile = ChatHistory.historyFile(directory, chat.source);
             preferenceFile = directory.resolve(prefix + ".preference");
             courseFile = chat == Channel.QQ ? directory.resolve("qq-homework-course.txt") : null;
             saved = ChatHistory.read(planFile);
@@ -5076,8 +5077,7 @@ public final class Workbench {
         String course(Rule rule) { return rule.kinds().contains(Kind.HOMEWORK) && rule.groups(Source.QQ).isEmpty() && !rule.currentQqCourses() ? course : ""; }
 
         Path fileFor(Rule route, Rule base) {
-            if (route.equals(base)) return planFile;
-            return planFile.resolveSibling(planFile.getFileName() + "." + CourseProgress.hash(ChatHistory.scopeOf(route, "")));
+            return ChatHistory.coverageFile(planFile, route, base);
         }
 
         ChatHistory.Saved coverage(Rule route, Rule base) {
@@ -5200,17 +5200,8 @@ public final class Workbench {
 
     private Map<String, String> verifiedCourseGroups(CourseRoster roster) {
         var rule = inbox.rule();
-        if (roster == null || roster.targets().isEmpty()) return Map.of();
-        var groups = new java.util.HashMap<String, String>();
-        for (var chat : CHAT_SOURCES) {
-            var base = rule.forSource(chat.source);
-            var settings = chatSettings.get(chat);
-            for (var route : rule.chatRoutes(chat.source)) {
-                if (!route.currentQqCourses() && route.groups(chat.source).isEmpty()) continue;
-                groups.putAll(settings.coverage(route, base).verifiedCourseGroups(chat.source, rule, route, roster));
-            }
-        }
-        return groups;
+        return ChatHistory.verifiedCourseGroups(rule, roster,
+                (source, route) -> chatSettings.get(Channel.valueOf(source.name())).coverage(route, rule.forSource(source)));
     }
 
     private boolean needsCourse(Provider provider) {
@@ -5840,7 +5831,7 @@ public final class Workbench {
         var reading = agendaPosition();
         Item before = inbox.item(reading.selected());
         boolean statusOnly = scan.statusOnly() || !run.reviewedCourses.isEmpty();
-        var results = statusOnly ? List.<DesktopInbox.Result>of() : inbox.capture(scan.inputs());
+        var results = statusOnly ? List.<DesktopInbox.Result>of() : inbox.captureCourse(scan.inputs(), run.roster);
         if (run.recovery != CourseRecovery.NONE) results.forEach(result -> run.recovered.addAll(result.refs()));
         long now = System.currentTimeMillis();
         boolean reconciled = inbox.reconcileCourse(scan, run.provider.core(), run.trackedCourses, statusOnly, now);

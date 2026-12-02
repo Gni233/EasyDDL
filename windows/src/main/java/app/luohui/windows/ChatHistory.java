@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 final class ChatHistory {
     static final long INTERVAL = TimeUnit.MINUTES.toMillis(30);
@@ -166,6 +167,28 @@ final class ChatHistory {
 
     record Scan(List<Input> messages, int groups, boolean partial, String state, Saved progress,
                 List<app.luohui.core.IntakeFeedback.Signal> feedback) {}
+
+    static Path historyFile(Path directory, Intake.Source source) {
+        return directory.resolve(source == Intake.Source.QQ ? "qq-history.properties" : "wechat-history.properties");
+    }
+
+    static Path coverageFile(Path historyFile, Rule route, Rule base) {
+        return route.equals(base) ? historyFile
+                : historyFile.resolveSibling(historyFile.getFileName() + "." + CourseProgress.hash(scopeOf(route, "")));
+    }
+
+    static Map<String, String> verifiedCourseGroups(Rule rule, CourseRoster roster,
+                                                     BiFunction<Intake.Source, Rule, Saved> coverage) {
+        if (roster == null || roster.targets().isEmpty()) return Map.of();
+        var groups = new LinkedHashMap<String, String>();
+        for (var source : List.of(Intake.Source.WECHAT, Intake.Source.QQ)) {
+            for (var route : rule.chatRoutes(source)) {
+                if (!route.currentQqCourses() && route.groups(source).isEmpty()) continue;
+                groups.putAll(coverage.apply(source, route).verifiedCourseGroups(source, rule, route, roster));
+            }
+        }
+        return Map.copyOf(groups);
+    }
 
     private ChatHistory() {}
 

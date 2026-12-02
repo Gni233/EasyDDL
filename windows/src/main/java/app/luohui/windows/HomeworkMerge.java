@@ -64,12 +64,15 @@ final class HomeworkMerge {
     }
 
     static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers,
-                                     Set<DuplicateResolution.Pair> keptApart) {
+                                     Set<DuplicateResolution.Pair> keptApart, Map<String, String> checkedGroups, long cutoff) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
         for (Item item : items) {
             if (!item.sample() && item.kind() == Kind.HOMEWORK && !item.evidence().isEmpty()) {
-                (official(item) ? assignments : notices).add(describe(item, learned));
+                var proof = describe(item, learned);
+                var classes = proof.course() || CourseLinks.assignmentKey(item.link()) != null
+                        ? Set.<String>of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff);
+                (proof.course() ? assignments : notices).add(new Work(item, proof, classes));
             }
         }
         var redirects = new HashMap<Long, Long>();
@@ -83,7 +86,7 @@ final class HomeworkMerge {
             } else if (notice.proof.signatures().size() > 1) {
                 var targets = new LinkedHashSet<Work>();
                 for (String signature : notice.proof.signatures()) {
-                    var single = new Work(notice.item, notice.proof.singleSignature(signature));
+                    var single = new Work(notice.item, notice.proof.singleSignature(signature), notice.verifiedClasses);
                     Work target = uniqueMatch(single, assignments);
                     if (target != null && !separated(keptApart, target.item, notice.item, transfers)) targets.add(target);
                 }
@@ -100,6 +103,9 @@ final class HomeworkMerge {
             else {
                 combine(anchor.item, notice.item, updates, redirects, true);
                 transfers.put(notice.item.id(), anchor.item.id());
+                if (!notice.verifiedClasses.isEmpty() && anchor.verifiedClasses.isEmpty()) {
+                    standing.set(standing.indexOf(anchor), new Work(anchor.item, anchor.proof, notice.verifiedClasses));
+                }
             }
         }
         if (!redirects.isEmpty()) {
@@ -117,11 +123,24 @@ final class HomeworkMerge {
         Work best = null;
         int highest = 0;
         for (Work candidate : choices) {
+            if (!exactAssignment(notice, candidate) && (!classAllows(notice, candidate) || !classAllows(candidate, notice)
+                    || !HomeworkMatch.verifiedClassesAgree(notice.verifiedClasses, candidate.verifiedClasses))) continue;
             int score = HomeworkMatch.score(notice.proof, candidate.proof);
             if (score > highest) { best = candidate; highest = score; }
             else if (score > 0 && score == highest) best = null;
         }
         return best;
+    }
+
+    private static boolean exactAssignment(Work first, Work second) {
+        return first.proof.links().size() == 1 && second.proof.links().size() == 1
+                && CourseLinks.assignmentMatch(first.proof.links().iterator().next(), second.proof.links().iterator().next()) == 2;
+    }
+
+    private static boolean classAllows(Work notice, Work other) {
+        if (notice.verifiedClasses.isEmpty()) return true;
+        if (other.item.link() == null && other.proof.course()) return false;
+        return HomeworkMatch.verifiedClassAllows(other.item.link(), notice.verifiedClasses);
     }
 
     private static void combine(Item target, Item other, Map<Long, Item> updates, Map<Long, Long> redirects, boolean singleAssignment) {
@@ -154,12 +173,12 @@ final class HomeworkMerge {
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 
-    private static Work describe(Item item, HomeworkPatterns.Rules learned) {
+    private static HomeworkMatch.Proof describe(Item item, HomeworkPatterns.Rules learned) {
         boolean platform = official(item);
         var originals = item.evidence().stream()
                 .map(source -> new HomeworkMatch.Original(source.origin(), source.body(), source.link(),
                         platform && source.channel() == Channel.CHAOXING, source.approximate(), source.channel() == Channel.WEB)).toList();
-        return new Work(item, HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned));
+        return HomeworkMatch.describe(item.title(), item.link(), item.updated(), originals, learned);
     }
 
     record BackfillChange(List<AgendaSelection.Ref> refs, Map<Long, Long> transfers, Set<Long> unconfirmed) {}
@@ -179,7 +198,7 @@ final class HomeworkMerge {
                     confirmedChats.add(group);
                 }
             }
-            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned).proof,
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned),
                     chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff), confirmedChats));
         }
         return candidates;
@@ -248,5 +267,5 @@ final class HomeworkMerge {
                 List.copyOf(originals), anchor.workDetail(), completed, submitted, anchor.general(), anchor.reminderOverride(), anchor.localDeadline());
     }
 
-    private record Work(Item item, HomeworkMatch.Proof proof) {}
+    private record Work(Item item, HomeworkMatch.Proof proof, Set<String> verifiedClasses) {}
 }

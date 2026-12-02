@@ -234,7 +234,7 @@ final class DesktopInbox {
             working.replaceAll(this::repairSignupDeadline);
             working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
             var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace, keptApart));
-            HomeworkMerge.reconcile(working, homeworkPatterns, transfers, keptApart);
+            reconcileHomework(working, homeworkPatterns, transfers, null, Map.of());
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             if (!working.equals(items)) commitMerged(working, nextId, transfers);
         }
@@ -872,10 +872,22 @@ final class DesktopInbox {
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
         var transfers = new HashMap<Long, Long>();
-        if (!HomeworkMerge.reconcile(working, learned, transfers, keptApart).isEmpty()) {
+        if (!reconcileHomework(working, learned, transfers, null, Map.of()).isEmpty()) {
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             commitMerged(working, nextId, transfers);
         }
+    }
+
+    private Map<Long, Long> reconcileHomework(List<Item> working, HomeworkPatterns.Rules patterns, Map<Long, Long> transfers,
+                                              CourseRoster roster, Map<Path, ChatHistory.Saved> observedHistory) {
+        long now = System.currentTimeMillis();
+        CourseRoster known = roster == null ? CourseRoster.read(directory(), now) : roster;
+        var groups = ChatHistory.verifiedCourseGroups(rule, known, (source, route) -> {
+            Path file = ChatHistory.coverageFile(ChatHistory.historyFile(directory(), source), route, rule.forSource(source));
+            var observed = observedHistory.get(file);
+            return observed == null ? ChatHistory.read(file) : observed;
+        });
+        return HomeworkMerge.reconcile(working, patterns, transfers, keptApart, groups, CourseReview.cutoff(now, zone));
     }
 
     Rule rule() {
@@ -983,6 +995,19 @@ final class DesktopInbox {
     }
 
     List<Result> capture(List<Input> inputs, List<CalendarCoverage> calendars) throws IOException {
+        return capture(inputs, calendars, null, Map.of());
+    }
+
+    List<Result> captureChatHistory(List<Input> inputs, Path file, ChatHistory.Saved observed) throws IOException {
+        return capture(inputs, List.of(), null, Map.of(file, observed));
+    }
+
+    List<Result> captureCourse(List<Input> inputs, CourseRoster roster) throws IOException {
+        return capture(inputs, List.of(), roster, Map.of());
+    }
+
+    private List<Result> capture(List<Input> inputs, List<CalendarCoverage> calendars, CourseRoster roster,
+                                 Map<Path, ChatHistory.Saved> observedHistory) throws IOException {
         ArrayList<Item> working = new ArrayList<>(items);
         ArrayList<Result> results = new ArrayList<>(inputs.size());
         var fragments = new ArrayList<Input>(inputs.size());
@@ -1024,7 +1049,7 @@ final class DesktopInbox {
             var restored = HomeworkMerge.attachRestored(working, syncWorkspace, retainedSeparations(working, keptApart, transfers));
             redirects.putAll(restored);
             transfers.putAll(restored);
-            redirects.putAll(HomeworkMerge.reconcile(working, homeworkPatterns, transfers, keptApart));
+            redirects.putAll(reconcileHomework(working, homeworkPatterns, transfers, roster, observedHistory));
             var before = new HashMap<Long, Item>();
             for (var item : items) before.put(item.id, item);
             var reconciled = new HashMap<Long, HomeworkDates.RevisionDecision>();
