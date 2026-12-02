@@ -286,14 +286,15 @@ public final class MainActivity extends Activity {
             if (update != null && openedId >= 0) updatePosition = new AgendaUpdate.Position(update.getLong("item"),
                     update.getInt("index"), update.getInt("offset"));
             var notification = saved.getBundle("namedNotification");
-            if (notification != null) {
+            if (notification != null && !DeadlineWidget.OPEN.equals(getIntent().getAction())) {
                 String kind = notification.getString("kind");
                 var named = new SourceCoverage.Named(Intake.Source.valueOf(notification.getString("source")),
                         notification.getString("identity"), notification.getString("label"), kind == null ? null : Intake.Kind.valueOf(kind));
                 showNamedSourceCoverage(named, new NotificationReplay.NamedRequest(named, notification.getString("scope"),
                         notification.getLong("startedAt")), notification.getBoolean("waitingForSettings"));
             }
-        } else {
+        }
+        if (saved == null || DeadlineWidget.OPEN.equals(getIntent().getAction())) {
             handleIntent(getIntent());
         }
     }
@@ -450,7 +451,9 @@ public final class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+        if (DeadlineWidget.OPEN.equals(intent.getAction())) {
+            openDeadlineWidget(intent);
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
             CharSequence share = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
             getWindow().getDecorView().post(() -> importDialog(share == null ? "" : share.toString(), subject));
@@ -462,6 +465,22 @@ public final class MainActivity extends Activity {
             restoreScroll = -1;
             rememberOpened(openedId);
         }
+    }
+
+    private void openDeadlineWidget(Intent intent) {
+        var ref = DeadlineWidget.reference(intent);
+        var item = ref == null ? null : store.rememberedEntry(ref);
+        leaveIntake();
+        settingsOpen = false;
+        sourcesOpen = false;
+        openedId = item == null ? -1 : item.id();
+        assignmentInformation = false;
+        completionAnchor = null;
+        dayFilter = null;
+        query = "";
+        restoreScroll = -1;
+        if (item != null) rememberOpened(item.id());
+        setIntent(new Intent(this, MainActivity.class));
     }
 
     private void rememberOpened(long id) {
@@ -2053,6 +2072,12 @@ public final class MainActivity extends Activity {
         ui.marginButton(modelOptions, ui.button(ModelUsage.LABEL, false, this::showModelUsage));
         ui.add(provider, modelOptions, 7);
         ui.add(body, provider, 10);
+
+        var widget = ui.panel(ui.colors.surface());
+        ui.add(widget, ui.text(getString(R.string.deadline_widget_title), 17, ui.colors.accentText(), true), 0);
+        ui.add(widget, ui.button(getString(DeadlineWidget.placed(this) ? R.string.deadline_widget_view_setup : R.string.deadline_widget_setup),
+                false, () -> DeadlineWidgetSetup.show(this)), 5);
+        ui.add(body, widget, 10);
 
         LinearLayout samples = ui.panel(ui.colors.rail());
         ui.add(samples, ui.text("示例数据", 17, ui.colors.accentText(), true), 0);

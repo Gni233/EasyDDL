@@ -1,3 +1,8 @@
 <resources>
     <color name="scroll_thumb">#757575</color>
+    <color name="deadline_widget_surface">#1C1C1C</color>
+    <color name="deadline_widget_edge">#424242</color>
+    <color name="deadline_widget_ink">#F2F2F2</color>
+    <color name="deadline_widget_muted">#B3B3B3</color>
+    <color name="deadline_widget_urgent">#FFA2A5</color>
 </resources>

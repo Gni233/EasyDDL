@@ -1,0 +1,45 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/deadline_widget_surface"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="5dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="5dp">
+
+    <TextView
+        android:id="@+id/deadline_widget_heading"
+        android:layout_width="match_parent"
+        android:layout_height="24dp"
+        android:gravity="center_vertical"
+        android:text="@string/deadline_widget_title"
+        android:textColor="@color/deadline_widget_ink"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/deadline_widget_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:text="@string/deadline_widget_empty"
+        android:textColor="@color/deadline_widget_muted"
+        android:textSize="13sp" />
+
+    <LinearLayout android:id="@+id/deadline_widget_first" style="@style/DeadlineWidgetRow">
+        <TextView android:id="@+id/deadline_widget_title_first" style="@style/DeadlineWidgetItemTitle" />
+        <TextView android:id="@+id/deadline_widget_time_first" style="@style/DeadlineWidgetTime" />
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/deadline_widget_second" style="@style/DeadlineWidgetRow">
+        <TextView android:id="@+id/deadline_widget_title_second" style="@style/DeadlineWidgetItemTitle" />
+        <TextView android:id="@+id/deadline_widget_time_second" style="@style/DeadlineWidgetTime" />
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/deadline_widget_third" style="@style/DeadlineWidgetRow">
+        <TextView android:id="@+id/deadline_widget_title_third" style="@style/DeadlineWidgetItemTitle" />
+        <TextView android:id="@+id/deadline_widget_time_third" style="@style/DeadlineWidgetTime" />
+    </LinearLayout>
+</LinearLayout>

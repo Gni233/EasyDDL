@@ -1,0 +1,39 @@
+<resources>
+    <string name="deadline_widget_title">最近 DDL</string>
+    <string name="deadline_widget_description">桌面查看最近三条截止事项</string>
+    <string name="deadline_widget_empty">暂无即将截止的事项</string>
+    <string name="deadline_widget_row_description">%1$s，%2$s 截止</string>
+    <string name="deadline_widget_setup">添加桌面小组件</string>
+    <string name="deadline_widget_view_setup">查看桌面小组件添加方式</string>
+    <string name="deadline_widget_add_to_home">添加到桌面</string>
+    <string name="deadline_widget_awaiting_pin">请在桌面确认添加</string>
+    <string name="deadline_widget_manual">长按桌面，打开小组件，选择 EasyDDL 的「最近 DDL」。\n\n鸿蒙 4.2 平板可在桌面双指捏合，打开「服务卡片」，滑到底部选择「窗口小工具」，再添加「最近 DDL」。</string>
+
+    <style name="DeadlineWidgetRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">24dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:background">?android:attr/selectableItemBackground</item>
+        <item name="android:visibility">gone</item>
+    </style>
+    <style name="DeadlineWidgetItemTitle">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/deadline_widget_ink</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+    <style name="DeadlineWidgetTime">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">8dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/deadline_widget_muted</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+</resources>

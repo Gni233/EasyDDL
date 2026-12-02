@@ -12,6 +12,7 @@
     </queries>
 
     <application
+        android:name=".EasyDdlApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction"
         android:enableOnBackInvokedCallback="false"
@@ -56,6 +57,17 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
+        </receiver>
+
+        <receiver android:name=".DeadlineWidget" android:exported="false" android:label="@string/deadline_widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/deadline_widget" />
         </receiver>
     </application>
 </manifest>

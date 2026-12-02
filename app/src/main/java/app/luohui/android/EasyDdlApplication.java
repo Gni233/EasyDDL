@@ -1,0 +1,22 @@
+package app.luohui.android;
+
+import android.app.Application;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+
+public final class EasyDdlApplication extends Application {
+    // SharedPreferences holds its listeners weakly. Keep this one for the process lifetime.
+    private SharedPreferences.OnSharedPreferenceChangeListener deadlineRules;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        Runnable changed = () -> DeadlineWidget.requestRefresh(this);
+        InboxStore.subscribe(changed);
+        deadlineRules = new Preferences(this).observeDeadlineRules(changed);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        DeadlineWidget.requestRefresh(this);
+    }
+}

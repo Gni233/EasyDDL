@@ -71,6 +71,16 @@ final class Preferences {
 
     ItemRules itemRules() { return ItemRules.stored(store.getString("itemRules", "")); }
 
+    SharedPreferences.OnSharedPreferenceChangeListener observeDeadlineRules(Runnable changed) {
+        SharedPreferences.OnSharedPreferenceChangeListener listener = (preferences, key) -> {
+            if (key == null || key.equals("itemRules") || key.equals("homeworkPatterns") || key.equals("syncedCutoffLabels")) {
+                changed.run();
+            }
+        };
+        store.registerOnSharedPreferenceChangeListener(listener);
+        return listener;
+    }
+
     ReminderSettings reminderSettings() {
         synchronized (WEB_SETTINGS) {
             return new ReminderSettings(reminderHours() * 60, itemRules());

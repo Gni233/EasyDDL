@@ -1998,6 +1998,10 @@ final class InboxStore extends SQLiteOpenHelper {
         return query(null, null, "done ASC, due IS NULL ASC, due ASC, updated DESC, id DESC");
     }
 
+    List<Entry> widgetDeadlineItems() {
+        return query("done = 0 AND submitted = 0 AND demo = 0 AND kind IN ('HOMEWORK', 'EVENT', 'REFERENCE')", null, "id ASC");
+    }
+
     List<Entry> pendingReminders(long now) {
         return query(PENDING_REMINDERS, new String[]{Long.toString(now)}, "due ASC");
     }
