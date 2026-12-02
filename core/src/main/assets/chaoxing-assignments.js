@@ -16,8 +16,123 @@
     const submittedStatus = /^(已交|已提交|已完成|已批阅|待批阅|待互评)$/;
     const isStatus = value => openStatus.test(value) || closedStatus.test(value);
     const emptyStatus = /^(暂无作业|没有作业|暂时没有作业|暂无数据|没有符合条件的作业)[。！!~～]?$/;
-    const deadline = /(?:截止|截至|结束)(?:时间|日期)?\s*(?:为|于)?\s*[:：]?\s*((?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}\s*[日号]?(?:\s*(?:T\s*)?\d{1,2}[:：]\d{2})?)(?!\d)/;
-    const scheduled = /(?:作答|提交|开放)(?:时间|日期)\s*[:：]?\s*(?:\d{4}[.\/年-])?\d{1,2}[.\/月-]\d{1,2}日?[ T]+\d{1,2}[:：]\d{2}\s*(?:至|到|[~～–—])\s*((?:\d{4}[.\/年-])?\d{1,2}[.\/月-]\d{1,2}日?[ T]+\d{1,2}[:：]\d{2})/;
+    const stamp = /^(?:(\d{4})\s*[.\/年-]\s*)?(\d{1,2})\s*[.\/月-]\s*(\d{1,2})\s*[日号]?(?:\s*(?:T\s*)?(\d{1,2})[:：](\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?\s*(Z|[+-]\d{2}:\d{2})?)?$/i;
+    const calendar = /(?:\d{4}\s*[.\/年-]\s*)?\d{1,2}\s*[.\/月-]\s*\d{1,2}(?:\s*[日号])?/.source;
+    const wallClock = /(?:T\s*)?\d{1,2}[:：]\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:\s*(?:Z|[+-]\d{2}:\d{2}))?/.source;
+    const exact = calendar + '\\s*' + wallClock;
+    const deadline = new RegExp(/(?:^|[\s；;，。])(?:(?:作业|作答|提交|补交|开放)\s*)?(?:截止|截至|结束)(?:时间|日期)?\s*(?:为|于)?\s*[:：]?\s*/.source
+        + '(' + calendar + '(?:\\s*' + wallClock + ')?)(?!\\d)', 'gi');
+    const scheduled = new RegExp(/(?:作答|提交|开放)(?:时间|日期)\s*[:：]?\s*/.source
+        + exact + /\s*(?:至|到|[~～–—])\s*/.source + '(' + exact + ')(?!\\d)', 'gi');
+    const cutoffLabel = /^(?:(?:作业|作答|提交|补交|开放)\s*)?(?:截止|截至|结束)(?:时间|日期)?\s*(?:为|于)?\s*[:：]?$/;
+    const otherClock = /^(?:(?:作业|作答|开放|提交)\s*)?(?:开始|起始|开考|发布|创建|更新|修改|已提交)(?:时间|日期)|^距.{0,18}(?:开始|开考|开放)/;
+    const cutoffFields = '.deadline, .deadline-time, [data-deadline], [data-deadline-at]';
+    const countdownFields = '.countdown, [data-countdown]';
+    const timedFields = 'time[datetime], .time, [data-end-time], ' + cutoffFields + ', ' + countdownFields;
+
+    const pad = part => String(part).padStart(2, '0');
+    const formatStamp = ({year, month, day, clock}) =>
+        (year === null ? '' : year + '-') + pad(month) + '-' + pad(day) + (clock ? ' ' + clock : '');
+    const parseStamp = (value, absolute = false) => {
+        const match = stamp.exec(clean(value));
+        if (!match) return null;
+        const [, y, m, d, h, min, s, fraction, offset] = match;
+        let year = y ? Number(y) : null;
+        let month = Number(m), day = Number(d);
+        let hour = h === undefined ? null : Number(h), minute = Number(min);
+        const second = s === undefined ? null : Number(s);
+        const millis = fraction ? Number(fraction.padEnd(3, '0')) : 0;
+        const validationYear = year ?? 2000;
+        const utc = new Date(Date.UTC(validationYear, month - 1, day, hour ?? 0, minute || 0, second || 0, millis));
+        if (utc.getUTCFullYear() !== validationYear || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day ||
+            hour > 23 || minute > 59 || second > 59 || absolute && (year === null || hour === null)) return null;
+        if (offset && offset.toUpperCase() !== 'Z') {
+            const offsetHours = Number(offset.slice(1, 3)), offsetMinutes = Number(offset.slice(4));
+            if (!year || offsetHours > 23 || offsetMinutes > 59) return null;
+            const minutes = (offsetHours * 60 + offsetMinutes) * (offset[0] === '-' ? -1 : 1);
+            utc.setTime(utc.getTime() - minutes * 60_000);
+        }
+        if (offset) {
+            if (!year) return null;
+            year = utc.getFullYear(); month = utc.getMonth() + 1; day = utc.getDate();
+            hour = utc.getHours(); minute = utc.getMinutes();
+        }
+        if (year !== null && hour !== null) {
+            // The native deadline field stores local wall time to the minute.
+            const local = new Date(year, month - 1, day, hour, minute);
+            if (local.getHours() !== hour || local.getMinutes() !== minute ||
+                offset && local.getTime() !== Math.floor(utc.getTime() / 60_000) * 60_000) return null;
+        }
+        const clock = hour === null ? '' : pad(hour) + ':' + pad(minute);
+        const date = {year, month, day, clock, second};
+        return {...date, formatted: absolute || offset || second !== null ? formatStamp(date) : clean(value)};
+    };
+    const matches = (pattern, text) => [...text.matchAll(pattern)].map(match => parseStamp(match[1])).filter(Boolean);
+    const combine = (values, initial = null) => {
+        let date = initial;
+        for (const value of values) {
+            if (date && (date.month !== value.month || date.day !== value.day ||
+                date.year !== null && value.year !== null && date.year !== value.year ||
+                date.clock && value.clock && (date.clock !== value.clock ||
+                    date.second !== null && value.second !== null && date.second !== value.second))) return {conflict: true};
+            const year = date?.year ?? value.year;
+            if (!date || !date.clock && value.clock || date.year === null && value.year !== null && date.clock === value.clock) date = value;
+            if (date.year === null && year !== null) {
+                date = {...date, year};
+                date.formatted = formatStamp(date);
+            }
+        }
+        return {date};
+    };
+    const fieldLabels = (node, row) => {
+        const labels = [clean(node.getAttribute('aria-label'))];
+        for (const id of (node.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+            const label = document.getElementById(id);
+            if (label && row.contains(label) && visible(label)) labels.push(clean(label.innerText));
+        }
+        for (let part = node; part && part !== row; part = part.parentElement) {
+            const previous = part.previousSibling;
+            if (previous?.nodeType === 3 && clean(previous.textContent)) labels.push(clean(previous.textContent));
+            else if (part.previousElementSibling && visible(part.previousElementSibling)) {
+                labels.push(clean(part.previousElementSibling.innerText));
+            }
+        }
+        return labels;
+    };
+    const structuredDeadlines = row => {
+        const dates = [];
+        for (const node of row.querySelectorAll(timedFields)) {
+            if (!visible(node)) continue;
+            const labels = fieldLabels(node, row);
+            if (labels.some(label => otherClock.test(label)) || otherClock.test(clean(node.innerText))) continue;
+            const named = labels.some(label => cutoffLabel.test(label));
+            const field = node.closest(cutoffFields);
+            const countdown = node.closest(countdownFields);
+            const structured = field && field !== row && row.contains(field)
+                || countdown && countdown !== row && row.contains(countdown) && /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(clean(countdown.innerText));
+            const tooltip = matches(deadline, clean(node.title));
+            dates.push(...tooltip.filter(date => date.year !== null && date.clock));
+            if (!named && !structured && !tooltip.length) continue;
+            const displayed = parseStamp(node.innerText);
+            if (displayed && (!displayed.clock || displayed.year !== null)) dates.push(displayed);
+            for (const name of ['datetime', 'data-deadline', 'data-deadline-at', 'data-end-time', 'data-countdown']) {
+                const date = parseStamp(node.getAttribute(name), true);
+                if (date) dates.push(date);
+            }
+        }
+        return dates;
+    };
+    const rowDeadline = (row, singleIdentity) => {
+        const text = clean(row.innerText);
+        const labeled = combine(matches(deadline, text));
+        if (labeled.conflict) return '';
+        if (labeled.date?.clock) return labeled.date.formatted;
+        const range = combine(matches(scheduled, text), labeled.date);
+        if (range.conflict) return labeled.date?.formatted || '';
+        if (range.date?.clock || !singleIdentity) return range.date?.formatted || '';
+        const structured = combine(structuredDeadlines(row), range.date);
+        return (structured.conflict ? range.date : structured.date)?.formatted || '';
+    };
     const leaves = [...document.querySelectorAll('body *')].filter(node =>
         node.childElementCount === 0 && node.textContent.length < 120 && visible(node));
     const labels = new Set(leaves.map(node => clean(node.innerText)));
@@ -114,11 +229,10 @@
         const lines = parsed.row.innerText.split(/\n+/).map(clean).filter(Boolean);
         const canMakeUp = lines.some(line => /^(可补交|补交)$/.test(line));
         const canSubmit = canMakeUp || !lines.some(line => closedStatus.test(line) || /^(?:作业)?(?:已截止|已结束|不可补交)/.test(line));
-        const time = parsed.row.querySelector('.time, [data-countdown], .countdown');
-        const timing = clean(parsed.row.innerText + ' ' + (time?.title || ''));
-        const date = deadline.exec(timing)?.[1] || scheduled.exec(timing)?.[1] || '';
+        const time = [...parsed.row.querySelectorAll('.time, [data-countdown], .countdown')].find(visible);
         if (!openStatus.test(status) && !canMakeUp || !canSubmit) {
             const target = assignmentLink(parsed.row);
+            const date = rowDeadline(parsed.row, target.singleIdentity);
             const pendingHere = lines.some(line => openStatus.test(line));
             const submittedHere = lines.find(line => line !== '已完成' && submittedStatus.test(line));
             const archivedStatus = pendingHere ? '待核对' : submittedHere || lines.find(line => closedStatus.test(line));
@@ -142,6 +256,7 @@
         if (rows.length >= 300) { skipped++; unresolvedPending = true; continue; }
         const {url, launchUrl, previewUrl, singleIdentity} = assignmentLink(parsed.row);
         if (!url || !singleIdentity) unresolvedPending = true;
+        const date = rowDeadline(parsed.row, singleIdentity);
         rows.push({title: parsed.title, status: canMakeUp ? '可补交' : status, deadline: date, timeText, url, launchUrl, previewUrl});
     }
     const empty = [...labels].some(value => emptyStatus.test(value));
