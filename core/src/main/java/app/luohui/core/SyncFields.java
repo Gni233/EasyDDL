@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.net.URI;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -79,28 +80,61 @@ public final class SyncFields {
         return match;
     }
 
+    public static boolean sourceWithdrawn(GeneralItems.State state, DeadlineBasis basis) {
+        return state.status().awaitingDeadline()
+                || basis.proofs().stream().anyMatch(proof -> proof.kind() == DeadlineBasis.Kind.CONFLICT);
+    }
+
     public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
                                                 HomeworkDates.Date sourceDate, HomeworkDates.Date correction,
                                                 GeneralItems.State state, boolean done, Long completed, boolean submitted,
                                                 Integer reminder, String link, Map<ItemRules.Source, Long> receipts, String actionKey) {
-        var date = correction == null ? sourceDate : correction;
-        var day = date == null ? state.allDay() : date.exactTime() == null && !date.approximate() ? date.day() : null;
+        var date = deadline(correction == null ? sourceDate : correction, state.allDay(), correction != null);
+        return project(kind, title, received, date, null, LocalSync.DeadlineOrigin.LEGACY, state, done, completed,
+                submitted, reminder, link, receipts, actionKey);
+    }
+
+    public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
+                                                HomeworkDates.Date sourceDate, DeadlineEdit.Saved correction,
+                                                boolean observedSource, boolean withdrawnSource,
+                                                GeneralItems.State state, boolean done, Long completed, boolean submitted,
+                                                Integer reminder, String link, Map<ItemRules.Source, Long> receipts, String actionKey) {
+        var source = sourceDate != null || state.allDay() != null || observedSource && withdrawnSource
+                ? deadline(sourceDate, state.allDay(), false) : null;
+        var correctedDate = DeadlineEdit.corrected(correction);
+        var manual = correction == null ? null
+                : new SyncState.ManualDeadline(correctedDate == null ? null : deadline(correctedDate, null, true));
+        var origin = observedSource ? LocalSync.DeadlineOrigin.ORIGINAL : LocalSync.DeadlineOrigin.SNAPSHOT;
+        return project(kind, title, received, source, manual, origin, state, done, completed, submitted, reminder,
+                link, receipts, actionKey);
+    }
+
+    private static SyncState.Deadline deadline(HomeworkDates.Date date, LocalDate allDay, boolean corrected) {
+        var day = date == null ? allDay : date.exactTime() == null && !date.approximate() ? date.day() : null;
         Long time = date == null ? null : date.exactTime();
         if (date != null && date.approximate()) {
             time = date.time();
             day = time == null ? date.day() : null;
         }
-        var deadline = new SyncState.Deadline(time, day, time != null && date.approximate(), correction != null);
+        return new SyncState.Deadline(time, day, time != null && date.approximate(), corrected);
+    }
+
+    private static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
+                                               SyncState.Deadline deadline, SyncState.ManualDeadline manual,
+                                               LocalSync.DeadlineOrigin origin, GeneralItems.State state, boolean done,
+                                               Long completed, boolean submitted, Integer reminder, String link,
+                                               Map<ItemRules.Source, Long> receipts, String actionKey) {
         var status = switch (state.status()) {
             case CANCELLED -> SyncState.Status.CANCELLED;
             case SOURCE_MISSING -> SyncState.Status.SOURCE_MISSING;
             default -> submitted ? SyncState.Status.SUBMITTED : done ? SyncState.Status.DONE : SyncState.Status.OPEN;
         };
         var titleForSync = title.isBlank() ? "未命名事项" : title.substring(0, Math.min(500, title.length()));
-        var value = new SyncState.Item(new SyncState.Summary(kind, titleForSync, Math.max(1, received)), deadline,
-                new SyncState.Completion(status, status == SyncState.Status.OPEN || completed == null || completed <= 0 ? null : completed),
-                reminder, receipts);
-        return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null, actionKey);
+        var summary = new SyncState.Summary(kind, titleForSync, Math.max(1, received));
+        var completion = new SyncState.Completion(status, status == SyncState.Status.OPEN || completed == null || completed <= 0 ? null : completed);
+        var value = origin == LocalSync.DeadlineOrigin.LEGACY ? new SyncState.Item(summary, deadline, completion, reminder, receipts)
+                : new SyncState.Item(summary, deadline, manual, completion, reminder, receipts);
+        return new LocalSync.NativeItem(value, kind == Intake.Kind.HOMEWORK ? CourseLinks.assignmentKey(link) : null, actionKey, origin);
     }
 
     public static Applied apply(LocalSync.Change change, Long due, DeadlineEdit.Saved correction, GeneralItems.State general,
@@ -108,17 +142,25 @@ public final class SyncFields {
         var day = general.deadlineDay();
         var calendar = general.calendar();
         var status = general.status();
-        var deadline = change.incoming().deadline();
-        if (change.deadlineChanged()) {
+        var incoming = change.incoming();
+        var deadline = incoming.deadline();
+        if (change.independentDeadlines()) {
+            var manual = incoming.manualDeadline();
+            if (change.manualDeadlineChanged() && manual != null) {
+                correction = manual.value() == null ? new DeadlineEdit.Saved(new DeadlineEdit(null, null), now)
+                        : correction(manual.value(), zone, now);
+            }
+            deadline = incoming.sourceDeadline();
+        } else if (change.deadlineChanged()) {
             if (deadline.corrected()) {
-                var localDay = deadline.day() == null ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
-                correction = new DeadlineEdit.Saved(new DeadlineEdit(localDay, deadline.time()), now);
+                correction = correction(deadline, zone, now);
             } else {
                 correction = null;
             }
         }
         // A synchronized correction carries no update to the underlying source date.
-        if (!hasEvidence && !deadline.corrected() && (change.deadlineChanged() || change.summaryChanged())) {
+        boolean sourceChanged = change.independentDeadlines() ? change.sourceDeadlineChanged() : change.deadlineChanged();
+        if (!hasEvidence && deadline != null && !deadline.corrected() && (sourceChanged || change.summaryChanged())) {
             due = deadline.approximate() ? null : deadline.time();
             day = deadline.approximate() ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
             if (change.incoming().summary().kind() == Intake.Kind.SCHEDULE && day != null) {
@@ -142,5 +184,10 @@ public final class SyncFields {
         var next = new GeneralItems.State(general.reference(), general.publisher(), general.decidedAt(), status,
                 general.articleDecision(), calendar, day);
         return new Applied(due, correction, next, done, completed, submitted);
+    }
+
+    private static DeadlineEdit.Saved correction(SyncState.Deadline deadline, ZoneId zone, long now) {
+        var day = deadline.day() == null ? Instant.ofEpochMilli(deadline.time()).atZone(zone).toLocalDate() : deadline.day();
+        return new DeadlineEdit.Saved(new DeadlineEdit(day, deadline.time()), now);
     }
 }

@@ -23,10 +23,16 @@ import java.util.function.LongUnaryOperator;
 /** Persists the mapping and the local projection alongside the native inbox transaction. */
 public final class LocalSync {
     private static final String RESTORED = "live:sync:";
-    public record NativeItem(SyncState.Item item, String assignmentKey, String actionKey) {
+    public enum DeadlineOrigin { LEGACY, SNAPSHOT, ORIGINAL }
+
+    public record NativeItem(SyncState.Item item, String assignmentKey, String actionKey, DeadlineOrigin deadlineOrigin) {
         public NativeItem(SyncState.Item item, String assignmentKey) { this(item, assignmentKey, null); }
+        public NativeItem(SyncState.Item item, String assignmentKey, String actionKey) {
+            this(item, assignmentKey, actionKey, DeadlineOrigin.LEGACY);
+        }
+        boolean observesSource() { return deadlineOrigin == DeadlineOrigin.ORIGINAL; }
     }
-    private record Link(UUID id, SyncState.Item baseline) {}
+    private record Link(UUID id, SyncState.Item baseline, boolean observedSource) {}
     private record AgendaMemory(Map<Intake.Kind, AgendaQuery> defaults, Map<String, SavedAgendaQuery> queries) {
         AgendaMemory {
             defaults = Map.copyOf(defaults);
@@ -39,9 +45,16 @@ public final class LocalSync {
     public static final class SeparationConflict extends IOException {
         public SeparationConflict() { super("同步记录与本机的「分别保留」决定冲突。两条本机记录均已保留。"); }
     }
-    public record Change(SyncState.Item previous, SyncState.Item incoming) {
+    public record Change(SyncState.Item previous, SyncState.Item incoming, boolean independentDeadlines) {
+        public Change(SyncState.Item previous, SyncState.Item incoming) { this(previous, incoming, false); }
         public boolean summaryChanged() { return previous == null || !previous.summary().equals(incoming.summary()); }
         public boolean deadlineChanged() { return previous == null || !previous.deadline().equals(incoming.deadline()); }
+        public boolean sourceDeadlineChanged() {
+            return previous == null || !Objects.equals(previous.sourceDeadline(), incoming.sourceDeadline());
+        }
+        public boolean manualDeadlineChanged() {
+            return previous == null || !Objects.equals(previous.manualDeadline(), incoming.manualDeadline());
+        }
         public boolean completionChanged() { return previous == null || !previous.completion().equals(incoming.completion()); }
         public boolean reminderChanged() { return previous == null || !Objects.equals(previous.reminderMinutes(), incoming.reminderMinutes()); }
     }
@@ -78,7 +91,8 @@ public final class LocalSync {
             var entry = entries.getJSONArray(index);
             long local = entry.getLong(0);
             var id = UUID.fromString(entry.getString(1));
-            if (local <= 0 || !ids.add(id) || links.putIfAbsent(local, new Link(id, SyncState.decodeItem(entry.getJSONArray(2)))) != null) {
+            var baseline = new Link(id, SyncState.decodeItem(entry.getJSONArray(2)), entry.optBoolean(3));
+            if (local <= 0 || !ids.add(id) || links.putIfAbsent(local, baseline) != null) {
                 throw new IllegalArgumentException("本机同步标识重复。");
             }
         }
@@ -97,7 +111,9 @@ public final class LocalSync {
         var entries = new JSONArray();
         for (var entry : new java.util.TreeMap<>(links).entrySet()) {
             var link = entry.getValue();
-            entries.put(new JSONArray().put(entry.getKey()).put(link.id.toString()).put(SyncState.encodeItem(link.baseline)));
+            var encoded = new JSONArray().put(entry.getKey()).put(link.id.toString()).put(SyncState.encodeItem(link.baseline));
+            if (link.observedSource) encoded.put(true);
+            entries.put(encoded);
         }
         var object = new JSONObject().put("workspace", workspace.toString()).put("device", device.toString())
                 .put("state", state.encode()).put("links", entries);
@@ -248,8 +264,8 @@ public final class LocalSync {
             boolean sameAction = first.actionKey != null && first.actionKey.equals(other.actionKey);
             boolean sameAssignment = CourseLinks.assignmentMatch(first.assignmentKey, other.assignmentKey) > 0;
             if (sameAction || sameAssignment) {
-                projection.put(pair.first(), new NativeItem(first.item, null));
-                projection.put(pair.other(), new NativeItem(other.item, null));
+                projection.put(pair.first(), new NativeItem(first.item, null, null, first.deadlineOrigin));
+                projection.put(pair.other(), new NativeItem(other.item, null, null, other.deadlineOrigin));
             }
         }
         var journal = observe(projection, redirects, rules, memory);
@@ -304,29 +320,46 @@ public final class LocalSync {
             }
             removed.add(id);
         });
-        var previouslySynced = state.items();
+        boolean independent = state.usesDeadlineRegisters() || current.entrySet().stream()
+                .anyMatch(entry -> requiresDeadlineRegisters(entry.getValue(), retained.get(entry.getKey())));
+        var syncBase = independent ? state.withDeadlineRegisters() : state;
+        var previouslySynced = syncBase.items();
         var edited = new HashMap<UUID, SyncState.Item>();
         current.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             var old = retained.get(entry.getKey());
-            var actual = entry.getValue().item;
+            var observed = entry.getValue();
+            var actual = observed.item;
             if (old == null) {
                 var item = entry.getValue();
                 UUID id = item.assignmentKey == null ? actionId(workspace, item.actionKey) : assignmentId(workspace, item.assignmentKey);
                 if (id == null || used.contains(id) || removed.contains(id) || state.isDeleted(id)) id = UUID.randomUUID();
                 used.add(id);
-                edited.put(id, actual);
-                retained.put(entry.getKey(), new Link(id, actual));
+                var initial = actual;
+                var manual = actual.manualDeadline();
+                if (!independent) {
+                    initial = new SyncState.Item(actual.summary(), actual.deadline(), actual.completion(), actual.reminderMinutes(), actual.receipts());
+                } else if (manual != null && manual.value() == null) {
+                    initial = new SyncState.Item(actual.summary(), actual.sourceDeadline(), null, actual.completion(),
+                            actual.reminderMinutes(), actual.receipts());
+                }
+                edited.put(id, initial);
+                retained.put(entry.getKey(), new Link(id, actual, observed.observesSource()));
             } else {
                 var before = old.baseline;
                 var agreed = previouslySynced.get(old.id);
                 if (agreed == null) throw new IllegalArgumentException("本机同步记录缺少对应事项。");
-                edited.put(old.id, new SyncState.Item(
-                        actual.summary().equals(before.summary()) ? agreed.summary() : actual.summary(),
-                        actual.deadline().equals(before.deadline()) ? agreed.deadline() : actual.deadline(),
-                        actual.completion().equals(before.completion()) ? agreed.completion() : actual.completion(),
-                        Objects.equals(actual.reminderMinutes(), before.reminderMinutes()) ? agreed.reminderMinutes() : actual.reminderMinutes(),
-                        SyncState.mergeReceipts(actual.receipts(), transferredReceipts.getOrDefault(entry.getKey(), Map.of()))));
-                retained.put(entry.getKey(), new Link(old.id, actual));
+                var summary = actual.summary().equals(before.summary()) ? agreed.summary() : actual.summary();
+                var completion = actual.completion().equals(before.completion()) ? agreed.completion() : actual.completion();
+                var reminder = Objects.equals(actual.reminderMinutes(), before.reminderMinutes()) ? agreed.reminderMinutes() : actual.reminderMinutes();
+                var receipts = SyncState.mergeReceipts(actual.receipts(), transferredReceipts.getOrDefault(entry.getKey(), Map.of()));
+                boolean keptDeadline = actual.deadline().equals(before.deadline()) || observed.deadlineOrigin == DeadlineOrigin.SNAPSHOT;
+                var result = independent
+                        ? new SyncState.Item(summary, sourceDeadline(observed, old, agreed), manualDeadline(actual, before, agreed),
+                                completion, reminder, receipts)
+                        : new SyncState.Item(summary, keptDeadline ? agreed.deadline() : actual.deadline(),
+                                completion, reminder, receipts);
+                edited.put(old.id, result);
+                retained.put(entry.getKey(), new Link(old.id, actual, observed.observesSource()));
             }
         });
         SyncRules knownRules = state.rules();
@@ -350,9 +383,46 @@ public final class LocalSync {
         });
         var websiteChanges = PublicWebSync.changes(state.publicWebsites(), nativeRules == null ? Map.of() : nativeRules.publicWebsites().confirmed(),
                 rules.publicWebsites());
-        return new LocalSync(workspace, device, state.edit(device, edited, removed, desired, defaultChanges, queryChanges, websiteChanges),
+        return new LocalSync(workspace, device, syncBase.edit(device, edited, removed, desired, defaultChanges, queryChanges, websiteChanges),
                 retained, rules, agenda, null);
     }
+
+    private static boolean requiresDeadlineRegisters(NativeItem observed, Link previous) {
+        if (observed.deadlineOrigin == DeadlineOrigin.LEGACY) return false;
+        var actual = observed.item;
+        var before = previous == null ? null : previous.baseline;
+        var manual = actual.manualDeadline();
+        if (manual != null && (manual.value() != null || before != null && hasManualDate(before.manualDeadline()))
+                && (before == null || !manual.equals(before.manualDeadline()))) return true;
+        if (!observed.observesSource()) return false;
+        var source = actual.sourceDeadline();
+        var oldSource = before == null ? null : before.sourceDeadline();
+        if (Objects.equals(source, oldSource)) return false;
+        if (source != null) return isEmpty(source) || hasManualDate(manual);
+        return previous != null && previous.observedSource && oldSource != null && !isEmpty(oldSource);
+    }
+
+    private static SyncState.Deadline sourceDeadline(NativeItem observed, Link previous, SyncState.Item agreed) {
+        if (observed.deadlineOrigin == DeadlineOrigin.SNAPSHOT) return agreed.sourceDeadline();
+        var source = observed.item.sourceDeadline();
+        var before = previous.baseline.sourceDeadline();
+        if (source != null && (!source.equals(before) || agreed.sourceDeadline() == null && observed.observesSource())) return source;
+        if (source == null && previous.observedSource && before != null && !isEmpty(before)) {
+            return new SyncState.Deadline(null, null, false);
+        }
+        return agreed.sourceDeadline();
+    }
+
+    private static SyncState.ManualDeadline manualDeadline(SyncState.Item actual, SyncState.Item previous, SyncState.Item agreed) {
+        var manual = actual.manualDeadline();
+        if (manual == null || manual.equals(previous.manualDeadline())
+                || manual.value() == null && !hasManualDate(previous.manualDeadline())) return agreed.manualDeadline();
+        return manual;
+    }
+
+    private static boolean hasManualDate(SyncState.ManualDeadline manual) { return manual != null && manual.value() != null; }
+
+    private static boolean isEmpty(SyncState.Deadline source) { return source.time() == null && source.day() == null; }
 
     public Map<UUID, Long> locations() {
         var locations = new HashMap<UUID, Long>();
@@ -402,7 +472,8 @@ public final class LocalSync {
         for (var id : merged.items().keySet()) {
             Long local = locations.get(id);
             if (local == null || !current.containsKey(local)) throw new IllegalArgumentException("同步事项尚未写入本机。");
-            if (retained.putIfAbsent(local, new Link(id, current.get(local).item)) != null) {
+            var observed = current.get(local);
+            if (retained.putIfAbsent(local, new Link(id, observed.item, observed.observesSource())) != null) {
                 throw new IllegalArgumentException("两条同步事项指向同一条本机事项。");
             }
         }

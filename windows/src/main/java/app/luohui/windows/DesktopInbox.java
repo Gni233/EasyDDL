@@ -361,7 +361,8 @@ final class DesktopInbox {
                     id = next++;
                     locations.put(entry.getKey(), id);
                 }
-                var replacement = restoreSync(id, entry.getKey(), working.get(id), new LocalSync.Change(previous, entry.getValue()), now, rebound);
+                var change = new LocalSync.Change(previous, entry.getValue(), merged.usesDeadlineRegisters());
+                var replacement = restoreSync(id, entry.getKey(), working.get(id), change, now, rebound);
                 working.put(id, replacement);
             }
             var rules = merged.rules();
@@ -408,11 +409,19 @@ final class DesktopInbox {
         duplicate.evidence.forEach(evidence -> originals.putIfAbsent(evidence.key, evidence));
         var authority = duplicate.link != null && (survivor.link == null || duplicate.general.decidedAt() > survivor.general.decidedAt())
                 ? duplicate : survivor;
-        return new Item(survivor.id, survivor.kind, survivor.title, survivor.identity,
-                survivor.due == null ? duplicate.due : survivor.due, authority.link, survivor.updated, survivor.done,
+        boolean survivorOriginal = hasOriginalEvidence(survivor);
+        boolean duplicateOriginal = hasOriginalEvidence(duplicate);
+        var original = survivorOriginal == duplicateOriginal ? null : survivorOriginal ? survivor : duplicate;
+        Long due = original == null ? survivor.due == null ? duplicate.due : survivor.due : original.due;
+        var general = original == null ? authority.general : original.general;
+        return new Item(survivor.id, survivor.kind, survivor.title, survivor.identity, due, authority.link, survivor.updated, survivor.done,
                 survivor.attention || duplicate.attention, survivor.sample, survivor.amended, survivor.remindedFor,
-                List.copyOf(originals.values()), survivor.workDetail, survivor.completedAt, survivor.submitted, authority.general,
+                List.copyOf(originals.values()), survivor.workDetail, survivor.completedAt, survivor.submitted, general,
                 survivor.reminderOverride, survivor.localDeadline);
+    }
+
+    private static boolean hasOriginalEvidence(Item item) {
+        return item.evidence.stream().anyMatch(evidence -> !evidence.approximate && evidence.time > 0);
     }
 
     private Map<Long, LocalSync.NativeItem> syncProjection(List<Item> values, Set<Long> tracked, ItemRules rules) {
@@ -421,7 +430,9 @@ final class DesktopInbox {
         var publishers = PublicWebSync.publicationOrigins(rule, feeds);
         for (var item : values) {
             if (item.sample || !visible(item) && !tracked.contains(item.id)) continue;
-            var date = DeadlineBasis.source(item.due, zone, () -> recoveredDeadline(item, rules, roster));
+            var recovered = recoveredDeadlineBasis(item, rules, roster);
+            var date = DeadlineBasis.source(item.due, zone, recovered::date);
+            boolean observed = hasOriginalEvidence(item);
             var receipts = new java.util.EnumMap<ItemRules.Source, Long>(ItemRules.Source.class);
             for (var evidence : item.evidence) {
                 if (!evidence.approximate && evidence.time > 0 && evidence.channel != Channel.APP) {
@@ -434,7 +445,8 @@ final class DesktopInbox {
                                     evidence.channel == Channel.WEB ? PublicWebSync.originalOrigin(publishers, evidence.provenance, evidence.time) : "",
                                     evidence.channel == Channel.WEB && SignupMatch.inspected(evidence.origin)))
                             .toList(), zone) : null;
-            result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.correctedDeadline(),
+            result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.localDeadline, observed,
+                    SyncFields.sourceWithdrawn(item.general, recovered),
                     item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts, action));
         }
         return result;

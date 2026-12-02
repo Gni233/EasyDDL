@@ -338,7 +338,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     if (entry.getValue().equals(previous)) continue;
                     Long id = locations.get(entry.getKey());
                     var current = id == null ? null : find(database, "id", Long.toString(id));
-                    long saved = restoreSync(database, entry.getKey(), current, new LocalSync.Change(previous, entry.getValue()), zone, now, rebound);
+                    var change = new LocalSync.Change(previous, entry.getValue(), exchanged.usesDeadlineRegisters());
+                    long saved = restoreSync(database, entry.getKey(), current, change, zone, now, rebound);
                     locations.put(entry.getKey(), saved);
                     if (entry.getValue().completion().status() != SyncState.Status.OPEN) dismissed.add(saved);
                 }
@@ -411,18 +412,32 @@ final class InboxStore extends SQLiteOpenHelper {
     private void mergeSyncedAction(SQLiteDatabase database, long from, long to) {
         var survivor = find(database, "id", Long.toString(to));
         var duplicate = find(database, "id", Long.toString(from));
+        var authority = duplicate.link() != null && (survivor.link() == null || duplicate.general().decidedAt() > survivor.general().decidedAt())
+                ? duplicate : survivor;
+        boolean survivorOriginal = hasOriginalEvidence(database, to);
+        boolean duplicateOriginal = hasOriginalEvidence(database, from);
+        var original = survivorOriginal == duplicateOriginal ? null : survivorOriginal ? survivor : duplicate;
+        Long due = original == null ? survivor.due() == null ? duplicate.due() : survivor.due() : original.due();
+        var general = original == null ? authority.general() : original.general();
         var values = new ContentValues();
-        if (survivor.due() == null && duplicate.due() != null) values.put("due", duplicate.due());
+        if (!Objects.equals(survivor.due(), due)) values.put("due", due);
         if (duplicate.attention()) values.put("attention", 1);
-        if (duplicate.link() != null && (survivor.link() == null || duplicate.general().decidedAt() > survivor.general().decidedAt())) {
+        if (authority == duplicate) {
             values.put("link", duplicate.link());
             values.put("action_key", GeneralItems.linkKey(duplicate.link()));
-            values.put("general_state", duplicate.general().encode());
         }
+        if (!survivor.general().equals(general)) values.put("general_state", general.encode());
         if (values.size() > 0) database.update("entries", values, "id = ?", new String[]{Long.toString(to)});
         rememberSyncAction(database, from, syncReference(database, from), to);
         database.execSQL("UPDATE sync_action_refs SET entry_id = ? WHERE entry_id = ?", new Object[]{to, from});
         absorbEvidence(database, from, to);
+    }
+
+    private static boolean hasOriginalEvidence(SQLiteDatabase database, long id) {
+        try (var rows = database.query("evidence", new String[]{"entry_id"}, "entry_id = ? AND timestamp > 0",
+                new String[]{Long.toString(id)}, null, null, null, "1")) {
+            return rows.moveToFirst();
+        }
     }
 
     private static void rememberSyncAction(SQLiteDatabase database, long from, String fingerprint, long to) {
@@ -434,18 +449,26 @@ final class InboxStore extends SQLiteOpenHelper {
         var result = new HashMap<Long, LocalSync.NativeItem>();
         var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         var publishers = PublicWebSync.publicationOrigins(preferences.rule(), preferences.webFeeds());
-        var receipts = readReceipts(getReadableDatabase(),
+        var database = getReadableDatabase();
+        var receipts = readReceipts(database,
                 "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 AND source != 'APP' GROUP BY entry_id, source");
+        var originals = new HashSet<Long>();
+        try (var rows = database.rawQuery("SELECT DISTINCT entry_id FROM evidence WHERE timestamp > 0", null)) {
+            while (rows.moveToNext()) originals.add(rows.getLong(0));
+        }
         var zone = ZoneId.systemDefault();
         for (var item : all()) {
             if (item.demo()) continue;
+            var recovered = recoveredDeadlineBasis(item, rules, roster);
+            var date = DeadlineBasis.source(item.due(), zone, recovered::date);
             String action = SyncFields.actionKind(item.kind()) && item.link() != null ? SyncFields.confirmedAction(item.kind(), item.link(),
                     evidence(item.id()).stream().map(record -> new SyncFields.ActionOriginal(record.body(), record.link(), record.timestamp(),
                                     record.web() ? PublicWebSync.originalOrigin(publishers, record.provenance(), record.timestamp()) : "",
                                     record.web() && SignupMatch.inspected(record.context())))
                             .collect(java.util.stream.Collectors.toList()), zone) : null;
-            result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), sourceDeadline(item, rules, roster),
-                    item.correctedDeadline(), item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
+            result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), date, item.localDeadline(),
+                    originals.contains(item.id()), SyncFields.sourceWithdrawn(item.general(), recovered),
+                    item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
                     item.link(), receipts.getOrDefault(item.id(), Map.of()), action));
         }
         return result;
