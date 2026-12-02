@@ -255,7 +255,7 @@ public final class CoursePageActivity extends Activity {
         entryProblem.setVisibility(View.VISIBLE);
     }
 
-    private static boolean frameDocument(WebResourceRequest request) {
+    static boolean frameDocument(WebResourceRequest request) {
         String destination = null;
         String accepts = null;
         for (var header : request.getRequestHeaders().entrySet()) {
@@ -297,7 +297,7 @@ public final class CoursePageActivity extends Activity {
                 && CourseLinks.campusPortal(view.getUrl());
     }
 
-    private static final String CAMPUS_HANDOFF = """
+    static final String CAMPUS_HANDOFF = """
             (function find(doc, depth) {
               if (depth > 2 || !doc.body) return null;
               let waiting = doc.body.innerText.replace(/\\s/g, '').includes('正在跳转至业务系统');

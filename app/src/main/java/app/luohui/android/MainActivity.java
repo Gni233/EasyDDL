@@ -134,6 +134,8 @@ public final class MainActivity extends Activity {
     private AndroidSync deviceSync;
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
+    private CourseAssignmentPane assignmentPane;
+    private boolean assignmentInformation;
     private Provider checkingCourse;
     private String returnedAssignment;
     private int returnedLookup;
@@ -254,6 +256,7 @@ public final class MainActivity extends Activity {
         InboxStore.subscribe(changes);
         if (saved != null) {
             openedId = saved.getLong("openedId", -1);
+            assignmentInformation = saved.getBoolean("assignmentInformation");
             settingsOpen = saved.getBoolean("settings");
             String savedSource = saved.getString("source");
             if (savedSource != null) source = Intake.Source.valueOf(savedSource);
@@ -294,6 +297,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
         out.putLong("openedId", position.opened());
+        if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
         if (source != null) out.putString("source", source.name());
         out.putString("query", query);
@@ -331,11 +335,16 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         main.removeCallbacks(deadlineClock);
+        if (assignmentPane != null) assignmentPane.foreground(false);
         super.onPause();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == CourseAssignmentPane.PICK_FILE) {
+            if (assignmentPane != null) assignmentPane.fileResult(result, data);
+            return;
+        }
         if (request == NAMED_NOTIFICATION_PERMISSION) {
             if (namedNotificationCheck != null) namedNotificationCheck.permissionReturned();
             return;
@@ -384,6 +393,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (assignmentPane != null) assignmentPane.close();
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
@@ -451,7 +461,7 @@ public final class MainActivity extends Activity {
 
     private void navigate() {
         render(false);
-        if (scroll.getChildCount() > 0) ui.reveal(scroll.getChildAt(0), 4);
+        if (scroll.getVisibility() == View.VISIBLE && scroll.getChildCount() > 0) ui.reveal(scroll.getChildAt(0), 4);
     }
 
     private AgendaPosition agendaPosition() {
@@ -506,7 +516,16 @@ public final class MainActivity extends Activity {
         dateScroll = null;
         todayShortcut = null;
         todayAxisX = -1;
-        root.removeAllViews();
+        InboxStore.Entry entry = openedEntry();
+        boolean reading = entry != null && !settingsOpen;
+        keepAssignmentPane(reading ? entry : null);
+        if (assignmentPane == null) root.removeAllViews();
+        else {
+            // Leave the live document attached while the surrounding agenda and receipts refresh.
+            for (int i = root.getChildCount() - 1; i >= 0; i--) {
+                if (root.getChildAt(i) != assignmentPane.view()) root.removeViewAt(i);
+            }
+        }
         updatesButton = null;
         updateNav = null;
         nearestDeadline = null;
@@ -556,18 +575,20 @@ public final class MainActivity extends Activity {
                 }));
             }
         }
-        ui.add(root, masthead, 0);
-        ui.line(root, 0);
-
-        InboxStore.Entry entry = openedId >= 0 ? store.find(openedId) : null;
-        if (entry == null && openedId >= 0) {
-            var opened = preferences.recentlyOpened();
-            if (opened != null && opened.ref().id() == openedId) {
-                entry = store.rememberedEntry(opened.ref());
-                if (entry != null) openedId = entry.id();
-            }
+        if (assignmentPane == null) {
+            ui.add(root, masthead, 0);
+            ui.line(root, 0);
+        } else {
+            ui.marginButton(masthead, ui.button(assignmentInformation ? "作业" : "事项信息", false,
+                    () -> showAssignmentInformation(!assignmentInformation)));
+            var header = ui.column();
+            ui.add(header, masthead, 0);
+            ui.line(header, 0);
+            root.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
+            View assignment = assignmentPane.view();
+            if (assignment.getParent() == null) root.addView(assignment, new LinearLayout.LayoutParams(-1, 0, 1));
+            assignment.setVisibility(assignmentInformation ? View.GONE : View.VISIBLE);
         }
-        boolean reading = entry != null && !settingsOpen;
         LinearLayout contents = ui.column();
         contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
         var detailActions = reading ? detail(contents, entry) : null;
@@ -584,6 +605,7 @@ public final class MainActivity extends Activity {
         };
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        if (assignmentPane != null && !assignmentInformation) scroll.setVisibility(View.GONE);
         if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
         if (reading) scroll.setBackgroundColor(ui.colors.surface());
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
@@ -624,6 +646,44 @@ public final class MainActivity extends Activity {
     }
 
     private boolean phoneNavigation() { return getResources().getConfiguration().screenWidthDp < 600; }
+
+    private InboxStore.Entry openedEntry() {
+        if (openedId < 0) return null;
+        var entry = store.find(openedId);
+        if (entry != null) return entry;
+        var opened = preferences.recentlyOpened();
+        if (opened == null || opened.ref().id() != openedId) return null;
+        entry = store.rememberedEntry(opened.ref());
+        if (entry != null) openedId = entry.id();
+        return entry;
+    }
+
+    private void keepAssignmentPane(InboxStore.Entry entry) {
+        if (assignmentPane != null && !assignmentPane.owns(entry)) {
+            String visited = assignmentPane.visitedAssignment();
+            assignmentPane.close();
+            assignmentPane = null;
+            assignmentInformation = false;
+            if (visited != null) {
+                if (returnedAssignment != null) courses.checkSoon(CourseSync.provider(visited));
+                else {
+                    returnedAssignment = visited;
+                    main.post(() -> {
+                        if (resumed && returnedAssignment != null && !isDestroyed()) checkReturnedAssignment();
+                    });
+                }
+            }
+        }
+        if (assignmentPane == null && CourseAssignmentPane.supports(entry)) assignmentPane = new CourseAssignmentPane(this, ui, entry);
+        if (assignmentPane != null) assignmentPane.foreground(resumed);
+        else assignmentInformation = false;
+    }
+
+    private void showAssignmentInformation(boolean visible) {
+        if (assignmentPane == null || assignmentInformation == visible) return;
+        assignmentInformation = visible;
+        render(true);
+    }
 
     private void restoreCompletedListPosition(ScrollView target, CompletionAnchor anchor, int oldY) {
         root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -875,8 +935,11 @@ public final class MainActivity extends Activity {
             toast(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
-        rememberOpened(item.id());
-        openLink(item.link());
+        if (CourseAssignmentPane.supports(item)) openDetails(item.id());
+        else {
+            rememberOpened(item.id());
+            openLink(item.link());
+        }
     }
 
     private void chooseUpdateFocus(InstructionMemory memory) {
@@ -1583,7 +1646,7 @@ public final class MainActivity extends Activity {
         else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, ui.colors.muted(), false), 6);
 
         Button primary = null;
-        if (!entry.general().status().sourceClosed() && entry.link() != null) {
+        if (assignmentPane == null && !entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
             primary = ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link()));
@@ -1593,7 +1656,7 @@ public final class MainActivity extends Activity {
             var provider = SourceCoverage.restoredCourseProvider(preferences.rule(), sources.keySet());
             if (provider != null) primary = ui.button("从" + provider.label + "补齐作业", false,
                     () -> LinkRouter.recoverCourse(this, provider));
-        } else if (entry.kind() == Intake.Kind.HOMEWORK) {
+        } else if (assignmentPane == null && entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, ui.colors.muted(), false), 8);
         }
         LinearLayout primaryRow = null;
@@ -3641,6 +3704,7 @@ public final class MainActivity extends Activity {
         dayFilter = null;
         openDetails(item.id());
         if (section == null) return;
+        showAssignmentInformation(true);
         var viewport = scroll;
         viewport.post(() -> {
             if (scroll != viewport || openedId != item.id()) return;
