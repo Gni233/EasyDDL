@@ -208,6 +208,7 @@ public final class Workbench {
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
+    private WorkbenchPages workspace;
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
     private final JButton moreActions = moreButton(event -> showActions());
@@ -446,13 +447,14 @@ public final class Workbench {
         frame.setSize(1190, 760);
         frame.setMinimumSize(new Dimension(840, 575));
         frame.setLocationRelativeTo(null);
-        JPanel root = panel(PAPER);
-        root.add(content(), BorderLayout.CENTER);
-        root.add(navigation, BorderLayout.SOUTH);
-        frame.setContentPane(root);
+        workspace = new WorkbenchPages(navigation, content());
+        frame.setContentPane(workspace);
         frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
-        frame.getRootPane().registerKeyboardAction(event -> search.requestFocusInWindow(), KeyStroke.getKeyStroke(KeyEvent.VK_F,
+        frame.getRootPane().registerKeyboardAction(event -> {
+            showAgendaPage();
+            search.requestFocusInWindow();
+        }, KeyStroke.getKeyStroke(KeyEvent.VK_F,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
     }
 
@@ -464,7 +466,7 @@ public final class Workbench {
 
     private void openItems() {
         if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
-        if (sourceStatisticsWindow != null) sourceStatisticsWindow.close();
+        showAgendaPage();
         if (recoveredView != null) restoreAgendaPosition();
         else if (updateReview != null) {
             var review = updateReview;
@@ -476,6 +478,17 @@ public final class Workbench {
 
     private void openSources() {
         openSourceStatistics();
+    }
+
+    private void showAgendaPage() { showWorkspace(WorkbenchPages.Page.AGENDA, null); }
+
+    private void showIntakePage() { showWorkspace(WorkbenchPages.Page.INTAKE, intakePage); }
+
+    private void showWorkspace(WorkbenchPages.Page page, JComponent body) {
+        if (workspace.is(page)) return;
+        if (workspace.is(WorkbenchPages.Page.AGENDA)) inlineAssignment.showing(false);
+        workspace.show(page, body);
+        if (page == WorkbenchPages.Page.AGENDA) inlineAssignment.showing(true);
     }
 
     private void openSettings() {
@@ -658,22 +671,24 @@ public final class Workbench {
                 var left = getLayoutComponent(WEST);
                 var right = getLayoutComponent(EAST);
                 if (inboxActions.isVisible() && left != null && right != null) {
-                    int other = left.getPreferredSize().width + right.getPreferredSize().width - search.getPreferredSize().width;
+                    int leftWidth = left.isVisible() ? left.getPreferredSize().width : 0;
+                    int other = leftWidth + right.getPreferredSize().width - search.getPreferredSize().width;
                     search.fitWidth(target.getWidth() - other - 8);
                 }
                 super.layoutContainer(target);
             }
         });
-        JPanel brand = panel(PAPER);
-        brand.add(new JLabel(new ImageIcon(brandIcon())), BorderLayout.WEST);
-        JLabel title = label("EasyDDL", 19, INK, true);
-        title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
-        brand.add(title);
-        returnTodayDock.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
+        returnTodayDock.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
         returnTodayDock.add(returnTodayButton);
         returnTodayDock.setVisible(false);
-        brand.add(returnTodayDock, BorderLayout.EAST);
-        top.add(brand, BorderLayout.WEST);
+        top.add(returnTodayDock, BorderLayout.WEST);
+        var context = column(PAPER);
+        nearestDeadline.setVisible(false);
+        add(context, nearestDeadline, 0);
+        status.setVisible(!status.getText().isBlank());
+        status.addPropertyChangeListener("text", event -> status.setVisible(!status.getText().isBlank()));
+        add(context, status, 0);
+        top.add(context, BorderLayout.CENTER);
         JPanel actions = inboxActions;
         actions.add(search);
         queryReturnButton.setVisible(false);
@@ -690,8 +705,6 @@ public final class Workbench {
         commands.add(recoveredActions);
         top.add(commands, BorderLayout.EAST);
         add(header, top, 6);
-        nearestDeadline.setVisible(false);
-        add(header, nearestDeadline, 0);
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { changed(); }
             @Override public void removeUpdate(DocumentEvent event) { changed(); }
@@ -749,6 +762,7 @@ public final class Workbench {
         list.setBackground(PAPER);
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setFixedCellHeight(61);
+        list.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
         list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on, index >= 0 && index == firstWaitingDate));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
@@ -808,8 +822,6 @@ public final class Workbench {
         split.setResizeWeight(0.38);
         split.setDividerLocation(420);
         page.add(split);
-        status.setBorder(BorderFactory.createEmptyBorder(9, 0, 0, 0));
-        page.add(status, BorderLayout.SOUTH);
         return page;
     }
 
@@ -886,6 +898,7 @@ public final class Workbench {
         dayFilter = null;
         expandedOriginals = -1;
         previousDays = List.of();
+        showAgendaPage();
         render(-1);
         return true;
     }
@@ -959,18 +972,20 @@ public final class Workbench {
         updateReview = null;
         restoreAgendaPosition(review.previous());
         SwingUtilities.invokeLater(() -> {
-            if (frame.isDisplayable()) showUpdates(position);
+            if (frame.isDisplayable()) {
+                openSources();
+                showUpdates(position);
+            }
         });
     }
 
     private void showUpdates(AgendaUpdate.Position position) {
-        var owner = sourceStatisticsWindow == null ? frame : sourceStatisticsWindow.ownerOr(frame);
+        var owner = frame;
         var pending = inbox.updates();
         if (pending.isEmpty()) {
             renderUpdateCount();
-            if (owner != frame) {
-                JOptionPane.showMessageDialog(owner, "暂无未读更新", AgendaUpdate.HEADING, JOptionPane.PLAIN_MESSAGE);
-            } else status.setText("暂无未读更新");
+            if (workspace.is(WorkbenchPages.Page.SOURCES)) JOptionPane.showMessageDialog(frame, "暂无未读更新", AgendaUpdate.HEADING, JOptionPane.PLAIN_MESSAGE);
+            else status.setText("暂无未读更新");
             return;
         }
         var memory = inbox.ruleSnapshot().memory();
@@ -1023,7 +1038,7 @@ public final class Workbench {
             var item = ref == null ? null : inbox.rememberedItem(ref);
             if (item == null) error(AgendaItemQuery.UNAVAILABLE);
             else {
-                if (owner != frame) owner.dispose();
+                showAgendaPage();
                 var cell = list.getCellBounds(index, index);
                 int offset = cell == null ? 0 : cell.y - pane.getViewport().getViewPosition().y;
                 updateReview = new UpdateReview(ref, agendaPosition(), new AgendaUpdate.Position(item.id(), index, offset));
@@ -1096,8 +1111,11 @@ public final class Workbench {
             status.setText(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
-        rememberOpened(item.id());
-        openItemLink(item);
+        if (embeddedAssignment(item)) openDetails(item.id());
+        else {
+            rememberOpened(item.id());
+            openItemLink(item);
+        }
     }
 
     private void chooseUpdateFocus(InstructionMemory memory) {
@@ -1465,6 +1483,7 @@ public final class Workbench {
     }
 
     private void openDetails(long id) {
+        showAgendaPage();
         updateReview = null;
         long previous = selected;
         rememberOpened(id);
@@ -1555,7 +1574,7 @@ public final class Workbench {
         workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
-        pane.setBorder(BorderFactory.createEmptyBorder(16, DETAIL_PADDING, 24, DETAIL_PADDING));
+        pane.setBorder(BorderFactory.createEmptyBorder(16, DETAIL_PADDING, WorkbenchPages.SCROLL_CLEARANCE, DETAIL_PADDING));
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (inlineAssignment != null) inlineAssignment.followSelection(embeddedAssignment(item) ? item.link() : null);
@@ -2752,11 +2771,16 @@ public final class Workbench {
     }
 
     private void openSourceStatistics() {
-        if (sourceStatisticsWindow != null && sourceStatisticsWindow.bringToFront()) return;
-        sourceStatisticsWindow = new SourceStatisticsWindow(frame, zone, this::sourceStatistics,
-                () -> composeDraft(null, null, ""), this::showUpdates, this::checkAllSources);
+        if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+        if (sourceStatisticsWindow == null) sourceStatisticsWindow = new SourceStatisticsWindow(zone, this::sourceStatistics,
+                this::draft, this::showUpdates, this::checkAllSources);
+        showWorkspace(WorkbenchPages.Page.SOURCES, sourceStatisticsWindow.component());
         sourceStatisticsWindow.unread(inbox.updateCount());
-        sourceStatisticsWindow.checking(allSources != null, "");
+        sourceStatisticsWindow.refreshSoon();
+    }
+
+    private void refreshSourceStatistics() {
+        if (sourceStatisticsWindow != null) sourceStatisticsWindow.refreshSoon();
     }
 
     private SourceStatisticsWindow.View sourceStatistics() {
@@ -2873,7 +2897,7 @@ public final class Workbench {
         long next = courseSync.nextCheck(provider, now, scope);
         var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
         return sourceRow("course:" + provider.name(), provider.label, provider == Provider.UCAS ? "国" : "学", "课程平台",
-                connected, automatic, health, courseStatus(provider).lines().findFirst().orElse(""), success, success,
+                connected, automatic, health, courseStatus(provider).lines().findFirst().orElse(""), success, saved == null ? 0 : saved.lastAttemptAt(),
                 next > now && next < Long.MAX_VALUE ? next : 0, current && report.confirmsCoverage() && !report.partial(), coverage,
                 tracksCourseAssignments(provider) ? "课程作业与提交状态" : "匹配本学期课程群所用的课程目录",
                 "查看课程连接", () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
@@ -4869,7 +4893,10 @@ public final class Workbench {
         if (!frame.isDisplayable() || !notificationAllowed) return;
         var binding = applicationNotices.bindings().get(WindowsApplicationNotices.key(message.identity()));
         if (binding == null) return;
-        if (!message.body().isBlank()) applicationReadAt.put(binding.identity(), System.currentTimeMillis());
+        if (!message.body().isBlank()) {
+            applicationReadAt.put(binding.identity(), System.currentTimeMillis());
+            refreshSourceStatistics();
+        }
         apply(() -> {
             var selectedBefore = inbox.itemRef(selected);
             var result = inbox.captureApplication(binding, message);
@@ -5010,6 +5037,7 @@ public final class Workbench {
             render(selected);
             reminders();
         }
+        refreshSourceStatistics();
         return checks;
     }
 
@@ -5189,6 +5217,7 @@ public final class Workbench {
     }
 
     private void updateChatStatuses() {
+        refreshSourceStatistics();
         deviceSync.refreshSources();
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         chatPanels.forEach((chat, panel) -> {
@@ -5515,6 +5544,7 @@ public final class Workbench {
     }
 
     private void updateNotificationReplayStatus() {
+        refreshSourceStatistics();
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         String text = notificationReplayDetails(inbox.rule());
         notificationReplayState.setText(text);
@@ -6085,6 +6115,7 @@ public final class Workbench {
     }
 
     private void updateCourseStatus() {
+        refreshSourceStatistics();
         deviceSync.refreshSources();
         courseState.setText(courseStatus());
         courseSyncButton.setText(inbox.rule().courseHomework() ? "立即同步课程"
@@ -6443,6 +6474,7 @@ public final class Workbench {
     }
 
     private void updateWebStatus() {
+        refreshSourceStatistics();
         if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
         if (settingsWindow == null || !settingsWindow.isDisplayable()) return;
         List<String> feeds = inbox.feeds();

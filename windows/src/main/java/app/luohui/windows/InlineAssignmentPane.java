@@ -104,6 +104,12 @@ final class InlineAssignmentPane extends JPanel {
         if (active != null && !active.key.equals(CourseLinks.assignmentKey(link))) summary();
     }
 
+    void showing(boolean visible) {
+        transmit(active, visible ? "show" : "hide");
+        if (visible && active != null) resize.restart();
+        else resize.stop();
+    }
+
     void summary() {
         var previous = active;
         active = null;

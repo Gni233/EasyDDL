@@ -5,6 +5,7 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.Intake;
@@ -19,8 +20,10 @@ import java.util.Comparator;
 import java.util.List;
 
 final class SourceHealthScreen {
-    record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings) {}
-    record Row(String label, String type, String status, String coverage, Connection connection) {}
+    record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings, java.util.function.Consumer<Row> onRecover) {}
+    enum RecoveryKind { COURSE, CHAT, APP, NOTIFICATIONS, WEB, PENDING_WEB, CALENDAR_ADDRESS }
+    record Recovery(RecoveryKind kind, String key, String caption) {}
+    record Row(String label, String type, String status, String coverage, Connection connection, Recovery recovery) {}
     record Snapshot(List<Row> rows, SourceStatistics.Snapshot statistics) {
         Snapshot { rows = List.copyOf(rows); }
     }
@@ -56,10 +59,13 @@ final class SourceHealthScreen {
             var course = courses.sourceHealth(provider, rule);
             if ((!course.active() || implicit) && !course.connected() && course.state().isEmpty()) continue;
             boolean checking = CourseSyncJob.checkingAll(provider, course.scope());
+            String current = CourseProgress.hash(course.scope());
+            var attempt = course.attempt();
+            var complete = course.complete();
+            boolean verified = complete != null && complete.matches(current);
             var health = !course.active() ? Health.PAUSED : checking ? Health.CHECKING : switch (course.state()) {
-                case "LOGIN", "UNAVAILABLE" -> Health.ATTENTION;
-                case "PARTIAL" -> course.currentCoverage() ? Health.ATTENTION : Health.UNKNOWN;
-                case "READY" -> course.currentCoverage() ? Health.HEALTHY : Health.UNKNOWN;
+                case "LOGIN", "UNAVAILABLE", "PARTIAL" -> Health.ATTENTION;
+                case "READY" -> verified ? Health.HEALTHY : Health.UNKNOWN;
                 default -> course.connected() ? Health.UNKNOWN : Health.ATTENTION;
             };
             String status = switch (health) {
@@ -74,11 +80,25 @@ final class SourceHealthScreen {
                     default -> "需连接";
                 };
             };
-            String coverage = course.lastSuccessAt() == 0 ? "" : "核对 " + course.checked() + "/" + course.total() + " 门"
-                    + (course.term().isEmpty() ? "" : " · " + course.term())
-                    + (course.currentCoverage() ? "" : " · 先前范围");
-            rows.add(new Row(provider.label, "课程平台", status, coverage, new Connection("course:" + provider.name(),
-                    true, course.connected(), course.active(), health, 0, course.lastSuccessAt(), course.currentCoverage())));
+            var coverage = new ArrayList<String>(2);
+            if (course.state().equals("PARTIAL") && attempt.matches(current) && attempt.hasCounts() && attempt.total() > 0) {
+                coverage.add("本次核对 " + attempt.checked() + "/" + attempt.total() + " 门");
+            }
+            if (complete != null) coverage.add((verified ? "上次完整核对 " : "先前范围核对 ") + complete.checked() + "/" + complete.total()
+                    + " 门" + (complete.term().isEmpty() ? "" : " · " + complete.term()));
+            String caption = switch (health) {
+                case ATTENTION -> switch (course.state()) {
+                    case "LOGIN" -> "重新登录";
+                    case "PARTIAL", "UNAVAILABLE" -> "继续检查";
+                    default -> "连接";
+                };
+                case UNKNOWN -> "检查课程";
+                default -> "";
+            };
+            rows.add(new Row(provider.label, "课程平台", status, String.join("\n", coverage), new Connection("course:" + provider.name(),
+                    true, course.connected(), course.active(), health, attempt.matches(current) ? attempt.at() : 0,
+                    complete == null ? 0 : complete.at(), health == Health.HEALTHY),
+                    caption.isEmpty() ? null : new Recovery(RecoveryKind.COURSE, provider.name(), caption)));
         }
     }
 
@@ -97,19 +117,20 @@ final class SourceHealthScreen {
             long success = result == NotificationReplay.Outcome.CHECKED ? at : 0;
             int readable = check == null || result == NotificationReplay.Outcome.UNAVAILABLE ? -1 : check.count().readable();
             String label = source == Intake.Source.CHAOXING ? "学习通通知" : source.label;
-            rows.add(notification("notification:" + source.name(), label, connected, granted, enabled, body, at, success, readable, result));
+            var action = source == Intake.Source.CHAOXING ? RecoveryKind.NOTIFICATIONS : RecoveryKind.CHAT;
+            rows.add(notification("notification:" + source.name(), label, action, source.name(), connected, granted, enabled, body, at, success, readable, result));
         }
         long now = System.currentTimeMillis();
         for (var binding : preferences.appNotices().values()) {
             var check = preferences.appNoticeCheck(preferences.appNoticeReview(binding, now));
-            rows.add(notification(AgendaSource.applicationKey(binding.identity()), binding.label(), connected, granted, enabled,
+            rows.add(notification(AgendaSource.applicationKey(binding.identity()), binding.label(), RecoveryKind.APP, binding.identity(), connected, granted, enabled,
                     preferences.lastAppNoticeBody(binding.identity()), check == null ? 0 : check.at(),
                     check == null ? 0 : check.lastSuccessAt(), check == null ? -1 : check.readable(),
                     check == null ? null : check.complete() ? NotificationReplay.Outcome.CHECKED : NotificationReplay.Outcome.PARTIAL));
         }
     }
 
-    private static Row notification(String key, String label, boolean connected, boolean granted, boolean enabled, long lastBody,
+    private static Row notification(String key, String label, RecoveryKind kind, String identity, boolean connected, boolean granted, boolean enabled, long lastBody,
                                     long lastAttempt, long lastSuccess, int readable, NotificationReplay.Outcome outcome) {
         Health health;
         String status;
@@ -122,8 +143,11 @@ final class SourceHealthScreen {
         else if (outcome == NotificationReplay.Outcome.CHECKED) { health = Health.HEALTHY; status = "正常"; }
         else { health = Health.UNKNOWN; status = "等待通知检查"; }
         String coverage = readable >= 0 ? "系统保留通知有正文 " + readable + " 条" : lastBody > 0 ? "已看到可读通知" : "";
+        String caption = !granted ? "授权后补查" : !enabled ? "开启采集并补查" : !connected ? "重新接入并补查" : "补查通知";
+        if (kind == RecoveryKind.NOTIFICATIONS) caption = "查看通知接入";
         return new Row(label, "系统通知", status, coverage, new Connection(key, true, connected, enabled, health, lastAttempt,
-                lastSuccess, outcome == NotificationReplay.Outcome.CHECKED));
+                lastSuccess, outcome == NotificationReplay.Outcome.CHECKED),
+                health == Health.HEALTHY ? null : new Recovery(kind, identity, caption));
     }
 
     private static void readWeb(Context app, Preferences preferences, Intake.Rule rule, List<String> feeds, List<Row> rows) {
@@ -146,16 +170,20 @@ final class SourceHealthScreen {
             String coverage = calendar ? check.calendarDetail() : check.announcements() < 0 ? "" : "读取公告 " + check.announcements() + " 条";
             if (!coverage.isEmpty() && check.coverage() == FeedChecks.Coverage.PREVIOUS) coverage += " · 先前范围";
             rows.add(new Row(label, calendar ? "日历" : "网页", status, coverage, new Connection(AgendaSource.websiteKey(address),
-                    true, check.lastSuccessAt() > 0, check.active(), health, check.lastAttemptAt(), check.lastSuccessAt(), check.currentCoverage())));
+                    true, check.lastSuccessAt() > 0, check.active(), health, check.lastAttemptAt(), check.lastSuccessAt(), check.currentCoverage()),
+                    health == Health.CHECKING || health == Health.HEALTHY ? null : new Recovery(RecoveryKind.WEB, address,
+                    health == Health.PAUSED ? "管理来源" : "检查来源")));
         }
         for (var pending : preferences.pendingWebsites()) {
-            rows.add(waiting("pending:" + pending.id(), pending.candidate().publisher(), "网页", "待接入"));
+            rows.add(waiting("pending:" + pending.id(), pending.candidate().publisher(), "网页", "待接入",
+                    new Recovery(RecoveryKind.PENDING_WEB, pending.id(), "校对网页地址")));
         }
-        if (preferences.calendarAddressPending()) rows.add(waiting("pending:calendar", "日历", "日历", "待补地址"));
+        if (preferences.calendarAddressPending()) rows.add(waiting("pending:calendar", "日历", "日历", "待补地址",
+                new Recovery(RecoveryKind.CALENDAR_ADDRESS, "", "填写日历地址")));
     }
 
-    private static Row waiting(String key, String label, String type, String status) {
-        return new Row(label, type, status, "", new Connection(key, true, false, false, Health.ATTENTION, 0, 0, false));
+    private static Row waiting(String key, String label, String type, String status, Recovery recovery) {
+        return new Row(label, type, status, "", new Connection(key, true, false, false, Health.ATTENTION, 0, 0, false), recovery);
     }
 
     private static int priority(Health health) {
@@ -168,7 +196,7 @@ final class SourceHealthScreen {
         };
     }
 
-    static void add(Paper ui, LinearLayout body, Snapshot view, int unreadUpdates, boolean checking, Actions actions) {
+    static void add(Paper ui, LinearLayout body, Snapshot view, int unreadUpdates, boolean checking, String feedback, Actions actions) {
         var header = ui.row();
         ui.weight(header, ui.text("来源", 24, ui.colors.ink(), true));
         var refresh = ui.button(checking ? "检查中…" : "⟳ 检查全部", false, actions.onCheckAll());
@@ -180,6 +208,11 @@ final class SourceHealthScreen {
         ui.weight(links, ui.button(unreadUpdates > 0 ? "更新 · " + unreadUpdates : "更新", false, actions.onUpdates()));
         ui.marginButton(links, ui.button("设置", false, actions.onSettings()));
         ui.add(body, links, 8);
+        if (!feedback.isEmpty()) {
+            var result = ui.text(feedback, 12, ui.colors.muted(), false);
+            result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(body, result, 7);
+        }
 
         var statistics = view.statistics();
         var overview = ui.panel(ui.colors.surface());
@@ -196,7 +229,8 @@ final class SourceHealthScreen {
             ui.add(body, ui.text("还没有接入来源。可在「汇入」添加。", 14, ui.colors.muted(), false), 16);
             return;
         }
-        for (var row : view.rows()) addSource(ui, body, row, statistics.sources().get(row.connection().key()), statistics.trackingStartedAt() > 0);
+        for (var row : view.rows()) addSource(ui, body, row, statistics.sources().get(row.connection().key()),
+                statistics.trackingStartedAt() > 0, actions.onRecover());
     }
 
     private static void statPair(Paper ui, LinearLayout overview, String first, String firstLabel,
@@ -222,7 +256,8 @@ final class SourceHealthScreen {
         return statistics.weekCoverageComplete() ? value : count == 0 ? "—" : "≥ " + value;
     }
 
-    private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked) {
+    private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked,
+                                  java.util.function.Consumer<Row> recover) {
         var card = ui.panel(ui.colors.surface());
         var title = ui.row();
         var name = ui.text(row.label(), 16, ui.colors.ink(), true);
@@ -242,6 +277,11 @@ final class SourceHealthScreen {
         if (success > 0) ui.add(card, ui.text("最近成功 · " + Reminders.date(success), 12, ui.colors.muted(), false), 3);
         if (tracked && statistics != null && statistics.totalOriginals() > 0) {
             ui.add(card, ui.text("近 7 天已记录 " + statistics.totalOriginals() + " 条", 12, ui.colors.muted(), false), 3);
+        }
+        if (row.recovery() != null) {
+            var button = ui.button(row.recovery().caption(), false, () -> recover.accept(row));
+            button.setContentDescription(row.recovery().caption() + " · " + row.label());
+            ui.add(card, button, 7);
         }
         ui.add(body, card, 8);
     }

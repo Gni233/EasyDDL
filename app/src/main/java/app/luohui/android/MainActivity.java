@@ -667,12 +667,33 @@ public final class MainActivity extends Activity {
     }
 
     private void showSourceHealth(LinearLayout body) {
-        if (!sourceCheckFeedback.isEmpty()) ui.add(body, ui.text(sourceCheckFeedback, 12, ui.colors.muted(), false), 0);
-        SourceHealthScreen.add(ui, body, SourceHealthScreen.read(this), store.updateCount(), IntakeCheckAll.checking(),
+        SourceHealthScreen.add(ui, body, SourceHealthScreen.read(this), store.updateCount(), IntakeCheckAll.checking(), sourceCheckFeedback,
                 new SourceHealthScreen.Actions(this::checkAllSources, () -> {
                     if (store.updateCount() == 0) toast("暂无更新");
                     else showUpdates();
-                }, this::openSettingsPage));
+                }, this::openSettingsPage, this::recoverSource));
+    }
+
+    private void recoverSource(SourceHealthScreen.Row row) {
+        var action = row.recovery();
+        if (action == null) return;
+        switch (action.kind()) {
+            case COURSE -> {
+                var provider = Provider.valueOf(action.key());
+                if (courses.sourceHealth(provider, preferences.rule()).active()) LinkRouter.connect(this, provider);
+                else render(true);
+            }
+            case CHAT -> showNamedSourceCoverage(SourceCoverage.Named.chatNotifications(Intake.Source.valueOf(action.key())), null, false, true);
+            case APP -> showNamedSourceCoverage(new SourceCoverage.Named(Intake.Source.APP, action.key(), row.label()), null, false, true);
+            case NOTIFICATIONS -> showSourceCoverage(new SourceCoverage.Query(Set.of(SourceCoverage.Target.NOTIFICATIONS), true));
+            case WEB -> showNamedWebCoverage(new SourceCoverage.Named(Intake.Source.IMPORT, action.key(), row.label()), true);
+            case PENDING_WEB -> preferences.pendingWebsites().stream().filter(site -> site.id().equals(action.key())).findFirst()
+                    .ifPresentOrElse(this::correctPendingWebsite, () -> render(true));
+            case CALENDAR_ADDRESS -> {
+                if (preferences.calendarAddressPending()) editSourceAddress(true);
+                else render(true);
+            }
+        }
     }
 
     private void checkAllSources() {
@@ -2859,6 +2880,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showNamedWebCoverage(SourceCoverage.Named named) {
+        showNamedWebCoverage(named, false);
+    }
+
+    private void showNamedWebCoverage(SourceCoverage.Named named, boolean startCheck) {
         String address = named.identity();
         var body = dialogContent();
         var details = ui.text("", 14, ui.colors.ink(), false);
@@ -2905,6 +2930,7 @@ public final class MainActivity extends Activity {
                 run.setEnabled(true);
             }));
         });
+        if (startCheck && preferences.webFeeds().contains(address) && preferences.rule().usesWeb(address)) run.performClick();
     }
 
     private Button recoveredButton(LinearLayout body) {

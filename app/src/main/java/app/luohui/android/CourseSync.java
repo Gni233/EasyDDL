@@ -46,8 +46,11 @@ final class CourseSync {
     record NoticeReview(CourseBackfill.Target target, String scope, Map<Long, String> keys) {}
     record FirstImport(Provider provider, String action, String detail) {}
 
-    record SourceHealth(boolean active, boolean connected, String state, String term, long lastSuccessAt,
-                        int checked, int total, boolean currentCoverage, String scope) {}
+    record SourceHealth(boolean active, boolean connected, String state, Coverage attempt, Coverage complete, String scope) {}
+    record Coverage(long at, String term, int checked, int total, String scope) {
+        boolean matches(String current) { return current.equals(scope); }
+        boolean hasCounts() { return checked >= 0 && total >= checked; }
+    }
 
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
@@ -101,12 +104,25 @@ final class CourseSync {
         var reviewed = reviewCourses(rule, provider);
         String scope = CourseReview.scope(rule, provider, reviewed);
         String state = state(provider);
-        long success = values.getLong(key + ".success", 0);
-        String previous = values.getString(key + ".successScope",
-                state.equals(State.READY.name()) ? values.getString(key + ".scope", "") : "");
-        return new SourceHealth(needed(rule, provider, reviewed), hasSession(provider), state, values.getString(key + ".term", ""),
-                success, values.getInt(key + ".checked", 0), values.getInt(key + ".total", 0),
-                success > 0 && CourseProgress.hash(scope).equals(previous), scope);
+        var attempt = new Coverage(values.getLong(key + ".attemptAt", 0), values.getString(key + ".attemptTerm", ""),
+                values.getInt(key + ".attemptChecked", -1), values.getInt(key + ".attemptTotal", -1), values.getString(key + ".scope", ""));
+        var complete = lastComplete(key, state);
+        if (!state.equals(State.LOGIN.name()) && !attempt.matches(CourseProgress.hash(scope))) state = "";
+        return new SourceHealth(needed(rule, provider, reviewed), hasSession(provider), state, attempt, complete, scope);
+    }
+
+    private Coverage lastComplete(String key, String state) {
+        long at = values.getLong(key + ".completeAt", 0);
+        if (at > 0) return new Coverage(at, values.getString(key + ".completeTerm", ""), values.getInt(key + ".completeTotal", 0),
+                values.getInt(key + ".completeTotal", 0), values.getString(key + ".completeScope", ""));
+        if (!state.equals(State.READY.name())) return null;
+        long previous = values.getLong(key + ".success", 0);
+        int checked = values.getInt(key + ".checked", -1);
+        int total = values.getInt(key + ".total", -1);
+        String scope = values.getString(key + ".scope", "");
+        if (previous <= 0 || total < 0 || checked != total || scope.isEmpty()
+                || !scope.equals(values.getString(key + ".successScope", scope))) return null;
+        return new Coverage(previous, values.getString(key + ".term", ""), checked, total, scope);
     }
 
     String openLabel(Provider provider) {
@@ -233,7 +249,12 @@ final class CourseSync {
     void noticeSession(NoticeReview review, State state) {
         String key = review.target().provider().name();
         if (state == State.LOGIN) {
-            values.edit().putString(key + ".state", State.LOGIN.name()).apply();
+            var edit = values.edit().putString(key + ".state", State.LOGIN.name());
+            if (!values.contains(key + ".completeAt")) {
+                var previous = lastComplete(key, state(review.target().provider()));
+                if (previous != null) saveComplete(edit, key, previous);
+            }
+            edit.apply();
         } else if (state == State.READY) {
             var edit = values.edit().putLong(key + ".catalog", System.currentTimeMillis());
             if (this.state(review.target().provider()).equals(State.LOGIN.name())) edit.remove(key + ".state");
@@ -284,8 +305,15 @@ final class CourseSync {
         String hash = CourseProgress.hash(scope);
         var edit = values.edit().putString(key + ".state", report.state().name())
                 .putString(key + ".scope", hash)
+                .putLong(key + ".attemptAt", now).putString(key + ".attemptTerm", report.term())
                 .putInt(key + ".attemptChecked", report.checked()).putInt(key + ".attemptTotal", report.total())
                 .putLong(key + ".next", now + (report.state() == State.READY ? INTERVAL : RETRY));
+        if (report.state() == State.READY && report.checked() == report.total() && report.total() >= 0) {
+            saveComplete(edit, key, new Coverage(now, report.term(), report.checked(), report.total(), hash));
+        } else if (!values.contains(key + ".completeAt")) {
+            var previous = lastComplete(key, state(provider));
+            if (previous != null) saveComplete(edit, key, previous);
+        }
         if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term()).putString(key + ".successScope", hash)
                 .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());
         else if (!values.contains(key + ".successScope") && state(provider).equals(State.READY.name())) {
@@ -293,6 +321,11 @@ final class CourseSync {
         }
         edit.apply();
         CourseSyncJob.schedule(context);
+    }
+
+    private static void saveComplete(SharedPreferences.Editor editor, String key, Coverage report) {
+        editor.putLong(key + ".completeAt", report.at()).putString(key + ".completeTerm", report.term())
+                .putInt(key + ".completeTotal", report.total()).putString(key + ".completeScope", report.scope());
     }
 
     Set<String> reviewCourses(Intake.Rule rule, Provider provider) {
