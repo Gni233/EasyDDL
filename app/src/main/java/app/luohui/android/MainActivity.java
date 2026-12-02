@@ -92,7 +92,6 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
@@ -149,6 +148,13 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private LinearLayout root;
     private ScrollView scroll;
+    private boolean intakeOpen;
+    private String intakeDraft = "";
+    private String intakeMessage = "";
+    private boolean intakeNeedsModel;
+    private Future<?> intakeRequest;
+    private long intakeGeneration;
+    private IntakePreview intakePreview;
     private LinearLayout timeline;
     private TextView nearestDeadline;
     private List<HomeworkDates.Date> visibleDeadlines = List.of();
@@ -189,6 +195,7 @@ public final class MainActivity extends Activity {
                                   int screenScroll, int limit, long originals) {}
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
     private record CompletionAnchor(long opened, long neighbor, int viewportY) {}
+    private record IntakePreview(String title, String summary, IntakeExamples examples, Runnable apply) {}
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable deadlineClock = new Runnable() {
         @Override public void run() {
@@ -219,6 +226,7 @@ public final class MainActivity extends Activity {
     private final Runnable refresh = () -> {
         if (!isDestroyed() && !isFinishing()) {
             if (!settingsOpen && openedId < 0 && timeline != null) renderTimeline();
+            else if (intakePage()) renderUpdateCount();
             else render(true);
             if (namedNotificationCheck != null) namedNotificationCheck.resume();
             if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
@@ -250,7 +258,8 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                int bottom = intakePage() ? Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom) : bars.bottom;
+                view.setPadding(bars.left, bars.top, bars.right, bottom);
             }
             return insets;
         });
@@ -261,6 +270,8 @@ public final class MainActivity extends Activity {
             assignmentInformation = saved.getBoolean("assignmentInformation");
             settingsOpen = saved.getBoolean("settings");
             sourcesOpen = saved.getBoolean("sourcesOpen");
+            intakeOpen = saved.getBoolean("intakeOpen");
+            intakeDraft = saved.getString("intakeDraft", "");
             String savedSource = saved.getString("source");
             if (savedSource != null) source = Intake.Source.valueOf(savedSource);
             query = saved.getString("query", "");
@@ -303,6 +314,8 @@ public final class MainActivity extends Activity {
         if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
         out.putBoolean("sourcesOpen", sourcesOpen);
+        out.putBoolean("intakeOpen", intakeOpen);
+        out.putString("intakeDraft", intakeDraft);
         if (source != null) out.putString("source", source.name());
         out.putString("query", query);
         out.putInt("inboxScroll", position.homeScroll());
@@ -397,6 +410,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        cancelIntakeRequest();
         if (assignmentPane != null) assignmentPane.close();
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
@@ -425,9 +439,11 @@ public final class MainActivity extends Activity {
             settingsOpen = false;
             openedId = -1;
             navigate();
-        } else if (sourcesOpen) {
-            sourcesOpen = false;
-            navigate();
+        } else if (intakePage() && intakePreview != null) {
+            intakePreview = null;
+            render(false);
+        } else if (intakeOpen || sourcesOpen) {
+            openItemsPage();
         } else {
             super.onBackPressed();
         }
@@ -516,7 +532,9 @@ public final class MainActivity extends Activity {
         itemRules = preferences.itemRules();
         itemRoster = itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(this);
         boolean sourcesVisible = sourcePage();
-        boolean home = !settingsOpen && !sourcesVisible && openedId < 0;
+        boolean intakeVisible = intakePage();
+        if (!intakeVisible) cancelIntakeRequest();
+        boolean home = !settingsOpen && !sourcesVisible && !intakeVisible && openedId < 0;
         if (home || settingsOpen) completionAnchor = null;
         int oldY = restoreScroll >= 0 ? restoreScroll : keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         restoreScroll = -1;
@@ -564,29 +582,30 @@ public final class MainActivity extends Activity {
                 ui.weight(masthead, heading);
             }
             addQueryReturn(masthead);
-        } else {
-            ImageView logo = new ImageView(this);
-            logo.setImageResource(R.drawable.ic_luohui);
-            masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
-            TextView brand = ui.text("EasyDDL", 19, ui.colors.ink(), true);
-            brand.setPadding(ui.dp(8), 0, 0, 0);
-            ui.weight(masthead, brand);
-            if (!settingsOpen && !sourcesVisible) {
-                todayShortcut = ui.tab("今天", false, this::returnAxisToToday);
-                todayShortcut.setContentDescription("回到今天");
-                todayShortcut.setTooltipText("回到今天");
-                todayShortcut.setVisibility(View.GONE);
-                ui.marginButton(masthead, todayShortcut);
-                ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
-                    menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
-                    menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
-                    menu.getMenu().add("设置").setOnMenuItemClickListener(item -> { openSettingsPage(); return true; });
-                }));
-            }
+        } else if (settingsOpen) {
+            masthead.addView(ui.button("返回", false, this::onBackPressed));
+        } else if (home) {
+            addInboxSearch(masthead);
+            todayShortcut = ui.tab("今天", false, this::returnAxisToToday);
+            todayShortcut.setContentDescription("回到今天");
+            todayShortcut.setTooltipText("回到今天");
+            todayShortcut.setVisibility(View.GONE);
+            ui.marginButton(masthead, todayShortcut);
+            ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
+                menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
+                menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
+                menu.getMenu().add("设置").setOnMenuItemClickListener(item -> { openSettingsPage(); return true; });
+            }));
         }
         if (assignmentPane == null) {
-            ui.add(root, masthead, 0);
-            ui.line(root, 0);
+            if (masthead.getChildCount() > 0) {
+                ui.add(root, masthead, 0);
+                ui.line(root, 0);
+                if (home && recoveredView == null) {
+                    masthead.setFocusableInTouchMode(true);
+                    masthead.requestFocus();
+                }
+            }
         } else {
             ui.marginButton(masthead, ui.button(assignmentInformation ? "作业" : "事项信息", false,
                     () -> showAssignmentInformation(!assignmentInformation)));
@@ -604,11 +623,11 @@ public final class MainActivity extends Activity {
         var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if (detailActions != null && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                if ((detailActions != null || intakeVisible) && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
                     int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
                     int columnWidth = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
                     contents.getLayoutParams().width = columnWidth;
-                    detailActions.fit(available, columnWidth - contents.getPaddingLeft() - contents.getPaddingRight());
+                    if (detailActions != null) detailActions.fit(available, columnWidth - contents.getPaddingLeft() - contents.getPaddingRight());
                 }
                 super.onMeasure(widthSpec, heightSpec);
             }
@@ -621,6 +640,7 @@ public final class MainActivity extends Activity {
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (settingsOpen) settings(contents);
+        else if (intakeVisible) intake(contents);
         else if (sourcesVisible) showSourceHealth(contents);
         else if (!reading) {
             openedId = -1;
@@ -633,21 +653,25 @@ public final class MainActivity extends Activity {
             navigation.setBackgroundColor(ui.colors.surface());
             navigation.setPadding(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
             ui.weight(navigation, ui.new PhoneNav("事项", R.drawable.nav_items, home, this::openItemsPage));
-            ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, false, this::instructionDialog));
+            ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, intakeVisible, this::openIntakePage));
             sourceNav = ui.new PhoneNav("来源", R.drawable.nav_sources, sourcesVisible, this::openSourcesPage);
             ui.weight(navigation, sourceNav);
             renderUpdateCount();
             ui.add(root, navigation, 0);
         }
         ScrollView target = scroll;
+        root.requestApplyInsets();
         if (anchor != null) restoreCompletedListPosition(target, anchor, oldY);
         else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
     }
 
     private boolean sourcePage() { return sourcesOpen && !settingsOpen && openedId < 0 && recoveredView == null; }
 
+    private boolean intakePage() { return intakeOpen && !settingsOpen && openedId < 0 && recoveredView == null; }
+
     private void openItemsPage() {
-        if (!settingsOpen && !sourcesOpen) return;
+        if (!settingsOpen && !sourcesOpen && !intakeOpen) return;
+        leaveIntake();
         settingsOpen = false;
         sourcesOpen = false;
         navigate();
@@ -655,6 +679,7 @@ public final class MainActivity extends Activity {
 
     private void openSourcesPage() {
         if (sourcePage()) return;
+        leaveIntake();
         settingsOpen = false;
         sourcesOpen = true;
         navigate();
@@ -789,7 +814,6 @@ public final class MainActivity extends Activity {
 
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
-        if (recoveredView == null) addInboxSearch(body);
         nearestDeadline = ui.text("", 13, ui.colors.muted(), false);
         nearestDeadline.setVisibility(View.GONE);
         ui.add(body, nearestDeadline, 3);
@@ -827,7 +851,7 @@ public final class MainActivity extends Activity {
         renderTimeline();
     }
 
-    private void addInboxSearch(LinearLayout body) {
+    private void addInboxSearch(LinearLayout toolbar) {
         EditText search = field("搜索事项", query, 1);
         search.setSingleLine(true);
         search.setBackground(ui.shape(ui.colors.surface(), ui.colors.edge(), 11));
@@ -841,10 +865,10 @@ public final class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        var searchRow = ui.row();
-        ui.weight(searchRow, search);
-        addQueryReturn(searchRow);
-        ui.add(body, searchRow, 0);
+        search.setPaddingRelative(ui.dp(11), 0, ui.dp(11), 0);
+        search.setMinimumHeight(ui.dp(44));
+        ui.weight(toolbar, search);
+        addQueryReturn(toolbar);
     }
 
     private void renderUpdateCount() {
@@ -2246,6 +2270,233 @@ public final class MainActivity extends Activity {
 
     private void instructionDialog() { composeInstruction(null); }
 
+    private void openIntakePage() {
+        openIntakePage("", null);
+    }
+
+    private void openIntakePage(String initial, String message) {
+        boolean changed = !intakePage();
+        if (!initial.isEmpty()) {
+            cancelIntakeRequest();
+            intakeDraft = initial;
+            intakePreview = null;
+            intakeMessage = "";
+            intakeNeedsModel = false;
+        }
+        if (message != null) {
+            intakeMessage = message;
+            intakeNeedsModel = true;
+        }
+        intakeOpen = true;
+        sourcesOpen = false;
+        settingsOpen = false;
+        if (changed) navigate();
+        else if (!initial.isEmpty() || message != null) render(true);
+    }
+
+    private void leaveIntake() {
+        if (!intakeOpen) return;
+        hideIntakeKeyboard();
+        cancelIntakeRequest();
+        intakeOpen = false;
+    }
+
+    private void cancelIntakeRequest() {
+        if (intakeRequest == null) return;
+        ++intakeGeneration;
+        intakeRequest.cancel(true);
+        intakeRequest = null;
+    }
+
+    private void hideIntakeKeyboard() {
+        var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
+    }
+
+    private void intake(LinearLayout body) {
+        body.setFocusableInTouchMode(true);
+        body.requestFocus();
+        var preview = intakePreview;
+        if (preview != null) {
+            ui.add(body, ui.text(preview.title(), 23, ui.colors.ink(), true), 0);
+            var card = ui.panel(ui.colors.surface());
+            addIntakeReview(card, preview.summary(), preview.examples());
+            var actions = ui.row();
+            ui.weight(actions, ui.button("继续调整", false, () -> {
+                intakePreview = null;
+                render(false);
+            }));
+            ui.marginButton(actions, ui.button("应用", true, () -> {
+                if (intakePreview != preview) return;
+                intakePreview = null;
+                render(false);
+                preview.apply().run();
+            }));
+            ui.add(card, actions, 11);
+            ui.add(body, card, 12);
+            return;
+        }
+
+        ui.add(body, ui.text("想汇入或处理什么？", 23, ui.colors.ink(), true), 0);
+        var card = ui.panel(ui.colors.surface());
+        var config = getResources().getConfiguration();
+        boolean compact = config.screenWidthDp < 360 || config.fontScale >= 1.3f;
+        var input = field("例如：查看本周作业", intakeDraft, compact ? 2 : 3);
+        input.setContentDescription("汇入需求");
+        input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 10));
+        input.setPaddingRelative(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
+        input.setMaxLines(7);
+        input.setSelection(input.length());
+        boolean busy = intakeRequest != null;
+        input.setEnabled(!busy);
+        ui.add(card, input, 0);
+
+        boolean configured = !model.configuration().url().isEmpty();
+        var actions = ui.row();
+        if (configured && !busy) ui.weight(actions, ui.button("本地处理", false, () -> submitIntake(input, false)));
+        var submit = ui.button(busy ? "正在准备预览" : configured ? "预览" : "本地处理", true,
+                () -> submitIntake(input, configured));
+        submit.setEnabled(!busy);
+        if (configured && !busy) ui.marginButton(actions, submit);
+        else ui.weight(actions, submit);
+        ui.add(card, actions, 9);
+
+        var message = ui.text(intakeMessage, 13, ui.colors.accentText(), false);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        message.setVisibility(intakeMessage.isEmpty() ? View.GONE : View.VISIBLE);
+        var modelSettings = ui.button("配置模型", false, () -> {
+            hideIntakeKeyboard();
+            showModelSettings(() -> {
+                if (!intakePage()) return;
+                if (!model.configuration().url().isEmpty()) {
+                    intakeMessage = "";
+                    intakeNeedsModel = false;
+                }
+                render(true);
+            });
+        });
+        modelSettings.setVisibility(intakeNeedsModel ? View.VISIBLE : View.GONE);
+        ui.add(card, message, 6);
+        ui.add(card, modelSettings, 4);
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                intakeDraft = text.toString();
+                intakeMessage = "";
+                intakeNeedsModel = false;
+                message.setVisibility(View.GONE);
+                modelSettings.setVisibility(View.GONE);
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        ui.add(body, card, 13);
+        if (busy) return;
+
+        var options = ui.row();
+        var prefix = ui.button("事项规则", false, () -> {
+            String prefixed = InstructionPlan.withItemsPrefix(input.getText().toString());
+            if (prefixed.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
+            input.setText(prefixed);
+            input.setSelection(input.length());
+            input.requestFocus();
+        });
+        prefix.setContentDescription("汇入 · 事项规则");
+        options.addView(prefix);
+        ui.marginButton(options, ui.button("记忆", false, () -> instructionMemory(() -> render(true))));
+        ui.add(body, options, 7);
+        var tools = ui.row();
+        ui.weight(tools, ui.button("导入文字或链接", false, () -> {
+            hideIntakeKeyboard();
+            importDialog("", "");
+        }));
+        ui.marginButton(tools, ui.button("手动规则", false, () -> {
+            hideIntakeKeyboard();
+            editRule();
+        }));
+        ui.add(body, tools, 6);
+        var previous = preferences.recentlyDiscussed();
+        var discussed = discussedItem(previous);
+        if (discussed != null) {
+            var resume = ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, () -> {
+                if (!previous.equals(preferences.recentlyDiscussed()) || discussedItem(previous) == null) {
+                    toast(AgendaItemQuery.UNAVAILABLE);
+                    return;
+                }
+                composeInstruction(null, previous.ref(), intakeDraft);
+            });
+            resume.setSingleLine(true);
+            resume.setEllipsize(TextUtils.TruncateAt.END);
+            ui.add(body, resume, 5);
+        }
+        if (intakeDraft.isBlank()) {
+            var suggestion = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
+            if (suggestion != null) addIntakeSuggestion(body, suggestion);
+        }
+    }
+
+    private void addIntakeSuggestion(LinearLayout body, IntakeFeedback.Suggestion suggestion) {
+        var card = ui.panel(ui.colors.surface());
+        ui.add(card, ui.text(suggestion.message(), 13, ui.colors.muted(), false), 0);
+        var actions = ui.row();
+        ui.weight(actions, ui.button(IntakeFeedback.REVIEW, false, () -> reviewIntakeFeedback(suggestion)));
+        ui.marginButton(actions, ui.button(IntakeFeedback.KEEP, false, () -> {
+            if (IntakeFeedback.keep(getFilesDir().toPath(), suggestion, System.currentTimeMillis())) card.setVisibility(View.GONE);
+            else toast("无法保存这次选择，可重试。");
+        }));
+        ui.add(card, actions, 5);
+        ui.add(body, card, 9);
+    }
+
+    private void submitIntake(EditText input, boolean remote) {
+        String phrase = input.getText().toString().trim();
+        if (phrase.isEmpty() || phrase.length() > 1000) {
+            input.setError("请输入 1 至 1000 字的汇入要求。");
+            return;
+        }
+        if (openLocalIntakeAction(phrase, null, this::hideIntakeKeyboard)) return;
+        try {
+            var proposal = prepareInstruction(phrase, null, null, remote);
+            if (!remote) {
+                var present = proposal.call();
+                hideIntakeKeyboard();
+                present.run();
+                return;
+            }
+            hideIntakeKeyboard();
+            intakeMessage = "";
+            intakeNeedsModel = false;
+            long request = ++intakeGeneration;
+            intakeRequest = executor.submit(() -> {
+                Runnable present = null;
+                Exception error = null;
+                try { present = proposal.call(); }
+                catch (Exception failure) { error = failure; }
+                var result = present;
+                var failure = error;
+                main.post(() -> {
+                    if (request != intakeGeneration || isFinishing() || isDestroyed() || !intakePage()) return;
+                    intakeRequest = null;
+                    if (failure != null) showIntakeError(failure);
+                    else {
+                        render(true);
+                        result.run();
+                    }
+                });
+            });
+            render(true);
+        } catch (Exception failure) {
+            showIntakeError(failure);
+        }
+    }
+
+    private void showIntakeError(Exception failure) {
+        String message = instructionError(failure);
+        intakeMessage = message == null ? "无法理解这次要求，请核对后再试。" : message;
+        intakeNeedsModel = failure instanceof ModelConnection.Failure || failure instanceof ModelConnection.SetupRequired;
+        render(true);
+    }
+
     private void composeInstruction(DeadlineEdit.Target target) { composeInstruction(target, null); }
 
     private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope) { composeInstruction(target, scope, ""); }
@@ -2255,6 +2506,10 @@ public final class MainActivity extends Activity {
     }
 
     private void composeInstruction(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial, String setupMessage) {
+        if (target == null && scope == null && openedId < 0 && recoveredView == null) {
+            openIntakePage(initial, setupMessage);
+            return;
+        }
         var item = scope == null ? null : store.rememberedEntry(scope);
         if (scope != null && item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         LinearLayout content = dialogContent();
@@ -2365,7 +2620,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                if (target == null && openLocalIntakeAction(phrase, scope, dialog)) return;
+                if (target == null && openLocalIntakeAction(phrase, scope, dialog::dismiss)) return;
                 var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
@@ -2385,7 +2640,7 @@ public final class MainActivity extends Activity {
                     input.setError("请输入 1 至 " + limit + " 字的要求。");
                     return;
                 }
-                if (target == null && openLocalIntakeAction(instruction, scope, dialog)) return;
+                if (target == null && openLocalIntakeAction(instruction, scope, dialog::dismiss)) return;
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
                     proposal = prepareInstruction(instruction, target, scope, true);
@@ -2543,7 +2798,13 @@ public final class MainActivity extends Activity {
         var dialog = new AlertDialog.Builder(this).setTitle(title);
         if (examples == null || !examples.available()) return dialog.setMessage(summary);
         var content = dialogContent();
+        addIntakeReview(content, summary, examples);
+        return dialog.setView(scrollDialog(content));
+    }
+
+    private void addIntakeReview(LinearLayout content, String summary, IntakeExamples examples) {
         ui.add(content, ui.text(summary, 14, ui.colors.ink(), false), 0);
+        if (examples == null || !examples.available()) return;
         var sample = ui.text("", 13, ui.colors.ink(), false);
         sample.setVisibility(View.GONE);
         var toggle = ui.button(IntakeExamples.SHOW, false, (View.OnClickListener) null);
@@ -2560,7 +2821,6 @@ public final class MainActivity extends Activity {
             sample.setVisibility(show ? View.VISIBLE : View.GONE);
             toggle.setText(show ? IntakeExamples.HIDE : IntakeExamples.SHOW);
         });
-        return dialog.setView(scrollDialog(content));
     }
 
     private void applicationNoticeSettings(LinearLayout body) {
@@ -2588,16 +2848,16 @@ public final class MainActivity extends Activity {
         ui.add(body, card, 10);
     }
 
-    private boolean openLocalIntakeAction(String text, AgendaSelection.Ref scope, AlertDialog dialog) {
+    private boolean openLocalIntakeAction(String text, AgendaSelection.Ref scope, Runnable beforeOpen) {
         if (ModelUsage.requestsReport(text)) {
-            dialog.dismiss();
+            beforeOpen.run();
             showModelUsage();
             return true;
         }
         if (scope != null) return false;
         var course = IntakeConnections.courseAddition(text);
         if (course == IntakeConnections.Course.NONE) return false;
-        dialog.dismiss();
+        beforeOpen.run();
         addCourseHomework(course);
         return true;
     }
@@ -4340,6 +4600,11 @@ public final class MainActivity extends Activity {
         String heading = setup == null ? "应用事项规则" : plan.changesItems() ? "确认规则" : stopping ? "确认停止汇入" : "确认汇入范围";
         var examples = stopping || plan.adjustment() != null ? null : new IntakeExamples(plan.before().intake(), plan.before().feeds(),
                 setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
+        if (intakePage() && sample == null && original == null) {
+            intakePreview = new IntakePreview(heading, String.join("\n\n", sections), examples, () -> applyIntakePlan(plan, setup, course, apps));
+            render(false);
+            return;
+        }
         var dialog = intakeReview(heading, String.join("\n\n", sections), examples)
                 .setNegativeButton("取消", null).setPositiveButton("应用", (window, which) -> applyIntakePlan(plan, setup, course, apps));
         if (original != null) {
