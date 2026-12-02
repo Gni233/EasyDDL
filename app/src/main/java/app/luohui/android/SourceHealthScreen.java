@@ -38,8 +38,15 @@ final class SourceHealthScreen {
         readWeb(app, preferences, rule, snapshot.feeds(), rows);
         rows.sort(Comparator.comparingInt(row -> priority(row.connection().recentHealth())));
         var connections = rows.stream().map(Row::connection).collect(java.util.stream.Collectors.toList());
-        var statistics = SourceStatistics.compute(System.currentTimeMillis(), ZoneId.systemDefault(), 0,
-                connections, List.of(), List.of());
+        long now = System.currentTimeMillis();
+        var zone = ZoneId.systemDefault();
+        var history = new SourceIntakeHistory.Input(0, List.of(), List.of());
+        try (var inbox = new InboxStore(app)) {
+            history = inbox.sourceIntakeHistory(now, zone);
+        } catch (android.database.sqlite.SQLiteException unavailable) {
+            android.util.Log.w("Luohui", "Could not read local intake statistics.");
+        }
+        var statistics = SourceStatistics.compute(now, zone, history.startedAt(), connections, history.originals(), history.items());
         return new Snapshot(rows, statistics);
     }
 
@@ -211,7 +218,8 @@ final class SourceHealthScreen {
     }
 
     private static String week(SourceStatistics.Snapshot statistics, int count) {
-        return statistics.weekCoverageComplete() || statistics.trackingStartedAt() > 0 ? Integer.toString(count) : "—";
+        String value = java.text.NumberFormat.getIntegerInstance().format(count);
+        return statistics.weekCoverageComplete() ? value : count == 0 ? "—" : "≥ " + value;
     }
 
     private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked) {
