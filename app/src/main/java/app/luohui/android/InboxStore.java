@@ -29,6 +29,7 @@ import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.ChatNoticeParts;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
@@ -801,7 +802,7 @@ final class InboxStore extends SQLiteOpenHelper {
                         conversation, null, null, "", requiredKind, restoring, "")
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
-                                .map(ChatNoticeParts.Part::body).collect(Collectors.toList()), requiredKind, restoring);
+                                .map(ChatNoticeParts.Part::body).collect(Collectors.toList()), HomeworkNoticeParts.allLinked(parts), requiredKind, restoring);
         var full = preferences.rule();
         if (parts.isEmpty() && group != null && !group.isBlank()
                 && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
@@ -1065,18 +1066,22 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
                                      CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts,
-                                     Intake.Kind requiredKind, boolean restoring) {
+                                     boolean linkedHomework, Intake.Kind requiredKind, boolean restoring) {
         if (parts.isEmpty()) return Result.IGNORED;
         var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
         Result delivery = Result.IGNORED;
         var refs = new ArrayList<AgendaSelection.Ref>();
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
-        String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trim(body, 12_000));
+        String trimmed = trim(body, 12_000);
+        String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trimmed);
         database.beginTransaction();
         try {
-            // A replay of an older, unsplit notice follows its original evidence key.
-            if (hasOriginal(database, original)) {
+            var legacy = linkedHomework ? untouchedCombinedHomework(database, original, source, trim(origin, 240), trimmed) : null;
+            var children = new HashSet<Long>();
+            boolean canFinishLegacy = legacy != null;
+            // Retain the earlier interpretation unless every section identifies its own assignment.
+            if (!linkedHomework && hasOriginal(database, original)) {
                 if (requiredKind != null) return Result.IGNORED;
                 parts = List.of(body);
             }
@@ -1086,6 +1091,23 @@ final class InboxStore extends SQLiteOpenHelper {
                 refs.addAll(saved.refs());
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
+                if (canFinishLegacy) {
+                    var exact = CourseLinks.assignmentKey(Intake.assignmentLinks(part).get(0));
+                    var child = saved.id() > 0 ? find(database, "id", Long.toString(saved.id())) : null;
+                    canFinishLegacy = child != null && child.id() != legacy.id() && child.kind() == Intake.Kind.HOMEWORK
+                            && CourseLinks.assignmentMatch(exact, CourseLinks.assignmentKey(child.link())) == 2 && children.add(child.id());
+                }
+            }
+            if (canFinishLegacy && children.size() == parts.size()) {
+                var values = new ContentValues();
+                values.put("done", 1);
+                values.put("completed_at", System.currentTimeMillis());
+                database.update("entries", values, "id = ?", new String[]{Long.toString(legacy.id())});
+                afterCommit.add(() -> {
+                    Reminders.dismiss(context, legacy.id());
+                    changed();
+                    Reminders.schedule(context);
+                });
             }
             database.setTransactionSuccessful();
         } finally {
@@ -1093,6 +1115,21 @@ final class InboxStore extends SQLiteOpenHelper {
         }
         afterCommit.forEach(Runnable::run);
         return new Result(delivery.id(), delivery.added(), delivery.changed(), List.copyOf(refs));
+    }
+
+    private Entry untouchedCombinedHomework(SQLiteDatabase database, String fingerprint, Intake.Source source, String origin, String body) {
+        long id;
+        try (var row = database.rawQuery("SELECT entry_id FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
+            if (!row.moveToFirst()) return null;
+            id = row.getLong(0);
+        }
+        var item = find(database, "id", Long.toString(id));
+        if (item == null || item.kind() != Intake.Kind.HOMEWORK || item.demo() || item.done() || item.submitted() || item.changed()
+                || item.attention() || item.link() != null || item.completedAt() != null || item.localDeadline() != null
+                || item.reminderOverride() != null || item.reminderSentFor() != null || !GeneralItems.State.EMPTY.equals(item.general())
+                || syncReference(database, id) != null) return null;
+        return evidence(database, id).stream().allMatch(original -> original.source() == source && !original.web()
+                && original.context().equals(origin) && original.body().equals(body)) ? item : null;
     }
 
     private static String messageFingerprint(String scope, Intake.Source source, String sender, String period, String text) {
