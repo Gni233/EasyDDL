@@ -1958,7 +1958,7 @@ final class DesktopInbox {
                 : List.<HomeworkMerge.OriginalMove>of();
         var working = new ArrayList<>(items);
         var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, now,
-                checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems, exactClassRows);
+                checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems, exactClassRows, this::lastCourseReopen);
         var refs = new ArrayList<>(result.refs());
         var moved = moveCourseOriginals(working, misplaced, result.transfers(), refs, now);
         if (refs.isEmpty()) return result;
@@ -2071,7 +2071,7 @@ final class DesktopInbox {
                 if (receipt != null && receipt.status() == CourseChecks.Status.SUBMITTED) {
                     var settled = applyCourseReceipt(item, provider, key, receipt, now, events);
                     if (settled != null) updated.set(index, settled);
-                } else {
+                } else if (lastCourseReopen(item) == 0 && rows.stream().noneMatch(row -> CourseLinks.assignmentMatch(key, row.key()) > 0)) {
                     var settled = withDone(item, true, true, now);
                     if (settled != item) recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, now);
                     updated.set(index, settled);
@@ -2094,6 +2094,8 @@ final class DesktopInbox {
                     .map(AgendaActivity::at).max(Long::compareTo).orElse(item.completedAt);
         }
         if (reopens && submittedAt != null && receipt.checkedAt() <= submittedAt) return null;
+        if (!item.submitted && receipt.status() == CourseChecks.Status.SUBMITTED
+                && receipt.checkedAt() <= lastCourseReopen(item)) return null;
         if (!CourseChecks.recordReceipt(directory(), provider, key, receipt, now, zone)) return null;
         if (preserveSubmission && submittedAt != null) recordCourseActivity(events, item.id, AgendaActivity.Type.SUBMITTED, submittedAt);
         if (reopens) {
@@ -2110,10 +2112,13 @@ final class DesktopInbox {
     }
 
     private boolean hasCourseSubmission(Item item) {
-        var past = activity(item.id);
-        long lastReopen = past.stream().filter(event -> event.type() == AgendaActivity.Type.REOPENED && event.source() == ItemRules.Source.CHAOXING)
+        long lastReopen = lastCourseReopen(item);
+        return activity(item.id).stream().anyMatch(event -> event.type() == AgendaActivity.Type.SUBMITTED && event.at() > lastReopen);
+    }
+
+    private long lastCourseReopen(Item item) {
+        return activity(item.id).stream().filter(event -> event.type() == AgendaActivity.Type.REOPENED && event.source() == ItemRules.Source.CHAOXING)
                 .mapToLong(AgendaActivity::at).max().orElse(0);
-        return past.stream().anyMatch(event -> event.type() == AgendaActivity.Type.SUBMITTED && event.at() > lastReopen);
     }
 
     private static void recordCourseActivity(Map<Long, List<AgendaActivity>> events, long id, AgendaActivity.Type type, long when) {

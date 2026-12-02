@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.time.ZoneId;
 import java.util.UUID;
+import java.util.function.ToLongFunction;
 
 final class HomeworkMerge {
     private HomeworkMerge() {}
@@ -254,7 +255,8 @@ final class HomeworkMerge {
 
     static BackfillChange attachBackfill(List<Item> items, List<CourseBackfill.Work> rows, HomeworkPatterns.Rules learned,
                                          ZoneId zone, long now, Map<String, String> checkedGroups, boolean completeRun, UUID workspace, Rule rule,
-                                         Set<DuplicateResolution.Pair> keptApart, Set<Long> focusedItems, Set<CourseBackfill.Work> exactClassRows) {
+                                         Set<DuplicateResolution.Pair> keptApart, Set<Long> focusedItems, Set<CourseBackfill.Work> exactClassRows,
+                                         ToLongFunction<Item> lastReopen) {
         long cutoff = CourseReview.cutoff(now, zone);
         if (items.stream().noneMatch(item -> !item.sample() && item.kind() == Kind.HOMEWORK && item.updated() >= cutoff
                 && CourseLinks.assignmentKey(item.link()) == null)) return new BackfillChange(List.of(), Map.of(), Set.of());
@@ -268,7 +270,7 @@ final class HomeworkMerge {
                 if (!LocalSync.isRestoredIdentity(item.identity()) || item.sample() || item.kind() != Kind.HOMEWORK
                         || item.updated() < cutoff || item.link() != null) return item;
                 var work = archived.get(item.identity());
-                return work == null ? item : attachCourseRow(item, work, zone, refs);
+                return work == null ? item : attachCourseRow(item, work, zone, refs, lastReopen.applyAsLong(item));
             });
         }
         var candidates = backfillLocals(new ArrayList<>(current.values()), learned, cutoff, checkedGroups);
@@ -289,7 +291,7 @@ final class HomeworkMerge {
                 anchor = combined.get(anchors.getFirst().id());
                 current.remove(notice.id());
             }
-            current.put(anchor.id(), attachCourseRow(anchor, work, zone, refs));
+            current.put(anchor.id(), attachCourseRow(anchor, work, zone, refs, lastReopen.applyAsLong(anchor)));
         }
         if (!refs.isEmpty()) {
             items.clear();
@@ -298,7 +300,7 @@ final class HomeworkMerge {
         return new BackfillChange(List.copyOf(refs), transfers, matches.unconfirmed());
     }
 
-    private static Item attachCourseRow(Item anchor, CourseBackfill.Work work, ZoneId zone, List<AgendaSelection.Ref> refs) {
+    private static Item attachCourseRow(Item anchor, CourseBackfill.Work work, ZoneId zone, List<AgendaSelection.Ref> refs, long lastReopen) {
         var originals = new ArrayList<>(anchor.evidence());
         String fingerprint = work.fingerprint();
         if (originals.stream().noneMatch(original -> original.key().equals(fingerprint))) {
@@ -307,7 +309,7 @@ final class HomeworkMerge {
         refs.add(new AgendaSelection.Ref(anchor.id(), fingerprint));
         String identity = LocalSync.isRestoredIdentity(anchor.identity()) || official(anchor) ? anchor.identity() : "live:chaoxing:work:" + work.address();
         String link = CourseLinks.assignmentKey(anchor.link()) == null ? work.address() : anchor.link();
-        boolean submitted = anchor.submitted() || work.submitted();
+        boolean submitted = anchor.submitted() || work.submitted() && work.observedAt() > lastReopen;
         Long completed = anchor.completedAt();
         if (submitted && completed == null) completed = work.observedAt();
         return new Item(anchor.id(), anchor.kind(), anchor.title(), identity, anchor.due() == null ? work.due(zone) : anchor.due(),
