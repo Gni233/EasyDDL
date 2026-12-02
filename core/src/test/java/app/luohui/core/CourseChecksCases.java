@@ -60,10 +60,40 @@ public final class CourseChecksCases {
         targeted(data, later);
         targetedSubmissionTime(later);
         exactDetail(data, later);
+        conflictingIssuedAnswers(Files.createDirectory(data.resolve("issued-answers")), later);
         unconfirmed(data, later);
         openActions(Files.createDirectory(data.resolve("open-actions")), later);
         noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void conflictingIssuedAnswers(java.nio.file.Path directory, long first) throws Exception {
+        String placeholder = WORK + "&answerId=0";
+        String firstAnswer = placeholder.replace("answerId=0", "answerId=41");
+        String otherAnswer = placeholder.replace("answerId=0", "answerId=42");
+        String initial = CourseLinks.assignmentKey(placeholder);
+        String firstKey = CourseLinks.assignmentKey(firstAnswer);
+        String otherKey = CourseLinks.assignmentKey(otherAnswer);
+        var pending = new CourseChecks.Receipt(CourseChecks.Status.PENDING, first);
+        var submitted = new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, first + 1);
+        var other = new CourseChecks.Receipt(CourseChecks.Status.MAKEUP, first + 2);
+        var ambiguousRework = new CourseChecks.Receipt(CourseChecks.Status.RETRY, first + 3);
+        require(CourseChecks.recordReceipt(directory, PROVIDER, initial, pending, first + 3, ZONE)
+                        && CourseChecks.recordReceipt(directory, PROVIDER, firstKey, submitted, first + 3, ZONE)
+                        && CourseChecks.recordReceipt(directory, PROVIDER, otherKey, other, first + 3, ZONE),
+                "independent assigned answer IDs can each store their own status");
+        require(!CourseChecks.recordReceipt(directory, PROVIDER, initial, ambiguousRework, first + 3, ZONE),
+                "one placeholder cannot apply rework to two different issued answers");
+        require(!CourseChecks.record(directory, PROVIDER, Set.of(initial), List.of(row(placeholder, "待重做", first + 3)),
+                first + 3, ZONE), "the routine list check also leaves the shared placeholder unresolved");
+        require(CourseChecks.detail(directory, PROVIDER, placeholder, first + 3, ZONE, CourseChecks.Condition.WAITING).receipt() == null
+                        && CourseChecks.detail(directory, PROVIDER, firstAnswer, first + 3, ZONE, CourseChecks.Condition.WAITING).receipt().equals(submitted)
+                        && CourseChecks.detail(directory, PROVIDER, otherAnswer, first + 3, ZONE, CourseChecks.Condition.WAITING).receipt().equals(other),
+                "read each exact answer and leave the ambiguous placeholder awaiting confirmation");
+        require(CourseChecks.recordReceipt(directory, PROVIDER, firstKey, ambiguousRework, first + 3, ZONE),
+                "an exact rework can still affect its own issued answer");
+        require(CourseChecks.openActions(directory, first + 3, ZONE).equals(java.util.Map.of(firstKey, "待重做", otherKey, "可补交")),
+                "rework and makeup labels stay on the exact answer IDs");
     }
 
     private static void openActions(java.nio.file.Path directory, long now) throws Exception {

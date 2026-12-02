@@ -9,7 +9,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -150,11 +152,13 @@ public final class CourseChecks {
     public static Detail detail(Path directory, CourseLinks.Provider provider, String address, long now, ZoneId zone, Condition condition) {
         String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
         var saved = read(file(directory, provider));
+        var known = saved.recentKeys(now, zone);
+        if (key != null && ambiguousAlias(key, known)) return new Detail(provider, null, condition);
         var exact = saved.receipts.get(key);
         if (exact != null && !recent(exact, now, zone)) exact = null;
         if (exact == null && key != null) {
             for (var record : saved.receipts.entrySet()) {
-                if (!recent(record.getValue(), now, zone) || CourseLinks.assignmentMatch(key, record.getKey()) == 0) continue;
+                if (!recent(record.getValue(), now, zone) || !sameReceipt(key, record.getKey(), known)) continue;
                 if (exact != null && exact.status != record.getValue().status) return new Detail(provider, null, condition);
                 if (exact == null || exact.checkedAt < record.getValue().checkedAt) exact = record.getValue();
             }
@@ -168,10 +172,11 @@ public final class CourseChecks {
         var actions = new HashMap<String, String>();
         for (var provider : CourseLinks.Provider.values()) {
             var saved = read(file(directory, provider));
+            var known = saved.recentKeys(now, zone);
             for (var entry : saved.receipts.entrySet()) {
                 var key = entry.getKey();
                 String action = openAction(key, entry.getValue(), saved.unconfirmed.getOrDefault(key, 0L), now, zone);
-                if (!action.isEmpty()) actions.put(key, action);
+                if (!action.isEmpty() && !ambiguousAlias(key, known)) actions.put(key, action);
             }
         }
         return Map.copyOf(actions);
@@ -261,15 +266,36 @@ public final class CourseChecks {
         Path file = file(directory, provider);
         var saved = read(file);
         saved.prune(now, zone);
+        var known = new HashSet<>(saved.receipts.keySet());
+        known.add(assignment);
+        if (ambiguousAlias(assignment, known)) return false;
         for (var entry : saved.receipts.entrySet()) {
-            if (CourseLinks.assignmentMatch(assignment, entry.getKey()) == 0) continue;
+            if (!sameReceipt(assignment, entry.getKey(), known)) continue;
             var prior = entry.getValue();
             if (prior.checkedAt > receipt.checkedAt || prior.checkedAt == receipt.checkedAt && prior.status != receipt.status) return false;
         }
-        saved.receipts.replaceAll((key, prior) -> CourseLinks.assignmentMatch(assignment, key) == 0 ? prior : receipt);
+        saved.receipts.replaceAll((key, prior) -> sameReceipt(assignment, key, known) ? receipt : prior);
         saved.receipts.put(assignment, receipt);
         write(file, saved);
         return true;
+    }
+
+    private static boolean sameReceipt(String assignment, String key, Collection<String> known) {
+        int match = CourseLinks.assignmentMatch(assignment, key);
+        return match == 2 || match == 1 && !ambiguousAlias(key, known);
+    }
+
+    private static boolean ambiguousAlias(String assignment, Collection<String> known) {
+        // A placeholder can match two issued answer IDs that never match each other.
+        var matching = new ArrayList<String>();
+        for (String key : known) {
+            if (CourseLinks.assignmentMatch(assignment, key) == 0) continue;
+            for (String previous : matching) {
+                if (CourseLinks.assignmentMatch(previous, key) == 0) return true;
+            }
+            matching.add(key);
+        }
+        return false;
     }
 
     public static synchronized boolean recordUnconfirmed(Path directory, CourseLinks.Provider provider, String assignment,
@@ -318,8 +344,11 @@ public final class CourseChecks {
         Path file = file(directory, provider);
         var saved = read(file);
         boolean changed = saved.prune(now, zone);
+        var known = new HashSet<>(saved.receipts.keySet());
+        known.addAll(assignments);
         boolean actionsChanged = false;
         for (String assignment : assignments) {
+            if (ambiguousAlias(assignment, known)) continue;
             var proof = rowReceipt(provider, assignment, rows);
             if (proof != null && proof.reopens()) proof = reopenReceipt(provider, assignment, rows);
             if (proof == null) continue;
@@ -408,6 +437,12 @@ public final class CourseChecks {
     }
 
     private record Saved(Map<String, Receipt> receipts, Map<String, Long> unconfirmed) {
+        List<String> recentKeys(long now, ZoneId zone) {
+            var keys = new ArrayList<String>();
+            receipts.forEach((key, receipt) -> { if (recent(receipt, now, zone)) keys.add(key); });
+            return keys;
+        }
+
         boolean prune(long now, ZoneId zone) {
             boolean removed = receipts.values().removeIf(receipt -> !recent(receipt, now, zone));
             return unconfirmed.values().removeIf(at -> !recent(at, now, zone)) || removed;
