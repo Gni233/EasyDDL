@@ -13,6 +13,7 @@ import java.awt.GridLayout;
 import java.awt.Point;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
+import java.awt.event.ActionEvent;
 import java.awt.event.HierarchyEvent;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -23,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
@@ -113,7 +115,13 @@ final class SourceStatisticsWindow {
     private final JPanel totals = new JPanel(new GridLayout(1, 4, 10, 0));
     private final JPanel details = column(SURFACE);
     private final DefaultListModel<Source> list = new DefaultListModel<>();
-    private final JList<Source> sources = new JList<>(list);
+    private final JList<Source> sources = new JList<>(list) {
+        @Override public void scrollRectToVisible(Rectangle target) {
+            var readingArea = new Rectangle(target);
+            readingArea.height += WorkbenchPages.SCROLL_CLEARANCE;
+            super.scrollRectToVisible(readingArea);
+        }
+    };
     private final ZoneId zone;
     private final Runnable connect;
     private final java.util.function.Supplier<View> snapshot;
@@ -155,10 +163,14 @@ final class SourceStatisticsWindow {
         page.add(header, BorderLayout.NORTH);
 
         sources.setBackground(SURFACE);
+        sources.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
         sources.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         sources.setFixedCellHeight(79);
         sources.setCellRenderer((component, source, index, selected, focused) -> sourceRow(source, selected));
         sources.getAccessibleContext().setAccessibleName("来源");
+        keepLastSourceVisible("selectLastRow");
+        keepLastSourceVisible("selectLastRowExtendSelection");
+        keepLastSourceVisible("selectLastRowChangeLead");
         sources.addListSelectionListener(event -> {
             if (!applying && !event.getValueIsAdjusting()) {
                 showDetails(selectedSource());
@@ -169,7 +181,7 @@ final class SourceStatisticsWindow {
         listPane.setBorder(BorderFactory.createLineBorder(EDGE));
         listPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
 
-        details.setBorder(BorderFactory.createEmptyBorder(17, 18, 17, 18));
+        details.setBorder(BorderFactory.createEmptyBorder(17, 18, 17 + WorkbenchPages.SCROLL_CLEARANCE, 18));
         detailPane = scroll(new DetailViewport(details));
         detailPane.setBorder(BorderFactory.createLineBorder(EDGE));
         detailPane.setPreferredSize(new Dimension(320, 420));
@@ -189,6 +201,18 @@ final class SourceStatisticsWindow {
     }
 
     JComponent component() { return page; }
+
+    private void keepLastSourceVisible(String name) {
+        var actions = sources.getActionMap();
+        var behaviour = actions.get(name);
+        if (behaviour == null) return;
+        actions.put(name, new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                behaviour.actionPerformed(event);
+                if (!list.isEmpty()) sources.ensureIndexIsVisible(list.size() - 1);
+            }
+        });
+    }
 
     void unread(int count) {
         updates.setText(count > 0 ? AgendaUpdate.countLabel(count) : "更新");
