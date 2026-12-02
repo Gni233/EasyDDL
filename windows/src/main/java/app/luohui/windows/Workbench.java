@@ -178,6 +178,8 @@ public final class Workbench {
     private final ZoneId zone;
     private final DesktopAppearance appearance;
     private final JFrame frame = new JFrame("EasyDDL");
+    private final IntakePage intakePage = new IntakePage(this::submitPageDraft, this::cancelIntakeDraft, this::configureIntakeModel);
+    private IntakePage.Submission pageSubmission;
     private final JLabel status = label("", 12, MUTED, false);
     private final JLabel nearestDeadline = label("", 13, MUTED, false);
     private List<HomeworkDates.Date> visibleDeadlines = List.of();
@@ -2049,315 +2051,277 @@ public final class Workbench {
         }));
     }
 
-    private void draft() { draft(null); }
+    private void draft() {
+        var current = intakePage.context();
+        composeDraft(current == null ? null : current.target(), current == null ? null : current.scope(), "");
+    }
 
     private void draft(DeadlineEdit.Target target) { composeDraft(target, null, ""); }
 
     private void composeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial) {
-        composeDraft(target, scope, initial, null);
+        var item = scope == null ? null : inbox.rememberedItem(scope);
+        if (scope != null && item == null) {
+            composeDraft(null, null, "");
+            intakePage.feedback(AgendaItemQuery.UNAVAILABLE, false);
+            return;
+        }
+        var context = new IntakePage.Context(target, scope);
+        intakePage.open(context, target != null ? target.title() : item != null ? title(item) : "你想怎么收？", initial);
+        refreshIntakeGuidance(context);
+        refreshIntakeModel();
+        showIntakePage();
+        intakePage.resume();
     }
 
-    private void composeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String initial, String setupMessage) {
-        if (modelBusy) {
-            status.setText("正在理解要求…");
+    private void refreshIntakeGuidance(IntakePage.Context context) {
+        if (!context.general()) {
+            intakePage.guidance(context.target() != null ? DeadlineEdit.HINT : AgendaItemQuery.CONTINUE_HINT,
+                    List.of(new IntakePage.Shortcut("普通汇入", () -> composeDraft(null, null, ""))));
+            intakePage.suggestion(null, null, null);
+            return;
+        }
+        var previous = inbox.recentlyDiscussed();
+        var discussed = discussedItem(previous);
+        boolean example = intakePage.text().equals(InstructionPlan.INTAKE_EXAMPLE);
+        var tools = new ArrayList<IntakePage.Shortcut>();
+        tools.add(new IntakePage.Shortcut("事项规则", () -> {
+            String text = InstructionPlan.withItemsPrefix(intakePage.text());
+            if (text.length() > 1000) {
+                intakePage.feedback("这段要求已达到长度上限。", false);
+                return;
+            }
+            intakePage.fill(text);
+            intakePage.hint(AppNotice.itemRuleExample(applicationNotices.bindings()));
+        }));
+        tools.add(new IntakePage.Shortcut("记忆", () -> instructionMemory(() -> refreshIntakeGuidance(context))));
+        if (discussed != null) tools.add(new IntakePage.Shortcut(AgendaItemQuery.resumeLabel(title(discussed)), () -> {
+            if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
+                refreshIntakeGuidance(context);
+                intakePage.feedback(AgendaItemQuery.UNAVAILABLE, false);
+            } else composeDraft(null, previous.ref(), intakePage.text());
+        }));
+        intakePage.guidance(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, tools);
+        var feedback = intakePage.text().isBlank()
+                ? IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis()) : null;
+        if (feedback == null) intakePage.suggestion(null, null, null);
+        else intakePage.suggestion(feedback.message(), () -> reviewIntakeFeedback(feedback), () -> {
+            if (IntakeFeedback.keep(inbox.directory(), feedback, System.currentTimeMillis())) intakePage.suggestion(null, null, null);
+            else intakePage.feedback("无法保存这次选择，可重试。", false);
+        });
+    }
+
+    private void refreshIntakeModel() {
+        try { intakePage.presentation(model.configuration().configured()); }
+        catch (IOException problem) {
+            intakePage.presentation(false);
+            intakePage.feedback("无法读取模型设置。", true);
+        }
+    }
+
+    private void configureIntakeModel() {
+        configureModel();
+        refreshIntakeModel();
+        intakePage.focusEditor();
+    }
+
+    private void cancelIntakeDraft() {
+        intakePage.discard();
+        showAgendaPage();
+    }
+
+    private void submitPageDraft(IntakePage.Submission submitted) {
+        if (!intakePage.current(submitted)) return;
+        if (modelBusy) { intakePage.feedback("上一条要求仍在处理中。", false); return; }
+        var target = submitted.context().target();
+        var scope = submitted.context().scope();
+        if (scope != null && inbox.rememberedItem(scope) == null) {
+            intakePage.feedback(AgendaItemQuery.UNAVAILABLE, false);
+            return;
+        }
+        int limit = target == null ? 1000 : 200;
+        if (submitted.text().isBlank() || submitted.text().length() > limit) {
+            intakePage.feedback("请输入 1 至 " + limit + " 字的要求。", false);
             return;
         }
         DesktopModel.Configuration config;
-        try {
-            config = model.configuration();
-        } catch (IOException problem) {
-            error("无法读取模型设置。");
+        try { config = model.configuration(); }
+        catch (IOException problem) {
+            intakePage.feedback("无法读取模型设置。", true);
             return;
         }
-        var item = scope == null ? null : inbox.rememberedItem(scope);
-        if (scope != null && item == null) { error(AgendaItemQuery.UNAVAILABLE); return; }
-        JTextArea instruction = area(initial, 4);
-        instruction.setBackground(SURFACE);
-        instruction.setCaretPosition(instruction.getDocument().getLength());
-        JPanel form = column(PAPER);
-        form.setBorder(BorderFactory.createEmptyBorder(4, 3, 1, 3));
-        if (target != null) add(form, wrapped(target.title(), PAPER), 5);
-        else if (item != null) add(form, wrapped(title(item), PAPER), 5);
-        add(form, scroll(instruction), 5);
-        var modelStatus = label(config.configured() ? "已配置模型 · " + config.model() : "尚未配置模型，可使用本地规则。", 12, MUTED, false);
-        if (scope != null) add(form, label(AgendaItemQuery.CONTINUE_HINT, 12, MUTED, false), 4);
-        else if (target == null) {
-            var options = row(PAPER, FlowLayout.LEFT);
-            var previous = inbox.recentlyDiscussed();
-            var discussed = discussedItem(previous);
-            boolean example = initial.equals(InstructionPlan.INTAKE_EXAMPLE);
-            var hint = label(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, 12, MUTED, false);
-            var itemHint = button("事项规则", false, event -> {
-                String text = InstructionPlan.withItemsPrefix(instruction.getText());
-                if (text.length() > 1000) { error("这段要求已达到长度上限。"); return; }
-                instruction.setText(text);
-                instruction.setCaretPosition(instruction.getDocument().getLength());
-                instruction.requestFocusInWindow();
-                hint.setText(AppNotice.itemRuleExample(applicationNotices.bindings()));
-            });
-            itemHint.setToolTipText("汇入 · 事项规则");
-            options.add(itemHint);
-            var resume = discussed == null ? null : button(AgendaItemQuery.resumeLabel(title(discussed)), false, event -> {
-                if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
-                    ((java.awt.Component) event.getSource()).setVisible(false);
-                    error(AgendaItemQuery.UNAVAILABLE);
-                    return;
-                }
-                String draft = instruction.getText();
-                SwingUtilities.getWindowAncestor(form).dispose();
-                SwingUtilities.invokeLater(() -> composeDraft(null, previous.ref(), draft));
-            });
-            options.add(button("记忆", false, event -> instructionMemory(() -> {
-                if (resume != null) resume.setVisible(false);
-                hint.setText(idleIntakeHint(example));
-            })));
-            if (resume != null) {
-                resume.setToolTipText(title(discussed));
-                options.add(resume);
-            }
-            add(form, options, 0);
-            add(form, hint, 4);
-            if (initial.isBlank()) {
-                var feedback = IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
-                if (feedback != null) {
-                    var detail = column(PAPER);
-                    add(detail, wrapped(feedback.message(), PAPER), 0);
-                    var choices = row(PAPER, FlowLayout.LEFT);
-                    choices.add(button(IntakeFeedback.REVIEW, false, event -> {
-                        SwingUtilities.getWindowAncestor(form).dispose();
-                        SwingUtilities.invokeLater(() -> reviewIntakeFeedback(feedback));
-                    }));
-                    choices.add(button(IntakeFeedback.KEEP, false, event -> {
-                        if (!IntakeFeedback.keep(inbox.directory(), feedback, System.currentTimeMillis())) {
-                            error("无法保存这次选择，可重试。");
-                            return;
-                        }
-                        detail.setVisible(false);
-                        var window = SwingUtilities.getWindowAncestor(form);
-                        if (window != null) window.pack();
-                    }));
-                    add(detail, choices, 2);
-                    add(form, detail, 5);
-                }
-            }
-            add(form, modelStatus, 4);
-            if (config.configured()) add(form, label("常见查询和基本规则在本机处理。复杂要求使用模型。", 12, MUTED, false), 0);
-        } else add(form, label(DeadlineEdit.HINT, 12, MUTED, false), 4);
-        var setup = row(PAPER, FlowLayout.LEFT);
-        var setupReason = label(setupMessage == null ? "" : setupMessage, 12, ACCENT_TEXT, false);
-        setup.add(setupReason);
-        setup.add(button("配置模型", false, event -> {
-            String saved = instruction.getText();
-            String reason = setupReason.getText();
-            SwingUtilities.getWindowAncestor(form).dispose();
-            SwingUtilities.invokeLater(() -> {
-                configureModel();
-                composeDraft(target, scope, saved, reason);
-            });
-        }));
-        setup.setVisible(!config.configured() && setupMessage != null);
-        modelStatus.setVisible(!setup.isVisible());
-        add(form, setup, 0);
-        if (!config.configured()) instruction.getDocument().addDocumentListener(new DocumentListener() {
-            @Override public void insertUpdate(DocumentEvent event) { edited(); }
-            @Override public void removeUpdate(DocumentEvent event) { edited(); }
-            @Override public void changedUpdate(DocumentEvent event) { edited(); }
-            private void edited() {
-                if (!setup.isVisible()) return;
-                setup.setVisible(false);
-                modelStatus.setVisible(true);
-                var window = SwingUtilities.getWindowAncestor(form);
-                if (window != null) window.pack();
-            }
-        });
-        String[] buttons = config.configured() ? new String[]{"继续", "本地处理", "取消"} : new String[]{"本地处理", "取消"};
-        String title = scope != null ? AgendaItemQuery.CONTINUE_TITLE : target == null ? "汇入" : "汇入 · 校正截止时间";
-        var composer = new Theme.RevealPanel();
-        composer.setLayout(new BorderLayout());
-        composer.setOpaque(false);
-        composer.add(form);
-        composer.addHierarchyListener(event -> {
-            if ((event.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0) composer.reveal();
-        });
-        while (true) {
-            int choice = JOptionPane.showOptionDialog(frame, composer, title, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                    null, buttons, buttons[0]);
-            if (choice < 0 || choice == buttons.length - 1) return;
-            String text = instruction.getText();
-            int limit = target == null ? 1000 : 200;
-            if (text.isBlank() || text.length() > limit) {
-                error("请输入 1 至 " + limit + " 字的要求。");
-                continue;
-            }
-            long now = System.currentTimeMillis();
-            try {
-                boolean remote = config.configured() && choice == 0;
-                if (target == null && ModelUsage.requestsReport(text)) { showModelUsage(frame); return; }
-                if (target == null && AgendaSelection.returnRequest(text)) { returnToAgenda(); return; }
-                if (target == null) {
-                    var duplicate = DuplicateQuestion.read(text, scope != null);
-                    if (duplicate != null) { reviewDuplicates(duplicate, scope); return; }
-                    if (remote && DuplicateQuestion.mightAskModel(text, scope != null)) {
-                        startModelDraft(() -> model.duplicateQuestion(config, text, scope != null),
-                                request -> reviewDuplicates(request, scope), () -> composeDraft(null, scope, text));
-                        return;
-                    }
-                }
-                if (target == null && scope == null) {
-                    var snapshot = inbox.ruleSnapshot();
-                    var learning = AppDeadlineRequest.read(text, snapshot.applications());
-                    if (learning != null) {
-                        previewApplicationDeadline(learning, snapshot, text, now);
-                        return;
-                    }
-                    if (InstructionPlan.applicationItemRule(text, snapshot)) {
-                        planInstruction(text, snapshot, remote, config, () -> composeDraft(target, scope, text));
-                        return;
-                    }
-                    var course = IntakeConnections.courseAddition(text);
-                    if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
-                    if (openApplicationInstruction(text, remote, config, () -> composeDraft(target, scope, text))) return;
-                    String savedName = SavedAgendaQuery.saveName(text);
-                    if (savedName != null) {
-                        var recent = inbox.agendaSelection();
-                        if (recent == null || recent.template() == null) throw new IllegalArgumentException(SavedAgendaQuery.MISSING);
-                        saveAgendaQuery(frame, recent.template(), savedName);
-                        return;
-                    }
-                    if (SavedAgendaQuery.opensList(text)) {
-                        showSavedQueries();
-                        return;
-                    }
-                    var applications = applicationNotices.knownNames();
-                    var narrowed = AppAgenda.followUp(text, applications, applicationNotices.queryLinks(), inbox.recentAgenda());
-                    if (narrowed != null) {
-                        showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
-                        return;
-                    }
-                    var application = AppAgenda.read(text, snapshot, applications);
-                    if (application != null) {
-                        AgendaQuery query;
-                        try { query = application.local(); }
-                        catch (IllegalArgumentException specific) {
-                            if (!remote) throw specific;
-                            startModelDraft(() -> model.applicationQuery(config, application, LocalDate.now(zone), snapshot.memory()),
-                                    result -> showAgenda(InstructionPlan.queryOnly(snapshot, result, text)),
-                                    () -> composeDraft(target, scope, text));
-                            return;
-                        }
-                        showAgenda(InstructionPlan.queryOnly(snapshot, query, text));
-                        return;
-                    }
-                    var defaultEdit = AgendaDefaults.readEdit(text);
-                    if (defaultEdit != null) {
-                        if (remote) startModelDraft(() -> AgendaDefaults.propose(defaultEdit, snapshot,
-                                        query -> model.instructionPlan(config, query, snapshot, null)), this::presentPlan,
-                                () -> composeDraft(target, scope, text));
-                        else presentPlan(AgendaDefaults.propose(defaultEdit, snapshot, query -> InstructionPlan.local(query, snapshot)));
-                        return;
-                    }
-                    var defaultQuery = AgendaDefaults.lookup(text, snapshot.memory());
-                    if (defaultQuery != null) {
-                        showAgenda(InstructionPlan.queryOnly(snapshot, defaultQuery, text));
-                        return;
-                    }
-                    var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
-                    if (focus != null) {
-                        followUpdates(focus.query(), false);
-                        return;
-                    }
-                    var edit = SavedQueryEdit.read(text, snapshot.memory());
-                    if (edit != null) {
-                        if (remote) startModelDraft(() -> edit.propose(query -> model.instructionPlan(config, query, snapshot, null)),
-                                updated -> previewSavedQuery(edit.previous(), updated), () -> composeDraft(target, scope, text));
-                        else previewSavedQuery(edit.previous(), edit.propose(query -> InstructionPlan.local(query, snapshot)));
-                        return;
-                    }
-                    if (InstructionMemory.readsNotes(text)) {
-                        instructionMemory(() -> {});
-                        return;
-                    }
-                    var note = InstructionMemory.noteEdit(text);
-                    if (note != null && (!remote || !note.forget() || inbox.ruleSnapshot().memory().notes().contains(note.note()))) {
-                        apply(() -> status.setText(inbox.editInstructionMemory(note)));
-                        return;
-                    }
-                }
-                var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
-                if (probe != null) {
-                    startIntakeProbe(probe);
-                    return;
-                }
-                var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, inbox.ruleSnapshot()) : null;
-                if (addressPlan != null) { presentPlan(addressPlan); return; }
-                var named = target == null && scope == null
-                        ? SourceCoverage.named(text, applicationNotices.knownNames(), inbox.feeds(), inbox.rule()) : null;
-                if (named != null) { showNamedSourceCoverage(named); return; }
-                var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
-                if (coverage != null) {
-                    showSourceCoverage(coverage);
-                    return;
-                }
-                Runnable retry = () -> composeDraft(target, scope, text);
-                String resumedText = target == null && scope == null ? AgendaItemQuery.discussionQuestion(text) : null;
-                if (resumedText != null) {
-                    var previous = inbox.recentlyDiscussed();
-                    if (discussedItem(previous) == null) throw new IllegalArgumentException(AgendaItemQuery.DISCUSSION_MISSING);
-                    askAboutItem(resumedText, previous.ref(), now, remote, config, retry);
-                    return;
-                }
-                var discussion = inbox.discussion();
-                var previousFields = discussion == null || !discussion.item().recent(now)
-                        ? List.<AgendaItemQuery.Field>of() : discussion.fieldsFor(scope);
-                var more = scope == null ? null : AgendaItemQuery.followUp(text, previousFields);
-                if (more != null) {
-                    showItemAnswer(more, scope);
-                    return;
-                }
-                var question = target == null ? AgendaItemQuery.read(text) : null;
-                if (question != null) {
-                    presentItemQuery(question, inbox.questionTargets(question, now));
-                    return;
-                }
-                if (target == null && scope == null) {
-                    var submission = SubmissionQuestion.read(text);
-                    if (submission != null) { showSubmissionAnswers(submission); return; }
-                    if (remote && SubmissionQuestion.mightAskModel(text)) {
-                        startModelDraft(() -> model.submissionQuestion(config, text), this::showSubmissionAnswers, retry);
-                        return;
-                    }
-                }
-                var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
-                if (action != null) {
-                    var items = inbox.itemTargets(action, scope, now);
-                    if (remote) startModelDraft(() -> model.itemAction(config, action), edit -> presentItemAction(items, edit), retry);
-                    else presentItemAction(items, action.local());
-                    return;
-                }
-                var followUp = target == null ? DeadlineFollowUp.read(text, scope != null) : null;
-                var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
-                        : followUp.resolve(scope, inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
-                if (targets != null) {
-                    var phrase = followUp == null ? text : followUp.phrase();
-                    if (remote) startModelDraft(() -> model.deadline(config, phrase, now, zone),
-                            edit -> presentDeadline(targets, edit), retry);
-                    else presentDeadline(targets, DeadlineEdit.local(phrase, now, zone));
-                } else if (scope != null) {
-                    if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
-                    if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
-                    startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, scope), retry);
-                } else {
-                    planInstruction(text, inbox.ruleSnapshot(), remote, config, retry);
-                }
+        String text = submitted.text();
+        var previous = pageSubmission;
+        pageSubmission = submitted;
+        try {
+            submitIntakeDraft(target, scope, text, submitted.remote() && config.configured(), config,
+                    () -> composeDraft(target, scope, text));
+        } catch (IllegalArgumentException invalid) {
+            intakePage.feedback(invalid.getMessage(), !config.configured() && invalid instanceof ModelConnection.SetupRequired);
+        } finally {
+            pageSubmission = previous;
+        }
+    }
+
+    private void submitIntakeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String text,
+                                   boolean remote, DesktopModel.Configuration config, Runnable retry) {
+        long now = System.currentTimeMillis();
+        if (target == null && ModelUsage.requestsReport(text)) { showModelUsage(frame); return; }
+        if (target == null && AgendaSelection.returnRequest(text)) { returnToAgenda(); return; }
+        if (target == null) {
+            var duplicate = DuplicateQuestion.read(text, scope != null);
+            if (duplicate != null) { reviewDuplicates(duplicate, scope); return; }
+            if (remote && DuplicateQuestion.mightAskModel(text, scope != null)) {
+                startModelDraft(() -> model.duplicateQuestion(config, text, scope != null),
+                        request -> reviewDuplicates(request, scope), retry);
                 return;
-            } catch (IllegalArgumentException invalid) {
-                if (!config.configured() && invalid instanceof ModelConnection.SetupRequired) {
-                    setupReason.setText(invalid.getMessage());
-                    setup.setVisible(true);
-                    modelStatus.setVisible(false);
-                } else error(invalid.getMessage());
             }
         }
+        if (target == null && scope == null) {
+            var snapshot = inbox.ruleSnapshot();
+            var learning = AppDeadlineRequest.read(text, snapshot.applications());
+            if (learning != null) {
+                previewApplicationDeadline(learning, snapshot, text, now);
+                return;
+            }
+            if (InstructionPlan.applicationItemRule(text, snapshot)) {
+                planInstruction(text, snapshot, remote, config, retry);
+                return;
+            }
+            var course = IntakeConnections.courseAddition(text);
+            if (course != IntakeConnections.Course.NONE) { addCourseHomework(course); return; }
+            if (openApplicationInstruction(text, remote, config, retry)) return;
+            String savedName = SavedAgendaQuery.saveName(text);
+            if (savedName != null) {
+                var recent = inbox.agendaSelection();
+                if (recent == null || recent.template() == null) throw new IllegalArgumentException(SavedAgendaQuery.MISSING);
+                saveAgendaQuery(frame, recent.template(), savedName);
+                return;
+            }
+            if (SavedAgendaQuery.opensList(text)) {
+                showSavedQueries();
+                return;
+            }
+            var applications = applicationNotices.knownNames();
+            var narrowed = AppAgenda.followUp(text, applications, applicationNotices.queryLinks(), inbox.recentAgenda());
+            if (narrowed != null) {
+                showAgenda(InstructionPlan.queryOnly(snapshot, narrowed, text));
+                return;
+            }
+            var application = AppAgenda.read(text, snapshot, applications);
+            if (application != null) {
+                AgendaQuery query;
+                try { query = application.local(); }
+                catch (IllegalArgumentException specific) {
+                    if (!remote) throw specific;
+                    startModelDraft(() -> model.applicationQuery(config, application, LocalDate.now(zone), snapshot.memory()),
+                            result -> showAgenda(InstructionPlan.queryOnly(snapshot, result, text)),
+                            retry);
+                    return;
+                }
+                showAgenda(InstructionPlan.queryOnly(snapshot, query, text));
+                return;
+            }
+            var defaultEdit = AgendaDefaults.readEdit(text);
+            if (defaultEdit != null) {
+                if (remote) startModelDraft(() -> AgendaDefaults.propose(defaultEdit, snapshot,
+                                query -> model.instructionPlan(config, query, snapshot, null)), this::presentPlan,
+                        retry);
+                else presentPlan(AgendaDefaults.propose(defaultEdit, snapshot, query -> InstructionPlan.local(query, snapshot)));
+                return;
+            }
+            var defaultQuery = AgendaDefaults.lookup(text, snapshot.memory());
+            if (defaultQuery != null) {
+                showAgenda(InstructionPlan.queryOnly(snapshot, defaultQuery, text));
+                return;
+            }
+            var focus = AgendaUpdate.focusRequest(text, snapshot.memory());
+            if (focus != null) {
+                followUpdates(focus.query(), false);
+                return;
+            }
+            var edit = SavedQueryEdit.read(text, snapshot.memory());
+            if (edit != null) {
+                if (remote) startModelDraft(() -> edit.propose(query -> model.instructionPlan(config, query, snapshot, null)),
+                        updated -> previewSavedQuery(edit.previous(), updated), retry);
+                else previewSavedQuery(edit.previous(), edit.propose(query -> InstructionPlan.local(query, snapshot)));
+                return;
+            }
+            if (InstructionMemory.readsNotes(text)) {
+                instructionMemory(() -> {});
+                return;
+            }
+            var note = InstructionMemory.noteEdit(text);
+            if (note != null && (!remote || !note.forget() || inbox.ruleSnapshot().memory().notes().contains(note.note()))) {
+                apply(() -> status.setText(inbox.editInstructionMemory(note)));
+                return;
+            }
+        }
+        var probe = target == null && scope == null ? IntakeProbe.read(text) : null;
+        if (probe != null) {
+            startIntakeProbe(probe);
+            return;
+        }
+        var addressPlan = target == null && scope == null ? InstructionPlan.addressFollowUp(text, inbox.ruleSnapshot()) : null;
+        if (addressPlan != null) { presentPlan(addressPlan); return; }
+        var named = target == null && scope == null
+                ? SourceCoverage.named(text, applicationNotices.knownNames(), inbox.feeds(), inbox.rule()) : null;
+        if (named != null) { showNamedSourceCoverage(named); return; }
+        var coverage = target == null && scope == null ? SourceCoverage.read(text) : null;
+        if (coverage != null) {
+            showSourceCoverage(coverage);
+            return;
+        }
+        String resumedText = target == null && scope == null ? AgendaItemQuery.discussionQuestion(text) : null;
+        if (resumedText != null) {
+            var previous = inbox.recentlyDiscussed();
+            if (discussedItem(previous) == null) throw new IllegalArgumentException(AgendaItemQuery.DISCUSSION_MISSING);
+            askAboutItem(resumedText, previous.ref(), now, remote, config, retry);
+            return;
+        }
+        var discussion = inbox.discussion();
+        var previousFields = discussion == null || !discussion.item().recent(now)
+                ? List.<AgendaItemQuery.Field>of() : discussion.fieldsFor(scope);
+        var more = scope == null ? null : AgendaItemQuery.followUp(text, previousFields);
+        if (more != null) {
+            showItemAnswer(more, scope);
+            return;
+        }
+        var question = target == null ? AgendaItemQuery.read(text) : null;
+        if (question != null) {
+            presentItemQuery(question, inbox.questionTargets(question, now));
+            return;
+        }
+        if (target == null && scope == null) {
+            var submission = SubmissionQuestion.read(text);
+            if (submission != null) { showSubmissionAnswers(submission); return; }
+            if (remote && SubmissionQuestion.mightAskModel(text)) {
+                startModelDraft(() -> model.submissionQuestion(config, text), this::showSubmissionAnswers, retry);
+                return;
+            }
+        }
+        var action = target == null ? AgendaItemAction.read(text, scope != null) : null;
+        if (action != null) {
+            var items = inbox.itemTargets(action, scope, now);
+            if (remote) startModelDraft(() -> model.itemAction(config, action), edit -> presentItemAction(items, edit), retry);
+            else presentItemAction(items, action.local());
+            return;
+        }
+        var followUp = target == null ? DeadlineFollowUp.read(text, scope != null) : null;
+        var targets = target != null ? DeadlineFollowUp.bound(target) : followUp == null ? null
+                : followUp.resolve(scope, inbox.recentlyOpened(), inbox.agendaSelection(), now, inbox::deadlineTarget);
+        if (targets != null) {
+            var phrase = followUp == null ? text : followUp.phrase();
+            if (remote) startModelDraft(() -> model.deadline(config, phrase, now, zone),
+                    edit -> presentDeadline(targets, edit), retry);
+            else presentDeadline(targets, DeadlineEdit.local(phrase, now, zone));
+        } else if (scope != null) {
+            if (!remote) throw new IllegalArgumentException(AgendaItemQuery.CONTINUE_HELP);
+            if (inbox.rememberedItem(scope) == null) throw new IllegalArgumentException(AgendaItemQuery.UNAVAILABLE);
+            startModelDraft(() -> model.itemQuestion(config, text, previousFields), query -> showItemAnswer(query, scope), retry);
+        } else {
+            planInstruction(text, inbox.ruleSnapshot(), remote, config, retry);
+        }
+        return;
     }
 
     private void planInstruction(String text, InstructionPlan.Snapshot snapshot, boolean remote, DesktopModel.Configuration config,
@@ -3934,6 +3898,8 @@ public final class Workbench {
 
     private <T> void startModelDraft(java.util.concurrent.Callable<T> read,
                                      java.util.function.Consumer<T> show, Runnable onFailure) {
+        var submitted = pageSubmission;
+        if (submitted != null) intakePage.busy(true);
         modelBusy = true;
         status.setText("正在理解要求…");
         new SwingWorker<T, Void>() {
@@ -3943,7 +3909,18 @@ public final class Workbench {
 
             @Override protected void done() {
                 modelBusy = false;
+                if (submitted != null) {
+                    intakePage.busy(false);
+                    if (status.getText().equals("正在理解要求…")) status.setText("");
+                }
                 if (!frame.isDisplayable()) return;
+                if (submitted == null) present();
+                else intakePage.deliver(submitted, this::present);
+            }
+
+            private void present() {
+                var previous = pageSubmission;
+                pageSubmission = submitted;
                 try {
                     status.setText("");
                     show.accept(get());
@@ -3952,7 +3929,11 @@ public final class Workbench {
                 } catch (ExecutionException invalid) {
                     status.setText("无法完成这条要求，可以尝试本地处理。");
                     Throwable cause = invalid.getCause();
-                    if (cause instanceof ModelConnection.Failure failure) {
+                    if (submitted != null) {
+                        boolean connection = cause instanceof ModelConnection.Failure;
+                        intakePage.feedback(connection || cause instanceof IllegalArgumentException ? cause.getMessage()
+                                : "无法验证模型结果。可调整表述或使用本地处理。", connection);
+                    } else if (cause instanceof ModelConnection.Failure failure) {
                         int choice = JOptionPane.showOptionDialog(frame, failure.getMessage(), "模型连接", JOptionPane.DEFAULT_OPTION,
                                 JOptionPane.WARNING_MESSAGE, null, new String[]{"返回草稿", "配置模型", "关闭"}, "返回草稿");
                         if (choice == 1) configureModel();
@@ -3961,6 +3942,8 @@ public final class Workbench {
                         error(cause instanceof IllegalArgumentException ? cause.getMessage() : "无法验证模型结果。可调整表述或使用本地处理。");
                         SwingUtilities.invokeLater(onFailure);
                     }
+                } finally {
+                    pageSubmission = previous;
                 }
             }
         }.execute();
@@ -4285,7 +4268,11 @@ public final class Workbench {
         IntakeConnections.Setup setup;
         try { setup = plan.prepare(!apps.isEmpty()); }
         catch (IllegalArgumentException invalid) { error(invalid.getMessage()); return; }
-        if (setup == null && !plan.changesItems()) { status.setText("事项规则已是此设置。"); return; }
+        if (setup == null && !plan.changesItems()) {
+            if (pageSubmission != null) intakePage.feedback("事项规则已是此设置。", false);
+            else status.setText("事项规则已是此设置。");
+            return;
+        }
         var sections = new ArrayList<String>();
         if (!apps.isEmpty()) sections.add(AppNotice.previewSummary(apps, true));
         var course = IntakeConnections.courseAddition(plan.intakeText());
@@ -4328,10 +4315,18 @@ public final class Workbench {
         String preview = String.join("\n\n", sections);
         var summary = area(preview, (int) Math.min(14L, Math.max(5L, preview.lines().count() + 1L)));
         summary.setEditable(false);
+        summary.setCaretPosition(0);
         if (plan.adjustment() == null) {
             var examples = new IntakeExamples(plan.before().intake(), plan.before().feeds(),
                     setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
-            if (!ask(heading, stopping ? scroll(summary) : intakeReview(summary, examples), "应用")) return;
+            var evidence = stopping ? scroll(summary) : intakeReview(summary, examples);
+            var submitted = pageSubmission;
+            if (submitted != null && intakePage.current(submitted)) {
+                var platform = course;
+                intakePage.review(submitted, heading, evidence, () -> applyIntakePlan(plan, setup, platform, apps, submitted));
+                return;
+            }
+            if (!ask(heading, evidence, "应用")) return;
         } else {
             var buttons = new String[]{"应用", "继续修改", "取消"};
             int option = JOptionPane.showOptionDialog(frame, scroll(summary), heading, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
@@ -4350,9 +4345,19 @@ public final class Workbench {
     }
 
     private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course, List<AppNotice.Change> apps) {
+        applyIntakePlan(plan, setup, course, apps, null);
+    }
+
+    private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course,
+                                 List<AppNotice.Change> apps, IntakePage.Submission submitted) {
         boolean stopping = plan.stoppingOnly();
         apply(() -> {
-            if (!inbox.applyPlan(plan, setup, apps)) { error("汇入范围已变化，请重新核对。"); return; }
+            if (!inbox.applyPlan(plan, setup, apps)) {
+                if (submitted != null) intakePage.staleReview("汇入范围已变化，请重新核对。");
+                else error("汇入范围已变化，请重新核对。");
+                return;
+            }
+            if (submitted != null) intakePage.applied(submitted, setup == null ? "事项规则已应用。" : "汇入规则已应用。");
             if (!apps.isEmpty()) restartApplicationNotifications();
             if (setup == null) {
                 render(selected);
@@ -4832,7 +4837,7 @@ public final class Workbench {
         error("汇入范围已变化，请重新核对。");
     }
 
-    private Object intakeReview(JTextArea summary, IntakeExamples examples) {
+    private javax.swing.JComponent intakeReview(JTextArea summary, IntakeExamples examples) {
         if (!examples.available()) return scroll(summary);
         var panel = new JPanel(new BorderLayout(0, 6));
         panel.add(scroll(summary), BorderLayout.CENTER);
@@ -4856,7 +4861,8 @@ public final class Workbench {
             detail.setVisible(show);
             toggle.setText(show ? IntakeExamples.HIDE : IntakeExamples.SHOW);
             var window = SwingUtilities.getWindowAncestor(panel);
-            if (window != null) window.pack();
+            if (window instanceof JDialog) window.pack();
+            else panel.revalidate();
         });
         return panel;
     }
