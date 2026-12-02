@@ -148,6 +148,8 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
+    private Button todayShortcut;
+    private int todayAxisX = -1;
     private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
     private Timeline.Rows dateRows;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
@@ -466,6 +468,8 @@ public final class MainActivity extends Activity {
         restoreScroll = -1;
         pendingAxisPosition = null;
         dateScroll = null;
+        todayShortcut = null;
+        todayAxisX = -1;
         root.removeAllViews();
         updatesButton = null;
         queryReturnButton = null;
@@ -496,6 +500,11 @@ public final class MainActivity extends Activity {
             brand.setPadding(ui.dp(8), 0, 0, 0);
             ui.weight(masthead, brand);
             if (!settingsOpen) {
+                todayShortcut = ui.tab("今天", false, this::returnAxisToToday);
+                todayShortcut.setContentDescription("回到今天");
+                todayShortcut.setTooltipText("回到今天");
+                todayShortcut.setVisibility(View.GONE);
+                ui.marginButton(masthead, todayShortcut);
                 ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
                 ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
                     menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
@@ -970,10 +979,14 @@ public final class MainActivity extends Activity {
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
+        todayAxisX = -1;
         dateBranchRightEdges = Map.of();
         dateRows = null;
         pendingAxisPosition = null;
-        if (days.isEmpty()) return;
+        if (days.isEmpty()) {
+            updateTodayShortcut(0, 0);
+            return;
+        }
         int width = ui.dp(AXIS_DAY);
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
         int rowHeight = axisRowHeight();
@@ -985,6 +998,7 @@ public final class MainActivity extends Activity {
         int end = 0;
         for (Timeline.Slot slot : layout.slots()) {
             Timeline.Day day = slot.day();
+            if (day.date().equals(today)) todayAxisX = slot.left() + ui.dp(AXIS_DOT);
             int gap = slot.left() - end;
             if (gap > 0) addAxisView(new AxisGap(this, width, axisY), end, 0, gap, height);
             addAxisView(dateCell(slot, today, completed.getOrDefault(day.date(), List.of()), axisY, rowHeight),
@@ -1037,6 +1051,7 @@ public final class MainActivity extends Activity {
 
     private void updateDateRows(int offset, int width, boolean preserveAxis) {
         if (width <= 0) return;
+        if (dateScroll.isLaidOut()) updateTodayShortcut(dateScroll.getScrollX(), dateScroll.getWidth());
         var rows = dateLayout.visibleRows(offset, width, dateBranchRightEdges);
         if (rows.equals(dateRows)) return;
         int rowHeight = axisRowHeight();
@@ -1071,6 +1086,34 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    private void updateTodayShortcut(int offset, int visibleWidth) {
+        if (todayShortcut == null) return;
+        boolean outside = todayAxisX >= 0 && visibleWidth > 0
+                && (todayAxisX < offset || (long) todayAxisX >= (long) offset + visibleWidth);
+        todayShortcut.setVisibility(outside ? View.VISIBLE : View.GONE);
+    }
+
+    private void returnAxisToToday() {
+        var view = dateScroll;
+        var action = todayShortcut;
+        if (action == null || view == null || dateLayout == null || todayAxisX < 0 || view.getWidth() <= 0) return;
+        boolean keepFocus = action.hasFocus();
+        int width = view.getWidth();
+        view.scrollTo(Math.max(dateLayout.recentStart(), todayAxisX - width / 2), 0);
+        updateDateRows(view.getScrollX(), width, true);
+        if (keepFocus) view.requestFocus();
+        var page = scroll;
+        page.post(() -> {
+            if (view != dateScroll || page != scroll || dateRows == null) return;
+            int line = ui.dp(24 + dateRows.upperRows() * axisRowHeight());
+            var bounds = new android.graphics.Rect(0, line, 1, line + 1);
+            page.offsetDescendantRectToMyCoords(view, bounds);
+            if (bounds.top < page.getScrollY() || bounds.bottom > page.getScrollY() + page.getHeight()) {
+                page.scrollTo(0, bounds.top - page.getHeight() / 3);
+            }
+        });
     }
 
     private void addAxisView(View view, int x, int y, int width, int height) {

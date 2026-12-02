@@ -81,6 +81,7 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.KeyboardFocusManager;
 import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.Toolkit;
@@ -204,10 +205,14 @@ public final class Workbench {
         @Override public boolean isOptimizedDrawingEnabled() { return false; }
     };
     private final JButton allDates = button("全部日期", false, event -> clearDate());
+    private final JPanel returnTodayDock = panel(PAPER);
+    private final JButton returnTodayButton = button("回到今天", false, event -> returnToToday());
     private JScrollPane dateScroll;
     private JPanel dateTail;
     private Timeline.Layout dateLayout;
     private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
+    private JButton todayNode;
+    private LocalDate previousTimelineToday;
     private Timeline.Rows dateRows;
     private final Timer dateRowsRefresh = new Timer(65, event -> {
         if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition());
@@ -564,6 +569,10 @@ public final class Workbench {
         JLabel title = label("轻松汇", 19, INK, true);
         title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
         brand.add(title);
+        returnTodayDock.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
+        returnTodayDock.add(returnTodayButton);
+        returnTodayDock.setVisible(false);
+        brand.add(returnTodayDock, BorderLayout.EAST);
         top.add(brand, BorderLayout.WEST);
         JPanel actions = inboxActions;
         actions.add(search);
@@ -605,6 +614,16 @@ public final class Workbench {
         dateScroll.setBorder(BorderFactory.createEmptyBorder(0, 7, 0, 0));
         dateScroll.setPreferredSize(new Dimension(0, 117));
         dateScroll.getAccessibleContext().setAccessibleName("横向日期时间轴");
+        dateScroll.setFocusable(true);
+        KeyStroke todayKey = KeyStroke.getKeyStroke(KeyEvent.VK_HOME, KeyEvent.ALT_DOWN_MASK);
+        int axisFocused = javax.swing.JComponent.WHEN_FOCUSED;
+        int axisChildFocused = javax.swing.JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT;
+        if (dateScroll.getInputMap(axisFocused).get(todayKey) == null && dateScroll.getInputMap(axisChildFocused).get(todayKey) == null) {
+            java.awt.event.ActionListener todayAction = event -> returnToToday();
+            dateScroll.registerKeyboardAction(todayAction, todayKey, axisFocused);
+            dateScroll.registerKeyboardAction(todayAction, todayKey, axisChildFocused);
+            returnTodayButton.setToolTipText("回到今天（Alt+Home）");
+        }
         dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
         dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
         dateRowsRefresh.setRepeats(false);
@@ -614,6 +633,7 @@ public final class Workbench {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
         dateScroll.getViewport().setBackground(PAPER);
+        dateScroll.getViewport().addChangeListener(event -> updateTodayControl());
         dateScroll.getViewport().addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) {
                 resizeTimelineTail();
@@ -1070,10 +1090,11 @@ public final class Workbench {
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         allDates.setVisible(dayFilter != null);
         dateAxis.setVisible(!days.isEmpty());
-        boolean positionChanged = !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
+        boolean positionChanged = !today.equals(previousTimelineToday) || !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
         boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted)
                 || !inbox.itemRules().equals(previousItemRules);
         previousItemRules = inbox.itemRules();
+        previousTimelineToday = today;
         previousDays = days;
         previousBranches = branches;
         previousCompleted = completed;
@@ -1081,6 +1102,7 @@ public final class Workbench {
         int scroll = dateScroll.getHorizontalScrollBar().getValue();
         Integer previousAxis = axisPosition();
         var previousLayout = dateLayout;
+        todayNode = null;
         dateStrip.removeAll();
         dateTail = null;
         dateLayout = null;
@@ -1138,6 +1160,31 @@ public final class Workbench {
         dateStrip.revalidate();
         dateStrip.repaint();
         resizeTimeline();
+        updateTodayControl();
+    }
+
+    private void updateTodayControl() {
+        var viewport = dateScroll.getViewport();
+        int width = viewport.getWidth();
+        int left = viewport.getViewPosition().x;
+        int dot = todayNode == null ? left : todayNode.getParent().getX() + DateCell.DOT_X;
+        boolean show = todayNode != null && width > 0 && (dot < left || dot >= (long) left + width);
+        if (returnTodayDock.isVisible() != show) returnTodayDock.setVisible(show);
+    }
+
+    private void returnToToday() {
+        int width = dateScroll.getViewport().getWidth();
+        if (todayNode == null || dateLayout == null || width <= 0) return;
+        var focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        boolean focusOnAxis = focus == returnTodayButton || focus == dateScroll
+                || focus != null && SwingUtilities.isDescendingFrom(focus, dateScroll);
+        int dot = todayNode.getParent().getX() + DateCell.DOT_X;
+        var previousAxis = axisPosition();
+        var bar = dateScroll.getHorizontalScrollBar();
+        bar.setValue(Math.max(dateLayout.recentStart(), dot - width / 2));
+        updateDateRows(bar.getValue(), previousAxis);
+        updateTodayControl();
+        if (focusOnAxis && (!todayNode.isEnabled() || !todayNode.requestFocusInWindow())) dateScroll.requestFocusInWindow();
     }
 
     private Integer axisPosition() {
@@ -6326,6 +6373,7 @@ public final class Workbench {
             setOpaque(false);
             stemEnd = day.count() == 0 ? axisY : axisItemTop(slot.above(), axisY, day.count() - 1) + 12;
             JButton node = new DateNode(day, today, completed);
+            if (current) todayNode = node;
             node.setBounds(0, axisY - 21, WIDTH, 42);
             add(node);
             if (!completed.isEmpty()) {
