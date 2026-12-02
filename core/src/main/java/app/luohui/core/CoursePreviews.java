@@ -1,7 +1,12 @@
 package app.luohui.core;
 
 import java.net.URI;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Set;
@@ -10,6 +15,8 @@ import org.json.JSONObject;
 public final class CoursePreviews {
     public static final int LIMIT = 3;
     private static final long RETRY = Duration.ofHours(3).toMillis();
+    private static final DateTimeFormatter ABSOLUTE_DEADLINE =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
     private static final Set<String> IDS = Set.of("courseid", "clazzid", "classid", "cpi",
             "workid", "answerid", "workanswerid", "workrelationid", "homeworkid");
 
@@ -18,6 +25,8 @@ public final class CoursePreviews {
     public record Candidate(String reference, String url) {
         public JSONObject json() throws org.json.JSONException { return new JSONObject().put("reference", reference).put("url", url); }
     }
+
+    public record Detail(WorkBrief work, Long deadline) {}
 
     public static Candidate candidate(String reference, String url) {
         var key = CourseLinks.assignmentKey(reference);
@@ -47,6 +56,42 @@ public final class CoursePreviews {
         String attachments = work.optString("attachments", "").strip();
         if (overview.length() > 3000 || prompts.length() > 18_000 || attachments.length() > 3000) return null;
         return new WorkBrief(overview, prompts, attachments);
+    }
+
+    public static Detail read(JSONObject result, String expectedKey, ZoneId zone) {
+        var work = read(result);
+        if (work == null) return null;
+        String reference = CourseLinks.assignmentKey(result.optString("reference"));
+        if (CourseLinks.assignmentMatch(expectedKey, reference) != 2) return null;
+        return new Detail(work, exactDeadline(result.optJSONObject("work"), expectedKey, zone));
+    }
+
+    public static Detail readDetail(JSONObject result, String expectedKey, ZoneId zone) {
+        if (result == null) return null;
+        var work = new WorkBrief(detailText(result, "overview", 3000), detailText(result, "prompts", 18_000),
+                detailText(result, "attachments", 3000));
+        return new Detail(work, exactDeadline(result, expectedKey, zone));
+    }
+
+    private static String detailText(JSONObject result, String field, int limit) {
+        String text = result.optString(field).replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", " ").strip();
+        return text.length() > limit ? text.substring(0, limit) : text;
+    }
+
+    private static Long exactDeadline(JSONObject result, String expectedKey, ZoneId zone) {
+        String page = result.optString("deadlinePage");
+        if (!CourseLinks.studyPage(page) || CourseLinks.assignmentMatch(expectedKey, CourseLinks.assignmentKey(page)) != 2) return null;
+        String value = result.optString("deadline");
+        if (value.length() != 16) return null;
+        try {
+            var time = LocalDateTime.parse(value, ABSOLUTE_DEADLINE);
+            var offsets = zone.getRules().getValidOffsets(time);
+            if (offsets.size() != 1) return null;
+            long epoch = time.toInstant(offsets.get(0)).toEpochMilli();
+            return epoch > 0 ? epoch : null;
+        } catch (DateTimeException invalid) {
+            return null;
+        }
     }
 
     public static final class Attempts {

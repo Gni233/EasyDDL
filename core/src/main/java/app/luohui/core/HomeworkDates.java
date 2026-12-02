@@ -186,11 +186,17 @@ public final class HomeworkDates {
 
     public static DeadlineBasis explain(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
                                         Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
+        return explain(evidence, overview, null, updated, zone, markers, learned);
+    }
+
+    public static DeadlineBasis explain(Collection<Evidence> evidence, String overview, Long detailDeadline, long updated, ZoneId zone,
+                                        Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
         var revision = revisionDecision(evidence, zone);
         if (revision != null) return revision.conflict() ? DeadlineBasis.conflict()
                 : new DeadlineBasis(revision.date(), List.of(new DeadlineBasis.Proof(
                         revision.revised() ? DeadlineBasis.Kind.REVISION : DeadlineBasis.Kind.COURSE_LIST, revision.source(), revision.evidenceKey())));
-        Date fromDetail = labeled(overview, updated, zone);
+        Date fromDetail = detailDeadline == null ? labeled(overview, updated, zone)
+                : compatibleCourseDetail(evidence, detailDeadline, zone);
         DeadlineBasis platform = null;
         DeadlineBasis relative = null;
         long lastPlatform = Long.MIN_VALUE;
@@ -230,7 +236,8 @@ public final class HomeworkDates {
         var learnedNotice = HomeworkTiming.homeworkDeadline(learnedSources, zone, learned);
         if (!conflict && !unresolvedNotice && learnedNotice.date() != null
                 && (notice == null || notice.date().time() == null && compatible(notice.date(), learnedNotice.date()))) notice = learnedNotice;
-        if (fromDetail != null && (platform == null || fromDetail.time != null)) {
+        if (fromDetail != null && (platform == null || fromDetail.time != null
+                && (detailDeadline == null || platform.date().time == null))) {
             platform = new DeadlineBasis(fromDetail, List.of(new DeadlineBasis.Proof(DeadlineBasis.Kind.COURSE_DETAIL,
                     ItemRules.Source.CHAOXING, null)));
         }
@@ -324,6 +331,18 @@ public final class HomeworkDates {
     public static Long detailTime(String overview, long observedAt, ZoneId zone) {
         var date = labeled(overview, observedAt, zone);
         return date == null ? null : date.time;
+    }
+
+    public static Long courseDetailTime(Collection<Evidence> evidence, Long detailDeadline, ZoneId zone) {
+        if (detailDeadline == null || revisionDecision(evidence, zone) != null) return null;
+        return compatibleCourseDetail(evidence, detailDeadline, zone) == null ? null : detailDeadline;
+    }
+
+    private static Date compatibleCourseDetail(Collection<Evidence> evidence, long detailDeadline, ZoneId zone) {
+        if (detailDeadline <= 0) return null;
+        var detail = fromTime(detailDeadline, false, zone);
+        var course = formal(evidence, zone);
+        return course == null || !course.conflict() && compatible(course.date(), detail) ? detail : null;
     }
 
     public static Long listTime(String body, long observedAt, ZoneId zone) {

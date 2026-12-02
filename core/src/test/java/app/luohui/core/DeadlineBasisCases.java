@@ -68,6 +68,7 @@ public final class DeadlineBasisCases {
         var details = HomeworkDates.explain(List.of(course), "截止时间 2026-12-02 18:00", FIRST, ZONE, List.of(), Set.of());
         check(details.date().exactTime().equals(time("2026-12-02T18:00")) &&
                 details.proofs().equals(List.of(proof(COURSE_DETAIL, CHAOXING, null))), "detail is distinct from the list");
+        structuredCourseDetail(course, clock, later, official);
 
         var saved = DeadlineBasis.explain(null, revised.date().time(), ZONE, false, () -> revised);
         check(saved.equals(revised), "persistent numeric value can still point at its original");
@@ -105,6 +106,46 @@ public final class DeadlineBasisCases {
         signupLearning(verifiedGroup, rule);
         questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void structuredCourseDetail(HomeworkDates.Evidence dateOnly, HomeworkDates.Evidence countdown,
+                                               HomeworkDates.Evidence revision, HomeworkDates.Evidence laterList) throws Exception {
+        long exact = time("2026-12-01T23:59");
+        String page = "https://mooc.mooc.ucas.edu.cn/work/detail?courseId=52&clazzId=21&workId=8";
+        String key = CourseLinks.assignmentKey(page);
+        var work = new org.json.JSONObject().put("deadline", "2026-12-01 23:59").put("deadlinePage", page)
+                .put("prompts", "题干包含示例日期。");
+        var live = CoursePreviews.readDetail(work, key, ZONE);
+        var preview = new org.json.JSONObject().put("work", work).put("reference", page.replace("/detail", "/task"));
+        check(live.deadline().equals(exact) && CoursePreviews.read(preview, key, ZONE).equals(live),
+                "both qualified detail paths pass the same original text and exact clock");
+        check(CoursePreviews.readDetail(work, CourseLinks.assignmentKey(page.replace("clazzId=21", "clazzId=22")), ZONE).deadline() == null
+                        && CoursePreviews.read(preview, CourseLinks.assignmentKey(page.replace("workId=8", "workId=9")), ZONE) == null,
+                "a wrong class or assignment cannot move a deadline");
+        check(CoursePreviews.readDetail(work.put("deadline", "2026-02-29 23:59"), key, ZONE).deadline() == null,
+                "calendar validation rejects invalid day fields");
+        check(CoursePreviews.readDetail(work.put("deadline", "2026-11-01 01:30"), key,
+                ZoneId.of("America/New_York")).deadline() == null, "an ambiguous local clock is not an exact instant");
+        check(CoursePreviews.readDetail(work.put("deadline", "2026-12-01"), key, ZONE).deadline() == null,
+                "date only is not converted to midnight");
+
+        var expected = List.of(proof(COURSE_DETAIL, CHAOXING, null));
+        long exactNearCountdown = time("2026-11-25T14:21");
+        var lifted = HomeworkDates.explain(List.of(countdown), null, exactNearCountdown, FIRST, ZONE, List.of(), Set.of());
+        check(lifted.date().exactTime().equals(exactNearCountdown) && lifted.proofs().equals(expected),
+                "structured workspace deadline supersedes the corresponding list countdown");
+        var refined = HomeworkDates.explain(List.of(dateOnly), null, exact, FIRST, ZONE, List.of(), Set.of());
+        check(refined.date().exactTime().equals(exact) && refined.proofs().equals(expected),
+                "a verified detail fills the clock of the same formal date");
+        check(HomeworkDates.courseDetailTime(List.of(dateOnly), exact, ZONE).equals(exact), "matching calendar evidence clears attention");
+        check(HomeworkDates.courseDetailTime(List.of(laterList), exact, ZONE) == null, "an earlier detail cannot overwrite a different formal date");
+        var corrected = HomeworkDates.explain(List.of(dateOnly, laterList), "截止时间 2026-12-01 23:59", exact, LATER,
+                ZONE, List.of(), Set.of());
+        check(corrected.proofs().equals(List.of(proof(COURSE_LIST, CHAOXING, "new-list"))), "no legacy fallback for contradicted structured detail");
+        var amended = HomeworkDates.explain(List.of(dateOnly, revision), null, exact, LATER, ZONE, List.of(), Set.of());
+        check(amended.proofs().equals(List.of(proof(REVISION, WECHAT, "extension")))
+                        && HomeworkDates.courseDetailTime(List.of(dateOnly, revision), exact, ZONE) == null,
+                "an active group revision still controls the effective deadline");
     }
 
     private static void homeworkReplay(String group, HomeworkTiming.Rule rule) {
