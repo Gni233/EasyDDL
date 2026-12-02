@@ -1242,7 +1242,7 @@ final class InboxStore extends SQLiteOpenHelper {
             else if (restored != null && restored.kind() == Intake.Kind.HOMEWORK) previous = restored;
             else if (liveHomework && (assignment == null || keyed == null
                     || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
-                previous = findHomework(database, sender, text, candidate, platform, web, learned, timestamp);
+                previous = findHomework(database, sender, text, candidate, platform, web, learned, timestamp, homeworkConversation);
             }
             if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK
                     && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
@@ -1832,21 +1832,32 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, boolean platform, boolean web,
-                               HomeworkPatterns.Rules learned, long now) {
+                               HomeworkPatterns.Rules learned, long now, String conversationKey) {
         var wanted = HomeworkMatch.describe(incoming.title(), incoming.link(), now,
                 List.of(new HomeworkMatch.Original(context, body, incoming.link(), platform, false, web)), learned);
         if (wanted.links().size() > 1 || wanted.links().isEmpty() && wanted.courses().isEmpty() && wanted.publications().isEmpty()) return null;
 
-        var candidates = homeworkProofs(db, learned, now - HomeworkMatch.TERM_WINDOW, 501);
+        boolean linkless = wanted.links().isEmpty();
+        boolean ucas = !linkless && CourseLinks.Provider.UCAS.accepts(incoming.link());
+        boolean inferConversation = linkless && !conversationKey.isEmpty();
+        var checked = ucas || inferConversation
+                ? CourseChatGroups.verifiedTargets(this.context, preferences.rule(), CourseChatGroups.roster(this.context)) : Map.<String, String>of();
+        String groupClass = checked.get(conversationKey);
+        var verifiedClass = groupClass == null ? Set.<String>of() : Set.of(groupClass);
+        var candidates = homeworkProofs(db, learned, now - HomeworkMatch.TERM_WINDOW, 501, checked);
         if (candidates.size() > 500) return null;
         long matched = -1;
         int strongest = 0;
         for (var candidate : candidates) {
             int score = HomeworkMatch.score(wanted, candidate.proof());
+            if (score == 0) continue;
+            if (linkless && !HomeworkMatch.verifiedClassAllows(candidate.assignmentAddress(), verifiedClass)) continue;
+            if (candidate.proof().links().isEmpty() && (ucas && !HomeworkMatch.verifiedClassAllows(incoming.link(), candidate.verifiedClasses())
+                    || linkless && !HomeworkMatch.verifiedClassesAgree(verifiedClass, candidate.verifiedClasses()))) continue;
             if (score > strongest) {
                 matched = candidate.id();
                 strongest = score;
-            } else if (score > 0 && score == strongest) matched = -1;
+            } else if (score == strongest) matched = -1;
         }
         return matched < 0 ? null : find(db, "id", Long.toString(matched));
     }
@@ -1860,12 +1871,18 @@ final class InboxStore extends SQLiteOpenHelper {
         return matches.size() == 1 ? find(database, "id", Long.toString(matches.get(0).id())) : null;
     }
 
-    private record StoredHomework(long id, HomeworkMatch.Proof proof) {}
+    private record StoredHomework(long id, String assignmentAddress, HomeworkMatch.Proof proof, Set<String> verifiedClasses) {}
 
     private static List<StoredHomework> homeworkProofs(SQLiteDatabase db, HomeworkPatterns.Rules learned, long since, int limit) {
+        return homeworkProofs(db, learned, since, limit, Map.of());
+    }
+
+    private static List<StoredHomework> homeworkProofs(SQLiteDatabase db, HomeworkPatterns.Rules learned, long since, int limit,
+                                                       Map<String, String> checkedGroups) {
         var candidates = new ArrayList<StoredHomework>();
         try (var rows = db.rawQuery("""
-                SELECT item.id, item.title, item.link, item.updated, original.context, original.body, original.link, original.source
+                SELECT item.id, item.title, item.link, item.updated, original.context, original.body, original.link,
+                       original.source, original.provenance, original.timestamp
                 FROM (
                     SELECT id, title, link, updated FROM entries
                     WHERE kind = 'HOMEWORK' AND demo = 0 AND updated >= ?
@@ -1880,14 +1897,19 @@ final class InboxStore extends SQLiteOpenHelper {
                 String link = rows.getString(2);
                 long updated = rows.getLong(3);
                 var originals = new ArrayList<HomeworkMatch.Original>();
+                var verifiedClasses = new LinkedHashSet<String>();
                 do {
                     var original = rows.getString(5);
                     String source = rows.getString(7);
                     boolean course = "CHAOXING".equals(source) && courseOriginal(original);
                     originals.add(new HomeworkMatch.Original(rows.getString(4), original, rows.getString(6), course, false, "WEB".equals(source)));
+                    if (!checkedGroups.isEmpty() && ("QQ".equals(source) || "WECHAT".equals(source)) && rows.getLong(9) >= since) {
+                        addVerifiedClasses(verifiedClasses, checkedGroups, rows.getString(8), rows.getLong(9));
+                    }
                     more = rows.moveToNext();
                 } while (more && rows.getLong(0) == id);
-                candidates.add(new StoredHomework(id, HomeworkMatch.describe(title, link, updated, originals, learned)));
+                var proof = HomeworkMatch.describe(title, link, updated, originals, learned);
+                candidates.add(new StoredHomework(id, link, proof, Set.copyOf(verifiedClasses)));
             }
         }
         return candidates;
@@ -3424,13 +3446,14 @@ final class InboxStore extends SQLiteOpenHelper {
         int merged = 0;
         database.beginTransaction();
         try {
-            var recent = homeworkProofs(database, learned, since, -1);
+            var checkedGroups = CourseChatGroups.verifiedTargets(context, intake, CourseChatGroups.roster(context));
+            var recent = homeworkProofs(database, learned, since, -1, checkedGroups);
             var courses = recent.stream().filter(candidate -> candidate.proof().course()).collect(java.util.stream.Collectors.toList());
             var sent = new LinkedHashMap<Long, Set<Long>>();
             var anchors = new LinkedHashSet<Long>();
             for (var candidate : recent) {
                 if (candidate.proof().course()) continue;
-                var choice = homeworkAnchor(candidate.proof(), courses);
+                var choice = homeworkAnchor(candidate, courses);
                 if (choice == null) continue;
                 String expected = verified.get(choice.id());
                 if (expected == null) continue;
@@ -3476,15 +3499,16 @@ final class InboxStore extends SQLiteOpenHelper {
         return merged;
     }
 
-    private static StoredHomework homeworkAnchor(HomeworkMatch.Proof notice, List<StoredHomework> courses) {
+    private static StoredHomework homeworkAnchor(StoredHomework notice, List<StoredHomework> courses) {
         StoredHomework direct = null;
         StoredHomework matching = null;
         int directCount = 0;
         int matches = 0;
         for (var course : courses) {
-            int score = HomeworkMatch.score(notice, course.proof());
+            int score = HomeworkMatch.score(notice.proof(), course.proof());
             if (score == 0) continue;
-            if (!notice.links().isEmpty() && !course.proof().links().isEmpty()) {
+            if (notice.proof().links().isEmpty() && !HomeworkMatch.verifiedClassAllows(course.assignmentAddress(), notice.verifiedClasses())) continue;
+            if (!notice.proof().links().isEmpty() && !course.proof().links().isEmpty()) {
                 direct = course;
                 directCount++;
             } else {

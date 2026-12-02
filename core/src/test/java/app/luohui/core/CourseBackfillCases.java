@@ -16,6 +16,7 @@ public final class CourseBackfillCases {
     private static final String CHAT = AgendaSource.groupKey(Intake.Source.QQ, GROUP);
 
     public static void main(String[] args) throws Exception {
+        verifyClassBoundaries();
         verifyRestoredRows();
         var notice = local(3, "@全体成员作业 2 已发布", null, null, GROUP, CHAT);
         var first = local(1, "期中作业", link(49, 31), null, GROUP, CHAT);
@@ -136,6 +137,19 @@ public final class CourseBackfillCases {
         require(!AgendaSource.conversationKey(Intake.Source.QQ, "same-id").equals(AgendaSource.conversationKey(Intake.Source.WECHAT, "same-id")),
                 "a reused conversation identifier never proves a different source");
         System.out.println("PASS open and closed assignment backfill, class evidence, deadline fallback, and ambiguity guards");
+    }
+
+    private static void verifyClassBoundaries() {
+        var expected = Set.of("882/49");
+        require(HomeworkMatch.verifiedClassAllows(link(49, 32), expected), "verified class can use its formal assignment");
+        require(!HomeworkMatch.verifiedClassAllows(link(50, 32), expected), "the same work number belongs to a different class");
+        require(!HomeworkMatch.verifiedClassAllows(link(49, 32).replace("&clazzId=49", ""), expected),
+                "a link with no class cannot inherit a verified linkless notice");
+        require(HomeworkMatch.verifiedClassAllows(link(50, 32), Set.of()), "unverified context keeps the existing evidence rules");
+        require(HomeworkMatch.verifiedClassesAgree(expected, Set.of("882/49"))
+                && !HomeworkMatch.verifiedClassesAgree(expected, Set.of("882/50"))
+                && !HomeworkMatch.verifiedClassesAgree(expected, Set.of("882/49", "882/50")),
+                "two linkless conversations need the same unambiguous verified class");
     }
 
     private static void verifyRestoredRows() {
