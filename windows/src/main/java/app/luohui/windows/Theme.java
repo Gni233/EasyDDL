@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.PaperColors;
+import app.luohui.core.Timeline;
 
 import java.awt.AlphaComposite;
 import java.awt.BorderLayout;
@@ -22,6 +23,8 @@ import java.awt.event.ActionListener;
 import java.awt.event.MouseWheelEvent;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.EnumMap;
+import java.util.List;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -35,27 +38,15 @@ import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.Timer;
 import javax.swing.UIManager;
+import javax.swing.plaf.BorderUIResource;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 
 final class Theme {
     private static final BufferedImage BRAND_ICON = loadIcon();
-    static final Color PAPER = new Color(PaperColors.PAPER);
-    static final Color RAIL = new Color(PaperColors.RAIL);
-    static final Color SURFACE = new Color(PaperColors.SURFACE);
-    static final Color PANEL = new Color(PaperColors.PANEL);
-    static final Color SELECTED = new Color(PaperColors.SELECTED);
-    static final Color EDGE = new Color(PaperColors.EDGE);
-    static final Color AXIS_LINE = new Color(PaperColors.AXIS);
-    static final Color HISTORY_LINE = new Color(PaperColors.PAST);
-    static final Color HISTORY_TEXT = new Color(PaperColors.PAST_TEXT);
-    static final Color INK = new Color(PaperColors.INK);
-    static final Color MUTED = new Color(PaperColors.MUTED);
-    static final Color PEACH = new Color(PaperColors.ACCENT);
-    static final Color MAROON = new Color(PaperColors.ACCENT_DARK);
-    static final Color OCHRE = new Color(PaperColors.OCHRE);
-    static final Color GREEN = new Color(PaperColors.GREEN);
-    static final Color TEAL = new Color(PaperColors.TEAL);
-    static final Color MAUVE = new Color(PaperColors.MAUVE);
+    static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, AXIS_LINE, HISTORY_LINE;
+    static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
+    private static Color onAccent;
+    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
 
@@ -63,14 +54,58 @@ final class Theme {
         return new Font("Microsoft YaHei UI", bold ? Font.BOLD : Font.PLAIN, size);
     }
 
-    static void install() {
-        for (String name : new String[]{"Label", "Button", "TextField", "TextArea", "ComboBox", "OptionPane", "List", "CheckBox"}) {
+    static void install(PaperColors.Palette palette) {
+        PAPER = new Color(palette.paper());
+        RAIL = new Color(palette.rail());
+        SURFACE = new Color(palette.surface());
+        PANEL = new Color(palette.panel());
+        SELECTED = new Color(palette.selected());
+        EDGE = new Color(palette.edge());
+        AXIS_LINE = new Color(palette.axis());
+        HISTORY_LINE = new Color(palette.past());
+        INK = new Color(palette.ink());
+        MUTED = new Color(palette.muted());
+        ACCENT = new Color(palette.accent());
+        ACCENT_TEXT = new Color(palette.accentText());
+        onAccent = new Color(palette.onAccent());
+        OCHRE = new Color(palette.ochre());
+        GREEN = new Color(palette.green());
+        TEAL = new Color(palette.teal());
+        MAUVE = new Color(palette.mauve());
+        for (var status : Timeline.DeadlineStatus.values()) DEADLINES.put(status, new Color(palette.deadline(status)));
+        for (String name : new String[]{"Label", "Button", "TextField", "PasswordField", "TextArea",
+                "ComboBox", "OptionPane", "List", "CheckBox", "RadioButton", "Menu", "MenuItem",
+                "RadioButtonMenuItem", "ToolTip", "PopupMenu"}) {
             UIManager.put(name + ".font", font(14, false));
             UIManager.put(name + ".foreground", INK);
-            UIManager.put(name + ".background", PAPER);
+            UIManager.put(name + ".background", SURFACE);
         }
+        for (String name : new String[]{"TextField", "PasswordField", "TextArea"}) {
+            UIManager.put(name + ".caretForeground", INK);
+            UIManager.put(name + ".selectionBackground", SELECTED);
+            UIManager.put(name + ".selectionForeground", INK);
+            UIManager.put(name + ".inactiveForeground", MUTED);
+            UIManager.put(name + ".inactiveBackground", RAIL);
+        }
+        for (String name : new String[]{"List", "ComboBox", "Menu", "MenuItem", "RadioButtonMenuItem"}) {
+            UIManager.put(name + ".selectionBackground", SELECTED);
+            UIManager.put(name + ".selectionForeground", INK);
+        }
+        for (String name : new String[]{"Button", "ComboBox", "CheckBox", "RadioButton"}) {
+            UIManager.put(name + ".gradient", List.of(0.0f, 0.0f, RAIL, RAIL, RAIL));
+        }
+        UIManager.put("Button.disabledText", MUTED);
+        UIManager.put("Button.select", SELECTED);
+        UIManager.put("Button.focus", ACCENT_TEXT);
+        UIManager.put("ComboBox.disabledForeground", MUTED);
+        UIManager.put("ComboBox.disabledBackground", RAIL);
+        UIManager.put("MenuItem.disabledForeground", MUTED);
+        UIManager.put("PopupMenu.border", new BorderUIResource.LineBorderUIResource(EDGE));
+        UIManager.put("ToolTip.border", new BorderUIResource.LineBorderUIResource(EDGE));
         UIManager.put("Panel.background", PAPER);
+        UIManager.put("Viewport.background", PAPER);
         UIManager.put("OptionPane.background", SURFACE);
+        UIManager.put("OptionPane.messageForeground", INK);
         UIManager.put("OptionPane.messageFont", font(14, false));
         UIManager.put("OptionPane.buttonFont", font(13, true));
         UIManager.put("OptionPane.cancelButtonText", "取消");
@@ -78,6 +113,8 @@ final class Theme {
         UIManager.put("OptionPane.yesButtonText", "确定");
         UIManager.put("OptionPane.noButtonText", "取消");
     }
+
+    static Color deadline(Timeline.DeadlineStatus status) { return DEADLINES.get(status); }
 
     static JLabel label(String value, int size, Color color, boolean bold) {
         JLabel label = new JLabel(value);
@@ -107,8 +144,8 @@ final class Theme {
         button.setContentAreaFilled(false);
         button.setOpaque(false);
         button.setFocusPainted(false);
-        button.setForeground(primary ? SURFACE : INK);
-        button.setBackground(primary ? PEACH : SURFACE);
+        button.setForeground(primary ? onAccent : INK);
+        button.setBackground(primary ? ACCENT : SURFACE);
         button.addActionListener(action);
         return button;
     }
@@ -150,8 +187,8 @@ final class Theme {
         private Color fill() {
             var model = getModel();
             if (!isEnabled()) return getBackground();
-            if (model.isPressed() && model.isArmed()) return primary ? MAROON : SELECTED;
-            if (model.isRollover()) return primary ? blend(PEACH, MAROON, .45f) : RAIL;
+            if (model.isPressed() && model.isArmed()) return primary ? ACCENT_TEXT : SELECTED;
+            if (model.isRollover()) return primary ? blend(ACCENT, ACCENT_TEXT, .45f) : RAIL;
             return getBackground();
         }
 
@@ -176,7 +213,7 @@ final class Theme {
             visible = fill;
             g.setColor(fill);
             g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
-            g.setColor(hasFocus() ? MAROON : primary ? fill : EDGE);
+            g.setColor(hasFocus() ? (primary ? onAccent : ACCENT_TEXT) : primary ? fill : EDGE);
             g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
             g.dispose();
             super.paintComponent(canvas);
@@ -391,7 +428,7 @@ final class Theme {
                 int height = horizontal ? thickness : bounds.height - 4;
                 var g = (Graphics2D) canvas.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(isDragging ? PEACH : isThumbRollover() || contrast ? MUTED : blend(EDGE, AXIS_LINE, .68f));
+                g.setColor(isDragging ? ACCENT : isThumbRollover() || contrast ? MUTED : blend(EDGE, AXIS_LINE, .68f));
                 g.fillRoundRect(x, y, width, height, thickness, thickness);
                 g.dispose();
             }
@@ -428,7 +465,7 @@ final class Theme {
 
     static Color type(Kind kind) {
         return switch (kind) {
-            case HOMEWORK -> MAROON;
+            case HOMEWORK -> ACCENT_TEXT;
             case EVENT -> OCHRE;
             case REFERENCE -> TEAL;
             case OTHER, SCHEDULE -> MAUVE;
