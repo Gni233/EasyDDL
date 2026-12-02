@@ -952,7 +952,8 @@ public final class MainActivity extends Activity {
         if (dateScroll == null) return;
         allDates.setVisibility(dayFilter == null ? View.GONE : View.VISIBLE);
         dateScroll.setVisibility(days.isEmpty() ? View.GONE : View.VISIBLE);
-        boolean newStrip = dateStrip.getChildCount() == 0;
+        // A queued store refresh can rebuild the strip before its first layout restores the saved offset.
+        boolean newStrip = dateStrip.getChildCount() == 0 || !dateScroll.isLaidOut();
         int oldX = newStrip ? axisScroll : dateScroll.getScrollX();
         boolean positionChanged = !newStrip && !days.equals(previousDays);
         var previousLayout = dateLayout;
