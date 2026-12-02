@@ -93,8 +93,13 @@ public final class HomeworkTiming {
     }
 
     public static List<Sample> samples(String assignment, Collection<HomeworkDates.Evidence> originals, long since, ZoneId zone) {
+        return samples(assignment, originals, null, since, zone);
+    }
+
+    public static List<Sample> samples(String assignment, Collection<HomeworkDates.Evidence> originals, Long verifiedDetailDeadline,
+                                       long since, ZoneId zone) {
         if (assignment == null || originals.stream().noneMatch(evidence -> !evidence.group().isEmpty() && evidence.observedAt() >= since)) return List.of();
-        Long reference = HomeworkDates.learningReference(originals, zone);
+        Long reference = HomeworkDates.learningReference(originals, verifiedDetailDeadline, zone);
         if (reference == null) return List.of();
         var result = new ArrayList<Sample>();
         for (var evidence : distinctHomeworkNotices(originals)) {
@@ -140,11 +145,22 @@ public final class HomeworkTiming {
         return grouped.entrySet().stream().filter(entry -> {
             var readings = entry.getValue();
             if (readings.stream().anyMatch(sample -> disagrees(sample, zone))) return false;
-            var exact = readings.stream().filter(sample -> sample.reported.time() != null).collect(Collectors.toList());
-            return exact.stream().map(Sample::assignment).distinct().count() >= 2
-                    && exact.stream().mapToLong(Sample::reference).distinct().count() >= 2;
+            return independentExamples(readings);
         }).map(java.util.Map.Entry::getKey).sorted(Comparator.comparing(Rule::marker).thenComparing(Rule::group)).limit(LIMIT)
                 .collect(Collectors.toList());
+    }
+
+    private static boolean independentExamples(List<Sample> readings) {
+        for (int first = 0; first < readings.size(); first++) {
+            var earlier = readings.get(first);
+            if (earlier.reported.exactTime() == null) continue;
+            for (int other = first + 1; other < readings.size(); other++) {
+                var later = readings.get(other);
+                if (later.reported.exactTime() != null && earlier.reference != later.reference
+                        && CourseLinks.assignmentMatch(earlier.assignment, later.assignment) == 0) return true;
+            }
+        }
+        return false;
     }
 
     static Set<Rule> conflicts(Collection<Sample> samples, ZoneId zone) {

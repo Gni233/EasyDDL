@@ -163,15 +163,25 @@ public final class HomeworkDates {
         return left.day().equals(right.day()) && (left.time() == null || right.time() == null || Objects.equals(left.time(), right.time()));
     }
 
-    static Long learningReference(Collection<Evidence> originals, ZoneId zone) {
+    static Long learningReference(Collection<Evidence> originals, Long detailDeadline, ZoneId zone) {
         var current = formal(originals, zone);
-        if (current == null || current.conflict() || current.date().exactTime() == null) return null;
+        if (current != null && current.conflict()) return null;
+        var reference = current == null ? null : current.date();
+        if (detailDeadline != null) reference = fromTime(detailDeadline, false, zone);
+        if (reference == null || reference.exactTime() == null || reference.exactTime() <= 0) return null;
+        boolean hasLocalCourse = false;
         for (var original : originals) {
             if (original.source() != ItemRules.Source.CHAOXING) continue;
+            hasLocalCourse = true;
             var date = listDate(original.body(), original.observedAt(), zone);
-            if (date != null && !compatible(date, current.date())) return null;
+            if (date != null && !compatible(date, reference)) return null;
         }
-        return current.date().exactTime();
+        if (!hasLocalCourse) return null;
+        if (detailDeadline != null) {
+            var revision = revisionDecision(originals, zone);
+            if (revision != null && (revision.conflict() || !compatible(revision.date(), reference))) return null;
+        }
+        return reference.exactTime();
     }
 
     public static Date resolve(Collection<Evidence> evidence, String overview, long updated, ZoneId zone,
