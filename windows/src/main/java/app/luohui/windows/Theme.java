@@ -104,6 +104,8 @@ final class Theme {
         UIManager.put("ToolTip.border", new BorderUIResource.LineBorderUIResource(EDGE));
         UIManager.put("Panel.background", PAPER);
         UIManager.put("Viewport.background", PAPER);
+        UIManager.put("SplitPane.background", PAPER);
+        UIManager.put("SplitPaneDivider.draggingColor", SELECTED);
         UIManager.put("OptionPane.background", SURFACE);
         UIManager.put("OptionPane.messageForeground", INK);
         UIManager.put("OptionPane.messageFont", font(14, false));
