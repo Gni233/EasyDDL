@@ -5,10 +5,14 @@ using System.Windows.Forms;
 internal static class EasyDdlAppearance
 {
     private static readonly bool Dark = Environment.GetEnvironmentVariable("EASYDDL_APPEARANCE") == "dark";
-    private static readonly Color Surface = Dark ? Color.FromArgb(0x1a, 0x22, 0x30) : Color.White;
-    private static readonly Color Fill = Dark ? Color.FromArgb(0x28, 0x34, 0x48) : Color.FromArgb(0xf5, 0xf7, 0xfa);
-    private static readonly Color Ink = Dark ? Color.FromArgb(0xf1, 0xf4, 0xfa) : Color.FromArgb(0x17, 0x20, 0x33);
-    private static readonly Color Border = Dark ? Color.FromArgb(0x3e, 0x4b, 0x61) : Color.FromArgb(0xd3, 0xdb, 0xe7);
+    private static readonly Color Surface = Gray(Dark ? 0x1c : 0xff);
+    private static readonly Color Fill = Gray(Dark ? 0x2b : 0xf7);
+    private static readonly Color Ink = Gray(Dark ? 0xf2 : 0x18);
+    private static readonly Color Border = Gray(Dark ? 0x42 : 0xd9);
+    private static readonly Color Hover = Gray(Dark ? 0x37 : 0xe8);
+    private static readonly Color Pressed = Gray(Dark ? 0x42 : 0xd9);
+
+    private static Color Gray(int shade) { return Color.FromArgb(shade, shade, shade); }
 
     internal static void Apply(Form window)
     {
@@ -34,6 +38,8 @@ internal static class EasyDdlAppearance
                 button.BackColor = Fill;
                 button.ForeColor = Ink;
                 button.FlatAppearance.BorderColor = Border;
+                button.FlatAppearance.MouseOverBackColor = Hover;
+                button.FlatAppearance.MouseDownBackColor = Pressed;
             }
             else if (control is TextBoxBase || control is Label || control is CheckBox)
             {

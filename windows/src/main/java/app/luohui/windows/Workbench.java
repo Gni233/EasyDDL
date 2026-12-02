@@ -223,7 +223,7 @@ public final class Workbench {
     });
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
-    private final List<JLabel> detailDeadlineColors = new ArrayList<>();
+    private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
     private CourseRoster itemRoster;
@@ -369,10 +369,10 @@ public final class Workbench {
     }
 
     private static void writeWindowsIcon(Path destination) throws IOException {
-        int[] sizes = {16, 24, 32, 48, 64, 96, 128, 256};
-        var directory = ByteBuffer.allocate(6 + 16 * sizes.length).order(ByteOrder.LITTLE_ENDIAN);
-        directory.putShort((short) 0).putShort((short) 1).putShort((short) sizes.length);
-        var frames = new ArrayList<byte[]>(sizes.length);
+        var sizes = WINDOWS_ICON_SIZES;
+        var directory = ByteBuffer.allocate(6 + 16 * sizes.size()).order(ByteOrder.LITTLE_ENDIAN);
+        directory.putShort((short) 0).putShort((short) 1).putShort((short) sizes.size());
+        var frames = new ArrayList<byte[]>(sizes.size());
         int offset = directory.capacity();
         for (int size : sizes) {
             var png = new ByteArrayOutputStream();
@@ -417,7 +417,7 @@ public final class Workbench {
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         watchGitHubReturn(frame);
-        frame.setIconImages(List.of(icon(16), icon(32), icon(48), icon(64), icon(128)));
+        frame.setIconImages(windowIcons());
         frame.setSize(1190, 760);
         frame.setMinimumSize(new Dimension(840, 575));
         frame.setLocationRelativeTo(null);
@@ -603,7 +603,7 @@ public final class Workbench {
         JPanel header = column(PAPER);
         JPanel top = panel(PAPER);
         JPanel brand = panel(PAPER);
-        brand.add(new JLabel(new ImageIcon(icon(28))), BorderLayout.WEST);
+        brand.add(new JLabel(new ImageIcon(brandIcon())), BorderLayout.WEST);
         JLabel title = label("EasyDDL", 19, INK, true);
         title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
         brand.add(title);
@@ -1119,7 +1119,8 @@ public final class Workbench {
         for (Item item : items) {
             state = state.prominentWith(deadlineStatus(item, point(item), now));
         }
-        component.setForeground(deadline(state));
+        if (component instanceof DeadlineCaption caption) caption.color(state);
+        else component.setForeground(deadline(state));
         if (component instanceof DateNode date) {
             date.tone = state;
             date.repaint();
@@ -1132,7 +1133,7 @@ public final class Workbench {
     }
 
     private JLabel detailDeadlineCaption(String text, int size, boolean bold, Item item) {
-        var caption = label(text, size, deadline(deadlineStatus(item, point(item), System.currentTimeMillis())), bold);
+        var caption = new DeadlineCaption(text, size, bold, deadlineStatus(item, point(item), System.currentTimeMillis()));
         detailDeadlineColors.add(caption);
         return caption;
     }
@@ -1141,8 +1142,8 @@ public final class Workbench {
         axisDeadlineColors.forEach((component, items) -> colorAxisDeadline(component, items, now));
         var shown = inbox.item(selected);
         if (shown != null && !detailDeadlineColors.isEmpty()) {
-            Color color = deadline(deadlineStatus(shown, point(shown), now));
-            detailDeadlineColors.forEach(label -> label.setForeground(color));
+            var state = deadlineStatus(shown, point(shown), now);
+            detailDeadlineColors.forEach(label -> label.color(state));
         }
         list.repaint();
     }
@@ -1407,7 +1408,7 @@ public final class Workbench {
         String date = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE
                 : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
-        add(meta, label(withCourseOpenAction(item, caption), 11, deadline(stateColor), stateColor == Timeline.DeadlineStatus.URGENT), 0);
+        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 11, stateColor == Timeline.DeadlineStatus.URGENT, stateColor), 0);
         row.add(meta);
         return row;
     }
@@ -6569,7 +6570,7 @@ public final class Workbench {
         preview.setLayout(new java.awt.GridLayout(2, 1));
         String title = title(item);
         preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, INK, true));
-        var caption = label(timing, 11, MUTED, false);
+        var caption = new DeadlineCaption(timing, 11, false, Timeline.DeadlineStatus.UNDATED);
         setAxisDeadlineColor(caption, List.of(item));
         preview.add(caption);
         preview.getAccessibleContext().setAccessibleName("打开事项 " + title + "，" + timing);
@@ -6634,13 +6635,18 @@ public final class Workbench {
             }
             boolean today = label.equals("今天");
             int radius = active || today ? 5 : day.count() > 0 ? 4 : 3;
+            Color backing = deadlineBackground(tone);
             g.setColor(tone == null ? getForeground() : deadlineMark(tone));
             g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
-            if (tone == Timeline.DeadlineStatus.FUTURE) {
-                g.setColor(getForeground());
+            if (backing != null) {
+                g.setColor(backing);
                 g.drawOval(x - radius, 21 - radius, radius * 2, radius * 2);
             }
             g.setFont(font(13, true));
+            if (backing != null && isEnabled()) {
+                int width = Math.min(g.getFontMetrics().stringWidth(label) + 6, getWidth() - x - 5);
+                paintDeadlineBacking(g, backing, x + 5, 2, width, 17);
+            }
             g.setColor(isEnabled() ? getForeground() : today ? ACCENT_TEXT : MUTED);
             g.drawString(label, x + 8, 17);
             g.dispose();

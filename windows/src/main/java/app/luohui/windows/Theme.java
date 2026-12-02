@@ -14,10 +14,12 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Image;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
+import java.awt.image.BaseMultiResolutionImage;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.awt.event.MouseWheelEvent;
@@ -25,16 +27,19 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.Icon;
+import javax.swing.ImageIcon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
 import javax.swing.JTextArea;
 import javax.swing.Timer;
 import javax.swing.UIManager;
@@ -43,11 +48,15 @@ import javax.swing.plaf.basic.BasicScrollBarUI;
 
 final class Theme {
     private static final BufferedImage BRAND_ICON = loadIcon();
+    private static final ConcurrentHashMap<Integer, BufferedImage> ICON_RASTERS = new ConcurrentHashMap<>();
+    static final List<Integer> WINDOWS_ICON_SIZES =
+            List.of(16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 160, 192, 256);
     static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, AXIS_LINE, HISTORY_LINE;
     static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
     private static Color onAccent;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_BACKGROUNDS = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
 
@@ -76,6 +85,8 @@ final class Theme {
         for (var status : Timeline.DeadlineStatus.values()) {
             DEADLINES.put(status, new Color(palette.deadline(status)));
             DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
+            int background = palette.deadlineBackground(status);
+            DEADLINE_BACKGROUNDS.put(status, background == 0 ? null : new Color(background));
         }
         for (String name : new String[]{"Label", "Button", "TextField", "PasswordField", "TextArea",
                 "ComboBox", "OptionPane", "List", "CheckBox", "RadioButton", "Menu", "MenuItem",
@@ -121,6 +132,8 @@ final class Theme {
     }
 
     static Color deadline(Timeline.DeadlineStatus status) { return DEADLINES.get(status); }
+
+    static Color deadlineBackground(Timeline.DeadlineStatus status) { return DEADLINE_BACKGROUNDS.get(status); }
     static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
 
     static JLabel label(String value, int size, Color color, boolean bold) {
@@ -129,6 +142,44 @@ final class Theme {
         label.setFont(font(size, bold));
         label.setForeground(color);
         return label;
+    }
+
+    static void paintDeadlineBacking(Graphics canvas, Color color, int x, int y, int width, int height) {
+        var graphics = (Graphics2D) canvas.create();
+        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        graphics.setColor(color);
+        graphics.fillRoundRect(x, y, width, height, 5, 5);
+        graphics.dispose();
+    }
+
+    static final class DeadlineCaption extends JLabel {
+        private Color backing;
+
+        DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status) {
+            super(text);
+            putClientProperty("html.disable", true);
+            setFont(font(size, bold));
+            setBorder(BorderFactory.createEmptyBorder(0, 3, 0, 3));
+            color(status);
+        }
+
+        void color(Timeline.DeadlineStatus status) {
+            backing = deadlineBackground(status);
+            setForeground(deadline(status));
+            repaint();
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            if (backing != null && !getText().isEmpty()) {
+                var view = new Rectangle(3, 0, Math.max(0, getWidth() - 6), getHeight());
+                var text = new Rectangle();
+                SwingUtilities.layoutCompoundLabel(this, canvas.getFontMetrics(getFont()), getText(), null,
+                        getVerticalAlignment(), getHorizontalAlignment(), getVerticalTextPosition(), getHorizontalTextPosition(),
+                        view, new Rectangle(), text, 0);
+                paintDeadlineBacking(canvas, backing, text.x - 3, text.y + 1, text.width + 6, text.height - 2);
+            }
+            super.paintComponent(canvas);
+        }
     }
 
     static JTextArea area(String value, int rows) {
@@ -194,8 +245,8 @@ final class Theme {
         private Color fill() {
             var model = getModel();
             if (!isEnabled()) return getBackground();
-            if (model.isPressed() && model.isArmed()) return primary ? ACCENT_TEXT : SELECTED;
-            if (model.isRollover()) return primary ? blend(ACCENT, ACCENT_TEXT, .45f) : RAIL;
+            if (model.isPressed() && model.isArmed()) return primary ? blend(ACCENT, onAccent, .20f) : SELECTED;
+            if (model.isRollover()) return primary ? blend(ACCENT, onAccent, .11f) : RAIL;
             return getBackground();
         }
 
@@ -480,12 +531,24 @@ final class Theme {
     }
 
     static BufferedImage icon(int size) {
+        return ICON_RASTERS.computeIfAbsent(size, Theme::resizeIcon);
+    }
+
+    private static BufferedImage resizeIcon(int size) {
+        Image scaled = BRAND_ICON.getScaledInstance(size, size, Image.SCALE_AREA_AVERAGING);
         var image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
         var graphics = image.createGraphics();
-        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-        graphics.drawImage(BRAND_ICON, 0, 0, size, size, null);
+        graphics.drawImage(new ImageIcon(scaled).getImage(), 0, 0, null);
         graphics.dispose();
         return image;
+    }
+
+    static Image brandIcon() {
+        return new BaseMultiResolutionImage(icon(28), icon(35), icon(42), icon(49), icon(56), icon(84));
+    }
+
+    static List<Image> windowIcons() {
+        return WINDOWS_ICON_SIZES.stream().<Image>map(Theme::icon).toList();
     }
 
     private static BufferedImage loadIcon() {
