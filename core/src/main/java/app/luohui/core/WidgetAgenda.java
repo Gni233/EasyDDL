@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -49,13 +50,13 @@ public final class WidgetAgenda {
             rows.add(row);
             if (rows.size() == ITEM_LIMIT) break;
         }
-        return List.copyOf(rows);
+        return Collections.unmodifiableList(rows);
     }
 
     private static Row row(Candidate candidate, LocalDate today, long now, ZoneId zone) {
         if (candidate == null || candidate.done || candidate.submitted || candidate.sample
                 || candidate.ref == null || candidate.ref.id() <= 0
-                || candidate.ref.evidenceKey() == null || candidate.ref.evidenceKey().isBlank()
+                || singleLine(candidate.ref.evidenceKey()).isEmpty()
                 || candidate.kind == null || candidate.status == null) return null;
         var deadline = DeadlinePresentation.eligible(candidate.kind, candidate.status, candidate.needsReview, null, candidate.deadline);
         if (deadline == null || deadline.approximate()) return null;
@@ -75,6 +76,6 @@ public final class WidgetAgenda {
     }
 
     private static String singleLine(String text) {
-        return text == null ? "" : WHITESPACE.matcher(text).replaceAll(" ").strip();
+        return text == null ? "" : WHITESPACE.matcher(text).replaceAll(" ").trim();
     }
 }
