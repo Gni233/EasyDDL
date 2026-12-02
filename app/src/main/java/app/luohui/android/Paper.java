@@ -48,30 +48,36 @@ final class Paper {
     }
 
     TextView deadlineText(CharSequence value, int size, Timeline.DeadlineStatus status, boolean bold) {
-        int background = colors.deadlineBackground(status);
-        if (background == 0) return text(value, size, colors.deadline(status), bold);
-        int horizontal = dp(3);
+        float radius = dp(6) / 2f;
         TextView text = new TextView(context) {
-            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
 
             @Override protected void onDraw(Canvas canvas) {
                 var layout = getLayout();
-                if (layout != null) {
-                    fill.setColor(background);
+                if (layout != null && layout.getLineCount() > 0) {
                     var metrics = getPaint().getFontMetrics();
-                    for (int line = 0; line < layout.getLineCount(); line++) {
-                        float x = getCompoundPaddingLeft() + layout.getLineLeft(line);
-                        float right = getCompoundPaddingLeft() + layout.getLineRight(line);
-                        float baseline = getTotalPaddingTop() + layout.getLineBaseline(line);
-                        canvas.drawRoundRect(x - horizontal, baseline + metrics.ascent, Math.min(getWidth(), right + horizontal),
-                                baseline + metrics.descent, dp(3), dp(3), fill);
-                    }
+                    float x = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? getWidth() - radius : radius;
+                    float y = getTotalPaddingTop() + layout.getLineBaseline(0) + (metrics.ascent + metrics.descent) / 2;
+                    deadlineDot(canvas, marker, x, y, radius, status);
                 }
                 super.onDraw(canvas);
             }
         };
-        text.setPadding(horizontal, 0, horizontal, 0);
-        return styleText(text, value, size, colors.deadline(status), bold);
+        text.setPaddingRelative(dp(11), 0, 0, 0);
+        return styleText(text, value, size, status == Timeline.DeadlineStatus.PAST ? colors.pastText() : colors.muted(), bold);
+    }
+
+    void deadlineDot(Canvas canvas, Paint paint, float x, float y, float radius, Timeline.DeadlineStatus status) {
+        paint.setColor(colors.deadlineMark(status));
+        canvas.drawCircle(x, y, radius, paint);
+        if (status == Timeline.DeadlineStatus.FUTURE && colors == PaperColors.LIGHT) {
+            float stroke = Math.max(1, dp(1));
+            paint.setColor(colors.axis());
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(stroke);
+            canvas.drawCircle(x, y, radius - stroke / 2, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
     }
 
     private TextView styleText(TextView text, CharSequence value, int size, int color, boolean bold) {

@@ -936,8 +936,7 @@ public final class MainActivity extends Activity {
             var item = visible.get(i);
             var point = point(item);
             if (i > 0) ui.line(timeline, 0);
-            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12,
-                    ui.colors.deadline(Timeline.DeadlineStatus.UNDATED), true), 4);
+            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12, ui.colors.muted(), true), 4);
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
@@ -1046,7 +1045,7 @@ public final class MainActivity extends Activity {
             updateTodayShortcut(0, 0);
             return;
         }
-        int width = ui.dp(AXIS_DAY);
+        int width = axisDayWidth();
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
         int rowHeight = axisRowHeight();
         int axisY = 24 + layout.upperRows() * rowHeight;
@@ -1102,6 +1101,17 @@ public final class MainActivity extends Activity {
 
     private int axisRowHeight() {
         return Math.round(AXIS_ROW * Math.max(1f, getResources().getConfiguration().fontScale));
+    }
+
+    private float axisDateTextSize() {
+        return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12,
+                getResources().getDisplayMetrics());
+    }
+
+    private int axisDayWidth() {
+        var measure = new Paint(Paint.ANTI_ALIAS_FLAG);
+        measure.setTextSize(axisDateTextSize());
+        return Math.max(ui.dp(AXIS_DAY), ui.dp(AXIS_DOT + 7) + (int) Math.ceil(measure.measureText("12月28日")));
     }
 
     private void scheduleDateRows() {
@@ -1223,7 +1233,7 @@ public final class MainActivity extends Activity {
                     completed.get(0).general().status()) + " · " + title(completed.get(0)) : "已处理 " + completed.size();
             var status = completed.stream().allMatch(item -> deadlineStatus(item, point(item)) == Timeline.DeadlineStatus.COMPLETED)
                     ? Timeline.DeadlineStatus.COMPLETED : Timeline.DeadlineStatus.PAST;
-            TextView trace = ui.text(text, 10, ui.colors.deadline(status), false);
+            TextView trace = ui.deadlineText(text, 10, status, false);
             trace.setGravity(Gravity.CENTER_VERTICAL);
             trace.setSingleLine(true);
             trace.setEllipsize(TextUtils.TruncateAt.END);
@@ -1340,32 +1350,12 @@ public final class MainActivity extends Activity {
                 }
                 boolean current = day.date().equals(today);
                 float radius = ui.dp(current || selected ? 5 : day.count() > 0 ? 4 : 3);
-                int mark = tone != null ? ui.colors.deadlineMark(tone)
-                        : current || selected ? ui.colors.deadlineMark(Timeline.DeadlineStatus.UNDATED) : ui.colors.past();
-                paint.setColor(mark);
-                canvas.drawCircle(x, ui.dp(22), radius, paint);
-                int backdrop = ui.colors.deadlineBackground(tone);
-                if (backdrop != 0) {
-                    paint.setColor(ui.colors.muted());
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(Math.max(1, ui.dp(1)));
-                    canvas.drawCircle(x, ui.dp(22), radius, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                }
+                var status = tone != null ? tone : current || selected ? Timeline.DeadlineStatus.UNDATED : Timeline.DeadlineStatus.PAST;
+                ui.deadlineDot(canvas, paint, x, ui.dp(22), radius, status);
                 paint.setTextAlign(Paint.Align.LEFT);
-                paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
-                float textX = x + ui.dp(6);
-                float textY = ui.dp(18);
-                if (backdrop != 0) {
-                    paint.setColor(backdrop);
-                    var metrics = paint.getFontMetrics();
-                    canvas.drawRoundRect(textX - ui.dp(2), textY + metrics.ascent,
-                            Math.min(getWidth(), textX + paint.measureText(date) + ui.dp(2)), textY + metrics.descent,
-                            ui.dp(3), ui.dp(3), paint);
-                }
-                paint.setColor(tone != null ? ui.colors.deadline(tone)
-                        : current ? ui.colors.accentText() : ui.colors.muted());
-                canvas.drawText(date, textX, textY, paint);
+                paint.setTextSize(axisDateTextSize());
+                paint.setColor(current || selected ? ui.colors.ink() : ui.colors.muted());
+                canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
             }
         };
         marker.setContentDescription(date + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
@@ -1392,7 +1382,7 @@ public final class MainActivity extends Activity {
         container.setMinimumHeight(ui.dp(58));
         container.setBackground(ui.touchSurface(ui.colors.paper(), 7));
         String status = dateUnconfirmed(item) ? "待确认" : change;
-        TextView title = ui.text(title(item), 16, ui.colors.ink(), true);
+        TextView title = ui.text(title(item), 15, ui.colors.ink(), true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
@@ -1438,20 +1428,19 @@ public final class MainActivity extends Activity {
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
         var status = deadlineStatus(entry, point(entry));
-        int timingColor = ui.colors.deadline(status);
         openCourseActions = CourseChecks.openActions(getFilesDir().toPath(), System.currentTimeMillis(), ZoneId.systemDefault());
         String courseAction = courseAction(entry);
         boolean originalDeadline = !courseAction.isEmpty() && status == Timeline.DeadlineStatus.PAST;
-        ui.add(body, ui.text(title(entry), 27, ui.colors.ink(), true), 0);
+        ui.add(body, ui.text(title(entry), 23, ui.colors.ink(), true), 0);
         String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
-        if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.accentText(), true), 6);
+        if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.muted(), false), 6);
         if (!cancelled && entry.general().allDay() != null) {
-            ui.add(body, ui.deadlineText(entry.general().allDay() + "  全天", 16, status, true), 11);
+            ui.add(body, ui.deadlineText(entry.general().allDay() + "  全天", 15, status, false), 11);
         } else if (!cancelled && entry.correctedDeadline() != null) {
             var correction = entry.correctedDeadline();
             var zone = ZoneId.systemDefault();
-            ui.add(body, ui.deadlineText("截止  " + DeadlineEdit.display(correction, zone), 16, status, true), 11);
+            ui.add(body, ui.deadlineText("截止  " + DeadlineEdit.display(correction, zone), 15, status, false), 11);
             var source = entry.due() == null ? store.recoveredDeadline(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
             String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
@@ -1459,22 +1448,22 @@ public final class MainActivity extends Activity {
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : originalDeadline ? "原截止  " : "截止  ";
-            ui.add(body, ui.deadlineText(deadline + Reminders.date(entry.due()), 16, status, true), 11);
+            ui.add(body, ui.deadlineText(deadline + Reminders.date(entry.due()), 15, status, false), 11);
             addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
             if (originalDeadline && when.startsWith("截止")) when = "原" + when;
-            ui.add(body, ui.deadlineText(when, 16, status, true), 11);
+            ui.add(body, ui.deadlineText(when, 15, status, false), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
             if (found.exactTime() != null) addDetailReminder(body, entry);
         } else if (!cancelled && !entry.general().status().awaitingDeadline() && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
-            ui.add(body, ui.text("截止时间待确认", 13, timingColor, false), 11);
+            ui.add(body, ui.deadlineText("截止时间待确认", 13, status, false), 11);
         }
-        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.text(entry.general().status().label, 13, timingColor, false), 6);
-        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.text(Timeline.APP_DEADLINE_CONFLICT, 13, timingColor, false), 6);
-        else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, timingColor, true), 6);
+        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.deadlineText(entry.general().status().label, 13, status, false), 6);
+        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.deadlineText(Timeline.APP_DEADLINE_CONFLICT, 13, status, false), 6);
+        else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, ui.colors.muted(), false), 6);
 
         Button primary = null;
         if (!entry.general().status().sourceClosed() && entry.link() != null) {

@@ -53,10 +53,8 @@ final class Theme {
             List.of(16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 160, 192, 256);
     static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, AXIS_LINE, HISTORY_LINE;
     static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
-    private static Color onAccent;
-    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static Color onAccent, pastCaption;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
-    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_BACKGROUNDS = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
 
@@ -78,15 +76,13 @@ final class Theme {
         ACCENT = new Color(palette.accent());
         ACCENT_TEXT = new Color(palette.accentText());
         onAccent = new Color(palette.onAccent());
+        pastCaption = new Color(palette.pastText());
         OCHRE = new Color(palette.ochre());
         GREEN = new Color(palette.green());
         TEAL = new Color(palette.teal());
         MAUVE = new Color(palette.mauve());
         for (var status : Timeline.DeadlineStatus.values()) {
-            DEADLINES.put(status, new Color(palette.deadline(status)));
             DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
-            int background = palette.deadlineBackground(status);
-            DEADLINE_BACKGROUNDS.put(status, background == 0 ? null : new Color(background));
         }
         for (String name : new String[]{"Label", "Button", "TextField", "PasswordField", "TextArea",
                 "ComboBox", "OptionPane", "List", "CheckBox", "RadioButton", "Menu", "MenuItem",
@@ -131,9 +127,6 @@ final class Theme {
         UIManager.put("OptionPane.noButtonText", "取消");
     }
 
-    static Color deadline(Timeline.DeadlineStatus status) { return DEADLINES.get(status); }
-
-    static Color deadlineBackground(Timeline.DeadlineStatus status) { return DEADLINE_BACKGROUNDS.get(status); }
     static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
 
     static JLabel label(String value, int size, Color color, boolean bold) {
@@ -144,41 +137,33 @@ final class Theme {
         return label;
     }
 
-    static void paintDeadlineBacking(Graphics canvas, Color color, int x, int y, int width, int height) {
-        var graphics = (Graphics2D) canvas.create();
-        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        graphics.setColor(color);
-        graphics.fillRoundRect(x, y, width, height, 5, 5);
-        graphics.dispose();
-    }
-
     static final class DeadlineCaption extends JLabel {
-        private Color backing;
+        private Color mark;
 
         DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status) {
             super(text);
             putClientProperty("html.disable", true);
             setFont(font(size, bold));
-            setBorder(BorderFactory.createEmptyBorder(0, 3, 0, 3));
+            setIconTextGap(7);
+            setIcon(new Icon() {
+                @Override public int getIconWidth() { return 7; }
+                @Override public int getIconHeight() { return 7; }
+
+                @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
+                    var graphics = (Graphics2D) canvas.create();
+                    graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    graphics.setColor(mark);
+                    graphics.fillOval(x, y, getIconWidth(), getIconHeight());
+                    graphics.dispose();
+                }
+            });
             color(status);
         }
 
         void color(Timeline.DeadlineStatus status) {
-            backing = deadlineBackground(status);
-            setForeground(deadline(status));
+            mark = deadlineMark(status);
+            setForeground(status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
             repaint();
-        }
-
-        @Override protected void paintComponent(Graphics canvas) {
-            if (backing != null && !getText().isEmpty()) {
-                var view = new Rectangle(3, 0, Math.max(0, getWidth() - 6), getHeight());
-                var text = new Rectangle();
-                SwingUtilities.layoutCompoundLabel(this, canvas.getFontMetrics(getFont()), getText(), null,
-                        getVerticalAlignment(), getHorizontalAlignment(), getVerticalTextPosition(), getHorizontalTextPosition(),
-                        view, new Rectangle(), text, 0);
-                paintDeadlineBacking(canvas, backing, text.x - 3, text.y + 1, text.width + 6, text.height - 2);
-            }
-            super.paintComponent(canvas);
         }
     }
 

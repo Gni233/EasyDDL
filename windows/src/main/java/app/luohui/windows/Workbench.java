@@ -224,6 +224,7 @@ public final class Workbench {
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
     private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
+    private long shownDetail = -1;
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
     private CourseRoster itemRoster;
@@ -711,7 +712,7 @@ public final class Workbench {
         });
         JScrollPane detailScroll = scroll(details);
         installWheelNavigation(detailScroll, false);
-        detailScroll.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, EDGE));
+        detailScroll.setBorder(null);
         detailScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         detailScroll.getViewport().setBackground(SURFACE);
         details.addComponentListener(new ComponentAdapter() {
@@ -1120,7 +1121,6 @@ public final class Workbench {
             state = state.prominentWith(deadlineStatus(item, point(item), now));
         }
         if (component instanceof DeadlineCaption caption) caption.color(state);
-        else component.setForeground(deadline(state));
         if (component instanceof DateNode date) {
             date.tone = state;
             date.repaint();
@@ -1392,35 +1392,45 @@ public final class Workbench {
     }
 
     private JPanel entryRow(Item item, boolean on, boolean showWaitingSection) {
-        var color = on ? SELECTED : PAPER;
         var marker = point(item);
         var stateColor = deadlineStatus(item, marker, System.currentTimeMillis());
-        JPanel row = panel(color);
-        row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
-                BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, on ? deadlineMark(stateColor) : PAPER),
-                        BorderFactory.createEmptyBorder(showWaitingSection ? 3 : 10, 14, showWaitingSection ? 3 : 8, 8))));
-        JPanel meta = column(color);
+        JPanel row = new JPanel(new BorderLayout()) {
+            @Override protected void paintComponent(Graphics canvas) {
+                super.paintComponent(canvas);
+                if (!on) return;
+                var graphics = (Graphics2D) canvas.create();
+                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                graphics.setColor(SELECTED);
+                graphics.fillRoundRect(5, 3, getWidth() - 10, getHeight() - 6, 12, 12);
+                graphics.dispose();
+            }
+        };
+        row.setOpaque(false);
+        row.setBorder(BorderFactory.createEmptyBorder(showWaitingSection ? 4 : 9, 17, showWaitingSection ? 3 : 9, 12));
+        JPanel meta = column(PAPER);
         meta.setOpaque(false);
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
         if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
-        add(meta, label(title(item), 15, INK, true), 3);
+        add(meta, label(title(item), 14, INK, on), 3);
         String date = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE
                 : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
-        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 11, stateColor == Timeline.DeadlineStatus.URGENT, stateColor), 0);
+        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 12, false, stateColor), 0);
         row.add(meta);
         return row;
     }
 
     private void detail() {
         details.settle();
+        boolean changedItem = shownDetail != selected;
+        shownDetail = selected;
         detailDeadlineColors.clear();
         if (expandedOriginals != selected) expandedOriginals = -1;
         workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
-        pane.setBorder(BorderFactory.createEmptyBorder(22, DETAIL_PADDING, 21, DETAIL_PADDING));
+        pane.setBorder(BorderFactory.createEmptyBorder(16, DETAIL_PADDING, 24, DETAIL_PADDING));
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (item == null) {
@@ -1439,7 +1449,7 @@ public final class Workbench {
             boolean originalDeadline = !courseAction.isEmpty()
                     && deadlineStatus(item, point(item), System.currentTimeMillis()) == Timeline.DeadlineStatus.PAST;
             String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
-            add(pane, detailTitle(title(item)), 8);
+            add(pane, detailTitle(title(item)), 6);
             String detailState = completion + (item.sample() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
             if (!detailState.isEmpty()) {
                 var state = item.general().status().awaitingDeadline()
@@ -1449,13 +1459,13 @@ public final class Workbench {
             var course = item.evidence().reversed().stream().filter(source -> source.channel() == Channel.CHAOXING
                     && !source.origin().isBlank()).findFirst().orElse(null);
             if (item.kind() == Kind.HOMEWORK && course != null && !title(item).startsWith(course.origin() + "：")) {
-                add(pane, label(course.origin(), 13, MUTED, false), 8);
+                add(pane, label(course.origin(), 13, MUTED, false), 5);
             }
             if (!cancelled && item.general().allDay() != null) {
-                add(pane, detailDeadlineCaption(item.general().allDay() + "  全天", 15, true, item), 3);
+                add(pane, detailDeadlineCaption(item.general().allDay() + "  全天", 14, false, item), 3);
             } else if (!cancelled && item.correctedDeadline() != null) {
                 var correction = item.correctedDeadline();
-                add(pane, detailDeadlineCaption("截止  " + DeadlineEdit.display(correction, zone), 15, true, item), 3);
+                add(pane, detailDeadlineCaption("截止  " + DeadlineEdit.display(correction, zone), 14, false, item), 3);
                 var source = item.due() == null ? inbox.recoveredDeadline(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
                 String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
                 add(pane, wrapped(basis, SURFACE), 6);
@@ -1463,15 +1473,15 @@ public final class Workbench {
             } else if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间"
                         : item.kind() == Kind.EVENT ? "报名截止" : originalDeadline ? "原截止" : "截止";
-                add(pane, detailDeadlineCaption(when + "  " + date(item.due()), 15, true, item), 3);
+                add(pane, detailDeadlineCaption(when + "  " + date(item.due()), 14, false, item), 3);
                 addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
                 String when = found.point(zone).recoveredCaption(item.kind());
                 if (originalDeadline && when.startsWith("截止")) when = "原" + when;
-                add(pane, detailDeadlineCaption(when, 15, true, item), 3);
+                add(pane, detailDeadlineCaption(when, 14, false, item), 3);
                 String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-                add(pane, label(basis, 12, MUTED, false), 6);
+                add(pane, label(basis, 12, MUTED, false), 4);
                 if (found.exactTime() != null) addDetailReminder(pane, item);
             } else if (!cancelled && !item.general().status().awaitingDeadline() && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, detailDeadlineCaption("截止时间待确认", 13, false, item), 7);
@@ -1519,7 +1529,8 @@ public final class Workbench {
             });
             more.getAccessibleContext().setAccessibleName("更多事项操作");
             actions.add(more);
-            add(pane, actions, 9);
+            for (Component button : actions.getComponents()) button.setFont(font(13, false));
+            add(pane, actions, 12);
             if (courseAssignment) addWorkDetail(pane, item.workDetail());
             else if (item.kind() == Kind.HOMEWORK && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
@@ -1527,6 +1538,9 @@ public final class Workbench {
             addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);
+        if (changedItem && details.getParent() instanceof javax.swing.JViewport viewport) {
+            viewport.setViewPosition(new Point());
+        }
         details.revalidate();
         details.repaint();
     }
@@ -1535,6 +1549,13 @@ public final class Workbench {
 
     private JPanel detailActions() {
         var layout = new FlowLayout(FlowLayout.LEFT, 7, 3) {
+            @Override public void layoutContainer(Container target) {
+                super.layoutContainer(target);
+                for (Component child : target.getComponents()) {
+                    if (child.isVisible()) child.setLocation(child.getX() - getHgap(), child.getY());
+                }
+            }
+
             @Override public Dimension preferredLayoutSize(Container target) {
                 var natural = super.preferredLayoutSize(target);
                 int width = details.getWidth() - 2 * DETAIL_PADDING;
@@ -1563,7 +1584,7 @@ public final class Workbench {
     }
 
     private JTextArea detailTitle(String value) {
-        JTextArea title = new JTextArea(value) {
+        JTextArea title = new JTextArea() {
             @Override public Dimension getPreferredSize() {
                 int width = details.getWidth() - 2 * DETAIL_PADDING;
                 if (width <= 0) return super.getPreferredSize();
@@ -1573,9 +1594,12 @@ public final class Workbench {
             }
         };
         title.setEditable(false);
+        if (title.getCaret() instanceof javax.swing.text.DefaultCaret caret)
+            caret.setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
+        title.setText(value);
         title.setLineWrap(true);
         title.setWrapStyleWord(true);
-        title.setFont(font(28, true));
+        title.setFont(font(23, true));
         title.setForeground(INK);
         title.setBackground(SURFACE);
         title.setMargin(new java.awt.Insets(0, 0, 0, 0));
@@ -1671,10 +1695,10 @@ public final class Workbench {
 
     private void addWorkSection(JPanel pane, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var heading = label(section.label, 15, ACCENT_TEXT, true);
+        var heading = label(section.label, 14, INK, true);
         workSections.put(section, heading);
         add(pane, heading, 5);
-        add(pane, wrapped(text, PAPER), 10);
+        add(pane, wrapped(text, SURFACE), 12);
     }
 
     private void openItemLink(Item item) {
@@ -6444,10 +6468,11 @@ public final class Workbench {
     }
 
     static JTextArea wrapped(String text, java.awt.Color back) {
-        JTextArea plain = area(text, 0);
+        JTextArea plain = area("", 0);
         plain.setEditable(false);
         if (plain.getCaret() instanceof javax.swing.text.DefaultCaret caret)
             caret.setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
+        plain.setText(text);
         plain.setColumns(0);
         plain.setOpaque(true);
         plain.setBackground(back);
@@ -6535,7 +6560,7 @@ public final class Workbench {
                         completed.getFirst().general().status()) + " · " + title(completed.getFirst()) : "已处理 " + completed.size();
                 JButton trace = new JButton(text);
                 trace.putClientProperty("html.disable", true);
-                setAxisDeadlineColor(trace, completed);
+                trace.setForeground(MUTED);
                 trace.setFont(font(11, false));
                 trace.setContentAreaFilled(false);
                 trace.setBorder(BorderFactory.createEmptyBorder());
@@ -6592,7 +6617,8 @@ public final class Workbench {
         preview.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
         preview.setLayout(new java.awt.GridLayout(2, 1));
         String title = title(item);
-        preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, INK, true));
+        preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())),
+                13, INK, selected == item.id()));
         var caption = new DeadlineCaption(timing, 11, false, Timeline.DeadlineStatus.UNDATED);
         setAxisDeadlineColor(caption, List.of(item));
         preview.add(caption);
@@ -6658,19 +6684,10 @@ public final class Workbench {
             }
             boolean today = label.equals("今天");
             int radius = active || today ? 5 : day.count() > 0 ? 4 : 3;
-            Color backing = deadlineBackground(tone);
-            g.setColor(tone == null ? getForeground() : deadlineMark(tone));
+            g.setColor(tone == null ? (today ? INK : getForeground()) : deadlineMark(tone));
             g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
-            if (backing != null) {
-                g.setColor(backing);
-                g.drawOval(x - radius, 21 - radius, radius * 2, radius * 2);
-            }
-            g.setFont(font(13, true));
-            if (backing != null && isEnabled()) {
-                int width = Math.min(g.getFontMetrics().stringWidth(label) + 6, getWidth() - x - 5);
-                paintDeadlineBacking(g, backing, x + 5, 2, width, 17);
-            }
-            g.setColor(isEnabled() ? getForeground() : today ? ACCENT_TEXT : MUTED);
+            g.setFont(font(13, today || active));
+            g.setColor(today || active ? INK : MUTED);
             g.drawString(label, x + 8, 17);
             g.dispose();
         }
