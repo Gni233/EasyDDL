@@ -165,10 +165,14 @@ final class HomeworkMerge {
         if (singleAssignment && other.completedAt() != null) {
             completedAt = completedAt == null ? other.completedAt() : Math.min(completedAt, other.completedAt());
         }
+        var work = DesktopInbox.boundWorkDetail(anchor, link);
+        if (singleAssignment && (work == null || DesktopInbox.sameWorkLink(other.link(), link))) {
+            work = DesktopInbox.combineWorkDetail(work, DesktopInbox.boundWorkDetail(other, link));
+        }
         updates.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), anchor.identity(), due, link,
                 Math.max(anchor.updated(), other.updated()), anchor.done() || singleAssignment && other.done(), anchor.attention() || conflict,
                 anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
-                anchor.workDetail() == null && singleAssignment ? other.workDetail() : anchor.workDetail(), completedAt,
+                work, completedAt,
                 anchor.submitted() || singleAssignment && other.submitted(), anchor.general(),
                 anchor.reminderOverride() != null || !singleAssignment ? anchor.reminderOverride() : other.reminderOverride(), local));
         redirects.putIfAbsent(other.id(), anchor.id());

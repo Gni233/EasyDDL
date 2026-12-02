@@ -147,7 +147,15 @@ final class DesktopInbox {
         }
     }
     record CourseWork(String identity, String legacyIdentity, String title, String status, String deadline, String link) {}
-    record WorkDetail(String overview, String prompts, String attachments) {}
+    record WorkDetail(String overview, String prompts, String attachments, Long deadline) {
+        WorkDetail(String overview, String prompts, String attachments) { this(overview, prompts, attachments, null); }
+
+        WorkDetail(CoursePreviews.Detail detail) {
+            this(detail.work().overview(), detail.work().prompts(), detail.work().attachments(), detail.deadline());
+        }
+
+        WorkBrief brief() { return new WorkBrief(overview, prompts, attachments); }
+    }
     record Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate, String provenance) {
         Evidence(Channel channel, String origin, String body, long time, String link, String key, boolean approximate) {
             this(channel, origin, body, time, link, key, approximate, "");
@@ -236,7 +244,7 @@ final class DesktopInbox {
             read();
             var working = new ArrayList<>(items);
             working.replaceAll(this::repairSignupDeadline);
-            working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail));
+            working.replaceAll(item -> item.workDetail == null ? item : withCourseDetail(item, item.workDetail, false));
             var transfers = new HashMap<>(HomeworkMerge.attachRestored(working, syncWorkspace, keptApart));
             reconcileHomework(working, homeworkPatterns, transfers, null, Map.of());
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
@@ -420,9 +428,11 @@ final class DesktopInbox {
         var original = survivorOriginal == duplicateOriginal ? null : survivorOriginal ? survivor : duplicate;
         Long due = original == null ? survivor.due == null ? duplicate.due : survivor.due : original.due;
         var general = original == null ? authority.general : original.general;
+        var work = boundWorkDetail(survivor, authority.link);
+        if (sameWorkLink(duplicate.link, authority.link)) work = combineWorkDetail(work, duplicate.workDetail);
         return new Item(survivor.id, survivor.kind, survivor.title, survivor.identity, due, authority.link, survivor.updated, survivor.done,
                 survivor.attention || duplicate.attention, survivor.sample, survivor.amended, survivor.remindedFor,
-                List.copyOf(originals.values()), survivor.workDetail, survivor.completedAt, survivor.submitted, general,
+                List.copyOf(originals.values()), work, survivor.completedAt, survivor.submitted, general,
                 survivor.reminderOverride, survivor.localDeadline);
     }
 
@@ -550,7 +560,14 @@ final class DesktopInbox {
     }
 
     private DeadlineBasis homeworkDeadline(Item item, List<ItemRules.DeadlineMarker> markers) {
-        return HomeworkDates.explain(deadlineEvidence(item), item.workDetail == null ? null : item.workDetail.overview,
+        var evidence = deadlineEvidence(item);
+        var work = item.workDetail;
+        String overview = work == null ? null : work.overview;
+        if (work != null && work.deadline == null && item.due != null) {
+            Long legacy = HomeworkDates.detailTime(overview, item.updated, zone);
+            if (legacy != null && !legacy.equals(item.due) && HomeworkDates.courseDetailTime(evidence, legacy, zone) == null) overview = null;
+        }
+        return HomeworkDates.explain(evidence, overview, work == null ? null : work.deadline,
                 item.updated, zone, markers, homeworkPatterns.timing());
     }
 
@@ -565,6 +582,11 @@ final class DesktopInbox {
     private DeadlineBasis observedDeadline(Item item, ItemRules rules, CourseRoster roster) {
         if (item.sample || item.general.status().awaitingDeadline()) return DeadlineBasis.empty();
         if (item.due == null && item.general.deadlineDay() != null && !item.general.status().sourceClosed()) {
+            if (item.kind == Kind.HOMEWORK && item.workDetail != null && item.workDetail.deadline != null
+                    && fitsStoredDay(item, item.workDetail.deadline)) {
+                var detail = homeworkDeadline(item, List.of());
+                if (detail.proofs().stream().anyMatch(proof -> proof.kind() == DeadlineBasis.Kind.COURSE_DETAIL)) return detail;
+            }
             return DeadlineBasis.stored(item.general.dateOnlyDeadline());
         }
         boolean learnedSignup = item.kind == Kind.EVENT && item.due == null && homeworkPatterns.knowsSignupDeadline();
@@ -1448,7 +1470,7 @@ final class DesktopInbox {
                 && (!HomeworkMerge.official(old) || candidate.link() != null);
         working.set(linkedIndex, new Item(old.id, old.kind, input.courseWork == null ? old.title : candidate.title(), old.identity == null || upgradeIdentity ? identity : old.identity,
                 due, link, Math.max(input.time, old.updated), old.done, attention, old.sample, old.amended || amend,
-                old.remindedFor, List.copyOf(sources), old.workDetail, old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
+                old.remindedFor, List.copyOf(sources), boundWorkDetail(old, link), old.completedAt, old.submitted, old.general, old.reminderOverride, old.localDeadline));
         var result = new Result(old.id, true, amend);
         return reobservedCourse ? result : result.withEvidence(key);
     }
@@ -2135,38 +2157,67 @@ final class DesktopInbox {
         recordActivity(events, id, new AgendaActivity(type, ItemRules.Source.CHAOXING, when));
     }
 
-    void setWorkDetail(long id, WorkDetail detail) throws IOException {
+    boolean setWorkDetail(long id, WorkDetail detail) throws IOException {
+        return setWorkDetail(id, detail, !detail.overview.isEmpty());
+    }
+
+    private boolean setWorkDetail(long id, WorkDetail detail, boolean refreshedOverview) throws IOException {
         Item old = item(id);
-        if (old == null) return;
-        Item refreshed = withCourseDetail(old, detail);
-        if (!refreshed.equals(old)) replace(id, ignored -> refreshed);
+        if (old == null) return false;
+        Item refreshed = withCourseDetail(old, combineWorkDetail(detail, old.workDetail), refreshedOverview);
+        if (refreshed.equals(old)) return false;
+        replace(id, ignored -> refreshed);
+        return true;
     }
 
     boolean needsWorkPreview(long id, String key) {
         var item = item(id);
         if (item == null || item.done || item.submitted || item.sample || item.kind != Kind.HOMEWORK
-                || !key.equals(CourseLinks.assignmentKey(item.link))) return false;
+                || item.general.status().sourceClosed() || key == null || !key.equals(CourseLinks.assignmentKey(item.link))) return false;
         var work = item.workDetail;
-        return work == null || !CoursePreviews.available(new WorkBrief(work.overview, work.prompts, work.attachments), item.title);
+        return work == null || !CoursePreviews.available(work.brief(), item.title)
+                || work.deadline == null && item.due == null && item.correctedDeadline() == null && !item.general.status().awaitingDeadline();
     }
 
-    boolean saveWorkPreview(long id, String key, WorkBrief detail) throws IOException {
+    boolean saveWorkPreview(long id, String key, CoursePreviews.Detail detail) throws IOException {
         if (!needsWorkPreview(id, key)) return false;
         var item = item(id);
-        if (!CoursePreviews.available(detail, item.title)) return false;
-        var old = item.workDetail;
-        setWorkDetail(id, new WorkDetail(detail.overview().isEmpty() && old != null ? old.overview : detail.overview(),
-                detail.prompts().isEmpty() && old != null ? old.prompts : detail.prompts(),
-                detail.attachments().isEmpty() && old != null ? old.attachments : detail.attachments()));
-        return true;
+        Long deadline = item.workDetail != null && item.workDetail.deadline != null ? null : detail.deadline();
+        if (!CoursePreviews.available(detail.work(), item.title) && deadline == null) return false;
+        WorkDetail incoming = new WorkDetail(detail.work().overview(), detail.work().prompts(), detail.work().attachments(), deadline);
+        if (item.workDetail != null && CoursePreviews.available(item.workDetail.brief(), item.title)) {
+            // A retry for the missing deadline cannot replace a previously cached question or attachment.
+            var cached = new WorkDetail(item.workDetail.overview, item.workDetail.prompts, item.workDetail.attachments, incoming.deadline);
+            incoming = combineWorkDetail(cached, incoming);
+        }
+        return setWorkDetail(id, incoming, false);
     }
 
-    private Item withCourseDetail(Item item, WorkDetail detail) {
-        Long officialDue = ChaoxingConnect.assignmentLink(item.link) ? HomeworkDates.detailTime(detail.overview, item.updated, zone) : null;
-        var updated = new Item(item.id, item.kind, item.title, item.identity, officialDue == null ? item.due : officialDue, item.link,
-                item.updated, item.done, officialDue == null && item.attention, item.sample, item.amended, item.remindedFor,
+    private Item withCourseDetail(Item item, WorkDetail detail, boolean refreshedOverview) {
+        Long rawDue = item.due;
+        boolean attention = item.attention;
+        if (ChaoxingConnect.assignmentLink(item.link)) {
+            if (detail.deadline != null) {
+                if (rawDue == null && !item.general.status().awaitingDeadline() && fitsStoredDay(item, detail.deadline)
+                        && HomeworkDates.courseDetailTime(deadlineEvidence(item), detail.deadline, zone) != null) attention = false;
+            } else if (rawDue == null || refreshedOverview) {
+                Long legacy = HomeworkDates.detailTime(detail.overview, item.updated, zone);
+                if (legacy != null && fitsStoredDay(item, legacy)
+                        && (rawDue == null || HomeworkDates.courseDetailTime(deadlineEvidence(item), legacy, zone) != null)) {
+                    rawDue = legacy;
+                    attention = false;
+                }
+            }
+        }
+        var updated = new Item(item.id, item.kind, item.title, item.identity, rawDue, item.link,
+                item.updated, item.done, attention, item.sample, item.amended, item.remindedFor,
                 item.evidence, detail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
         return withHomeworkRevision(updated, homeworkRevision(updated));
+    }
+
+    private boolean fitsStoredDay(Item item, long deadline) {
+        return item.general.deadlineDay() == null
+                || item.general.deadlineDay().equals(Instant.ofEpochMilli(deadline).atZone(zone).toLocalDate());
     }
 
     void delete(long id) throws IOException {
@@ -2280,7 +2331,7 @@ final class DesktopInbox {
         var loose = item((plan.firstAuthority() ? other : first).ref().id());
         var combined = mergeSyncedAction(keep, loose);
         var data = plan.item();
-        var work = combineWorkDetail(keep.workDetail, loose.workDetail);
+        var work = combineWorkDetail(boundWorkDetail(keep, data.link()), boundWorkDetail(loose, data.link()));
         var saved = new Item(keep.id, keep.kind, keep.title, keep.identity, data.due(), data.link(), Math.max(keep.updated, loose.updated),
                 data.done(), data.attention(), false, keep.amended || loose.amended, null, combined.evidence, work,
                 data.completedAt(), plan.submitted(), data.state(), plan.reminder(), plan.correction());
@@ -2301,10 +2352,21 @@ final class DesktopInbox {
         return itemRef(keep.id);
     }
 
-    private static WorkDetail combineWorkDetail(WorkDetail first, WorkDetail other) {
+    static WorkDetail combineWorkDetail(WorkDetail first, WorkDetail other) {
         if (first == null || other == null) return first == null ? other : first;
         return new WorkDetail(first.overview.isEmpty() ? other.overview : first.overview,
-                first.prompts.isEmpty() ? other.prompts : first.prompts, first.attachments.isEmpty() ? other.attachments : first.attachments);
+                first.prompts.isEmpty() ? other.prompts : first.prompts, first.attachments.isEmpty() ? other.attachments : first.attachments,
+                first.deadline == null ? other.deadline : first.deadline);
+    }
+
+    static WorkDetail boundWorkDetail(Item item, String link) {
+        WorkDetail detail = item.workDetail;
+        if (detail == null || detail.deadline == null || sameWorkLink(item.link, link)) return detail;
+        return new WorkDetail(detail.overview, detail.prompts, detail.attachments);
+    }
+
+    static boolean sameWorkLink(String left, String right) {
+        return CourseLinks.assignmentMatch(CourseLinks.assignmentKey(left), CourseLinks.assignmentKey(right)) == 2;
     }
 
     AgendaItemQuery.Facts answer(AgendaItemQuery question, AgendaSelection.Ref ref, long now) {
@@ -2907,6 +2969,7 @@ final class DesktopInbox {
             put(values, p + "work.overview", item.workDetail.overview);
             put(values, p + "work.prompts", item.workDetail.prompts);
             put(values, p + "work.attachments", item.workDetail.attachments);
+            put(values, p + "work.deadline", item.workDetail.deadline);
         }
         put(values, p + "count", item.evidence.size());
         for (int j = 0; j < item.evidence.size(); j++) {
@@ -2925,8 +2988,13 @@ final class DesktopInbox {
 
     private static WorkDetail readWorkDetail(Properties values, String p) {
         if (!values.containsKey(p + "work.prompts")) return null;
+        Long deadline = null;
+        try {
+            deadline = nullable(values, p + "work.deadline");
+            if (deadline != null && deadline <= 0) deadline = null;
+        } catch (NumberFormatException invalid) { /* Keep the cached question when the optional date is damaged. */ }
         return new WorkDetail(values.getProperty(p + "work.overview", ""),
-                values.getProperty(p + "work.prompts", ""), values.getProperty(p + "work.attachments", ""));
+                values.getProperty(p + "work.prompts", ""), values.getProperty(p + "work.attachments", ""), deadline);
     }
 
     private static void put(Properties values, String key, Object value) {

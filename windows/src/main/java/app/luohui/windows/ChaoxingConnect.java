@@ -7,7 +7,6 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.CourseSubmission;
-import app.luohui.core.WorkBrief;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.Intake.Kind;
 import app.luohui.windows.DesktopInbox.Channel;
@@ -22,6 +21,7 @@ import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -77,14 +77,17 @@ final class ChaoxingConnect {
         default void catalog(String term, List<CourseRoster.Card> cards) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
         default void preview(List<CoursePreviews.Candidate> candidates, Consumer<List<String>> reply) { reply.accept(List.of()); }
-        default void previewResult(String reference, WorkBrief work) {}
+        default void previewResult(String reference, CoursePreviews.Detail work) {}
         void state(State state);
         void closed();
     }
 
+    private final ZoneId zone;
     private Process process;
     private boolean background;
     private final Map<String, Process> workWindows = new LinkedHashMap<>();
+
+    ChaoxingConnect(ZoneId zone) { this.zone = zone; }
 
     synchronized boolean running() { return process != null; }
 
@@ -140,7 +143,7 @@ final class ChaoxingConnect {
                                 Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) {
         boolean needsReceipt = false;
         try {
-            needsReceipt = readAssignmentOutput(link, workWindow, details, receipt, event -> {
+            needsReceipt = readAssignmentOutput(link, zone, workWindow, details, receipt, event -> {
                 switch (event) {
                     case "WORK_READY" -> status.accept("已在EasyDDL内打开作答窗口。");
                     case "WORK_STALE" -> status.accept("作业入口需要更新。");
@@ -163,9 +166,10 @@ final class ChaoxingConnect {
                 Long.toString(window), Long.toString(ProcessHandle.current().pid()));
     }
 
-    static boolean readAssignmentOutput(String link, Process workWindow, Consumer<WorkDetail> details,
+    static boolean readAssignmentOutput(String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,
                                         Consumer<CourseChecks.Receipt> receipt, Consumer<String> event) {
         boolean needsReceipt = false;
+        var assignment = CourseLinks.assignmentKey(link);
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
@@ -177,10 +181,10 @@ final class ChaoxingConnect {
                 }
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
-                    details.accept(new WorkDetail(multiline(detail, "overview", 3000), multiline(detail, "prompts", 18_000),
-                            multiline(detail, "attachments", 3000)));
+                    var contents = CoursePreviews.readDetail(detail, assignment, zone);
+                    if (contents != null) details.accept(new WorkDetail(contents));
                     var provider = Provider.forAssignment(link);
-                    var result = provider == null ? null : CourseChecks.detailReceipt(provider.core(), CourseLinks.assignmentKey(link),
+                    var result = provider == null ? null : CourseChecks.detailReceipt(provider.core(), assignment,
                             detail, System.currentTimeMillis());
                     if (result != null) receipt.accept(result);
                 } else {
@@ -289,8 +293,10 @@ final class ChaoxingConnect {
                         var values = new org.json.JSONArray(decode(line.substring("CHAO_PREVIEW_RESULT\t".length())));
                         if (values.length() <= CoursePreviews.LIMIT) for (int i = 0; i < values.length(); i++) {
                             var row = values.optJSONObject(i);
-                            var work = CoursePreviews.read(row);
-                            if (work != null) observer.previewResult(row.optString("reference"), work);
+                            if (row == null) continue;
+                            var reference = row.optString("reference");
+                            var work = CoursePreviews.read(row, CourseLinks.assignmentKey(reference), zone);
+                            if (work != null) observer.previewResult(reference, work);
                         }
                     } catch (IllegalArgumentException | org.json.JSONException ignored) { }
                 } else if (line.startsWith("CHAO_COURSE\t") && line.length() < 190) {
@@ -506,8 +512,4 @@ final class ChaoxingConnect {
         return value.length() > limit ? value.substring(0, limit) : value;
     }
 
-    private static String multiline(JSONObject source, String key, int limit) {
-        String value = source.optString(key).replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", " ").strip();
-        return value.length() > limit ? value.substring(0, limit) : value;
-    }
 }

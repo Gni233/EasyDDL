@@ -170,7 +170,7 @@ public final class Workbench {
     private final DesktopModel model;
     private final WindowsNotifications notifications = new WindowsNotifications();
     private final WindowsApplicationNotices applicationNotices;
-    private final ChaoxingConnect chaoxing = new ChaoxingConnect();
+    private final ChaoxingConnect chaoxing;
     private final CourseSync courseSync;
     private final CourseNoticeChecks courseNoticeChecks;
     private final PendingCourseReceipts pendingCourseReceipts;
@@ -324,6 +324,7 @@ public final class Workbench {
         this.deviceSync = new DesktopSync(inbox, this::synced, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
         this.feedChecks = new FeedChecks(inbox.directory());
         this.zone = zone;
+        this.chaoxing = new ChaoxingConnect(zone);
         this.desktopDeadlineCard = new DesktopDeadlineCard(frame, inbox.directory(),
                 this::desktopCardEntries, this::openDesktopCardItem, this::updateDesktopCardSettings);
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
@@ -847,7 +848,7 @@ public final class Workbench {
         timeline.setBorder(null);
         timeline.setBackground(PAPER);
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        inlineAssignment = new InlineAssignmentPane(detailScroll, inbox.directory(), text -> status.setText(text.isEmpty() ? " " : text));
+        inlineAssignment = new InlineAssignmentPane(detailScroll, inbox.directory(), zone, text -> status.setText(text.isEmpty() ? " " : text));
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, timeline, inlineAssignment);
         split.setUI(new BasicSplitPaneUI() {
             @Override public BasicSplitPaneDivider createDefaultDivider() {
@@ -1961,10 +1962,16 @@ public final class Workbench {
             if (!frame.isDisplayable()) return;
             var item = returnedWork(ref, key, provider);
             if (item == null) return;
-            inbox.setWorkDetail(item.id(), work);
-            render(selected);
-            reminders();
+            var reading = agendaPosition();
+            var bound = work.deadline() == null || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(item.link())) == 2 ? work
+                    : new DesktopInbox.WorkDetail(work.overview(), work.prompts(), work.attachments());
+            if (inbox.setWorkDetail(item.id(), bound)) previewChanged(reading);
         }));
+    }
+
+    private void previewChanged(AgendaPosition reading) {
+        restoreAgendaPosition(reading);
+        reminders();
     }
 
     private Item returnedWork(AgendaSelection.Ref ref, String key, Provider provider) {
@@ -3675,7 +3682,12 @@ public final class Workbench {
         var item = inbox.rememberedItem(current.ref());
         var body = column(PAPER);
         if (item != null && action.proof().kind() == DeadlineBasis.Kind.COURSE_DETAIL && item.workDetail() != null) {
-            add(body, wrapped(item.workDetail().overview(), PAPER), 0);
+            var work = item.workDetail();
+            var verified = current.basis().date();
+            if (verified != null && work.deadline() != null && work.deadline().equals(verified.exactTime())) {
+                add(body, label("作业详情截止  " + date(work.deadline()), 14, INK, false), 0);
+            }
+            if (!work.overview().isBlank()) add(body, wrapped(work.overview(), PAPER), body.getComponentCount() == 0 ? 0 : 10);
         } else if (item != null && action.proof().evidenceKey() != null) {
             item.evidence().stream().filter(source -> !source.approximate() && source.key().equals(action.proof().evidenceKey()))
                     .findFirst().ifPresent(source -> fillOriginals(body, item, null, List.of(source)));
@@ -6032,11 +6044,12 @@ public final class Workbench {
                     });
                 }
 
-                @Override public void previewResult(String reference, WorkBrief work) {
+                @Override public void previewResult(String reference, CoursePreviews.Detail work) {
                     onCourseEvent(run, () -> {
                         Long id = run.approvedPreviews.get(reference);
-                        if (id != null && run.scope.equals(courseScope(provider))
-                                && inbox.saveWorkPreview(id, CourseLinks.assignmentKey(reference), work)) render(selected);
+                        if (id == null || !run.scope.equals(courseScope(provider))) return;
+                        var reading = agendaPosition();
+                        if (inbox.saveWorkPreview(id, CourseLinks.assignmentKey(reference), work)) previewChanged(reading);
                     });
                 }
 

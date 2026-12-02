@@ -15,6 +15,7 @@ import java.awt.event.FocusEvent;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -28,6 +29,7 @@ import javax.swing.Timer;
 final class InlineAssignmentPane extends JPanel {
     private static final int MAX_SESSIONS = 8;
     private final Path directory;
+    private final ZoneId zone;
     private final Consumer<String> message;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private final CardLayout cards = new CardLayout();
@@ -36,9 +38,10 @@ final class InlineAssignmentPane extends JPanel {
     private Session active;
     private final Timer resize = new Timer(35, event -> transmit(active, "resize"));
 
-    InlineAssignmentPane(Component details, Path directory, Consumer<String> message) {
+    InlineAssignmentPane(Component details, Path directory, ZoneId zone, Consumer<String> message) {
         super();
         this.directory = directory;
+        this.zone = zone;
         this.message = message;
         setLayout(cards);
         add(details, "summary");
@@ -139,7 +142,7 @@ final class InlineAssignmentPane extends JPanel {
                          Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
         Thread.ofVirtual().name("easyddl-inline-assignment").start(() -> {
             try {
-                ChaoxingConnect.readAssignmentOutput(link, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
+                ChaoxingConnect.readAssignmentOutput(link, zone, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
                     if (sessions.get(session.key) != session) return;
                     switch (event) {
                         case "WORK_READY" -> { if (active == session) message.accept(""); }
