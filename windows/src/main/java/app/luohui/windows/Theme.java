@@ -47,6 +47,7 @@ final class Theme {
     static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
     private static Color onAccent;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
 
@@ -72,7 +73,10 @@ final class Theme {
         GREEN = new Color(palette.green());
         TEAL = new Color(palette.teal());
         MAUVE = new Color(palette.mauve());
-        for (var status : Timeline.DeadlineStatus.values()) DEADLINES.put(status, new Color(palette.deadline(status)));
+        for (var status : Timeline.DeadlineStatus.values()) {
+            DEADLINES.put(status, new Color(palette.deadline(status)));
+            DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
+        }
         for (String name : new String[]{"Label", "Button", "TextField", "PasswordField", "TextArea",
                 "ComboBox", "OptionPane", "List", "CheckBox", "RadioButton", "Menu", "MenuItem",
                 "RadioButtonMenuItem", "ToolTip", "PopupMenu"}) {
@@ -117,6 +121,7 @@ final class Theme {
     }
 
     static Color deadline(Timeline.DeadlineStatus status) { return DEADLINES.get(status); }
+    static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
 
     static JLabel label(String value, int size, Color color, boolean bold) {
         JLabel label = new JLabel(value);

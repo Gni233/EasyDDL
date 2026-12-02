@@ -61,7 +61,7 @@ if (!(Get-Item -LiteralPath $qa).Parent -or (Test-WithinDirectory $qa $delivery)
 }
 $versionPart = '(?:0|[1-9][0-9]*)'
 $version = "$versionPart\.$versionPart\.$versionPart"
-$packageName = "^qingsonghui-(?:android-$version\.apk|win-x64-$version\.zip|win-notifications-x64-$version\.msix)$"
+$packageName = "^(?:easyddl|qingsonghui)-(?:android-$version\.apk|win-x64-$version\.zip|win-notifications-x64-$version\.msix)$"
 $protectedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $packages = [Collections.Generic.List[IO.FileInfo]]::new()
 $pending = [Collections.Generic.Stack[string]]::new()

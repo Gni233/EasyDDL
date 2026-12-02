@@ -1084,28 +1084,21 @@ public final class Workbench {
         return Timeline.deadlineStatus(point, exact, item.done() || item.submitted(), closed, now, zone);
     }
 
-    private static int deadlinePriority(Timeline.DeadlineStatus state) {
-        return switch (state) {
-            case PAST -> 0;
-            case UNDATED -> 1;
-            case COMPLETED -> 2;
-            case FUTURE -> 3;
-            case URGENT -> 4;
-        };
-    }
-
-    private Color axisDeadlineColor(List<Item> items, long now) {
+    private void colorAxisDeadline(JComponent component, List<Item> items, long now) {
         var state = Timeline.DeadlineStatus.PAST;
         for (Item item : items) {
-            var tone = deadlineStatus(item, point(item), now);
-            if (deadlinePriority(tone) > deadlinePriority(state)) state = tone;
+            state = state.prominentWith(deadlineStatus(item, point(item), now));
         }
-        return deadline(state);
+        component.setForeground(deadline(state));
+        if (component instanceof DateNode date) {
+            date.tone = state;
+            date.repaint();
+        }
     }
 
     private void setAxisDeadlineColor(JComponent control, List<Item> items) {
         axisDeadlineColors.put(control, items);
-        control.setForeground(axisDeadlineColor(items, System.currentTimeMillis()));
+        colorAxisDeadline(control, items, System.currentTimeMillis());
     }
 
     private JLabel detailDeadlineCaption(String text, int size, boolean bold, Item item) {
@@ -1115,7 +1108,7 @@ public final class Workbench {
     }
 
     private void refreshDeadlineColors(long now) {
-        axisDeadlineColors.forEach((component, items) -> component.setForeground(axisDeadlineColor(items, now)));
+        axisDeadlineColors.forEach((component, items) -> colorAxisDeadline(component, items, now));
         var shown = inbox.item(selected);
         if (shown != null && !detailDeadlineColors.isEmpty()) {
             Color color = deadline(deadlineStatus(shown, point(shown), now));
@@ -1372,7 +1365,7 @@ public final class Workbench {
         var stateColor = deadlineStatus(item, marker, System.currentTimeMillis());
         JPanel row = panel(color);
         row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
-                BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, on ? deadline(stateColor) : PAPER),
+                BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, on ? deadlineMark(stateColor) : PAPER),
                         BorderFactory.createEmptyBorder(showWaitingSection ? 3 : 10, 14, showWaitingSection ? 3 : 8, 8))));
         JPanel meta = column(color);
         meta.setOpaque(false);
@@ -6562,6 +6555,7 @@ public final class Workbench {
     private final class DateNode extends JButton {
         private final Timeline.Day day;
         private final String label;
+        private Timeline.DeadlineStatus tone;
 
         DateNode(Timeline.Day day, LocalDate today, List<Item> completed) {
             this.day = day;
@@ -6593,15 +6587,12 @@ public final class Workbench {
                 g.fillRoundRect(x + 5, 3, getWidth() - x - 9, 17, 6, 6);
             }
             boolean today = label.equals("今天");
-            g.setColor(getForeground());
-            if (!active && !today && day.count() > 0) {
-                g.setColor(PAPER);
-                g.fillOval(x - 4, 17, 8, 8);
+            int radius = active || today ? 5 : day.count() > 0 ? 4 : 3;
+            g.setColor(tone == null ? getForeground() : deadlineMark(tone));
+            g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
+            if (tone == Timeline.DeadlineStatus.FUTURE) {
                 g.setColor(getForeground());
-                g.drawOval(x - 4, 17, 8, 8);
-            } else {
-                int radius = active || today ? 5 : 3;
-                g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
+                g.drawOval(x - radius, 21 - radius, radius * 2, radius * 2);
             }
             g.setFont(font(13, true));
             g.setColor(isEnabled() ? getForeground() : today ? ACCENT_TEXT : MUTED);

@@ -117,6 +117,7 @@ internal sealed class ChaoxingWindow : Form
         Controls.Add(status);
         Controls.Add(address);
         Controls.Add(controls);
+        EasyDdlAppearance.Apply(this);
         status.Text = "正在打开课程平台…";
         string preference = Path.Combine(Path.GetDirectoryName(profile), "course-sign-in.txt");
         remember.Checked = !File.Exists(preference) || File.ReadAllText(preference).Trim() != "off";

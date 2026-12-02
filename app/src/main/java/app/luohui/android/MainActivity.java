@@ -1046,7 +1046,8 @@ public final class MainActivity extends Activity {
             if (day.date().equals(today)) todayAxisX = slot.left() + ui.dp(AXIS_DOT);
             int gap = slot.left() - end;
             if (gap > 0) addAxisView(new AxisGap(this, width, axisY), end, 0, gap, height);
-            addAxisView(dateCell(slot, today, completed.getOrDefault(day.date(), List.of()), axisY, rowHeight),
+            addAxisView(dateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
+                    completed.getOrDefault(day.date(), List.of()), axisY, rowHeight),
                     slot.left(), 0, width, height);
             end = slot.left() + width;
         }
@@ -1167,7 +1168,8 @@ public final class MainActivity extends Activity {
         dateStrip.addView(view, bounds);
     }
 
-    private View dateCell(Timeline.Slot slot, LocalDate today, List<InboxStore.Entry> completed, int axisY, int rowHeight) {
+    private View dateCell(Timeline.Slot slot, LocalDate today, List<InboxStore.Entry> pending,
+                          List<InboxStore.Entry> completed, int axisY, int rowHeight) {
         Timeline.Day day = slot.day();
         int dash = ui.dp(5);
         int dashPeriod = dash + ui.dp(4);
@@ -1195,7 +1197,13 @@ public final class MainActivity extends Activity {
         cell.setWillNotDraw(false);
         var date = new FrameLayout.LayoutParams(-1, ui.dp(44));
         date.topMargin = ui.dp(axisY - 22);
-        cell.addView(dateNode(day, today, completed), date);
+        var items = pending.isEmpty() ? completed : pending;
+        Timeline.DeadlineStatus tone = null;
+        if (!items.isEmpty()) {
+            tone = Timeline.DeadlineStatus.PAST;
+            for (var item : items) tone = tone.prominentWith(deadlineStatus(item, point(item)));
+        }
+        cell.addView(dateNode(day, today, completed, tone), date);
         if (!completed.isEmpty()) {
             String text = completed.size() == 1 ? ItemActions.state(true, completed.get(0).submitted(),
                     completed.get(0).general().status()) + " · " + title(completed.get(0)) : "已处理 " + completed.size();
@@ -1304,7 +1312,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private View dateNode(Timeline.Day day, LocalDate today, List<InboxStore.Entry> completed) {
+    private View dateNode(Timeline.Day day, LocalDate today, List<InboxStore.Entry> completed, Timeline.DeadlineStatus tone) {
         boolean selected = day.date().equals(dayFilter);
         String date = Timeline.label(day.date(), today);
         View marker = new View(this) {
@@ -1317,19 +1325,22 @@ public final class MainActivity extends Activity {
                     canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), ui.dp(20), ui.dp(5), ui.dp(5), paint);
                 }
                 boolean current = day.date().equals(today);
-                paint.setColor(current || selected ? ui.colors.accent() : day.count() == 0 ? ui.colors.past() : ui.colors.axis());
-                if (!current && !selected && day.count() > 0) {
-                    paint.setColor(ui.colors.paper());
-                    canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
-                    paint.setColor(ui.colors.axis());
+                float radius = ui.dp(current || selected ? 5 : day.count() > 0 ? 4 : 3);
+                int mark = tone != null ? ui.colors.deadlineMark(tone)
+                        : current || selected ? ui.colors.accent() : ui.colors.past();
+                paint.setColor(mark);
+                canvas.drawCircle(x, ui.dp(22), radius, paint);
+                if (tone == Timeline.DeadlineStatus.FUTURE) {
+                    paint.setColor(ui.colors.deadline(tone));
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(Math.max(1, ui.dp(1)));
-                    canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
+                    canvas.drawCircle(x, ui.dp(22), radius, paint);
                     paint.setStyle(Paint.Style.FILL);
-                } else canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 5 : 3), paint);
+                }
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
-                paint.setColor(current ? ui.colors.accentText() : day.count() > 0 ? ui.colors.ink() : ui.colors.muted());
+                paint.setColor(tone != null ? ui.colors.deadline(tone)
+                        : current ? ui.colors.accentText() : ui.colors.muted());
                 canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
             }
         };

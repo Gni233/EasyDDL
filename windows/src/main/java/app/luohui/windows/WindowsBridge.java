@@ -1,5 +1,8 @@
 package app.luohui.windows;
 
+import app.luohui.core.PaperColors;
+
+import java.awt.Color;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -19,7 +22,10 @@ final class WindowsBridge {
         String[] command = new String[args.length + 1];
         command[0] = program.toString();
         System.arraycopy(args, 0, command, 1, args.length);
-        return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        boolean dark = new Color(PaperColors.DARK.paper()).equals(Theme.PAPER);
+        process.environment().put("EASYDDL_APPEARANCE", dark ? "dark" : "light");
+        return process.start();
     }
 
     static ChatOpen openChat(DesktopInbox.Channel chat) throws IOException, InterruptedException {

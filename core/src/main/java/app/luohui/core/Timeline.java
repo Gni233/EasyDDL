@@ -175,7 +175,13 @@ public final class Timeline {
         return time != null && time >= now && time - now <= 24L * 60 * 60_000;
     }
 
-    public enum DeadlineStatus { UNDATED, PAST, URGENT, FUTURE, COMPLETED }
+    public enum DeadlineStatus {
+        PAST, UNDATED, COMPLETED, FUTURE, URGENT;
+
+        public DeadlineStatus prominentWith(DeadlineStatus other) {
+            return compareTo(other) >= 0 ? this : other;
+        }
+    }
 
     public static DeadlineStatus deadlineStatus(Point point, Long exactTime, boolean completed, boolean sourceClosed,
                                                 long now, ZoneId zone) {

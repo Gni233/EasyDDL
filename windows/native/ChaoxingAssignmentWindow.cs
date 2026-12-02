@@ -31,14 +31,14 @@ internal sealed class ChaoxingAssignmentWindow : Form
         MinimumSize = new Size(670, 480);
         Size = new Size(1100, 790);
         Font = new Font("Microsoft YaHei UI", 9);
-        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true,
-            BackColor = Color.FromArgb(246, 240, 225) };
-        var close = new Button { Text = "返回EasyDDL", AutoSize = true };
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true };
+        var close = new Button { Text = "返回 EasyDDL", AutoSize = true };
         close.Click += delegate { Close(); };
         toolbar.Controls.Add(close);
         Controls.Add(browser);
         Controls.Add(state);
         Controls.Add(toolbar);
+        EasyDdlAppearance.Apply(this);
         state.Text = "正在打开作业…";
         Shown += async delegate
         {

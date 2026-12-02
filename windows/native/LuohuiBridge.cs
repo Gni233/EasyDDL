@@ -176,10 +176,11 @@ internal static class LuohuiBridge
                 consent.ShowInTaskbar = false;
                 consent.Controls.Add(new Label
                 {
-                    Text = "请在 Windows 提示中选择是否允许EasyDDL监听通知。",
+                    Text = "请在 Windows 提示中选择是否允许 EasyDDL 监听通知。",
                     Dock = DockStyle.Fill,
                     TextAlign = System.Drawing.ContentAlignment.MiddleCenter
                 });
+                EasyDdlAppearance.Apply(consent);
                 consent.Shown += async delegate
                 {
                     try
