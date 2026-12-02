@@ -1128,6 +1128,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 || item.attention() || item.link() != null || item.completedAt() != null || item.localDeadline() != null
                 || item.reminderOverride() != null || item.reminderSentFor() != null || !GeneralItems.State.EMPTY.equals(item.general())
                 || syncReference(database, id) != null) return null;
+        try (var reopened = database.rawQuery("SELECT 1 FROM agenda_activity WHERE entry_id = ? AND kind = 'REOPENED' AND source = 'IMPORT' LIMIT 1",
+                new String[]{Long.toString(id)})) {
+            if (reopened.moveToFirst()) return null;
+        }
         return evidence(database, id).stream().allMatch(original -> original.source() == source && !original.web()
                 && original.context().equals(origin) && original.body().equals(body)) ? item : null;
     }
@@ -1283,6 +1287,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var absorbed = new ArrayList<Long>();
         boolean refreshedCountdown = false;
         boolean reviewDeadline = false;
+        Long detachedDeadline = null;
         boolean scopedChat = liveHomework && ChatGroups.supports(source) && !sourceKey.isEmpty();
         database.beginTransaction();
         try {
@@ -1304,6 +1309,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 return result;
             }
             Entry keyed = group == null ? null : find(database, "item_key", group);
+            if (assignment != null && keyed != null && detachCompoundAssignment(database, keyed)) {
+                if (keyed.correctedDeadline() == null) detachedDeadline = keyed.id();
+                keyed = null;
+            }
             String restoredKey = assignment == null ? null : LocalSync.restoredAssignment(syncWorkspace(database), assignment);
             Entry restored = restoredKey == null ? null : find(database, "item_key", restoredKey);
             Entry previous = keyed;
@@ -1424,8 +1433,10 @@ final class InboxStore extends SQLiteOpenHelper {
             if (reviewDeadline) dispatchCapture(() -> Reminders.deadlineEvidenceChanged(context), afterCommit);
         }
         Result saved = result;
+        Long cleared = detachedDeadline;
         dispatchCapture(() -> {
             for (long id : absorbed) Reminders.dismiss(context, id);
+            if (cleared != null) Reminders.dismissDeadline(context, cleared);
             afterCapture(saved, demo, false);
             if (assignment != null && saved.added()) CourseSyncJob.schedule(context);
         }, afterCommit);
@@ -1862,6 +1873,10 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static void recordActivity(SQLiteDatabase database, long id, AgendaActivity event) {
+        recordActivity(database, id, event, event != null && event.type().appearsInUpdates());
+    }
+
+    private static void recordActivity(SQLiteDatabase database, long id, AgendaActivity event, boolean markUpdate) {
         if (event == null || event.at() <= 0) return;
         var change = new ContentValues();
         change.put("entry_id", id);
@@ -1870,8 +1885,7 @@ final class InboxStore extends SQLiteOpenHelper {
         change.put("occurred_at", event.at());
         change.put("before_time", event.before() == null ? null : event.before().encode());
         change.put("after_time", event.after() == null ? null : event.after().encode());
-        if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0
-                && event.type().appearsInUpdates()) {
+        if (database.insertWithOnConflict("agenda_activity", null, change, SQLiteDatabase.CONFLICT_IGNORE) >= 0 && markUpdate) {
             database.execSQL("INSERT OR REPLACE INTO agenda_updates (entry_id, change_key) SELECT id, ? FROM entries WHERE id = ? AND demo = 0 AND done = 0",
                     new Object[]{event.key().encode(), id});
         }
@@ -2977,7 +2991,7 @@ final class InboxStore extends SQLiteOpenHelper {
             for (var target : targets) {
                 long id = target.ref().id();
                 database.update("entries", values, "id = ?", new String[]{Long.toString(id)});
-                if (!edit.done()) recordManualApprovalReopen(database, id, restoredAt);
+                if (!edit.done()) recordManualReopen(database, id, restoredAt);
             }
             database.setTransactionSuccessful();
         } finally {
@@ -3029,7 +3043,7 @@ final class InboxStore extends SQLiteOpenHelper {
             updated = database.update("entries", manualStatus(done),
                     "id = ? AND done <> ? AND submitted = 0 AND (general_state IS NULL OR (general_state NOT LIKE ? AND general_state NOT LIKE ?))",
                     new String[]{Long.toString(id), done ? "1" : "0", "%\tCANCELLED", "%\tSOURCE_MISSING"});
-            if (updated > 0 && !done) recordManualApprovalReopen(database, id, System.currentTimeMillis());
+            if (updated > 0 && !done) recordManualReopen(database, id, System.currentTimeMillis());
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
@@ -3040,9 +3054,14 @@ final class InboxStore extends SQLiteOpenHelper {
         Reminders.schedule(context);
     }
 
-    private void recordManualApprovalReopen(SQLiteDatabase database, long id, long restoredAt) {
+    private void recordManualReopen(SQLiteDatabase database, long id, long restoredAt) {
         var item = find(database, "id", Long.toString(id));
-        if (item == null || item.demo() || item.kind() != Intake.Kind.OTHER) return;
+        if (item == null || item.demo()) return;
+        if (item.kind() == Intake.Kind.HOMEWORK && item.link() == null && evidence(database, id).stream().anyMatch(InboxStore::compoundChat)) {
+            recordActivity(database, id, new AgendaActivity(AgendaActivity.Type.REOPENED, ItemRules.Source.IMPORT, restoredAt), false);
+            return;
+        }
+        if (item.kind() != Intake.Kind.OTHER) return;
         String identity = ApprovalReceipts.identityForLink(item.link());
         if (identity != null && evidence(database, id).stream().anyMatch(original -> original.source() == Intake.Source.APP
                 && identity.equals(ApprovalReceipts.identityForLink(original.link())))) {
@@ -3109,6 +3128,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 int match = CourseLinks.assignmentMatch(key, entryKey);
                 if (match == 0 || deadline != null && match != 2
                         || onlyId != null && (!key.equals(entryKey) || entry.general().status().sourceClosed())) continue;
+                if (compoundOnlyAssignment(database, entry)) continue;
                 var old = workDetail(database, entry.id(), entryKey);
                 Long incomingDeadline = onlyId != null && old != null && old.deadline() != null ? null : deadline;
                 var incoming = new WorkDetail(summary, questions, files, incomingDeadline);
@@ -3175,10 +3195,11 @@ final class InboxStore extends SQLiteOpenHelper {
     void recordCourseChecks(CourseLinks.Provider provider, List<CourseBackfill.Work> rows, long now) throws IOException {
         if (rows.isEmpty()) return;
         var zone = ZoneId.systemDefault();
+        var database = getReadableDatabase();
         var matched = courseEntries(provider, now, Set.of()).stream().filter(entry -> {
             String key = CourseLinks.assignmentKey(entry.link());
             var observed = CourseChecks.rowReceipt(provider, key, rows);
-            return observed != null && (!observed.reopens() || !entry.submitted());
+            return observed != null && (!observed.reopens() || !entry.submitted()) && !compoundOnlyAssignment(database, entry);
         }).collect(Collectors.toList());
         retainPriorCourseSubmissions(provider, matched, now);
         var assignments = new HashSet<String>();
@@ -3191,17 +3212,24 @@ final class InboxStore extends SQLiteOpenHelper {
         var dismissed = new ArrayList<Long>();
         var database = getWritableDatabase();
         boolean saved = false;
-        retainPriorCourseSubmissions(provider, receiptEntries(provider, key, receipt.reopens(), now), now);
+        boolean detached = false;
+        retainPriorCourseSubmissions(provider, receiptEntries(provider, key, receipt.reopens(), now).stream()
+                .filter(entry -> entry.submitted() && !compoundOnlyAssignment(database, entry)).collect(Collectors.toList()), now);
         database.beginTransaction();
         try {
             for (var entry : receiptEntries(provider, key, receipt.reopens(), now)) {
+                if (detachCompoundAssignment(database, entry)) {
+                    if (entry.correctedDeadline() == null) dismissed.add(entry.id());
+                    detached = true;
+                    continue;
+                }
                 saved |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
             }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
         }
-        courseReceiptsChanged(dismissed, saved);
+        courseReceiptsChanged(dismissed, saved || detached);
         return saved;
     }
 
@@ -3270,7 +3298,8 @@ final class InboxStore extends SQLiteOpenHelper {
         var dismissed = new ArrayList<Long>();
         boolean updated = false;
         if (!rows.isEmpty()) retainPriorCourseSubmissions(provider, courseEntries(provider, now, reviewedCourses).stream()
-                .filter(entry -> entry.submitted() && CourseChecks.reopenReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows) != null)
+                .filter(entry -> entry.submitted() && CourseChecks.reopenReceipt(provider, CourseLinks.assignmentKey(entry.link()), rows) != null
+                        && !compoundOnlyAssignment(database, entry))
                 .collect(Collectors.toList()), now);
         database.beginTransaction();
         try {
@@ -3278,8 +3307,17 @@ final class InboxStore extends SQLiteOpenHelper {
                 String key = CourseLinks.assignmentKey(entry.link());
                 if (entry.submitted() && !CourseLinks.matchesAssignment(key, reportedCompleted)) {
                     var receipt = CourseChecks.reopenReceipt(provider, key, rows);
-                    if (receipt != null) updated |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
+                    if (receipt == null) continue;
+                    if (detachCompoundAssignment(database, entry)) {
+                        if (entry.correctedDeadline() == null) dismissed.add(entry.id());
+                        updated = true;
+                    } else updated |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
                 } else if (!entry.submitted() && completed.matches(key)) {
+                    if (detachCompoundAssignment(database, entry)) {
+                        if (entry.correctedDeadline() == null) dismissed.add(entry.id());
+                        updated = true;
+                        continue;
+                    }
                     var receipt = CourseChecks.rowReceipt(provider, key, rows);
                     if (receipt != null && receipt.status() == CourseChecks.Status.SUBMITTED) {
                         updated |= applyCourseReceipt(database, entry, provider, key, receipt, now, dismissed);
@@ -3306,6 +3344,35 @@ final class InboxStore extends SQLiteOpenHelper {
             String course = CourseReview.target(provider, entry.link(), entry.updated(), entry.due(), cutoff);
             return course != null && (reviewedCourses.isEmpty() || CourseReview.includes(reviewedCourses, course));
         }).collect(Collectors.toList());
+    }
+
+    private static boolean compoundChat(Evidence original) {
+        return !original.web() && ChatGroups.supports(original.source()) && HomeworkNoticeParts.hasDistinctHeadings(original.body());
+    }
+
+    private static boolean compoundOnlyAssignment(SQLiteDatabase database, Entry entry) {
+        String key = CourseLinks.assignmentKey(entry.link());
+        if (key == null) return false;
+        boolean compound = false;
+        for (var original : evidence(database, entry.id())) {
+            if (CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(original.link())) != 2) continue;
+            if (!compoundChat(original)) return false;
+            compound = true;
+        }
+        return compound;
+    }
+
+    private static boolean detachCompoundAssignment(SQLiteDatabase database, Entry entry) {
+        if (!compoundOnlyAssignment(database, entry)) return false;
+        // The original's URL stays available in evidence. It does not identify the whole item or its cutoff.
+        var values = new ContentValues();
+        values.putNull("link");
+        values.putNull("due");
+        String id = Long.toString(entry.id());
+        database.update("entries", values, "id = ?", new String[]{id});
+        database.execSQL("UPDATE entries SET item_key = NULL WHERE id = ? AND item_key = ?",
+                new Object[]{entry.id(), "live:assignment:" + CourseLinks.assignmentKey(entry.link())});
+        return true;
     }
 
     private boolean applyCourseReceipt(SQLiteDatabase database, Entry entry, CourseLinks.Provider provider, String key,
