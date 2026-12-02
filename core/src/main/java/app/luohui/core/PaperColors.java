@@ -10,7 +10,7 @@ public final class PaperColors {
                 case URGENT -> urgent;
                 case FUTURE -> future;
                 case COMPLETED -> completed;
-                case UNDATED -> muted;
+                case UNDATED -> accentText;
             };
         }
     }
