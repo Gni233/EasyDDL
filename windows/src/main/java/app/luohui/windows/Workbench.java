@@ -201,7 +201,8 @@ public final class Workbench {
     private final SearchField search = new SearchField();
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
-    private final JButton updatesButton = button("", false, event -> showUpdates());
+    private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
+    private final JButton sourceUpdates = button("更新", false, event -> showUpdates());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
     private final JButton moreActions = moreButton(event -> showActions());
@@ -284,6 +285,7 @@ public final class Workbench {
     private Map<Source, String> runningNotificationReplay = Map.of();
     private TrayIcon tray;
     private JDialog settingsWindow;
+    private Runnable focusSourceStatus = () -> {};
     private JDialog connectionsWindow;
     private CourseRun courseRun;
     private final Map<CourseBackfill.Target, Boolean> queuedNoticeReviews = new LinkedHashMap<>();
@@ -441,6 +443,7 @@ public final class Workbench {
         frame.setLocationRelativeTo(null);
         JPanel root = panel(PAPER);
         root.add(content(), BorderLayout.CENTER);
+        root.add(navigation, BorderLayout.SOUTH);
         frame.setContentPane(root);
         frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
@@ -454,15 +457,40 @@ public final class Workbench {
         });
     }
 
+    private void openItems() {
+        if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+        if (recoveredView != null) restoreAgendaPosition();
+        else if (updateReview != null) {
+            var review = updateReview;
+            updateReview = null;
+            restoreAgendaPosition(review.previous());
+        }
+        list.requestFocusInWindow();
+    }
+
+    private void openSources() {
+        openSettings();
+        settingsWindow.setTitle("汇入状态");
+        focusSourceStatus.run();
+    }
+
     private void openSettings() {
-        if (settingsWindow != null && settingsWindow.isDisplayable()) { settingsWindow.toFront(); return; }
+        if (settingsWindow != null && settingsWindow.isDisplayable()) {
+            settingsWindow.setTitle("设置");
+            if (settingsWindow.getContentPane() instanceof JScrollPane scroll) scroll.getViewport().setViewPosition(new Point());
+            settingsWindow.toFront();
+            return;
+        }
         settingsWindow = new JDialog(frame, "设置");
         watchGitHubReturn(settingsWindow);
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
         add(setup, appearanceSettings(), 16);
-        add(setup, label("汇入状态", 18, INK, true), 12);
+        var sourceStatus = panel(PAPER);
+        sourceStatus.add(label("汇入状态", 18, INK, true), BorderLayout.WEST);
+        sourceStatus.add(sourceUpdates, BorderLayout.EAST);
+        add(setup, sourceStatus, 12);
         add(setup, deviceSync.sourceActions(), 0);
         var notice = settingsCard("系统通知");
         add(notice, notificationState, 7);
@@ -547,6 +575,9 @@ public final class Workbench {
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
         scroll.setBorder(null);
+        focusSourceStatus = () -> SwingUtilities.invokeLater(() -> {
+            if (scroll.isShowing()) scroll.getViewport().setViewPosition(new Point(0, sourceStatus.getY()));
+        });
         settingsWindow.setContentPane(scroll);
         settingsWindow.setMinimumSize(new Dimension(480, 365));
         var screen = frame.getGraphicsConfiguration().getBounds();
@@ -603,8 +634,11 @@ public final class Workbench {
         var sources = new JMenu("按来源查看");
         addSourceChoice(sources.getPopupMenu(), null, "全部来源");
         for (Channel value : Channel.values()) addSourceChoice(sources.getPopupMenu(), value, value.label);
+        var settings = new JMenuItem("设置");
+        settings.addActionListener(event -> openSettings());
         actions.add(paste);
         actions.add(sources);
+        actions.add(settings);
         actions.show(moreActions, 0, moreActions.getHeight());
     }
 
@@ -643,13 +677,9 @@ public final class Workbench {
         top.add(brand, BorderLayout.WEST);
         JPanel actions = inboxActions;
         actions.add(search);
-        updatesButton.setVisible(false);
-        actions.add(updatesButton);
         queryReturnButton.setVisible(false);
         actions.add(queryReturnButton);
         actions.add(checkAllButton);
-        actions.add(button("汇入", true, event -> draft()));
-        actions.add(button("设置", false, event -> openSettings()));
         moreActions.setToolTipText("更多操作");
         moreActions.getAccessibleContext().setAccessibleName("更多操作");
         actions.add(moreActions);
@@ -908,8 +938,8 @@ public final class Workbench {
 
     private void renderUpdateCount() {
         int count = inbox.updateCount();
-        updatesButton.setText(AgendaUpdate.countLabel(count));
-        updatesButton.setVisible(count > 0);
+        navigation.unread(count);
+        sourceUpdates.setText(count == 0 ? "更新" : AgendaUpdate.countLabel(count));
     }
 
     private void renderQueryReturn() {
@@ -935,9 +965,13 @@ public final class Workbench {
     }
 
     private void showUpdates(AgendaUpdate.Position position) {
+        var owner = sourceUpdates.isShowing() ? settingsWindow : frame;
         var pending = inbox.updates();
         if (pending.isEmpty()) {
             renderUpdateCount();
+            if (owner == settingsWindow) {
+                JOptionPane.showMessageDialog(owner, "暂无未读更新", AgendaUpdate.HEADING, JOptionPane.PLAIN_MESSAGE);
+            } else status.setText("暂无未读更新");
             return;
         }
         var memory = inbox.ruleSnapshot().memory();
@@ -982,7 +1016,7 @@ public final class Workbench {
         addListedEntry(body, list, index -> updates.get(index).ref(), index -> updates.get(index).entry(), false);
         var choices = new ArrayList<>(List.of("查看详情", AgendaUpdate.REVIEWED, "关闭"));
         if (!memory.savedQueries().isEmpty()) choices.add(AgendaUpdate.FOCUS);
-        int result = JOptionPane.showOptionDialog(frame, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
+        int result = JOptionPane.showOptionDialog(owner, body, AgendaUpdate.HEADING, JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
         if (result == 0 && list.getSelectedIndex() >= 0) {
             int index = list.getSelectedIndex();
@@ -990,6 +1024,7 @@ public final class Workbench {
             var item = ref == null ? null : inbox.rememberedItem(ref);
             if (item == null) error(AgendaItemQuery.UNAVAILABLE);
             else {
+                if (owner == settingsWindow) settingsWindow.dispose();
                 var cell = list.getCellBounds(index, index);
                 int offset = cell == null ? 0 : cell.y - pane.getViewport().getViewPosition().y;
                 updateReview = new UpdateReview(ref, agendaPosition(), new AgendaUpdate.Position(item.id(), index, offset));
