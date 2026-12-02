@@ -30,6 +30,7 @@ import app.luohui.core.FollowedTopic;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.Intake;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.ChatNoticeParts;
@@ -899,7 +900,8 @@ final class DesktopInbox {
         homeworkPatterns = learned;
         var working = new ArrayList<>(items);
         var transfers = new HashMap<Long, Long>();
-        if (!reconcileHomework(working, learned, transfers, null, Map.of()).isEmpty()) {
+        reconcileHomework(working, learned, transfers, null, Map.of());
+        if (!working.equals(items)) {
             working.replaceAll(item -> withHomeworkRevision(item, homeworkRevision(item)));
             commitMerged(working, nextId, transfers);
         }
@@ -914,7 +916,7 @@ final class DesktopInbox {
             var observed = observedHistory.get(file);
             return observed == null ? ChatHistory.read(file) : observed;
         });
-        return HomeworkMerge.reconcile(working, patterns, transfers, keptApart, groups, CourseReview.cutoff(now, zone));
+        return HomeworkMerge.reconcile(working, patterns, transfers, keptApart, groups, CourseReview.cutoff(now, zone), zone);
     }
 
     Rule rule() {
@@ -1144,7 +1146,7 @@ final class DesktopInbox {
         String protocol = input.channel == Channel.QQ ? "qq-history" : "wechat-copy";
         String original = digest("live:" + input.key);
         String legacy = history ? digest("live:" + ChatHistory.legacyEvidenceKey(protocol, input.origin, input.body, input.time)) : null;
-        if (working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)
+        if (!HomeworkNoticeParts.allLinked(parts) && working.stream().anyMatch(item -> item.evidence.stream().anyMatch(evidence -> evidence.key.equals(original)
                 || legacy != null && legacy.equals(evidence.key) && evidence.channel == input.channel
                 && input.key.equals(ChatHistory.evidenceKey(protocol, evidence.origin, evidence.body, evidence.time))))) {
             return List.of(input);
@@ -1213,6 +1215,12 @@ final class DesktopInbox {
                 && Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().isBefore(LocalDate.now(zone).minusMonths(4))) return Result.skipped();
         if (input.courseWork != null && candidate.due() != null && candidate.due() <= input.time
                 && !input.courseWork.status.equals("可补交") && !input.courseWork.status.equals("待重做")) return Result.skipped();
+
+        boolean envelope = !input.sample && candidate.kind() == Kind.HOMEWORK && input.courseWork == null
+                && HomeworkMerge.noticeEnvelope(candidate.title(), body);
+        if (envelope && ChaoxingConnect.assignmentLink(candidate.link())) {
+            candidate = new Intake.Candidate(candidate.kind(), candidate.title(), candidate.key(), null, candidate.due(), candidate.isChange());
+        }
 
         String scope = input.sample ? "sample:" : "live:";
         String day = Instant.ofEpochMilli(input.time).atZone(zone).toLocalDate().toString();
@@ -1339,11 +1347,13 @@ final class DesktopInbox {
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
                 else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
             } else if (!old.sample && old.kind == Kind.HOMEWORK) {
+                if (envelope) continue;
                 String known = CourseLinks.assignmentKey(old.link);
                 int strength = restoredAssignment != null && restoredAssignment.equals(old.identity) ? 3
                         : known != null && assignment != null ? CourseLinks.assignmentMatch(known, assignment)
                         : old.identity != null && old.identity.startsWith("live:chaoxing:")
                         && (old.identity.equals(identity) || old.identity.equals(noticeIdentity) || old.identity.equals(legacyIdentity)) ? 2 : 0;
+                if (strength > 0 && HomeworkMerge.noticeEnvelope(old)) continue;
                 if (strength > matchStrength) { linkedIndex = i; matchStrength = strength; }
                 else if (strength != 0 && strength == matchStrength) linkedIndex = -1;
             } else if (sameItem(old, identity, candidate.link())) {
@@ -1592,10 +1602,24 @@ final class DesktopInbox {
                         && agendaReceipts(original, Set.of(entry.getKey())).containsKey(AgendaSource.applicationKey(entry.getKey()))));
     }
 
-    private static Item withEvidence(Item item, List<Evidence> sources) {
+    static Item withEvidence(Item item, List<Evidence> sources) {
         return new Item(item.id, item.kind, item.title, item.identity, item.due, item.link, item.updated, item.done,
                 item.attention, item.sample, item.amended, item.remindedFor, List.copyOf(sources), item.workDetail,
                 item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+    }
+
+    static Item withoutWorkLink(Item item) {
+        return new Item(item.id, item.kind, item.title, item.identity, item.due, null, item.updated, item.done,
+                item.attention, item.sample, item.amended, item.remindedFor, item.evidence, boundWorkDetail(item, null),
+                item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
+    }
+
+    static Evidence legacyWorkPart(Evidence original, String body, String link) {
+        String protocol = original.channel == Channel.QQ ? "qq-history" : "wechat-copy";
+        String key = savedChatIdentity(protocol, original.origin, original.body, original.time, original.key)
+                ? digest("live:" + ChatHistory.evidenceKey(protocol, original.origin, body, original.time))
+                : digest("legacy-homework-part:" + original.key + '\n' + body);
+        return new Evidence(original.channel, original.origin, body, original.time, link, key, false, original.provenance);
     }
 
     private int noticeCopy(List<Item> working, Intake.Candidate candidate, NoticeCopies.Proof copy) {

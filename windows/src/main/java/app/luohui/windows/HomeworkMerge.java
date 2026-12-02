@@ -4,13 +4,16 @@ import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateResolution;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.AgendaSelection;
+import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseReview;
 import app.luohui.core.Intake.Rule;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.HomeworkMatch;
+import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkPatterns;
+import app.luohui.core.Intake;
 import app.luohui.core.LocalSync;
 import app.luohui.windows.DesktopInbox.Channel;
 import app.luohui.windows.DesktopInbox.Evidence;
@@ -55,7 +58,7 @@ final class HomeworkMerge {
             if (item.sample() || item.kind() != Kind.HOMEWORK || LocalSync.isRestoredIdentity(item.identity())
                     || item.evidence().stream().allMatch(Evidence::approximate)) continue;
             var anchor = restored.get(LocalSync.restoredAssignment(workspace, CourseLinks.assignmentKey(item.link())));
-            if (anchor != null && !separated(keptApart, anchor, item, redirects)) combine(anchor, item, updates, redirects, true);
+            if (anchor != null && !noticeEnvelope(item) && !separated(keptApart, anchor, item, redirects)) combine(anchor, item, updates, redirects);
         }
         if (!redirects.isEmpty()) {
             items.removeIf(item -> redirects.containsKey(item.id()));
@@ -65,15 +68,19 @@ final class HomeworkMerge {
     }
 
     static Map<Long, Long> reconcile(List<Item> items, HomeworkPatterns.Rules learned, Map<Long, Long> transfers,
-                                     Set<DuplicateResolution.Pair> keptApart, Map<String, String> checkedGroups, long cutoff) {
+                                     Set<DuplicateResolution.Pair> keptApart, Map<String, String> checkedGroups, long cutoff, ZoneId zone) {
         var assignments = new ArrayList<Work>();
         var notices = new ArrayList<Work>();
+        var envelopes = new ArrayList<Work>();
         for (Item item : items) {
             if (!item.sample() && item.kind() == Kind.HOMEWORK && !item.evidence().isEmpty()) {
                 var proof = describe(item, learned);
                 var classes = proof.course() || CourseLinks.assignmentKey(item.link()) != null
                         ? Set.<String>of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff);
-                (proof.course() ? assignments : notices).add(new Work(item, proof, classes));
+                var work = new Work(item, proof, classes);
+                if (proof.course()) assignments.add(work);
+                else if (proof.signatures().size() > 1 || proof.links().size() > 1 || noticeEnvelope(item)) envelopes.add(work);
+                else notices.add(work);
             }
         }
         var redirects = new HashMap<Long, Long>();
@@ -82,17 +89,8 @@ final class HomeworkMerge {
         for (Work notice : notices) {
             Work anchor = uniqueMatch(notice, assignments);
             if (anchor != null && !separated(keptApart, anchor.item, notice.item, transfers)) {
-                combine(anchor.item, notice.item, updates, redirects, true);
+                combine(anchor.item, notice.item, updates, redirects);
                 transfers.put(notice.item.id(), anchor.item.id());
-            } else if (notice.proof.signatures().size() > 1) {
-                var targets = new LinkedHashSet<Work>();
-                for (String signature : notice.proof.signatures()) {
-                    var single = new Work(notice.item, notice.proof.singleSignature(signature), notice.verifiedClasses);
-                    Work target = uniqueMatch(single, assignments);
-                    if (target != null && !separated(keptApart, target.item, notice.item, transfers)) targets.add(target);
-                }
-                if (targets.isEmpty()) pending.add(notice);
-                else for (Work target : targets) combine(target.item, notice.item, updates, redirects, false);
             } else pending.add(notice);
         }
         var standing = new ArrayList<Work>();
@@ -102,14 +100,15 @@ final class HomeworkMerge {
             Work anchor = uniqueMatch(notice, standing);
             if (anchor == null || separated(keptApart, anchor.item, notice.item, transfers)) standing.add(notice);
             else {
-                combine(anchor.item, notice.item, updates, redirects, true);
+                combine(anchor.item, notice.item, updates, redirects);
                 transfers.put(notice.item.id(), anchor.item.id());
                 if (!notice.verifiedClasses.isEmpty() && anchor.verifiedClasses.isEmpty()) {
                     standing.set(standing.indexOf(anchor), new Work(anchor.item, anchor.proof, notice.verifiedClasses));
                 }
             }
         }
-        if (!redirects.isEmpty()) {
+        for (Work envelope : envelopes) attachLinkedParts(envelope.item, assignments, updates, transfers, keptApart, cutoff, zone);
+        if (!updates.isEmpty()) {
             items.removeIf(item -> redirects.containsKey(item.id()));
             items.replaceAll(item -> updates.getOrDefault(item.id(), item));
         }
@@ -118,6 +117,46 @@ final class HomeworkMerge {
 
     private static boolean separated(Set<DuplicateResolution.Pair> keptApart, Item first, Item other, Map<Long, Long> redirects) {
         return DuplicateResolution.Pair.blocks(keptApart, first.id(), other.id(), id -> DesktopInbox.transferredId(id, redirects));
+    }
+
+    static boolean noticeEnvelope(Item item) {
+        return item.kind() == Kind.HOMEWORK && !official(item)
+                && (multipleTitleSignatures(item.title()) || item.evidence().stream()
+                        .anyMatch(source -> source.channel() != Channel.CHAOXING && multipleParts(source.body())));
+    }
+
+    static boolean noticeEnvelope(String title, String body) {
+        return multipleParts(body) || multipleTitleSignatures(title);
+    }
+
+    private static boolean multipleTitleSignatures(String title) {
+        return HomeworkMatch.describe(title, null, 0, List.of(), HomeworkPatterns.Rules.empty()).signatures().size() > 1;
+    }
+
+    private static boolean multipleParts(String body) {
+        return HomeworkNoticeParts.hasDistinctHeadings(body) || Intake.assignmentLinks(body).size() > 1;
+    }
+
+    private static void attachLinkedParts(Item envelope, List<Work> assignments, Map<Long, Item> updates,
+                                          Map<Long, Long> transfers, Set<DuplicateResolution.Pair> keptApart, long cutoff, ZoneId zone) {
+        if (ChaoxingConnect.assignmentLink(envelope.link())) updates.put(envelope.id(), DesktopInbox.withoutWorkLink(envelope));
+        for (Evidence original : envelope.evidence()) {
+            if (original.approximate() || original.time() < cutoff) continue;
+            var parts = ChatNoticeParts.split(original.channel().source, original.origin(), original.body(), original.time(), zone);
+            if (!HomeworkNoticeParts.allLinked(parts)) continue;
+            for (var part : parts) {
+                String link = Intake.assignmentLinks(part.body()).getFirst();
+                var exact = assignments.stream().filter(work -> DesktopInbox.sameWorkLink(work.item.link(), link)).limit(2).toList();
+                if (exact.size() != 1 || separated(keptApart, exact.getFirst().item, envelope, transfers)) continue;
+                var source = DesktopInbox.legacyWorkPart(original, part.body(), link);
+                var target = updates.getOrDefault(exact.getFirst().item.id(), exact.getFirst().item);
+                if (target.evidence().stream().anyMatch(entry -> entry.key().equals(source.key()) || entry.channel() == source.channel()
+                        && entry.origin().equals(source.origin()) && entry.body().equals(source.body()) && entry.time() == source.time())) continue;
+                var sources = new ArrayList<>(target.evidence());
+                sources.add(source);
+                updates.put(target.id(), DesktopInbox.withEvidence(target, sources.stream().sorted(Comparator.comparingLong(Evidence::time)).toList()));
+            }
+        }
     }
 
     private static Work uniqueMatch(Work notice, List<Work> choices) {
@@ -144,37 +183,37 @@ final class HomeworkMerge {
         return HomeworkMatch.verifiedClassAllows(other.item.link(), notice.verifiedClasses);
     }
 
-    private static void combine(Item target, Item other, Map<Long, Item> updates, Map<Long, Long> redirects, boolean singleAssignment) {
+    private static void combine(Item target, Item other, Map<Long, Item> updates, Map<Long, Long> redirects) {
         Item anchor = updates.getOrDefault(target.id(), target);
         var evidence = new LinkedHashMap<String, Evidence>();
         for (Evidence entry : anchor.evidence()) evidence.put(entry.key(), entry);
         for (Evidence entry : other.evidence()) evidence.putIfAbsent(entry.key(), entry);
         var originals = evidence.values().stream().sorted(Comparator.comparingLong(Evidence::time)).toList();
-        boolean otherReliable = singleAssignment && other.evidence().stream().anyMatch(entry -> !entry.approximate());
+        boolean otherReliable = other.evidence().stream().anyMatch(entry -> !entry.approximate());
         Long due = anchor.due() == null && otherReliable ? other.due() : anchor.due();
-        var local = DeadlineEdit.Saved.newer(anchor.localDeadline(), singleAssignment ? other.localDeadline() : null);
+        var local = DeadlineEdit.Saved.newer(anchor.localDeadline(), other.localDeadline());
         var correction = DeadlineEdit.corrected(local);
         Long effective = correction == null ? due : correction.exactTime();
-        Long reminder = effective != null && effective.equals(other.remindedFor()) && singleAssignment
+        Long reminder = effective != null && effective.equals(other.remindedFor())
                 ? other.remindedFor() : anchor.remindedFor();
         String link = anchor.link();
-        if (singleAssignment && (link == null || !ChaoxingConnect.assignmentLink(link) && ChaoxingConnect.assignmentLink(other.link()))) link = other.link();
+        if (link == null || !ChaoxingConnect.assignmentLink(link) && ChaoxingConnect.assignmentLink(other.link())) link = other.link();
         boolean official = official(anchor);
         boolean conflict = !official && otherReliable && anchor.due() != null && other.due() != null && !anchor.due().equals(other.due());
         Long completedAt = anchor.completedAt();
-        if (singleAssignment && other.completedAt() != null) {
+        if (other.completedAt() != null) {
             completedAt = completedAt == null ? other.completedAt() : Math.min(completedAt, other.completedAt());
         }
         var work = DesktopInbox.boundWorkDetail(anchor, link);
-        if (singleAssignment && (work == null || DesktopInbox.sameWorkLink(other.link(), link))) {
+        if (work == null || DesktopInbox.sameWorkLink(other.link(), link)) {
             work = DesktopInbox.combineWorkDetail(work, DesktopInbox.boundWorkDetail(other, link));
         }
         updates.put(anchor.id(), new Item(anchor.id(), anchor.kind(), anchor.title(), anchor.identity(), due, link,
-                Math.max(anchor.updated(), other.updated()), anchor.done() || singleAssignment && other.done(), anchor.attention() || conflict,
-                anchor.sample(), anchor.amended() || singleAssignment && other.amended(), reminder, originals,
+                Math.max(anchor.updated(), other.updated()), anchor.done() || other.done(), anchor.attention() || conflict,
+                anchor.sample(), anchor.amended() || other.amended(), reminder, originals,
                 work, completedAt,
-                anchor.submitted() || singleAssignment && other.submitted(), anchor.general(),
-                anchor.reminderOverride() != null || !singleAssignment ? anchor.reminderOverride() : other.reminderOverride(), local));
+                anchor.submitted() || other.submitted(), anchor.general(),
+                anchor.reminderOverride() != null ? anchor.reminderOverride() : other.reminderOverride(), local));
         redirects.putIfAbsent(other.id(), anchor.id());
     }
 
@@ -241,6 +280,8 @@ final class HomeworkMerge {
         var candidates = new ArrayList<CourseBackfill.Local>();
         for (var item : items) {
             if (item.sample() || item.kind() != Kind.HOMEWORK || item.updated() < cutoff) continue;
+            var proof = describe(item, learned);
+            if (!proof.course() && (proof.signatures().size() > 1 || proof.links().size() > 1 || noticeEnvelope(item))) continue;
             var chats = new LinkedHashSet<String>();
             var confirmedChats = new LinkedHashSet<String>();
             for (var original : item.evidence()) {
@@ -251,7 +292,7 @@ final class HomeworkMerge {
                     confirmedChats.add(group);
                 }
             }
-            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), describe(item, learned),
+            if (!chats.isEmpty()) candidates.add(new CourseBackfill.Local(item.id(), item.link(), item.due(), proof,
                     chats, checkedGroups.isEmpty() ? Set.of() : DesktopInbox.verifiedChatClasses(item, checkedGroups, cutoff), confirmedChats));
         }
         return candidates;
@@ -291,7 +332,7 @@ final class HomeworkMerge {
             if (!anchors.isEmpty()) {
                 if (separated(keptApart, anchors.getFirst(), notice, transfers)) continue;
                 var combined = new HashMap<Long, Item>();
-                combine(anchors.getFirst(), notice, combined, transfers, true);
+                combine(anchors.getFirst(), notice, combined, transfers);
                 anchor = combined.get(anchors.getFirst().id());
                 current.remove(notice.id());
             }
