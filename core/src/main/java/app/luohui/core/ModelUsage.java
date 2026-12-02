@@ -21,10 +21,10 @@ public final class ModelUsage {
     private static final String PERIOD = "(?:今天|今日|近[7七]天|最近[7七]天|最近一次(?:请求)?|刚才(?:那次)?|这次)";
     private static final Pattern REPORT = Pattern.compile(
             "(?:请问|我想知道|(?:帮我)?(?:查看一下|查一下|看一下|查看|查询|看看|看下|查))?"
-            + "(?:我的|轻松汇的)?(?:" + PERIOD + "的?)?"
+            + "(?:我的|(?:easyddl|轻松汇)的)?(?:" + PERIOD + "的?)?"
             + "(?:模型(?:调用)?(?:用量|消耗)|(?:模型)?token(?:用量|消耗))(?:是多少|多少)?");
     private static final Pattern AMOUNT = Pattern.compile(
-            "(?:请问|我想知道|帮我查一下)?(?:我|轻松汇)?(?:" + PERIOD + ")?"
+            "(?:请问|我想知道|帮我查一下)?(?:我|(?:easyddl|轻松汇))?(?:" + PERIOD + ")?"
             + "(?:(?:当前|这个)?模型)?(?:已经)?(?:用掉|花掉|消耗|花|用)了?多少个?token");
 
     public static boolean requestsReport(String question) {

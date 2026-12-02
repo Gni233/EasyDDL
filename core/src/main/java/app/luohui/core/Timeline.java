@@ -175,6 +175,23 @@ public final class Timeline {
         return time != null && time >= now && time - now <= 24L * 60 * 60_000;
     }
 
+    public enum DeadlineStatus { UNDATED, PAST, URGENT, FUTURE, COMPLETED }
+
+    public static DeadlineStatus deadlineStatus(Point point, Long exactTime, boolean completed, boolean sourceClosed,
+                                                long now, ZoneId zone) {
+        if (sourceClosed) return DeadlineStatus.PAST;
+        if (point.pendingDeadline() || !point.deadline()) return DeadlineStatus.UNDATED;
+        if (exactTime != null) {
+            if (exactTime < now) return DeadlineStatus.PAST;
+            if (completed) return DeadlineStatus.COMPLETED;
+            return upcomingSoon(exactTime, now) ? DeadlineStatus.URGENT : DeadlineStatus.FUTURE;
+        }
+        var today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        if (point.day().isBefore(today)) return DeadlineStatus.PAST;
+        if (completed) return DeadlineStatus.COMPLETED;
+        return point.day().equals(today) ? DeadlineStatus.URGENT : DeadlineStatus.FUTURE;
+    }
+
     public static LocalDate processedDay(Long completedAt, Long due, long received, LocalDate today, ZoneId zone) {
         long time = completedAt != null ? completedAt : due == null ? received : Math.min(due, received);
         LocalDate day = point(null, time, zone).day();

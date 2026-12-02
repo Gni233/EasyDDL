@@ -8,8 +8,8 @@
         Publisher="CN=Luohui Development"
         Version="0.5.4.0" ProcessorArchitecture="x64" />
     <Properties>
-        <DisplayName>轻松汇</DisplayName>
-        <PublisherDisplayName>Luohui</PublisherDisplayName>
+        <DisplayName>EasyDDL</DisplayName>
+        <PublisherDisplayName>EasyDDL</PublisherDisplayName>
         <Logo>assets\StoreLogo.png</Logo>
     </Properties>
     <Dependencies>
@@ -21,7 +21,7 @@
     </Resources>
     <Applications>
         <Application Id="Workbench" Executable="Luohui.exe" EntryPoint="Windows.FullTrustApplication">
-            <uap:VisualElements DisplayName="轻松汇" Description="跨应用个人信息工作台"
+            <uap:VisualElements DisplayName="EasyDDL" Description="学生作业截止日期工具"
                 BackgroundColor="#F6F0E1" Square150x150Logo="assets\Square150x150Logo.png"
                 Square44x44Logo="assets\Square44x44Logo.png" />
         </Application>

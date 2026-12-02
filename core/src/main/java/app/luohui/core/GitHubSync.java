@@ -89,13 +89,13 @@ public final class GitHubSync {
     }
 
     public static final class RepositoryAccessRequired extends IOException {
-        public static final String MESSAGE = "暂时无法访问同步仓库，请检查仓库状态和轻松汇的 GitHub 仓库授权。";
+        public static final String MESSAGE = "暂时无法访问同步仓库，请检查仓库状态和EasyDDL的 GitHub 仓库授权。";
 
         public RepositoryAccessRequired() { super(MESSAGE); }
     }
 
     public static final class AppInstallationRequired extends IOException {
-        public static final String MESSAGE = "安装后返回轻松汇继续连接。";
+        public static final String MESSAGE = "安装后返回EasyDDL继续连接。";
 
         AppInstallationRequired() { super(MESSAGE); }
     }
@@ -269,7 +269,7 @@ public final class GitHubSync {
                     if (!entry.optString("description", "").startsWith(MARKER)
                             || entry.getJSONObject("owner").getLong("id") != account.id) continue;
                     var binding = repository(entry, account, null).binding;
-                    if (selected != null) throw new IOException("发现多个轻松汇同步仓库，无法自动确定使用哪一个。");
+                    if (selected != null) throw new IOException("发现多个EasyDDL同步仓库，无法自动确定使用哪一个。");
                     selected = binding;
                 }
                 if (entries.length() < REPOS_PER_PAGE) return selected;
@@ -306,7 +306,7 @@ public final class GitHubSync {
                     || data.optBoolean("archived") || data.optBoolean("disabled") || data.optBoolean("fork")
                     || owner.getLong("id") != account.id || !owner.getString("login").equalsIgnoreCase(account.login)
                     || !description.startsWith(MARKER)) {
-                throw new IOException("当前仓库不符合轻松汇私有同步仓库的绑定条件。");
+                throw new IOException("当前仓库不符合EasyDDL私有同步仓库的绑定条件。");
             }
             String marker = description.substring(MARKER.length());
             UUID workspace = UUID.fromString(marker);

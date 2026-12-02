@@ -37,7 +37,7 @@ public final class AppNotice {
         public boolean dedicated() {
             if (chatFilter != null) return true;
             if (explicit) return false;
-            return (builtIn(name) && !name.equals("轻松汇")) || name.matches("网页|网站|日历|我的日历|课程平台")
+            return (builtIn(name) && !ownApp(name)) || name.matches("网页|网站|日历|我的日历|课程平台")
                     || ChatGroups.startsWithGroup(clause) || STANDARD_CLAUSE.matcher(Intake.normalize(clause)).matches();
         }
 
@@ -287,7 +287,11 @@ public final class AppNotice {
     }
 
     public static boolean builtIn(String name) {
-        return Intake.normalize(name).matches("qq|tim|微信|wechat|weixin|超星学习通|学习通|国科大在线|超星|轻松汇");
+        return ownApp(name) || Intake.normalize(name).matches("qq|tim|微信|wechat|weixin|超星学习通|学习通|国科大在线|超星");
+    }
+
+    private static boolean ownApp(String name) {
+        return Intake.normalize(name).matches("easyddl|轻松汇");
     }
 
     public static Map<String, Binding> apply(Map<String, Binding> current, List<Change> changes) {

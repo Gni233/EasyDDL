@@ -173,14 +173,14 @@ try {
     & $csc @bridgeArgs
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
 
-    $zip = Join-Path $work "qingsonghui-win-x64-$version.zip"
+    $zip = Join-Path $work "easyddl-win-x64-$version.zip"
     Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
     [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
     $packageManifest.Package.Identity.Version = "$version.0"
     $packageManifest.Save((Join-Path $appDir 'AppxManifest.xml'))
     & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
     if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
-    $msix = Join-Path $work "qingsonghui-win-notifications-x64-$version.msix"
+    $msix = Join-Path $work "easyddl-win-notifications-x64-$version.msix"
     & $makeAppx pack /d $appDir /p $msix /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
     if ($SigningThumbprint) {

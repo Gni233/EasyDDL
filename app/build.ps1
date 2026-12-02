@@ -62,12 +62,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed. See log: $log" }
 
     $target = $packageDirectory
-    $name = 'qingsonghui-android-debug.apk'
+    $name = 'easyddl-android-debug.apk'
     if ($DeliveryDirectory) {
         $aapt = Join-Path $signingTools.FullName 'aapt.exe'
         $version = Get-AndroidPackageVersion $apk $aapt (Join-Path $apkDirectory 'output-metadata.json')
         $target = $DeliveryDirectory
-        $name = "qingsonghui-android-$version.apk"
+        $name = "easyddl-android-$version.apk"
     }
     $package = Publish-VerifiedPackages $target @{ $name = $apk }
     "Verified package: $($package.Path) (SHA-256 $($package.Hash))" | Tee-Object -FilePath $log -Append

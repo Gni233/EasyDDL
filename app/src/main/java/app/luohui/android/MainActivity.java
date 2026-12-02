@@ -511,7 +511,7 @@ public final class MainActivity extends Activity {
             ImageView logo = new ImageView(this);
             logo.setImageResource(R.drawable.ic_luohui);
             masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
-            TextView brand = ui.text("轻松汇", 19, Paper.INK, true);
+            TextView brand = ui.text("EasyDDL", 19, Paper.INK, true);
             brand.setPadding(ui.dp(8), 0, 0, 0);
             ui.weight(masthead, brand);
             if (!settingsOpen) {
@@ -912,8 +912,9 @@ public final class MainActivity extends Activity {
             if (recoveredView != null && !completed.isEmpty()) return;
             LinearLayout empty = ui.panel(Paper.SURFACE);
             if (recoveredView == null && source == null && needle.isEmpty() && completed.isEmpty()) {
+                ui.add(empty, ui.button("汇入课程作业", true, () -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
                 ui.add(empty, ui.button(InstructionPlan.TRY_EXAMPLE, false,
-                        () -> composeInstruction(null, null, InstructionPlan.INTAKE_EXAMPLE)), 0);
+                        () -> composeInstruction(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
             } else {
                 String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
                         : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
@@ -1719,7 +1720,7 @@ public final class MainActivity extends Activity {
         ruleActions.addView(ui.button("编辑规则", false, this::editRule));
         ui.add(rules, ruleActions, 7);
         if (!rule.chatAdditions().isEmpty()) ui.add(rules, ui.button("停止一条群聊汇入", false, this::stopChatRule), 5);
-        ui.add(rules, ui.button(Reminders.enabled(this) ? "管理轻松汇的提醒通知" : "允许轻松汇发送提醒", false, this::requestReminderPermission), 5);
+        ui.add(rules, ui.button(Reminders.enabled(this) ? "管理EasyDDL的提醒通知" : "允许EasyDDL发送提醒", false, this::requestReminderPermission), 5);
         applicationNoticeSettings(body);
         ui.add(body, rules, 10);
 
@@ -1754,7 +1755,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("轻松汇 · Android " + BuildConfig.VERSION_NAME, 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, 12, Paper.MUTED, false), 14);
     }
 
     private void showModelUsage() {
@@ -1856,7 +1857,7 @@ public final class MainActivity extends Activity {
                     checkingCourse = null;
                     if (report.state() == CourseSync.State.LOGIN) {
                         courses.record(provider, report, CourseProgress.scope(preferences.rule(), provider));
-                        toast("请在轻松汇内完成课程平台登录");
+                        toast("请在EasyDDL内完成课程平台登录");
                     } else if (!report.verified()) courses.checkSoon(provider);
                     CourseSyncJob.endInteractive(this, this);
                 });
@@ -1914,7 +1915,7 @@ public final class MainActivity extends Activity {
             if (openSystemSettings(detail, request)) return true;
         }
         if (openSystemSettings(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), request)) return true;
-        toast("请在系统设置中搜索「通知使用权」，允许轻松汇读取通知。");
+        toast("请在系统设置中搜索「通知使用权」，允许EasyDDL读取通知。");
         return openSystemSettings(new Intent(Settings.ACTION_SETTINGS), request);
     }
 
@@ -3977,7 +3978,7 @@ public final class MainActivity extends Activity {
         }
         boolean stopping = draft.stop() != null;
         String summary = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
-                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
+                "来源接通后，EasyDDL会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
                 + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "");
         return summary + (website.isEmpty() ? "" : "\n\n" + website)
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));

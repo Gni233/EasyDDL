@@ -1,6 +1,30 @@
 package app.luohui.core;
 
 public final class PaperColors {
+    public record Palette(int paper, int surface, int rail, int panel, int selected, int edge, int axis, int past,
+                          int pastText, int ink, int muted, int accent, int accentText, int onAccent,
+                          int ochre, int green, int teal, int mauve, int urgent, int future, int completed) {
+        public int deadline(Timeline.DeadlineStatus status) {
+            return switch (status) {
+                case PAST -> pastText;
+                case URGENT -> urgent;
+                case FUTURE -> future;
+                case COMPLETED -> completed;
+                case UNDATED -> muted;
+            };
+        }
+    }
+
+    public static final Palette LIGHT = new Palette(
+            0xfff5f7fa, 0xffffffff, 0xffedf1f7, 0xffe6ebf4, 0xffe6eeff, 0xffd3dbe7, 0xff8592a6, 0xff9aa3b2,
+            0xff616c7b, 0xff172033, 0xff526074, 0xff3154c2, 0xff2849b2, 0xffffffff,
+            0xff86580f, 0xff1f6949, 0xff216879, 0xff6f4e94, 0xffb42335, 0xff86580f, 0xff1f6949);
+
+    public static final Palette DARK = new Palette(
+            0xff111722, 0xff1a2230, 0xff202a3a, 0xff283448, 0xff273957, 0xff3e4b61, 0xff6e7d96, 0xff69778d,
+            0xffa6b0c0, 0xfff1f4fa, 0xffb3bed0, 0xff8faaff, 0xffadc1ff, 0xff14203a,
+            0xfff2c75c, 0xff79d6a2, 0xff81cddc, 0xffd0adee, 0xffff929c, 0xfff2c75c, 0xff79d6a2);
+
     public static final int PAPER = 0xfff6f2ea;
     public static final int SURFACE = 0xfffcfaf5;
     public static final int RAIL = 0xffefeae0;

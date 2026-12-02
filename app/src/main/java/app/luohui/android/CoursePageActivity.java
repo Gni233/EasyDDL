@@ -401,7 +401,7 @@ public final class CoursePageActivity extends Activity {
     private void startDiscovery(boolean requested) {
         if (!visible) return;
         if (!currentRecovery()) {
-            if (requested) toast("课程汇入范围已更新，请返回轻松汇。");
+            if (requested) toast("课程汇入范围已更新，请返回EasyDDL。");
             return;
         }
         if (discovery != null || resolvingDiscovery) { if (requested) toast("正在同步课程"); return; }
@@ -427,7 +427,7 @@ public final class CoursePageActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (report.state() == CourseSync.State.LOGIN) {
                     automaticStarted = false;
-                    toast("请在轻松汇内完成课程平台登录");
+                    toast("请在EasyDDL内完成课程平台登录");
                     return;
                 }
                 if (focused != null) { finish(); return; }

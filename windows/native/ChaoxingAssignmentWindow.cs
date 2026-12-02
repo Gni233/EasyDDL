@@ -26,14 +26,14 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private ChaoxingAssignmentWindow(string profile, string reference)
     {
-        Text = "轻松汇 · 作业详情";
+        Text = "EasyDDL · 作业详情";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(670, 480);
         Size = new Size(1100, 790);
         Font = new Font("Microsoft YaHei UI", 9);
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true,
             BackColor = Color.FromArgb(246, 240, 225) };
-        var close = new Button { Text = "返回轻松汇", AutoSize = true };
+        var close = new Button { Text = "返回EasyDDL", AutoSize = true };
         close.Click += delegate { Close(); };
         toolbar.Controls.Add(close);
         Controls.Add(browser);
@@ -74,7 +74,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         if (IsDisposed) return;
         if (target == null)
         {
-            state.Text = "作业入口需要刷新。返回轻松汇，打开课程平台同步一次。";
+            state.Text = "作业入口需要刷新。返回EasyDDL，打开课程平台同步一次。";
             Console.WriteLine("WORK_STALE");
             return;
         }
@@ -177,7 +177,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     await Task.Delay(500);
                 }
                 if (workPage && previousDetail == null && assignmentCurrent(args.NavigationId, uri))
-                    state.Text = "请核对官方页面提示。入口失效时可返回轻松汇重新同步。";
+                    state.Text = "请核对官方页面提示。入口失效时可返回EasyDDL重新同步。";
             }
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }

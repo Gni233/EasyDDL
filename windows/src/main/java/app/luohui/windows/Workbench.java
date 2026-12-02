@@ -173,7 +173,7 @@ public final class Workbench {
     private final DesktopSync deviceSync;
     private final FeedChecks feedChecks;
     private final ZoneId zone;
-    private final JFrame frame = new JFrame("轻松汇");
+    private final JFrame frame = new JFrame("EasyDDL");
     private final JLabel status = label("", 12, MUTED, false);
     private final JTextArea summary = wrapped("", SURFACE);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
@@ -324,7 +324,7 @@ public final class Workbench {
                 FileLock lock = channel.tryLock();
                 if (lock == null) {
                     channel.close();
-                    JOptionPane.showMessageDialog(null, "轻松汇已在运行，请切换到原窗口。", "轻松汇", JOptionPane.INFORMATION_MESSAGE);
+                    JOptionPane.showMessageDialog(null, "EasyDDL已在运行，请切换到原窗口。", "EasyDDL", JOptionPane.INFORMATION_MESSAGE);
                     return;
                 }
                 ZoneId zone = ZoneId.systemDefault();
@@ -345,7 +345,7 @@ public final class Workbench {
                         channel.close();
                     } catch (IOException ignored) {}
                 }
-                JOptionPane.showMessageDialog(null, "无法打开本机数据目录。\n" + failure.getMessage(), "轻松汇", JOptionPane.ERROR_MESSAGE);
+                JOptionPane.showMessageDialog(null, "无法打开本机数据目录。\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
             }
         });
     }
@@ -509,7 +509,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
-        add(setup, label("轻松汇 · Windows " + System.getProperty("luohui.version", "开发版"), 11, MUTED, false), 0);
+        add(setup, label("EasyDDL · Windows " + System.getProperty("luohui.version", "开发版"), 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
@@ -566,7 +566,7 @@ public final class Workbench {
         JPanel top = panel(PAPER);
         JPanel brand = panel(PAPER);
         brand.add(new JLabel(new ImageIcon(icon(28))), BorderLayout.WEST);
-        JLabel title = label("轻松汇", 19, INK, true);
+        JLabel title = label("EasyDDL", 19, INK, true);
         title.setBorder(BorderFactory.createEmptyBorder(0, 9, 0, 0));
         brand.add(title);
         returnTodayDock.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
@@ -1319,7 +1319,8 @@ public final class Workbench {
             } else if (!search.getText().isBlank() || channel != null) {
                 add(pane, label("没有匹配的待处理事项", 16, MUTED, false), 0);
             } else if (inbox.items().isEmpty()) {
-                add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 0);
+                add(pane, button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
+                add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
             } else {
                 add(pane, label("暂无待处理事项", 16, MUTED, false), 0);
             }
@@ -2344,7 +2345,7 @@ public final class Workbench {
                     view.accept("系统通知权限尚未开启。开启后回到这里会继续补查。", "打开系统设置");
                 } else if (request != null) finish("系统通知权限尚未开启。");
             } else if (code.equals("NEEDS_PACKAGE")) {
-                finish("请从开始菜单打开轻松汇的 Windows 通知版，再发起补查。");
+                finish("请从开始菜单打开EasyDDL的 Windows 通知版，再发起补查。");
             } else {
                 finish("系统通知暂未接入，可重试。");
             }
@@ -3721,7 +3722,7 @@ public final class Workbench {
         if (draft == null) return website;
         boolean stopping = draft.stop() != null;
         String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
-                "来源接通后，轻松汇会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true);
+                "来源接通后，EasyDDL会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true);
         if (!website.isEmpty()) preview += "\n\n" + website;
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
@@ -4144,7 +4145,7 @@ public final class Workbench {
                 }
                 if (namedApplicationCheck != null && namedApplicationCheck.connectionChanged(state.code())) return;
                 if (ask && state.code().equals("NEEDS_PACKAGE")) {
-                    JOptionPane.showMessageDialog(frame, "请安装轻松汇的 Windows 通知版 MSIX，再从开始菜单打开轻松汇开启采集。",
+                    JOptionPane.showMessageDialog(frame, "请安装EasyDDL的 Windows 通知版 MSIX，再从开始菜单打开EasyDDL开启采集。",
                             "Windows 通知采集", JOptionPane.INFORMATION_MESSAGE);
                 } else if (ask && state.code().equals("DENIED") && ask("Windows 通知权限", "系统未授予通知访问权限。", "打开系统设置")) {
                     if (!openNotificationPermissionSettings()) error("请在 Windows 设置中搜索「通知访问权限」。");
@@ -4658,7 +4659,7 @@ public final class Workbench {
             range.setEditable(false);
             details.add(scroll(range));
         }
-        details.add("轻松汇将在客户端搜索聊天记录，操作会显示在屏幕上。");
+        details.add("EasyDDL将在客户端搜索聊天记录，操作会显示在屏幕上。");
         if (ask(chat.label + "聊天历史", details.toArray(), "开始补收")) {
             syncChat(chat, true, selected, resultSource);
         }
@@ -4666,7 +4667,7 @@ public final class Workbench {
 
     private void editQqCourse(ChatSettings settings) {
         JTextField field = new JTextField(settings.course, 24);
-        Object[] content = {"填写本学期课程或群名的一部分，轻松汇会在 QQ 群名册中匹配。留空可从所有 QQ 群补收作业。", field};
+        Object[] content = {"填写本学期课程或群名的一部分，EasyDDL会在 QQ 群名册中匹配。留空可从所有 QQ 群补收作业。", field};
         if (!ask("QQ 作业课程", content, "保存")) return;
         String value = field.getText().strip();
         if (value.length() > 60 || value.codePoints().anyMatch(Character::isISOControl)) {
@@ -4778,7 +4779,7 @@ public final class Workbench {
                             status.setText("已请求打开" + chat.label + "。"
                                     + (settings.automatic() ? "客户端就绪后，会在电脑空闲时补查。" : ""));
                         }
-                        case NOT_FOUND -> error("Windows 开始菜单中找不到可用的" + chat.label + "入口。请先打开电脑版客户端，再回到轻松汇补收。");
+                        case NOT_FOUND -> error("Windows 开始菜单中找不到可用的" + chat.label + "入口。请先打开电脑版客户端，再回到EasyDDL补收。");
                         case FAILED -> error("暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
                     }
                 } catch (InterruptedException interrupted) {
@@ -6237,7 +6238,7 @@ public final class Workbench {
     private void installTray() {
         if (!SystemTray.isSupported()) return;
         try {
-            tray = new TrayIcon(icon(32), "轻松汇");
+            tray = new TrayIcon(icon(32), "EasyDDL");
             tray.setImageAutoSize(true);
             tray.addActionListener(event -> SwingUtilities.invokeLater(() -> {
                 frame.setState(JFrame.NORMAL);
@@ -6252,7 +6253,7 @@ public final class Workbench {
     private void notice(String title, String message) {
         status.setText(title + " · " + message);
         status.setForeground(GREEN.darker());
-        if (tray != null) tray.displayMessage("轻松汇 · " + title, message, TrayIcon.MessageType.INFO);
+        if (tray != null) tray.displayMessage("EasyDDL · " + title, message, TrayIcon.MessageType.INFO);
     }
 
     private void shutdown() {
@@ -6520,7 +6521,7 @@ public final class Workbench {
     }
 
     private void error(String message) {
-        JOptionPane.showMessageDialog(frame, message, "轻松汇", JOptionPane.ERROR_MESSAGE);
+        JOptionPane.showMessageDialog(frame, message, "EasyDDL", JOptionPane.ERROR_MESSAGE);
     }
 
     private void apply(IoAction action) {

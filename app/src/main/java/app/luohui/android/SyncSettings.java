@@ -88,8 +88,8 @@ final class SyncSettings {
         if (state.status() == null) return "同步设置暂不可用";
         return switch (state.status().phase()) {
             case SIGN_IN -> state.status().hasRecoveryKey() ? "同步已断开" : "使用 GitHub 私有仓库加密同步事项";
-            case INSTALL_APP -> state.status().lastSuccess() == 0 ? "GitHub 已登录 · 待安装轻松汇 App"
-                    : "同步暂停 · 待重新安装轻松汇 App";
+            case INSTALL_APP -> state.status().lastSuccess() == 0 ? "GitHub 已登录 · 待安装同步应用"
+                    : "同步暂停 · 待重新安装同步应用";
             case FINISH_SETUP -> "GitHub 已登录，等待仓库连接";
             case RECOVERY_KEY -> "输入另一台设备的恢复密钥";
             case CONNECTED -> state.status().lastSuccess() == 0 ? "已连接 · 等待首次同步" : "上次同步 · " + Reminders.date(state.status().lastSuccess());

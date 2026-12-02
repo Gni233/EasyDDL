@@ -166,7 +166,7 @@ internal static class LuohuiBridge
             Application.EnableVisualStyles();
             using (var consent = new Form())
             {
-                consent.Text = "轻松汇 · 系统通知权限";
+                consent.Text = "EasyDDL · 系统通知权限";
                 consent.StartPosition = FormStartPosition.CenterScreen;
                 consent.Width = 385;
                 consent.Height = 122;
@@ -176,7 +176,7 @@ internal static class LuohuiBridge
                 consent.ShowInTaskbar = false;
                 consent.Controls.Add(new Label
                 {
-                    Text = "请在 Windows 提示中选择是否允许轻松汇监听通知。",
+                    Text = "请在 Windows 提示中选择是否允许EasyDDL监听通知。",
                     Dock = DockStyle.Fill,
                     TextAlign = System.Drawing.ContentAlignment.MiddleCenter
                 });

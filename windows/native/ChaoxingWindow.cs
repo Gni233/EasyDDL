@@ -89,7 +89,7 @@ internal sealed class ChaoxingWindow : Form
         previewScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-previews.js"), Encoding.UTF8)
             .Replace("__LUOHUI_PREVIEW_DETAIL__", File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8));
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
-        Text = campus ? "轻松汇 · 国科大在线" : "轻松汇 · 学习通";
+        Text = campus ? "EasyDDL · 国科大在线" : "EasyDDL · 学习通";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(640, 440);
         Size = new Size(1050, 750);
@@ -353,7 +353,7 @@ internal sealed class ChaoxingWindow : Form
             authenticatedSession = true;
             if (IsUcasHost(browser.Source.IdnHost) != campus)
             {
-                status.Text = "当前页面与选定平台不一致。请从轻松汇重新打开课程平台。";
+                status.Text = "当前页面与选定平台不一致。请从EasyDDL重新打开课程平台。";
                 EndScan("CHAO_CATALOG_UNKNOWN");
                 return;
             }
@@ -824,7 +824,7 @@ internal sealed class ChaoxingWindow : Form
                 previewBudget = 3;
                 await CollectPreviews(results);
             }
-            status.Text = "已将当前页面的扫描结果交给轻松汇。可打开下一门课继续补扫。";
+            status.Text = "已将当前页面的扫描结果交给EasyDDL。可打开下一门课继续补扫。";
         }
         catch (Exception)
         {

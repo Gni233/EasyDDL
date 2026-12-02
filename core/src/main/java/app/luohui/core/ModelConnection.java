@@ -119,7 +119,7 @@ public final class ModelConnection {
         String host = endpoint.getHost();
         if (tailscaleAddress(host)) {
             if (error instanceof UnknownHostException) {
-                return new Failure("找不到私网模型域名。请确认设备与模型电脑连接了同一个 Tailscale 网络，且分流设置允许轻松汇使用该网络。");
+                return new Failure("找不到私网模型域名。请确认设备与模型电脑连接了同一个 Tailscale 网络，且分流设置允许EasyDDL使用该网络。");
             }
             if (error instanceof ConnectException || error instanceof NoRouteToHostException) {
                 return new Failure("无法连接私网模型端口。请确认模型电脑在线，并核对 Tailscale Serve 的 HTTPS 端口。");

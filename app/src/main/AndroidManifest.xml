@@ -16,7 +16,7 @@
         android:dataExtractionRules="@xml/data_extraction"
         android:enableOnBackInvokedCallback="false"
         android:icon="@drawable/ic_luohui"
-        android:label="轻松汇"
+        android:label="EasyDDL"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
         <activity
@@ -44,7 +44,7 @@
         <service
             android:name=".NotificationCapture"
             android:exported="false"
-            android:label="轻松汇通知采集"
+            android:label="EasyDDL通知采集"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

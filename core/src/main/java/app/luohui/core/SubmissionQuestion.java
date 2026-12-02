@@ -18,7 +18,7 @@ public record SubmissionQuestion(List<String> terms) {
     public static final String ASK_NAME = "可以带上课程名、作业标题或编号，再问一次提交状态。";
     public static final AgendaItemQuery ITEM = new AgendaItemQuery(null, List.of(AgendaItemQuery.Field.SUBMISSION));
     private static final int MAX_TERMS = 8;
-    private static final String APP = "(?:轻松汇|软件|应用|平台)(?:上|里|中)?";
+    private static final String APP = "(?:(?:easyddl|轻松汇)|软件|应用|平台)(?:上|里|中)?";
     private static final String SYNC = "(?:自动)?(?:更新|同步|显示|核对到|确认)(?:提交状态|提交记录|已提交)?";
     private static final String POLITE = "(?:(?:一起|同时)\\s*)?(?:(?:请问|我想知道|帮我(?:查|看)(?:一下)?|查(?:一下)?|"
             + "核对(?:一下)?|看一下|看看|告诉我)\\s*)?";
