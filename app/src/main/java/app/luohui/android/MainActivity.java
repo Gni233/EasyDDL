@@ -167,8 +167,7 @@ public final class MainActivity extends Activity {
     private ItemRules itemRules = ItemRules.empty();
     private CourseRoster itemRoster;
     private Button allDates;
-    private Button updatesButton;
-    private Paper.PhoneNav updateNav;
+    private Paper.PhoneNav sourceNav;
     private Button queryReturnButton;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
@@ -179,6 +178,8 @@ public final class MainActivity extends Activity {
     private int axisScroll = -1;
     private Runnable pendingAxisPosition;
     private boolean settingsOpen;
+    private boolean sourcesOpen;
+    private String sourceCheckFeedback = "";
     private boolean learning;
     private long learnAfter;
     private int itemLimit = 60;
@@ -193,7 +194,8 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             if (!resumed) return;
             long now = System.currentTimeMillis();
-            if (!settingsOpen && openedId < 0) refreshNearestDeadline(now);
+            if (sourcePage()) render(true);
+            else if (!settingsOpen && openedId < 0) refreshNearestDeadline(now);
             else if (!settingsOpen && detailDeadlineCard != null) {
                 var entry = store.find(openedId);
                 if (entry != null) refreshDeadlineCard(entry, now, deadlineStatus(entry, point(entry)));
@@ -211,7 +213,7 @@ public final class MainActivity extends Activity {
     };
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener courseStateChanged = (values, key) -> {
         main.removeCallbacks(courseAnswersChanged);
-        if (settingsOpen || resumed && openedId < 0 && firstCourseEmpty) this.changes.run();
+        if (settingsOpen || resumed && (sourcePage() || openedId < 0 && firstCourseEmpty)) this.changes.run();
         else main.post(courseAnswersChanged);
     };
     private final Runnable refresh = () -> {
@@ -258,6 +260,7 @@ public final class MainActivity extends Activity {
             openedId = saved.getLong("openedId", -1);
             assignmentInformation = saved.getBoolean("assignmentInformation");
             settingsOpen = saved.getBoolean("settings");
+            sourcesOpen = saved.getBoolean("sourcesOpen");
             String savedSource = saved.getString("source");
             if (savedSource != null) source = Intake.Source.valueOf(savedSource);
             query = saved.getString("query", "");
@@ -299,6 +302,7 @@ public final class MainActivity extends Activity {
         out.putLong("openedId", position.opened());
         if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
+        out.putBoolean("sourcesOpen", sourcesOpen);
         if (source != null) out.putString("source", source.name());
         out.putString("query", query);
         out.putInt("inboxScroll", position.homeScroll());
@@ -421,6 +425,9 @@ public final class MainActivity extends Activity {
             settingsOpen = false;
             openedId = -1;
             navigate();
+        } else if (sourcesOpen) {
+            sourcesOpen = false;
+            navigate();
         } else {
             super.onBackPressed();
         }
@@ -508,7 +515,8 @@ public final class MainActivity extends Activity {
         displays.clear();
         itemRules = preferences.itemRules();
         itemRoster = itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(this);
-        boolean home = !settingsOpen && openedId < 0;
+        boolean sourcesVisible = sourcePage();
+        boolean home = !settingsOpen && !sourcesVisible && openedId < 0;
         if (home || settingsOpen) completionAnchor = null;
         int oldY = restoreScroll >= 0 ? restoreScroll : keepScroll && scroll != null ? scroll.getScrollY() : home ? inboxScroll : 0;
         restoreScroll = -1;
@@ -526,8 +534,7 @@ public final class MainActivity extends Activity {
                 if (root.getChildAt(i) != assignmentPane.view()) root.removeViewAt(i);
             }
         }
-        updatesButton = null;
-        updateNav = null;
+        sourceNav = null;
         nearestDeadline = null;
         detailDeadlineCard = null;
         queryReturnButton = null;
@@ -548,7 +555,14 @@ public final class MainActivity extends Activity {
             ui.weight(masthead, heading);
         } else if (openedId >= 0) {
             masthead.addView(ui.button(updatePosition == null ? "返回" : AgendaUpdate.RETURN, false, this::onBackPressed));
-            masthead.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+            if (assignmentPane == null || assignmentInformation) masthead.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+            else {
+                var heading = ui.text(title(entry), 16, ui.colors.ink(), true);
+                heading.setPaddingRelative(ui.dp(8), 0, 0, 0);
+                heading.setMaxLines(2);
+                heading.setEllipsize(TextUtils.TruncateAt.END);
+                ui.weight(masthead, heading);
+            }
             addQueryReturn(masthead);
         } else {
             ImageView logo = new ImageView(this);
@@ -557,21 +571,16 @@ public final class MainActivity extends Activity {
             TextView brand = ui.text("EasyDDL", 19, ui.colors.ink(), true);
             brand.setPadding(ui.dp(8), 0, 0, 0);
             ui.weight(masthead, brand);
-            if (!settingsOpen) {
+            if (!settingsOpen && !sourcesVisible) {
                 todayShortcut = ui.tab("今天", false, this::returnAxisToToday);
                 todayShortcut.setContentDescription("回到今天");
                 todayShortcut.setTooltipText("回到今天");
                 todayShortcut.setVisibility(View.GONE);
                 ui.marginButton(masthead, todayShortcut);
-                if (!phoneNavigation()) ui.marginButton(masthead, ui.button("汇入", true, this::instructionDialog));
                 ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
                     menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
                     menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
-                    if (phoneNavigation()) menu.getMenu().add("设置").setOnMenuItemClickListener(item -> {
-                        settingsOpen = true;
-                        navigate();
-                        return true;
-                    });
+                    menu.getMenu().add("设置").setOnMenuItemClickListener(item -> { openSettingsPage(); return true; });
                 }));
             }
         }
@@ -583,6 +592,7 @@ public final class MainActivity extends Activity {
                     () -> showAssignmentInformation(!assignmentInformation)));
             var header = ui.column();
             ui.add(header, masthead, 0);
+            if (!assignmentInformation) addInlineDeadline(header, entry);
             ui.line(header, 0);
             root.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
             View assignment = assignmentPane.view();
@@ -591,7 +601,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout contents = ui.column();
         contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
-        var detailActions = reading ? detail(contents, entry) : null;
+        var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 if (detailActions != null && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
@@ -611,6 +621,7 @@ public final class MainActivity extends Activity {
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (settingsOpen) settings(contents);
+        else if (sourcesVisible) showSourceHealth(contents);
         else if (!reading) {
             openedId = -1;
             updatePosition = null;
@@ -621,23 +632,11 @@ public final class MainActivity extends Activity {
             LinearLayout navigation = ui.row();
             navigation.setBackgroundColor(ui.colors.surface());
             navigation.setPadding(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
-            Runnable openItems = () -> { if (settingsOpen) { settingsOpen = false; navigate(); } };
-            if (phoneNavigation()) {
-                ui.weight(navigation, ui.new PhoneNav("事项", R.drawable.nav_items, !settingsOpen, openItems));
-                updateNav = ui.new PhoneNav("更新", R.drawable.nav_updates, false, () -> {
-                    if (store.updateCount() == 0) toast("暂无更新");
-                    else showUpdates();
-                });
-                ui.weight(navigation, updateNav);
-                ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, false, this::instructionDialog));
-                renderUpdateCount();
-            } else {
-                ui.weight(navigation, ui.tab("事项", !settingsOpen, openItems));
-                var preferencesButton = ui.tab("设置", settingsOpen, () -> { if (!settingsOpen) { settingsOpen = true; navigate(); } });
-                var settingsLayout = new LinearLayout.LayoutParams(0, -2, 1);
-                settingsLayout.leftMargin = ui.dp(8);
-                navigation.addView(preferencesButton, settingsLayout);
-            }
+            ui.weight(navigation, ui.new PhoneNav("事项", R.drawable.nav_items, home, this::openItemsPage));
+            ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, false, this::instructionDialog));
+            sourceNav = ui.new PhoneNav("来源", R.drawable.nav_sources, sourcesVisible, this::openSourcesPage);
+            ui.weight(navigation, sourceNav);
+            renderUpdateCount();
             ui.add(root, navigation, 0);
         }
         ScrollView target = scroll;
@@ -645,7 +644,61 @@ public final class MainActivity extends Activity {
         else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
     }
 
-    private boolean phoneNavigation() { return getResources().getConfiguration().screenWidthDp < 600; }
+    private boolean sourcePage() { return sourcesOpen && !settingsOpen && openedId < 0 && recoveredView == null; }
+
+    private void openItemsPage() {
+        if (!settingsOpen && !sourcesOpen) return;
+        settingsOpen = false;
+        sourcesOpen = false;
+        navigate();
+    }
+
+    private void openSourcesPage() {
+        if (sourcePage()) return;
+        settingsOpen = false;
+        sourcesOpen = true;
+        navigate();
+    }
+
+    private void openSettingsPage() {
+        if (settingsOpen) return;
+        settingsOpen = true;
+        navigate();
+    }
+
+    private void showSourceHealth(LinearLayout body) {
+        if (!sourceCheckFeedback.isEmpty()) ui.add(body, ui.text(sourceCheckFeedback, 12, ui.colors.muted(), false), 0);
+        SourceHealthScreen.add(ui, body, SourceHealthScreen.read(this), store.updateCount(), IntakeCheckAll.checking(),
+                new SourceHealthScreen.Actions(this::checkAllSources, () -> {
+                    if (store.updateCount() == 0) toast("暂无更新");
+                    else showUpdates();
+                }, this::openSettingsPage));
+    }
+
+    private void checkAllSources() {
+        if (!IntakeCheckAll.start(this, report -> {
+            if (isFinishing() || isDestroyed()) return;
+            sourceCheckFeedback = report.feedback();
+            if (sourcePage()) render(true);
+        })) return;
+        sourceCheckFeedback = "";
+        if (sourcePage()) render(true);
+    }
+
+    private void addInlineDeadline(LinearLayout header, InboxStore.Entry entry) {
+        var date = displayedDeadline(entry);
+        if (date == null && !dateUnconfirmed(entry)) return;
+        var status = deadlineStatus(entry, point(entry));
+        var card = ui.column();
+        card.setPadding(ui.dp(18), 0, ui.dp(18), ui.dp(7));
+        if (date == null) ui.add(card, ui.deadlineText("截止时间待确认", 12, status, false), 0);
+        else if (getResources().getConfiguration().screenHeightDp < 420) {
+            var text = DeadlinePresentation.card(date, System.currentTimeMillis(), ZoneId.systemDefault(), false).time();
+            ui.add(card, ui.deadlineText(text + " 截止", 12, status, false), 0);
+        } else ui.add(card, knownDeadline(entry, "", status,
+                status == Timeline.DeadlineStatus.PAST && !courseAction(entry).isEmpty()), 0);
+        ui.add(header, card, 0);
+    }
 
     private InboxStore.Entry openedEntry() {
         if (openedId < 0) return null;
@@ -769,22 +822,12 @@ public final class MainActivity extends Activity {
         });
         var searchRow = ui.row();
         ui.weight(searchRow, search);
-        if (!phoneNavigation()) {
-            updatesButton = ui.button("", false, this::showUpdates);
-            ui.marginButton(searchRow, updatesButton);
-        }
         addQueryReturn(searchRow);
         ui.add(body, searchRow, 0);
     }
 
     private void renderUpdateCount() {
-        if (updatesButton == null && updateNav == null) return;
-        int count = store.updateCount();
-        if (updatesButton != null) {
-            updatesButton.setText(AgendaUpdate.countLabel(count));
-            updatesButton.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-        }
-        if (updateNav != null) updateNav.count(count);
+        if (sourceNav != null) sourceNav.count(store.updateCount());
     }
 
     private void addQueryReturn(LinearLayout row) {

@@ -215,6 +215,7 @@ final class Paper {
             iconArea.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
             addView(iconArea, new LayoutParams(dp(48), dp(24)));
             var name = text(label, 12, color, active);
+            name.setGravity(Gravity.CENTER);
             name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(name);
             count(0);
