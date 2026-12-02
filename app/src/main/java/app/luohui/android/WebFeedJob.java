@@ -58,26 +58,41 @@ public final class WebFeedJob extends JobService {
     static FeedChecks checks(Context context) { return new FeedChecks(context.getFilesDir().toPath()); }
 
     static CompletableFuture<FeedRefresh.Report> recheck(Context context, FeedRefresh.Target target) {
+        return recheck(context, List.of(target)).get(0);
+    }
+
+    static List<CompletableFuture<FeedRefresh.Report>> recheck(Context context, List<FeedRefresh.Target> targets) {
         var app = context.getApplicationContext();
         var preferences = new Preferences(app);
-        Read read;
+        var reports = new ArrayList<CompletableFuture<FeedRefresh.Report>>();
+        var ready = new ArrayList<Read>();
         synchronized (ACTIVE_FEEDS) {
-            if (!preferences.webFeeds().contains(target.address()) || !target.matches(preferences.rule())) {
-                return CompletableFuture.completedFuture(FeedRefresh.Report.STALE);
+            var configured = preferences.webFeeds();
+            var rule = preferences.rule();
+            for (var target : targets) {
+                if (!configured.contains(target.address()) || !target.matches(rule)) {
+                    reports.add(CompletableFuture.completedFuture(FeedRefresh.Report.STALE));
+                    continue;
+                }
+                var running = ACTIVE_FEEDS.get(target.address());
+                if (running != null) {
+                    reports.add(target.equals(running.target()) ? running.report()
+                            : running.report().thenCompose(result -> recheck(app, target)));
+                    continue;
+                }
+                var read = new Read(target);
+                ACTIVE_FEEDS.put(target.address(), read);
+                ready.add(read);
+                reports.add(read.report());
             }
-            var running = ACTIVE_FEEDS.get(target.address());
-            if (running != null) return target.equals(running.target()) ? running.report()
-                    : running.report().thenCompose(result -> recheck(app, target));
-            read = new Read(target);
-            ACTIVE_FEEDS.put(target.address(), read);
         }
-        namedChecks.execute(() -> {
-            try { refresh(app, null, List.of(read)); }
+        if (!ready.isEmpty()) namedChecks.execute(() -> {
+            try { refresh(app, null, ready); }
             catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); }
             catch (Exception failure) { Log.w("Luohui", "Web source check failed: " + failure.getClass().getSimpleName()); }
             finally { new Handler(Looper.getMainLooper()).post(() -> scheduleFeeds(app, false)); }
         });
-        return read.report();
+        return List.copyOf(reports);
     }
 
     static boolean scheduled(Context context) {

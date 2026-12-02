@@ -71,6 +71,10 @@ public final class CourseSyncJob extends JobService {
         return active != null && active.selected.provider() == provider;
     }
 
+    static boolean checkingAll(Provider provider, String scope) {
+        return checking(provider) && active.selected.notice() == null && scope.equals(active.selected.scope());
+    }
+
     static boolean checking(CourseBackfill.Target target) {
         return checking(target.provider()) && (active.selected.notice() == null || active.selected.notice().target().equals(target));
     }
