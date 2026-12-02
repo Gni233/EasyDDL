@@ -56,6 +56,7 @@ public final class LocalSync {
             return previous == null || !Objects.equals(previous.manualDeadline(), incoming.manualDeadline());
         }
         public boolean completionChanged() { return previous == null || !previous.completion().equals(incoming.completion()); }
+        public boolean courseOutcomeChanged() { return previous == null || !Objects.equals(previous.courseOutcome(), incoming.courseOutcome()); }
         public boolean reminderChanged() { return previous == null || !Objects.equals(previous.reminderMinutes(), incoming.reminderMinutes()); }
     }
 
@@ -320,9 +321,11 @@ public final class LocalSync {
             }
             removed.add(id);
         });
-        boolean independent = state.usesDeadlineRegisters() || current.entrySet().stream()
+        boolean courseOutcomes = state.usesCourseOutcomes() || state.hasLegacyCourseSubmission()
+                || current.values().stream().anyMatch(item -> verifiedCourseOutcome(item.item) != null);
+        boolean independent = courseOutcomes || state.usesDeadlineRegisters() || current.entrySet().stream()
                 .anyMatch(entry -> requiresDeadlineRegisters(entry.getValue(), retained.get(entry.getKey())));
-        var syncBase = independent ? state.withDeadlineRegisters() : state;
+        var syncBase = courseOutcomes ? state.withCourseOutcomes() : independent ? state.withDeadlineRegisters() : state;
         var previouslySynced = syncBase.items();
         var edited = new HashMap<UUID, SyncState.Item>();
         current.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
@@ -342,6 +345,9 @@ public final class LocalSync {
                     initial = new SyncState.Item(actual.summary(), actual.sourceDeadline(), null, actual.completion(),
                             actual.reminderMinutes(), actual.receipts());
                 }
+                if (courseOutcomes && actual.summary().kind() == Intake.Kind.HOMEWORK) {
+                    initial = courseCompletion(initial, actual, null, null);
+                }
                 edited.put(id, initial);
                 retained.put(entry.getKey(), new Link(id, actual, observed.observesSource()));
             } else {
@@ -358,6 +364,9 @@ public final class LocalSync {
                                 completion, reminder, receipts)
                         : new SyncState.Item(summary, keptDeadline ? agreed.deadline() : actual.deadline(),
                                 completion, reminder, receipts);
+                if (courseOutcomes && summary.kind() == Intake.Kind.HOMEWORK) {
+                    result = courseCompletion(result, actual, before, agreed);
+                }
                 edited.put(old.id, result);
                 retained.put(entry.getKey(), new Link(old.id, actual, observed.observesSource()));
             }
@@ -385,6 +394,35 @@ public final class LocalSync {
                 rules.publicWebsites());
         return new LocalSync(workspace, device, syncBase.edit(device, edited, removed, desired, defaultChanges, queryChanges, websiteChanges),
                 retained, rules, agenda, null);
+    }
+
+    private static SyncState.CourseOutcome verifiedCourseOutcome(SyncState.Item item) {
+        var outcome = item.courseOutcome();
+        return outcome != null && outcome.verified() ? outcome : null;
+    }
+
+    private static SyncState.Item courseCompletion(SyncState.Item item, SyncState.Item nativeItem, SyncState.Item before,
+                                                    SyncState.Item agreed) {
+        var observed = verifiedCourseOutcome(nativeItem);
+        var known = agreed == null ? null : agreed.courseOutcome();
+        var outcome = observed == null || known != null && observed.compareEvidence(known) < 0 ? known : observed;
+        var actual = nativeItem.manualCompletion();
+        var raw = agreed == null ? new SyncState.Completion(SyncState.Status.OPEN, null) : agreed.manualCompletion();
+        Long basis = agreed == null ? null : agreed.manualCourseBasis();
+        Long rework = outcome != null && outcome.status() == SyncState.CourseStatus.REWORK ? outcome.checkedAt() : null;
+        boolean nativeSourceTransition = !Objects.equals(observed, before == null ? null : verifiedCourseOutcome(before));
+        boolean explicit = rework != null && rework.equals(nativeItem.manualCourseBasis());
+        boolean manualChanged = before == null || !actual.equals(before.manualCompletion())
+                || explicit && !Objects.equals(before.manualCourseBasis(), nativeItem.manualCourseBasis());
+        boolean manualDuringRework = rework != null && observed != null && observed.equals(outcome) && nativeSourceTransition
+                && actual.status() == SyncState.Status.DONE && actual.time() != null && actual.time() > rework;
+        boolean sourceDriven = nativeSourceTransition && !explicit && !manualDuringRework;
+        if (actual.status() != SyncState.Status.SUBMITTED && (manualChanged && !sourceDriven || manualDuringRework)) {
+            raw = actual;
+            basis = actual.status() == SyncState.Status.OPEN || actual.status() == SyncState.Status.DONE ? rework : null;
+        }
+        return new SyncState.Item(item.summary(), item.sourceDeadline(), item.manualDeadline(), raw, item.reminderMinutes(),
+                item.receipts(), outcome, basis);
     }
 
     private static boolean requiresDeadlineRegisters(NativeItem observed, Link previous) {

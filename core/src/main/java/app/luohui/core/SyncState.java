@@ -32,12 +32,13 @@ public final class SyncState {
     private static final int FORMAT_WITH_APPLICATION_ORIGINAL_TEXT = 14;
     private static final int FORMAT_WITH_APPLICATION_DEADLINE_MARKERS = 15;
     private static final int FORMAT_WITH_DEADLINE_REGISTERS = 16;
+    private static final int FORMAT_WITH_COURSE_OUTCOMES = 17;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
 
     public static final class NewerVersion extends IOException {
-        private NewerVersion() { super("同步数据由新版轻松汇写入。请更新这台设备上的轻松汇。"); }
+        private NewerVersion() { super("同步数据由新版 EasyDDL 写入。请更新这台设备上的 EasyDDL。"); }
     }
 
     public record Summary(Intake.Kind kind, String title, long collectedAt) {
@@ -78,8 +79,32 @@ public final class SyncState {
         }
     }
 
-    public record Item(Summary summary, Deadline sourceDeadline, ManualDeadline manualDeadline, Completion completion, Integer reminderMinutes,
-                       Map<ItemRules.Source, Long> receipts) {
+    public enum CourseStatus { SUBMITTED, REWORK }
+
+    /** An official disposition read from a matched course source. Legacy summaries may contain only a submitted status. */
+    public record CourseOutcome(CourseStatus status, long checkedAt, boolean verified) {
+        public CourseOutcome(CourseStatus status, long checkedAt) { this(status, checkedAt, true); }
+
+        public CourseOutcome {
+            Objects.requireNonNull(status);
+            if (checkedAt < 0 || verified && checkedAt == 0 || !verified && status != CourseStatus.SUBMITTED) {
+                throw new IllegalArgumentException("Invalid course outcome");
+            }
+        }
+
+        int compareEvidence(CourseOutcome other) {
+            int order = Boolean.compare(verified, other.verified);
+            return order == 0 ? Long.compare(checkedAt, other.checkedAt) : order;
+        }
+    }
+
+    public record Item(Summary summary, Deadline sourceDeadline, ManualDeadline manualDeadline, Completion manualCompletion,
+                       Integer reminderMinutes, Map<ItemRules.Source, Long> receipts, CourseOutcome courseOutcome, Long manualCourseBasis) {
+        public Item(Summary summary, Deadline sourceDeadline, ManualDeadline manualDeadline, Completion completion, Integer reminderMinutes,
+                    Map<ItemRules.Source, Long> receipts) {
+            this(summary, sourceDeadline, manualDeadline, completion, reminderMinutes, receipts, null, null);
+        }
+
         public Item(Summary summary, Deadline deadline, Completion completion, Integer reminderMinutes) {
             this(summary, deadline, completion, reminderMinutes, Map.of());
         }
@@ -92,13 +117,34 @@ public final class SyncState {
 
         public Item {
             Objects.requireNonNull(summary);
-            Objects.requireNonNull(completion);
+            Objects.requireNonNull(manualCompletion);
+            if (courseOutcome != null || manualCourseBasis != null) {
+                if (summary.kind != Intake.Kind.HOMEWORK || manualCourseBasis != null && manualCourseBasis <= 0) {
+                    throw new IllegalArgumentException("Invalid course completion");
+                }
+            }
             if (sourceDeadline != null && sourceDeadline.corrected) throw new IllegalArgumentException("Invalid source deadline");
             if (reminderMinutes != null && (reminderMinutes < 0 || reminderMinutes > ReminderSchedule.MAX_MINUTES)) {
                 throw new IllegalArgumentException("Invalid item reminder");
             }
             receipts = Map.copyOf(receipts);
             if (receipts.values().stream().anyMatch(at -> at <= 0)) throw new IllegalArgumentException("Invalid source timestamp");
+        }
+
+        public Completion completion() {
+            if (courseOutcome == null) return manualCompletion;
+            if (courseOutcome.status == CourseStatus.SUBMITTED) {
+                return new Completion(Status.SUBMITTED, courseOutcome.checkedAt == 0 ? null : courseOutcome.checkedAt);
+            }
+            return Objects.equals(manualCourseBasis, courseOutcome.checkedAt) ? manualCompletion : OPEN_COMPLETION;
+        }
+
+        public Item withCourseOutcome(CourseOutcome outcome) {
+            return new Item(summary, sourceDeadline, manualDeadline, manualCompletion, reminderMinutes, receipts, outcome, manualCourseBasis);
+        }
+
+        public Item withManualCourseBasis(Long basis) {
+            return new Item(summary, sourceDeadline, manualDeadline, manualCompletion, reminderMinutes, receipts, courseOutcome, basis);
         }
 
         public Deadline deadline() {
@@ -150,36 +196,61 @@ public final class SyncState {
 
     // Creation alone cannot undo a completion on another device that discovered the same item.
     private static final Stamp INITIAL_OPEN = new Stamp(1, new UUID(Long.MIN_VALUE, Long.MIN_VALUE));
+    private static final Completion OPEN_COMPLETION = new Completion(Status.OPEN, null);
 
-    private record Row(Field<Summary> summary, Field<Deadline> deadline, Field<ManualDeadline> manualDeadline, Field<Completion> completion,
+    private record ManualCompletion(Completion value, Long courseBasis) {}
+
+    private record Row(Field<Summary> summary, Field<Deadline> deadline, Field<ManualDeadline> manualDeadline,
+                       Field<ManualCompletion> completion, Field<CourseOutcome> courseOutcome,
                        Field<Integer> reminder, Map<ItemRules.Source, Long> receipts, Stamp deleted) {
-        static Row deleted(Stamp revision) { return new Row(null, null, null, null, null, Map.of(), revision); }
+        static Row deleted(Stamp revision) { return new Row(null, null, null, null, null, null, Map.of(), revision); }
+
+        Row {
+            if (deleted == null) validateCourseCompletion(summary.value, completion.value, valueOf(courseOutcome));
+        }
 
         Item value(boolean independent) {
-            return independent ? new Item(summary.value, valueOf(deadline), valueOf(manualDeadline), completion.value, reminder.value, receipts)
-                    : new Item(summary.value, deadline.value, completion.value, reminder.value, receipts);
+            return independent ? new Item(summary.value, valueOf(deadline), valueOf(manualDeadline),
+                    completion.value.value, reminder.value, receipts, valueOf(courseOutcome), completion.value.courseBasis)
+                    : new Item(summary.value, deadline.value, completion.value.value, reminder.value, receipts);
         }
 
         Row migrateDeadline() {
             if (deleted != null) return this;
             if (deadline.value.corrected) return new Row(summary, null, new Field<>(deadline.revision, new ManualDeadline(deadline.value)),
-                    completion, reminder, receipts, null);
-            if (deadline.value.empty()) return new Row(summary, null, null, completion, reminder, receipts, null);
+                    completion, courseOutcome, reminder, receipts, null);
+            if (deadline.value.empty()) return new Row(summary, null, null, completion, courseOutcome, reminder, receipts, null);
             return this;
         }
 
+        Row migrateCourseOutcome() {
+            if (!legacyCourseSubmission()) return this;
+            var time = completion.value.value.time;
+            var legacy = new CourseOutcome(CourseStatus.SUBMITTED, time == null ? 0 : time, false);
+            return new Row(summary, deadline, manualDeadline, new Field<>(INITIAL_OPEN, new ManualCompletion(OPEN_COMPLETION, null)),
+                    new Field<>(completion.revision, legacy), reminder, receipts, null);
+        }
+
+        boolean legacyCourseSubmission() {
+            return deleted == null && summary.value.kind == Intake.Kind.HOMEWORK && completion.value.value.status == Status.SUBMITTED;
+        }
+
         static Row edit(Row row, Row effective, Item item, Stamp revision, boolean independent) {
+            var completion = new ManualCompletion(item.manualCompletion, item.manualCourseBasis);
             if (row == null) return new Row(new Field<>(revision, item.summary),
                     independent ? editRegister(null, null, item.sourceDeadline, revision) : new Field<>(revision, item.deadline()),
                     independent ? editRegister(null, null, item.manualDeadline, revision) : null,
-                    new Field<>(item.completion.status == Status.OPEN ? INITIAL_OPEN : revision, item.completion),
+                    new Field<>(item.manualCompletion.status == Status.OPEN && item.manualCourseBasis == null ? INITIAL_OPEN : revision, completion),
+                    editCourse(null, item.courseOutcome, revision),
                     new Field<>(revision, item.reminderMinutes), item.receipts, null);
             if (row.deleted != null) throw new IllegalArgumentException("已删除的事项需要新的标识才能重新加入。");
             return new Row(editField(row.summary, effective.summary, item.summary, revision),
                     independent ? editRegister(row.deadline, effective.deadline, item.sourceDeadline, revision)
                             : editField(row.deadline, effective.deadline, item.deadline(), revision),
                     independent ? editRegister(row.manualDeadline, effective.manualDeadline, item.manualDeadline, revision) : null,
-                    editField(row.completion, effective.completion, item.completion, revision),
+                    Objects.equals(effective.completion.value, completion) ? row.completion
+                            : mergeCompletion(row.completion, new Field<>(revision, completion)),
+                    editCourse(row.courseOutcome, item.courseOutcome, revision),
                     editField(row.reminder, effective.reminder, item.reminderMinutes, revision),
                     mergeReceipts(row.receipts, item.receipts), null);
         }
@@ -194,26 +265,54 @@ public final class SyncState {
             return Objects.equals(valueOf(effective), value) ? own : new Field<>(revision, value);
         }
 
+        private static Field<CourseOutcome> editCourse(Field<CourseOutcome> own, CourseOutcome outcome, Stamp revision) {
+            return outcome == null || Objects.equals(valueOf(own), outcome) ? own : mergeCourse(own, new Field<>(revision, outcome));
+        }
+
+        private static Field<CourseOutcome> mergeCourse(Field<CourseOutcome> left, Field<CourseOutcome> right) {
+            if (left == null || right == null || left.revision.equals(right.revision)) return Field.merge(left, right);
+            int order = left.value.compareEvidence(right.value);
+            return order == 0 ? Field.merge(left, right) : order > 0 ? left : right;
+        }
+
+        private static Field<ManualCompletion> mergeCompletion(Field<ManualCompletion> left, Field<ManualCompletion> right) {
+            if (left.revision.equals(right.revision)) return Field.merge(left, right);
+            long first = left.value.courseBasis == null ? 0 : left.value.courseBasis;
+            long second = right.value.courseBasis == null ? 0 : right.value.courseBasis;
+            return first == second ? Field.merge(left, right) : first > second ? left : right;
+        }
+
         static Row merge(Row left, Row right) {
             if (left.deleted != null) {
                 return right.deleted == null || left.deleted.compareTo(right.deleted) >= 0 ? left : right;
             }
             if (right.deleted != null) return right;
             return new Row(Field.merge(left.summary, right.summary), Field.merge(left.deadline, right.deadline),
-                    Field.merge(left.manualDeadline, right.manualDeadline), Field.merge(left.completion, right.completion),
+                    Field.merge(left.manualDeadline, right.manualDeadline), mergeCompletion(left.completion, right.completion),
+                    mergeCourse(left.courseOutcome, right.courseOutcome),
                     Field.merge(left.reminder, right.reminder),
                     mergeReceipts(left.receipts, right.receipts), null);
         }
 
         Row legacyAction() {
             // Old clients gave a first observation's OPEN status the same stamp as every other field.
-            if (completion.value.status == Status.OPEN && completion.revision.equals(summary.revision)
+            if (completion.value.value.status == Status.OPEN && completion.revision.equals(summary.revision)
                     && (deadline == null || completion.revision.equals(deadline.revision))
                     && (manualDeadline == null || completion.revision.equals(manualDeadline.revision))
                     && completion.revision.equals(reminder.revision)) {
-                return new Row(summary, deadline, manualDeadline, new Field<>(INITIAL_OPEN, completion.value), reminder, receipts, null);
+                return new Row(summary, deadline, manualDeadline, new Field<>(INITIAL_OPEN, completion.value), courseOutcome, reminder, receipts, null);
             }
             return this;
+        }
+    }
+
+    private static void validateCourseCompletion(Summary summary, ManualCompletion completion, CourseOutcome outcome) {
+        Long basis = completion.courseBasis;
+        if (outcome == null && basis == null) return;
+        if (summary.kind != Intake.Kind.HOMEWORK || completion.value.status == Status.SUBMITTED
+                || basis != null && (basis <= 0 || outcome == null || !outcome.verified || basis > outcome.checkedAt
+                || completion.value.status != Status.OPEN && completion.value.status != Status.DONE)) {
+            throw new IllegalArgumentException("Invalid course completion register");
         }
     }
 
@@ -228,12 +327,13 @@ public final class SyncState {
     private final Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites;
     private final Set<HomeworkTiming.Label> cutoffLabels;
     private final boolean deadlineRegisters;
+    private final boolean courseOutcomes;
 
     private SyncState(long clock, Map<UUID, Row> rows, Field<Intake.Rule> intake, Field<ItemRules> itemRules,
                       Map<Intake.Kind, Field<AgendaQuery>> agendaDefaults, Map<UUID, UUID> redirects,
                       Map<String, Field<SavedAgendaQuery>> savedQueries,
                       Map<String, Field<PublicWebSuggestions.Candidate>> publicWebsites, Set<HomeworkTiming.Label> cutoffLabels,
-                      boolean deadlineRegisters) {
+                      boolean deadlineRegisters, boolean courseOutcomes) {
         if (clock < 0 || clock > MAX_CLOCK || rows.size() > MAX_ITEMS) throw new IllegalArgumentException("同步记录超出范围。");
         if (savedQueries.size() > MAX_SAVED_QUERY_RECORDS) throw new IllegalArgumentException("常用查询同步记录超出范围。");
         if (publicWebsites.size() > PublicWebSync.MAX_RECORDS) throw new IllegalArgumentException("公开网页来源超出范围。");
@@ -257,17 +357,33 @@ public final class SyncState {
         this.publicWebsites = Map.copyOf(publicWebsites);
         this.cutoffLabels = Set.copyOf(cutoffLabels);
         this.deadlineRegisters = deadlineRegisters;
+        this.courseOutcomes = courseOutcomes;
     }
 
-    public static SyncState empty() { return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of(), Set.of(), false); }
+    public static SyncState empty() {
+        return new SyncState(0, Map.of(), null, null, Map.of(), Map.of(), Map.of(), Map.of(), Set.of(), false, false);
+    }
 
     public boolean usesDeadlineRegisters() { return deadlineRegisters; }
+    public boolean usesCourseOutcomes() { return courseOutcomes; }
+
+    boolean hasLegacyCourseSubmission() { return !courseOutcomes && rows.values().stream().anyMatch(Row::legacyCourseSubmission); }
 
     public SyncState withDeadlineRegisters() {
         if (deadlineRegisters) return this;
         var migrated = new LinkedHashMap<UUID, Row>();
         rows.forEach((id, row) -> migrated.put(id, row.migrateDeadline()));
-        return new SyncState(clock, migrated, intake, itemRules, agendaDefaults, redirects, savedQueries, publicWebsites, cutoffLabels, true);
+        return new SyncState(clock, migrated, intake, itemRules, agendaDefaults, redirects, savedQueries,
+                publicWebsites, cutoffLabels, true, false);
+    }
+
+    public SyncState withCourseOutcomes() {
+        if (courseOutcomes) return this;
+        if (!deadlineRegisters) return withDeadlineRegisters().withCourseOutcomes();
+        var migrated = new LinkedHashMap<UUID, Row>();
+        rows.forEach((id, row) -> migrated.put(id, row.migrateCourseOutcome()));
+        return new SyncState(clock, migrated, intake, itemRules, agendaDefaults, redirects, savedQueries,
+                publicWebsites, cutoffLabels, true, true);
     }
 
     public Set<HomeworkTiming.Label> cutoffLabels() { return cutoffLabels; }
@@ -275,7 +391,7 @@ public final class SyncState {
     SyncState withCutoffLabels(Set<HomeworkTiming.Label> labels) {
         if (cutoffLabels.containsAll(labels)) return this;
         return new SyncState(clock, rows, intake, itemRules, agendaDefaults, redirects, savedQueries, publicWebsites,
-                union(cutoffLabels, labels), deadlineRegisters);
+                union(cutoffLabels, labels), deadlineRegisters, courseOutcomes);
     }
 
     private static Set<HomeworkTiming.Label> union(Set<HomeworkTiming.Label> a, Set<HomeworkTiming.Label> b) {
@@ -328,7 +444,7 @@ public final class SyncState {
             aliases.put(from, to);
         });
         return aliases.equals(redirects) ? this : new SyncState(clock, next, intake, itemRules, agendaDefaults, aliases, savedQueries,
-                publicWebsites, cutoffLabels, deadlineRegisters);
+                publicWebsites, cutoffLabels, deadlineRegisters, courseOutcomes);
     }
 
     public Map<UUID, Item> items() {
@@ -394,6 +510,9 @@ public final class SyncState {
                    Map<Intake.Kind, AgendaQuery> defaultChanges, Map<String, SavedAgendaQuery> queryChanges,
                    Map<String, PublicWebSuggestions.Candidate> websiteChanges) {
         if (changes.keySet().stream().anyMatch(removals::contains)) throw new IllegalArgumentException("Conflicting item change");
+        if (!courseOutcomes && changes.values().stream().anyMatch(item -> item.courseOutcome != null || item.manualCourseBasis != null)) {
+            return withCourseOutcomes().edit(device, changes, removals, rules, defaultChanges, queryChanges, websiteChanges);
+        }
         if (!deadlineRegisters && changes.values().stream().anyMatch(Item::needsDeadlineRegisters)) {
             return withDeadlineRegisters().edit(device, changes, removals, rules, defaultChanges, queryChanges, websiteChanges);
         }
@@ -401,6 +520,9 @@ public final class SyncState {
         var next = new LinkedHashMap<>(rows);
         changes.forEach((id, item) -> {
             if (redirects.containsKey(id)) throw new IllegalArgumentException("请使用归并后的事项标识。");
+            if (courseOutcomes && item.summary.kind == Intake.Kind.HOMEWORK && item.manualCompletion.status == Status.SUBMITTED) {
+                throw new IllegalArgumentException("Invalid manual course completion");
+            }
             var before = rows.get(id);
             var after = Row.edit(before, resolvedRows.get(id), item, revision, deadlineRegisters);
             if (!after.equals(before)) next.put(id, after);
@@ -435,7 +557,8 @@ public final class SyncState {
         });
         if (next.equals(rows) && collection == intake && processing == itemRules && defaults.equals(agendaDefaults)
                 && queries.equals(savedQueries) && websites.equals(publicWebsites)) return this;
-        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries, websites, cutoffLabels, deadlineRegisters);
+        return new SyncState(revision.count, next, collection, processing, defaults, redirects, queries, websites,
+                cutoffLabels, deadlineRegisters, courseOutcomes);
     }
 
     private static boolean validQueryKey(String key) {
@@ -443,6 +566,9 @@ public final class SyncState {
     }
 
     public SyncState merge(SyncState other) {
+        if (courseOutcomes != other.courseOutcomes || hasLegacyCourseSubmission() || other.hasLegacyCourseSubmission()) {
+            return withCourseOutcomes().merge(other.withCourseOutcomes());
+        }
         if (deadlineRegisters != other.deadlineRegisters) return withDeadlineRegisters().merge(other.withDeadlineRegisters());
         var combined = new LinkedHashMap<>(rows);
         other.rows.forEach((id, row) -> combined.merge(id, row, Row::merge));
@@ -460,11 +586,12 @@ public final class SyncState {
         }));
         return new SyncState(Math.max(clock, other.clock), combined,
                 Field.merge(intake, other.intake), Field.merge(itemRules, other.itemRules), defaults, aliases, queries, websites,
-                union(cutoffLabels, other.cutoffLabels), deadlineRegisters);
+                union(cutoffLabels, other.cutoffLabels), deadlineRegisters, courseOutcomes);
     }
 
     boolean sameRevision(SyncState other) {
-        return clock == other.clock && deadlineRegisters == other.deadlineRegisters && rows.equals(other.rows) && Objects.equals(intake, other.intake)
+        return clock == other.clock && deadlineRegisters == other.deadlineRegisters && courseOutcomes == other.courseOutcomes
+                && rows.equals(other.rows) && Objects.equals(intake, other.intake)
                 && Objects.equals(itemRules, other.itemRules) && agendaDefaults.equals(other.agendaDefaults) && redirects.equals(other.redirects)
                 && savedQueries.equals(other.savedQueries) && publicWebsites.equals(other.publicWebsites) && cutoffLabels.equals(other.cutoffLabels);
     }
@@ -478,14 +605,21 @@ public final class SyncState {
             if (row.deleted != null) data.put("deleted", encodeStamp(row.deleted));
             else {
                 var summary = row.summary.value;
-                var status = row.completion.value;
+                var completion = row.completion.value;
                 data.put("summary", encodeField(row.summary, new JSONArray().put(summary.kind.name()).put(summary.title).put(summary.collectedAt)));
                 if (!deadlineRegisters) data.put("deadline", encodeField(row.deadline, encodeDeadline(row.deadline.value)));
                 else {
                     if (row.deadline != null) data.put("sourceDeadline", encodeField(row.deadline, encodeDeadline(row.deadline.value)));
                     if (row.manualDeadline != null) data.put("manualDeadline", encodeField(row.manualDeadline, encodeManualValue(row.manualDeadline.value)));
                 }
-                data.put("completion", encodeField(row.completion, new JSONArray().put(status.status.name()).put(nullable(status.time))));
+                var manual = new JSONArray().put(completion.value.status.name()).put(nullable(completion.value.time));
+                if (courseOutcomes) {
+                    manual.put(nullable(completion.courseBasis));
+                    if (row.courseOutcome != null) {
+                        data.put("courseOutcome", encodeField(row.courseOutcome, encodeCourseOutcome(row.courseOutcome.value)));
+                    }
+                }
+                data.put("completion", encodeField(row.completion, manual));
                 data.put("reminder", encodeField(row.reminder, nullable(row.reminder.value)));
                 if (!row.receipts.isEmpty()) {
                     hasReceipts = true;
@@ -514,6 +648,7 @@ public final class SyncState {
         if (itemRules != null && itemRules.value.hasOriginalTextRules()) format = FORMAT_WITH_APPLICATION_ORIGINAL_TEXT;
         if (itemRules != null && itemRules.value.hasApplicationDeadlineMarkers()) format = FORMAT_WITH_APPLICATION_DEADLINE_MARKERS;
         if (deadlineRegisters) format = FORMAT_WITH_DEADLINE_REGISTERS;
+        if (courseOutcomes) format = FORMAT_WITH_COURSE_OUTCOMES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (!cutoffLabels.isEmpty()) data.put("cutoffLabels", HomeworkTiming.encodeLabels(cutoffLabels));
@@ -556,9 +691,10 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_DEADLINE_REGISTERS) throw new NewerVersion();
+        if (format > FORMAT_WITH_COURSE_OUTCOMES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
-        boolean independent = format == FORMAT_WITH_DEADLINE_REGISTERS;
+        boolean independent = format >= FORMAT_WITH_DEADLINE_REGISTERS;
+        boolean officialCourses = format >= FORMAT_WITH_COURSE_OUTCOMES;
         long clock = data.getLong("clock");
         var rows = new LinkedHashMap<UUID, Row>();
         var entries = data.getJSONArray("items");
@@ -566,7 +702,7 @@ public final class SyncState {
         for (int index = 0; index < entries.length(); index++) {
             var encoded = entries.getJSONObject(index);
             var id = UUID.fromString(encoded.getString("id"));
-            var value = readRow(encoded, clock, format, independent);
+            var value = readRow(encoded, clock, format, independent, officialCourses);
             if (rows.putIfAbsent(id, value) != null) throw new IllegalArgumentException("Duplicate item ID");
         }
         if (data.has("intake") != data.has("rules")) throw new IllegalArgumentException("Incomplete sync settings");
@@ -652,26 +788,43 @@ public final class SyncState {
                 || format < FORMAT_WITH_APPLICATION_DEADLINE_MARKERS && (format == FORMAT_WITH_APPLICATION_ORIGINAL_TEXT) != hasOriginalText)) {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
-        return new SyncState(clock, rows, intake, itemRules, defaults, aliases, queries, websites, cutoffLabels, independent);
+        return new SyncState(clock, rows, intake, itemRules, defaults, aliases, queries, websites, cutoffLabels, independent, officialCourses);
     }
 
-    private static Row readRow(JSONObject row, long clock, int format, boolean independent) throws Exception {
+    private static Row readRow(JSONObject row, long clock, int format, boolean independent, boolean officialCourses) throws Exception {
         boolean hasRegister = row.has("sourceDeadline") || row.has("manualDeadline");
         if (independent && row.has("deadline") || hasRegister && (!independent || row.has("deleted"))) {
             throw new IllegalArgumentException("截止时间同步格式与数据不匹配。");
+        }
+        if (row.has("courseOutcome") && (!officialCourses || row.has("deleted"))) {
+            throw new IllegalArgumentException("Invalid course outcome format");
         }
         if (row.has("deleted")) return Row.deleted(readStamp(row.getJSONArray("deleted"), clock));
         Field<Deadline> source = independent ? readDeadlineRegister(row, "sourceDeadline", clock,
                 field -> readSourceDeadline(field.getJSONArray(2)))
                 : readField(row, "deadline", clock, field -> decodeDeadline(field.getJSONArray(2)));
         Field<ManualDeadline> manual = independent ? readDeadlineRegister(row, "manualDeadline", clock, field -> readManualValue(field, 2)) : null;
-        return new Row(readField(row, "summary", clock, array -> {
+        var summary = readField(row, "summary", clock, array -> {
             var fields = array.getJSONArray(2);
             return new Summary(Intake.Kind.valueOf(fields.getString(0)), fields.getString(1), fields.getLong(2));
-        }), source, manual, readField(row, "completion", clock, array -> {
+        });
+        var completion = readField(row, "completion", clock, array -> {
             var fields = array.getJSONArray(2);
-            return new Completion(Status.valueOf(fields.getString(0)), longOrNull(fields, 1));
-        }), readField(row, "reminder", clock, array -> {
+            if (fields.length() != (officialCourses ? 3 : 2) || officialCourses && (!wholeNumber(array.get(0))
+                    || !fields.isNull(1) && !wholeNumber(fields.get(1)) || !fields.isNull(2) && !wholeNumber(fields.get(2)))) {
+                throw new IllegalArgumentException("Invalid manual completion format");
+            }
+            var status = Status.valueOf(fields.getString(0));
+            if (officialCourses && summary.value.kind == Intake.Kind.HOMEWORK && status == Status.SUBMITTED) {
+                throw new IllegalArgumentException("Invalid manual course completion");
+            }
+            return new ManualCompletion(new Completion(status, longOrNull(fields, 1)), officialCourses ? longOrNull(fields, 2) : null);
+        });
+        var outcome = row.has("courseOutcome") ? readField(row, "courseOutcome", clock, array -> {
+            if (!wholeNumber(array.get(0))) throw new IllegalArgumentException("Invalid course outcome revision");
+            return readCourseOutcome(array.getJSONArray(2));
+        }) : null;
+        return new Row(summary, source, manual, completion, outcome, readField(row, "reminder", clock, array -> {
             Integer minutes = array.isNull(2) ? null : array.getInt(2);
             if (minutes != null && (minutes < 0 || minutes > ReminderSchedule.MAX_MINUTES)) {
                 throw new IllegalArgumentException("Invalid item reminder");
@@ -756,17 +909,37 @@ public final class SyncState {
         return new ManualDeadline(fields.isNull(index) ? null : readRegisteredDeadline(fields.getJSONArray(index)));
     }
 
+    private static JSONArray encodeCourseOutcome(CourseOutcome outcome) {
+        return new JSONArray().put(outcome.status.name()).put(outcome.checkedAt).put(outcome.verified);
+    }
+
+    private static CourseOutcome readCourseOutcome(JSONArray fields) throws JSONException {
+        if (fields.length() != 3 || !wholeNumber(fields.get(1)) || !(fields.get(2) instanceof Boolean)) {
+            throw new IllegalArgumentException("Invalid course outcome format");
+        }
+        return new CourseOutcome(CourseStatus.valueOf(fields.getString(0)), fields.getLong(1), fields.getBoolean(2));
+    }
+
     static JSONArray encodeItem(Item item) {
         var encoded = new JSONArray().put(item.summary.kind.name()).put(item.summary.title).put(item.summary.collectedAt)
-                .put(encodeDeadline(item.deadline())).put(item.completion.status.name()).put(nullable(item.completion.time))
+                .put(encodeDeadline(item.deadline())).put(item.manualCompletion.status.name()).put(nullable(item.manualCompletion.time))
                 .put(nullable(item.reminderMinutes));
-        if (item.needsDeadlineRegisters()) encoded.put(item.sourceDeadline == null ? JSONObject.NULL : encodeDeadline(item.sourceDeadline))
+        boolean course = item.courseOutcome != null || item.manualCourseBasis != null;
+        if (course || item.needsDeadlineRegisters()) encoded.put(item.sourceDeadline == null ? JSONObject.NULL : encodeDeadline(item.sourceDeadline))
                 .put(item.manualDeadline == null ? JSONObject.NULL : new JSONArray().put(encodeManualValue(item.manualDeadline)));
+        if (course) encoded.put(item.courseOutcome == null ? JSONObject.NULL : encodeCourseOutcome(item.courseOutcome))
+                .put(nullable(item.manualCourseBasis));
         return encoded;
     }
 
     static Item decodeItem(JSONArray fields) throws JSONException {
-        if (fields.length() != 7 && fields.length() != 9) throw new IllegalArgumentException("Invalid item deadline snapshot");
+        if (fields.length() != 7 && fields.length() != 9 && fields.length() != 11) {
+            throw new IllegalArgumentException("Invalid item snapshot");
+        }
+        boolean course = fields.length() == 11;
+        if (course && (fields.isNull(9) && fields.isNull(10) || !fields.isNull(10) && !wholeNumber(fields.get(10)))) {
+            throw new IllegalArgumentException("Invalid course snapshot");
+        }
         var summary = new Summary(Intake.Kind.valueOf(fields.getString(0)), fields.getString(1), fields.getLong(2));
         var effective = fields.length() == 7 ? decodeDeadline(fields.getJSONArray(3)) : readRegisteredDeadline(fields.getJSONArray(3));
         var completion = new Completion(Status.valueOf(fields.getString(4)), longOrNull(fields, 5));
@@ -775,7 +948,8 @@ public final class SyncState {
         var source = fields.isNull(7) ? null : readSourceDeadline(fields.getJSONArray(7));
         var manual = fields.isNull(8) ? null : fields.getJSONArray(8);
         if (manual != null && manual.length() != 1) throw new IllegalArgumentException("Invalid manual deadline snapshot");
-        var item = new Item(summary, source, manual == null ? null : readManualValue(manual, 0), completion, reminder, Map.of());
+        var item = new Item(summary, source, manual == null ? null : readManualValue(manual, 0), completion, reminder, Map.of(),
+                !course || fields.isNull(9) ? null : readCourseOutcome(fields.getJSONArray(9)), course ? longOrNull(fields, 10) : null);
         if (!effective.equals(item.deadline())) throw new IllegalArgumentException("Inconsistent item deadline snapshot");
         return item;
     }
