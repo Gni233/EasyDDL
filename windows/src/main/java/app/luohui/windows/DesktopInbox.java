@@ -355,14 +355,16 @@ final class DesktopInbox {
             for (var entry : active.entrySet()) {
                 boolean rebound = actionLayout.changed().contains(entry.getKey());
                 var previous = rebound ? null : before.get(entry.getKey());
-                if (entry.getValue().equals(previous)) continue;
                 Long id = locations.get(entry.getKey());
+                var current = id == null ? null : working.get(id);
+                if (entry.getValue().equals(previous) && current != null
+                        && !SyncFields.courseCompletionMismatch(entry.getValue(), current.done, current.completedAt, current.submitted)) continue;
                 if (id == null) {
                     id = next++;
                     locations.put(entry.getKey(), id);
                 }
                 var change = new LocalSync.Change(previous, entry.getValue(), merged.usesDeadlineRegisters());
-                var replacement = restoreSync(id, entry.getKey(), working.get(id), change, now, rebound);
+                var replacement = restoreSync(id, entry.getKey(), current, change, now, rebound);
                 working.put(id, replacement);
             }
             var rules = merged.rules();
@@ -447,9 +449,22 @@ final class DesktopInbox {
                             .toList(), zone) : null;
             result.put(item.id, SyncFields.project(item.kind, item.title, item.updated, date, item.localDeadline, observed,
                     SyncFields.sourceWithdrawn(item.general, recovered),
-                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link, receipts, action));
+                    item.general, item.done, item.completedAt, item.submitted, item.reminderOverride, item.link,
+                    receipts, action, courseSyncOutcome(item)));
         }
         return result;
+    }
+
+    private SyncState.CourseOutcome courseSyncOutcome(Item item) {
+        if (item.kind != Kind.HOMEWORK || CourseLinks.assignmentKey(item.link) == null) return null;
+        long submittedAt = 0;
+        long reworkedAt = 0;
+        for (var event : activity(item.id)) {
+            if (event.source() != ItemRules.Source.CHAOXING) continue;
+            if (event.type() == AgendaActivity.Type.SUBMITTED) submittedAt = Math.max(submittedAt, event.at());
+            if (event.type() == AgendaActivity.Type.REOPENED) reworkedAt = Math.max(reworkedAt, event.at());
+        }
+        return SyncFields.courseOutcome(submittedAt, reworkedAt);
     }
 
     private Item restoreSync(long id, UUID portableId, Item local, LocalSync.Change change, long now, boolean rebound) {

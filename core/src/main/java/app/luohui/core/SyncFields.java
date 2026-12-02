@@ -99,14 +99,42 @@ public final class SyncFields {
                                                 boolean observedSource, boolean withdrawnSource,
                                                 GeneralItems.State state, boolean done, Long completed, boolean submitted,
                                                 Integer reminder, String link, Map<ItemRules.Source, Long> receipts, String actionKey) {
+        return project(kind, title, received, sourceDate, correction, observedSource, withdrawnSource, state,
+                done, completed, submitted, reminder, link, receipts, actionKey, null);
+    }
+
+    public static LocalSync.NativeItem project(Intake.Kind kind, String title, long received,
+                                                HomeworkDates.Date sourceDate, DeadlineEdit.Saved correction,
+                                                boolean observedSource, boolean withdrawnSource,
+                                                GeneralItems.State state, boolean done, Long completed, boolean submitted,
+                                                Integer reminder, String link, Map<ItemRules.Source, Long> receipts,
+                                                String actionKey, SyncState.CourseOutcome courseOutcome) {
         var source = sourceDate != null || state.allDay() != null || observedSource && withdrawnSource
                 ? deadline(sourceDate, state.allDay(), false) : null;
         var correctedDate = DeadlineEdit.corrected(correction);
         var manual = correction == null ? null
                 : new SyncState.ManualDeadline(correctedDate == null ? null : deadline(correctedDate, null, true));
         var origin = observedSource ? LocalSync.DeadlineOrigin.ORIGINAL : LocalSync.DeadlineOrigin.SNAPSHOT;
-        return project(kind, title, received, source, manual, origin, state, done, completed, submitted, reminder,
-                link, receipts, actionKey);
+        var projected = project(kind, title, received, source, manual, origin, state, done, completed, submitted,
+                reminder, link, receipts, actionKey);
+        if (courseOutcome == null || projected.assignmentKey() == null) return projected;
+        return new LocalSync.NativeItem(projected.item().withCourseOutcome(courseOutcome), projected.assignmentKey(),
+                projected.actionKey(), projected.deadlineOrigin());
+    }
+
+    public static SyncState.CourseOutcome courseOutcome(long submittedAt, long reworkedAt) {
+        if (submittedAt <= 0 && reworkedAt <= 0) return null;
+        return reworkedAt > submittedAt
+                ? new SyncState.CourseOutcome(SyncState.CourseStatus.REWORK, reworkedAt)
+                : new SyncState.CourseOutcome(SyncState.CourseStatus.SUBMITTED, submittedAt);
+    }
+
+    public static boolean courseCompletionMismatch(SyncState.Item item, boolean done, Long completed, boolean submitted) {
+        if (item.courseOutcome() == null) return false;
+        var completion = item.completion();
+        return done != (completion.status() != SyncState.Status.OPEN)
+                || submitted != (completion.status() == SyncState.Status.SUBMITTED)
+                || !java.util.Objects.equals(completed, completion.time());
     }
 
     private static SyncState.Deadline deadline(HomeworkDates.Date date, LocalDate allDay, boolean corrected) {
@@ -170,7 +198,7 @@ public final class SyncFields {
                 calendar = null;
             }
         }
-        if (change.completionChanged()) {
+        if (change.completionChanged() || courseCompletionMismatch(incoming, done, completed, submitted)) {
             var completion = change.incoming().completion();
             status = switch (completion.status()) {
                 case CANCELLED -> GeneralItems.Status.CANCELLED;

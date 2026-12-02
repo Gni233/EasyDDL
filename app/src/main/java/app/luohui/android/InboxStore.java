@@ -335,9 +335,10 @@ final class InboxStore extends SQLiteOpenHelper {
                 for (var entry : active.entrySet()) {
                     boolean rebound = actionLayout.changed().contains(entry.getKey());
                     var previous = rebound ? null : before.get(entry.getKey());
-                    if (entry.getValue().equals(previous)) continue;
                     Long id = locations.get(entry.getKey());
                     var current = id == null ? null : find(database, "id", Long.toString(id));
+                    if (entry.getValue().equals(previous) && current != null
+                            && !SyncFields.courseCompletionMismatch(entry.getValue(), current.done(), current.completedAt(), current.submitted())) continue;
                     var change = new LocalSync.Change(previous, entry.getValue(), exchanged.usesDeadlineRegisters());
                     long saved = restoreSync(database, entry.getKey(), current, change, zone, now, rebound);
                     locations.put(entry.getKey(), saved);
@@ -452,6 +453,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var database = getReadableDatabase();
         var receipts = readReceipts(database,
                 "SELECT entry_id, source, MIN(timestamp) FROM evidence WHERE timestamp > 0 AND source != 'APP' GROUP BY entry_id, source");
+        var courseOutcomes = courseSyncOutcomes(database);
         var originals = new HashSet<Long>();
         try (var rows = database.rawQuery("SELECT DISTINCT entry_id FROM evidence WHERE timestamp > 0", null)) {
             while (rows.moveToNext()) originals.add(rows.getLong(0));
@@ -469,7 +471,25 @@ final class InboxStore extends SQLiteOpenHelper {
             result.put(item.id(), SyncFields.project(item.kind(), item.title(), item.updated(), date, item.localDeadline(),
                     originals.contains(item.id()), SyncFields.sourceWithdrawn(item.general(), recovered),
                     item.general(), item.done(), item.completedAt(), item.submitted(), item.reminderOverride(),
-                    item.link(), receipts.getOrDefault(item.id(), Map.of()), action));
+                    item.link(), receipts.getOrDefault(item.id(), Map.of()), action, courseOutcomes.get(item.id())));
+        }
+        return result;
+    }
+
+    private static Map<Long, SyncState.CourseOutcome> courseSyncOutcomes(SQLiteDatabase database) {
+        var result = new HashMap<Long, SyncState.CourseOutcome>();
+        try (var rows = database.rawQuery("""
+                SELECT entry_id,
+                       MAX(CASE WHEN kind = 'SUBMITTED' THEN occurred_at ELSE 0 END),
+                       MAX(CASE WHEN kind = 'REOPENED' THEN occurred_at ELSE 0 END)
+                FROM agenda_activity
+                WHERE source = 'CHAOXING' AND kind IN ('SUBMITTED', 'REOPENED')
+                GROUP BY entry_id
+                """, null)) {
+            while (rows.moveToNext()) {
+                var outcome = SyncFields.courseOutcome(rows.getLong(1), rows.getLong(2));
+                if (outcome != null) result.put(rows.getLong(0), outcome);
+            }
         }
         return result;
     }
