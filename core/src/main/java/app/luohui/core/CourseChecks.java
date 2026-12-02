@@ -21,6 +21,7 @@ import org.json.JSONObject;
 public final class CourseChecks {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
     private static final String UNCONFIRMED = "unconfirmed:";
+    private static final long DAY_MILLIS = 24 * 60 * 60_000L;
 
     public enum Status {
         SUBMITTED("已提交"), PENDING("待提交"), MAKEUP("可补交"), RETRY("待重做"), CLOSED("已截止");
@@ -161,6 +162,22 @@ public final class CourseChecks {
         long unconfirmedAt = saved.unconfirmed.getOrDefault(key, 0L);
         if (!recent(unconfirmedAt, now, zone) || exact != null && exact.checkedAt >= unconfirmedAt) unconfirmedAt = 0;
         return new Detail(provider, exact, condition, false, null, unconfirmedAt);
+    }
+
+    public static Map<String, String> openActions(Path directory, long now, ZoneId zone) {
+        var actions = new HashMap<String, String>();
+        for (var provider : CourseLinks.Provider.values()) {
+            var saved = read(file(directory, provider));
+            for (var entry : saved.receipts.entrySet()) {
+                var key = entry.getKey();
+                var receipt = entry.getValue();
+                long unconfirmedAt = saved.unconfirmed.getOrDefault(key, 0L);
+                if (!receipt.reopens() || !recent(receipt, now, zone) || !CourseLinks.fullAssignmentIdentity(key)
+                        || unconfirmedAt > receipt.checkedAt && recent(unconfirmedAt, now, zone)) continue;
+                actions.put(key, (now - receipt.checkedAt > DAY_MILLIS ? "上次核对" : "") + receipt.status.label);
+            }
+        }
+        return Map.copyOf(actions);
     }
 
     public static Receipt detailReceipt(CourseLinks.Provider provider, String assignment, JSONObject work, long now) {
