@@ -562,16 +562,16 @@ final class CourseSync {
         }
     }
     static void saveWorkDetail(Context context, Provider provider, String key, String url, String raw) {
+        int activePage = provider.accepts(url) ? CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(url)) : 0;
+        if (activePage == 0) return;
         var detail = CourseDiscovery.object(raw);
         if (detail == null) return;
         var parsed = CoursePreviews.readDetail(detail, key, ZoneId.systemDefault());
-        boolean unboundDeadline = !detail.optString("deadline").trim().isEmpty()
-                && (parsed.deadline() == null || !provider.accepts(url) || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(url)) != 2);
         var receipt = CourseChecks.detailReceipt(provider, key, detail, System.currentTimeMillis());
         var application = context.getApplicationContext();
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
-                if (!unboundDeadline) inbox.saveWorkDetail(key, parsed.work(), parsed.deadline());
+                inbox.saveWorkDetail(key, parsed.work(), activePage == 2 ? parsed.deadline() : null);
                 if (receipt != null) inbox.saveAssignmentReceipt(provider, key, receipt);
             } catch (IOException | RuntimeException unavailable) {
                 System.err.println("Course detail unavailable: " + unavailable.getClass().getSimpleName());
@@ -593,7 +593,7 @@ final class CourseSync {
                     if (key == null) continue;
                     for (var preview : approved) if (reference.equals(preview.candidate().reference())) {
                         var detail = CoursePreviews.read(row, key, ZoneId.systemDefault());
-                        if (detail != null && (detail.deadline() != null || row.optJSONObject("work").optString("deadline").trim().isEmpty())) {
+                        if (detail != null) {
                             inbox.saveWorkPreview(preview.id(), key, detail.work(), detail.deadline());
                         }
                         break;

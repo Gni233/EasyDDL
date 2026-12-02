@@ -2419,8 +2419,7 @@ final class InboxStore extends SQLiteOpenHelper {
         return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date, applicationTexts);
     }
 
-    private DeadlineBasis homeworkDeadline(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
-        var detail = workDetail(item);
+    private DeadlineBasis homeworkDeadline(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals, WorkDetail detail) {
         return HomeworkDates.explain(deadlineEvidence(originals), detail == null ? null : detail.overview(),
                 detail == null ? null : detail.deadline(), item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
     }
@@ -2436,6 +2435,13 @@ final class InboxStore extends SQLiteOpenHelper {
     private DeadlineBasis observedDeadline(Entry entry, ItemRules rules, CourseRoster roster, java.util.function.Supplier<List<Evidence>> read) {
         if (entry.demo() || entry.general().status().awaitingDeadline()) return DeadlineBasis.empty();
         if (entry.due() == null && entry.general().deadlineDay() != null && !entry.general().status().sourceClosed()) {
+            if (entry.kind() == Intake.Kind.HOMEWORK) {
+                var work = workDetail(entry);
+                if (work != null && work.deadline() != null && fitsStoredDay(entry, work.deadline(), ZoneId.systemDefault())) {
+                    var basis = homeworkDeadline(entry, List.of(), read.get(), work);
+                    if (basis.proofs().stream().anyMatch(proof -> proof.kind() == DeadlineBasis.Kind.COURSE_DETAIL)) return basis;
+                }
+            }
             return DeadlineBasis.stored(entry.general().dateOnlyDeadline());
         }
         var learned = preferences.homeworkPatterns();
@@ -2445,7 +2451,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var originals = read.get();
         var markers = rules.rules().isEmpty() ? List.<ItemRules.DeadlineMarker>of()
                 : rules.deadlineMarkers(itemFacts(entry, roster, null, originals));
-        if (entry.kind() == Intake.Kind.HOMEWORK) return homeworkDeadline(entry, markers, originals);
+        if (entry.kind() == Intake.Kind.HOMEWORK) return homeworkDeadline(entry, markers, originals, workDetail(entry));
         var evidence = deadlineEvidence(originals);
         var zone = ZoneId.systemDefault();
         var marked = HomeworkDates.explainMarked(evidence, zone, markers);
@@ -2454,6 +2460,11 @@ final class InboxStore extends SQLiteOpenHelper {
             return HomeworkDates.explainApplicationMarked(applicationDeadlineEvidence(originals), zone, rules, entry.kind());
         }
         return learnedSignup && marked.proofs().isEmpty() ? HomeworkTiming.signupDeadline(evidence, zone, learned.timing()) : marked;
+    }
+
+    private static boolean fitsStoredDay(Entry entry, long deadline, ZoneId zone) {
+        return entry.general().deadlineDay() == null
+                || entry.general().deadlineDay().equals(Instant.ofEpochMilli(deadline).atZone(zone).toLocalDate());
     }
 
     private List<HomeworkDates.ApplicationEvidence> applicationDeadlineEvidence(List<Evidence> originals) {
@@ -3069,6 +3080,7 @@ final class InboxStore extends SQLiteOpenHelper {
                     updated = true;
                 }
                 if (incomingDeadline != null && entry.due() == null) {
+                    if (!fitsStoredDay(entry, incomingDeadline, zone)) continue;
                     Long due = HomeworkDates.courseDetailTime(deadlineEvidence(evidence(database, entry.id())), incomingDeadline, zone);
                     if (due == null) continue;
                     if (entry.attention()) {
