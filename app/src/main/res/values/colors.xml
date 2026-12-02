@@ -1,4 +1,4 @@
 <resources>
-    <color name="scroll_thumb">#8592A6</color>
-    <color name="light_navigation_bar">#172033</color>
+    <color name="scroll_thumb">#858585</color>
+    <color name="light_navigation_bar">#181818</color>
 </resources>

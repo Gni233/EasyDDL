@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.PaperColors;
+import app.luohui.core.Timeline;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -43,7 +44,37 @@ final class Paper {
     }
 
     TextView text(CharSequence value, int size, int color, boolean bold) {
-        TextView text = new TextView(context);
+        return styleText(new TextView(context), value, size, color, bold);
+    }
+
+    TextView deadlineText(CharSequence value, int size, Timeline.DeadlineStatus status, boolean bold) {
+        int background = colors.deadlineBackground(status);
+        if (background == 0) return text(value, size, colors.deadline(status), bold);
+        int horizontal = dp(3);
+        TextView text = new TextView(context) {
+            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected void onDraw(Canvas canvas) {
+                var layout = getLayout();
+                if (layout != null) {
+                    fill.setColor(background);
+                    var metrics = getPaint().getFontMetrics();
+                    for (int line = 0; line < layout.getLineCount(); line++) {
+                        float x = getCompoundPaddingLeft() + layout.getLineLeft(line);
+                        float right = getCompoundPaddingLeft() + layout.getLineRight(line);
+                        float baseline = getTotalPaddingTop() + layout.getLineBaseline(line);
+                        canvas.drawRoundRect(x - horizontal, baseline + metrics.ascent, Math.min(getWidth(), right + horizontal),
+                                baseline + metrics.descent, dp(3), dp(3), fill);
+                    }
+                }
+                super.onDraw(canvas);
+            }
+        };
+        text.setPadding(horizontal, 0, horizontal, 0);
+        return styleText(text, value, size, colors.deadline(status), bold);
+    }
+
+    private TextView styleText(TextView text, CharSequence value, int size, int color, boolean bold) {
         text.setText(value);
         text.setTextSize(size);
         text.setTextColor(color);
@@ -95,7 +126,7 @@ final class Paper {
         tab.setTextColor(active ? colors.accentText() : colors.muted());
         Drawable surface = shape(colors.surface(), colors.surface(), 0);
         if (active) {
-            var selected = new LayerDrawable(new Drawable[]{surface, shape(colors.accent(), colors.accent(), 2)});
+            var selected = new LayerDrawable(new Drawable[]{surface, shape(colors.accentText(), colors.accentText(), 2)});
             selected.setLayerSize(1, dp(20), dp(2));
             selected.setLayerGravity(1, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             selected.setLayerInsetBottom(1, dp(4));

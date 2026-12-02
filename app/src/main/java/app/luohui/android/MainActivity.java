@@ -1265,7 +1265,7 @@ public final class MainActivity extends Activity {
         var point = point(item);
         String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
                 item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
-        var caption = ui.text(courseTiming(item, timing), 10, ui.colors.deadline(deadlineStatus(item, point)), false);
+        var caption = ui.deadlineText(courseTiming(item, timing), 10, deadlineStatus(item, point), false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
         caption.setEllipsize(TextUtils.TruncateAt.END);
@@ -1341,11 +1341,12 @@ public final class MainActivity extends Activity {
                 boolean current = day.date().equals(today);
                 float radius = ui.dp(current || selected ? 5 : day.count() > 0 ? 4 : 3);
                 int mark = tone != null ? ui.colors.deadlineMark(tone)
-                        : current || selected ? ui.colors.accent() : ui.colors.past();
+                        : current || selected ? ui.colors.deadlineMark(Timeline.DeadlineStatus.UNDATED) : ui.colors.past();
                 paint.setColor(mark);
                 canvas.drawCircle(x, ui.dp(22), radius, paint);
-                if (tone == Timeline.DeadlineStatus.FUTURE) {
-                    paint.setColor(ui.colors.deadline(tone));
+                int backdrop = ui.colors.deadlineBackground(tone);
+                if (backdrop != 0) {
+                    paint.setColor(ui.colors.muted());
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(Math.max(1, ui.dp(1)));
                     canvas.drawCircle(x, ui.dp(22), radius, paint);
@@ -1353,9 +1354,18 @@ public final class MainActivity extends Activity {
                 }
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
+                float textX = x + ui.dp(6);
+                float textY = ui.dp(18);
+                if (backdrop != 0) {
+                    paint.setColor(backdrop);
+                    var metrics = paint.getFontMetrics();
+                    canvas.drawRoundRect(textX - ui.dp(2), textY + metrics.ascent,
+                            Math.min(getWidth(), textX + paint.measureText(date) + ui.dp(2)), textY + metrics.descent,
+                            ui.dp(3), ui.dp(3), paint);
+                }
                 paint.setColor(tone != null ? ui.colors.deadline(tone)
                         : current ? ui.colors.accentText() : ui.colors.muted());
-                canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
+                canvas.drawText(date, textX, textY, paint);
             }
         };
         marker.setContentDescription(date + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
@@ -1390,7 +1400,7 @@ public final class MainActivity extends Activity {
         String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
         var deadline = deadlineStatus(item, point);
         boolean important = dateUnconfirmed(item) || deadline == Timeline.DeadlineStatus.URGENT;
-        ui.add(container, ui.text(courseTiming(item, caption), 12, ui.colors.deadline(deadline), important), 3);
+        ui.add(container, ui.deadlineText(courseTiming(item, caption), 12, deadline, important), 3);
         container.setFocusable(true);
         container.setTag(item.id());
         container.setOnClickListener(view -> openDetails(item.id(), visibleCompletionAnchor(item.id(), view)));
@@ -1437,11 +1447,11 @@ public final class MainActivity extends Activity {
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
         if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.accentText(), true), 6);
         if (!cancelled && entry.general().allDay() != null) {
-            ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, timingColor, true), 11);
+            ui.add(body, ui.deadlineText(entry.general().allDay() + "  全天", 16, status, true), 11);
         } else if (!cancelled && entry.correctedDeadline() != null) {
             var correction = entry.correctedDeadline();
             var zone = ZoneId.systemDefault();
-            ui.add(body, ui.text("截止  " + DeadlineEdit.display(correction, zone), 16, timingColor, true), 11);
+            ui.add(body, ui.deadlineText("截止  " + DeadlineEdit.display(correction, zone), 16, status, true), 11);
             var source = entry.due() == null ? store.recoveredDeadline(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
             String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
@@ -1449,13 +1459,13 @@ public final class MainActivity extends Activity {
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : originalDeadline ? "原截止  " : "截止  ";
-            ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, timingColor, true), 11);
+            ui.add(body, ui.deadlineText(deadline + Reminders.date(entry.due()), 16, status, true), 11);
             addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
             if (originalDeadline && when.startsWith("截止")) when = "原" + when;
-            ui.add(body, ui.text(when, 16, timingColor, true), 11);
+            ui.add(body, ui.deadlineText(when, 16, status, true), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
             if (found.exactTime() != null) addDetailReminder(body, entry);
