@@ -195,6 +195,9 @@ final class DesktopInbox {
     private Map<Long, List<AgendaActivity>> activity = Map.of();
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private volatile List<Item> items = List.of();
+    private SourceIntakeHistory sourceIntakeHistory = SourceIntakeHistory.empty();
+
+    SourceIntakeHistory.Input sourceIntakeHistory() { return sourceIntakeHistory.snapshot(); }
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();
@@ -1083,7 +1086,14 @@ final class DesktopInbox {
                 results.set(index, new Result(target, result.added, amended && (decision == null || !old.done), result.evidenceChanged,
                         result.refs.stream().map(ref -> ref.at(target)).toList()));
             }
-            commitMerged(working, id, transfers, events);
+            var previousHistory = sourceIntakeHistory;
+            sourceIntakeHistory = previousHistory.observe(items, working.stream().filter(this::visible).toList(), redirects, System.currentTimeMillis());
+            try {
+                commitMerged(working, id, transfers, events);
+            } catch (IOException | RuntimeException unavailable) {
+                sourceIntakeHistory = previousHistory;
+                throw unavailable;
+            }
         }
         if (results.size() == inputs.size()) return results;
         // Callers count deliveries, even when one delivery adds several entries.
@@ -2500,6 +2510,7 @@ final class DesktopInbox {
         }
         try {
             if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
+            sourceIntakeHistory = SourceIntakeHistory.read(values);
             if (values.containsKey("application.bindings")) applicationSettings = new AppSettings(values.getProperty("application.bindings"),
                     values.getProperty("application.names", ""));
             syncJournal = values.getProperty("sync.journal", "");
@@ -2782,6 +2793,7 @@ final class DesktopInbox {
         var updateHistory = mergedActivity(updated, transfers, events);
         var observed = updateObservations(updated, transfers, updateHistory, !events.isEmpty(), reviewedThrough);
         Properties values = new Properties();
+        var nextSourceHistory = sourceIntakeHistory.save(items, transfers, System.currentTimeMillis(), zone, values);
         values.setProperty("format", "1");
         values.setProperty("application.bindings", appSettings.bindings());
         values.setProperty("application.names", appSettings.names());
@@ -2849,6 +2861,7 @@ final class DesktopInbox {
             Files.deleteIfExists(temporary);
         }
         items = List.copyOf(updated);
+        sourceIntakeHistory = nextSourceHistory;
         applicationSettings = appSettings;
         rule = newRule;
         feeds = List.copyOf(newFeeds);
