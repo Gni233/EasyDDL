@@ -223,7 +223,7 @@ public final class MainActivity extends Activity {
         courses.observe(courseStateChanged);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         root = ui.column();
-        root.setBackgroundColor(Paper.BACKGROUND);
+        root.setBackgroundColor(ui.colors.paper());
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -496,11 +496,11 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(dateRowsRefresh);
 
         LinearLayout masthead = ui.row();
-        masthead.setBackgroundColor(Paper.SURFACE);
+        masthead.setBackgroundColor(ui.colors.surface());
         masthead.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), ui.dp(7));
         if (recoveredView != null) {
             masthead.addView(ui.button("返回", false, this::onBackPressed));
-            var heading = ui.text(AgendaSelection.RECOVERED, 17, Paper.INK, true);
+            var heading = ui.text(AgendaSelection.RECOVERED, 17, ui.colors.ink(), true);
             heading.setPadding(ui.dp(10), 0, 0, 0);
             ui.weight(masthead, heading);
         } else if (openedId >= 0) {
@@ -511,7 +511,7 @@ public final class MainActivity extends Activity {
             ImageView logo = new ImageView(this);
             logo.setImageResource(R.drawable.ic_luohui);
             masthead.addView(logo, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
-            TextView brand = ui.text("EasyDDL", 19, Paper.INK, true);
+            TextView brand = ui.text("EasyDDL", 19, ui.colors.ink(), true);
             brand.setPadding(ui.dp(8), 0, 0, 0);
             ui.weight(masthead, brand);
             if (!settingsOpen) {
@@ -556,7 +556,7 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
-        if (reading) scroll.setBackgroundColor(Paper.SURFACE);
+        if (reading) scroll.setBackgroundColor(ui.colors.surface());
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         if (settingsOpen) settings(contents);
@@ -568,7 +568,7 @@ public final class MainActivity extends Activity {
         if (openedId < 0 && recoveredView == null) {
             ui.line(root, 0);
             LinearLayout navigation = ui.row();
-            navigation.setBackgroundColor(Paper.SURFACE);
+            navigation.setBackgroundColor(ui.colors.surface());
             navigation.setPadding(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
             ui.weight(navigation, ui.tab("事项", !settingsOpen, () -> { if (settingsOpen) { settingsOpen = false; navigate(); } }));
             var preferencesButton = ui.tab("设置", settingsOpen, () -> { if (!settingsOpen) { settingsOpen = true; navigate(); } });
@@ -650,7 +650,7 @@ public final class MainActivity extends Activity {
     private void addInboxSearch(LinearLayout body) {
         EditText search = field("搜索事项", query, 1);
         search.setSingleLine(true);
-        search.setBackground(ui.shape(Paper.SURFACE, Paper.BORDER, 11));
+        search.setBackground(ui.shape(ui.colors.surface(), ui.colors.edge(), 11));
         search.setContentDescription("搜索事项");
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -762,8 +762,8 @@ public final class MainActivity extends Activity {
                     row.setPadding(ui.dp(20), ui.dp(7), ui.dp(20), ui.dp(7));
                     row.setMinimumHeight(ui.dp(64));
                     var labels = ui.column();
-                    ui.add(labels, ui.text("", 15, Paper.INK, true), 2);
-                    ui.add(labels, ui.text("", 12, Paper.MUTED, false), 0);
+                    ui.add(labels, ui.text("", 15, ui.colors.ink(), true), 2);
+                    ui.add(labels, ui.text("", 12, ui.colors.muted(), false), 0);
                     ui.weight(row, labels);
                     ui.marginButton(row, ui.button("", false, (View.OnClickListener) null));
                 } else row = (LinearLayout) recycled;
@@ -910,7 +910,7 @@ public final class MainActivity extends Activity {
         filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
             if (recoveredView != null && !completed.isEmpty()) return;
-            LinearLayout empty = ui.panel(Paper.SURFACE);
+            LinearLayout empty = ui.panel(ui.colors.surface());
             if (recoveredView == null && source == null && needle.isEmpty() && completed.isEmpty()) {
                 ui.add(empty, ui.button("汇入课程作业", true, () -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
                 ui.add(empty, ui.button(InstructionPlan.TRY_EXAMPLE, false,
@@ -918,7 +918,7 @@ public final class MainActivity extends Activity {
             } else {
                 String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
                         : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
-                ui.add(empty, ui.text(message, 15, Paper.MUTED, false), 0);
+                ui.add(empty, ui.text(message, 15, ui.colors.muted(), false), 0);
             }
             ui.add(timeline, empty, 8);
             return;
@@ -934,7 +934,8 @@ public final class MainActivity extends Activity {
             var item = visible.get(i);
             var point = point(item);
             if (i > 0) ui.line(timeline, 0);
-            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12, Paper.MUTED, true), 4);
+            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12,
+                    ui.colors.deadline(Timeline.DeadlineStatus.UNDATED), true), 4);
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
@@ -983,6 +984,13 @@ public final class MainActivity extends Activity {
         var date = currentDate(item);
         if (date == null && item.general().status().awaitingDeadline()) return Timeline.pendingDeadline(item.updated(), zone);
         return date == null ? Timeline.point(null, item.updated(), zone) : date.point(zone);
+    }
+
+    private Timeline.DeadlineStatus deadlineStatus(InboxStore.Entry item, Timeline.Point point) {
+        boolean closed = item.general().status().sourceClosed();
+        if (!closed && (dateUnconfirmed(item) || applicationDeadlineConflict(item))) return Timeline.DeadlineStatus.UNDATED;
+        return Timeline.deadlineStatus(point, exactDate(item), item.done() || item.submitted(), closed,
+                System.currentTimeMillis(), ZoneId.systemDefault());
     }
 
     private Long axisOrder(InboxStore.Entry item) {
@@ -1174,12 +1182,12 @@ public final class MainActivity extends Activity {
                 int dot = ui.dp(AXIS_DOT);
                 int historyEnd = day.date().isBefore(today) ? getWidth() : day.date().equals(today) ? dot : 0;
                 if (historyEnd > 0) {
-                    paint.setColor(Paper.HISTORY_LINE);
+                    paint.setColor(ui.colors.past());
                     for (int x = -(slot.left() % dashPeriod); x < historyEnd; x += dashPeriod) {
                         if (x + dash > 0) canvas.drawLine(Math.max(0, x), y, Math.min(x + dash, historyEnd), y, paint);
                     }
                 }
-                paint.setColor(Paper.AXIS_LINE);
+                paint.setColor(ui.colors.axis());
                 if (historyEnd < getWidth()) canvas.drawLine(historyEnd, y, getWidth(), y, paint);
                 canvas.drawLine(dot, y, dot, ui.dp(end), paint);
             }
@@ -1191,7 +1199,9 @@ public final class MainActivity extends Activity {
         if (!completed.isEmpty()) {
             String text = completed.size() == 1 ? ItemActions.state(true, completed.get(0).submitted(),
                     completed.get(0).general().status()) + " · " + title(completed.get(0)) : "已处理 " + completed.size();
-            TextView trace = ui.text(text, 10, Paper.HISTORY_TEXT, false);
+            var status = completed.stream().allMatch(item -> deadlineStatus(item, point(item)) == Timeline.DeadlineStatus.COMPLETED)
+                    ? Timeline.DeadlineStatus.COMPLETED : Timeline.DeadlineStatus.PAST;
+            TextView trace = ui.text(text, 10, ui.colors.deadline(status), false);
             trace.setGravity(Gravity.CENTER_VERTICAL);
             trace.setSingleLine(true);
             trace.setEllipsize(TextUtils.TruncateAt.END);
@@ -1225,7 +1235,7 @@ public final class MainActivity extends Activity {
     private int addAxisItem(int left, InboxStore.Entry item, int y, int extent, int limit, int rowHeight) {
         var block = ui.column();
         String title = title(item);
-        var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, Paper.INK, true);
+        var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, ui.colors.ink(), true);
         text.setMaxLines(2);
         text.setIncludeFontPadding(false);
         text.setLineSpacing(0, 1);
@@ -1233,8 +1243,7 @@ public final class MainActivity extends Activity {
         var point = point(item);
         String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
                 item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
-        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
-        var caption = ui.text(timing, 10, important ? Paper.MAROON : Paper.MUTED, false);
+        var caption = ui.text(timing, 10, ui.colors.deadline(deadlineStatus(item, point)), false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
         caption.setEllipsize(TextUtils.TruncateAt.END);
@@ -1283,7 +1292,7 @@ public final class MainActivity extends Activity {
         AxisGap(android.content.Context context, int width, int axisY) { super(context); this.width = width; this.axisY = axisY; }
 
         @Override protected void onDraw(Canvas canvas) {
-            paint.setColor(Paper.AXIS_LINE);
+            paint.setColor(ui.colors.axis());
             int stroke = ui.dp(1);
             paint.setStrokeWidth(stroke);
             float y = ui.dp(axisY) + (stroke % 2) * 0.5f;
@@ -1304,15 +1313,15 @@ public final class MainActivity extends Activity {
             @Override protected void onDraw(Canvas canvas) {
                 float x = ui.dp(AXIS_DOT);
                 if (selected || isPressed() || isFocused()) {
-                    paint.setColor(selected ? Paper.SELECTED : Paper.SIDEBAR);
+                    paint.setColor(selected ? ui.colors.selected() : ui.colors.rail());
                     canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), ui.dp(20), ui.dp(5), ui.dp(5), paint);
                 }
                 boolean current = day.date().equals(today);
-                paint.setColor(current || selected ? Paper.PEACH : day.count() == 0 ? Paper.HISTORY_LINE : Paper.AXIS_LINE);
+                paint.setColor(current || selected ? ui.colors.accent() : day.count() == 0 ? ui.colors.past() : ui.colors.axis());
                 if (!current && !selected && day.count() > 0) {
-                    paint.setColor(Paper.BACKGROUND);
+                    paint.setColor(ui.colors.paper());
                     canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
-                    paint.setColor(Paper.AXIS_LINE);
+                    paint.setColor(ui.colors.axis());
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(Math.max(1, ui.dp(1)));
                     canvas.drawCircle(x, ui.dp(22), ui.dp(4), paint);
@@ -1320,7 +1329,7 @@ public final class MainActivity extends Activity {
                 } else canvas.drawCircle(x, ui.dp(22), ui.dp(current || selected ? 5 : 3), paint);
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
-                paint.setColor(current ? Paper.MAROON : day.count() > 0 ? Paper.INK : Paper.MUTED);
+                paint.setColor(current ? ui.colors.accentText() : day.count() > 0 ? ui.colors.ink() : ui.colors.muted());
                 canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
             }
         };
@@ -1346,16 +1355,17 @@ public final class MainActivity extends Activity {
         LinearLayout container = ui.column();
         container.setPadding(ui.dp(5), ui.dp(11), ui.dp(6), ui.dp(10));
         container.setMinimumHeight(ui.dp(58));
-        container.setBackground(ui.touchSurface(Paper.BACKGROUND, 7));
+        container.setBackground(ui.touchSurface(ui.colors.paper(), 7));
         String status = dateUnconfirmed(item) ? "待确认" : change;
-        TextView title = ui.text(title(item), 16, Paper.INK, true);
+        TextView title = ui.text(title(item), 16, ui.colors.ink(), true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(container, title, 0);
         String time = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE : point.scanTime(item.kind(), today, dayFilter == null);
         String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
-        boolean important = dateUnconfirmed(item) || Timeline.upcomingSoon(exactDate(item), System.currentTimeMillis());
-        ui.add(container, ui.text(caption, 12, important ? Paper.MAROON : Paper.MUTED, important), 3);
+        var deadline = deadlineStatus(item, point);
+        boolean important = dateUnconfirmed(item) || deadline == Timeline.DeadlineStatus.URGENT;
+        ui.add(container, ui.text(caption, 12, ui.colors.deadline(deadline), important), 3);
         container.setFocusable(true);
         container.setTag(item.id());
         container.setOnClickListener(view -> openDetails(item.id(), visibleCompletionAnchor(item.id(), view)));
@@ -1392,37 +1402,39 @@ public final class MainActivity extends Activity {
         if (expandedOriginals != entry.id()) expandedOriginals = -1;
         boolean cancelled = entry.general().status() == GeneralItems.Status.CANCELLED;
         String completion = ItemActions.state(entry.kind(), entry.done(), entry.submitted(), entry.general().status());
-        ui.add(body, ui.text(title(entry), 27, Paper.INK, true), 0);
+        var status = deadlineStatus(entry, point(entry));
+        int timingColor = ui.colors.deadline(status);
+        ui.add(body, ui.text(title(entry), 27, ui.colors.ink(), true), 0);
         String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
-        if (!state.isEmpty()) ui.add(body, ui.text(state, 12, Paper.MUTED, false), 5);
+        if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
         if (!cancelled && entry.general().allDay() != null) {
-            ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, Paper.INK, true), 11);
+            ui.add(body, ui.text(entry.general().allDay() + "  全天", 16, timingColor, true), 11);
         } else if (!cancelled && entry.correctedDeadline() != null) {
             var correction = entry.correctedDeadline();
             var zone = ZoneId.systemDefault();
-            ui.add(body, ui.text("截止  " + DeadlineEdit.display(correction, zone), 16, Paper.INK, true), 11);
+            ui.add(body, ui.text("截止  " + DeadlineEdit.display(correction, zone), 16, timingColor, true), 11);
             var source = entry.due() == null ? store.recoveredDeadline(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
             String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
-            ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
+            ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
             addDetailReminder(body, entry);
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : "截止  ";
-            ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, Paper.INK, true), 11);
+            ui.add(body, ui.text(deadline + Reminders.date(entry.due()), 16, timingColor, true), 11);
             addDetailReminder(body, entry);
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
-            ui.add(body, ui.text(when, 16, Paper.INK, true), 11);
+            ui.add(body, ui.text(when, 16, timingColor, true), 11);
             String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-            ui.add(body, ui.text(basis, 12, Paper.MUTED, false), 4);
+            ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
             if (found.exactTime() != null) addDetailReminder(body, entry);
         } else if (!cancelled && !entry.general().status().awaitingDeadline() && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
-            ui.add(body, ui.text(entry.kind() == Intake.Kind.OTHER ? "事项时间待确认" : "截止时间待确认", 13, Paper.MUTED, false), 11);
+            ui.add(body, ui.text("截止时间待确认", 13, timingColor, false), 11);
         }
-        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.text(entry.general().status().label, 13, Paper.MUTED, false), 6);
-        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.text(Timeline.APP_DEADLINE_CONFLICT, 13, Paper.MUTED, false), 6);
-        else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, Paper.MAROON, true), 6);
+        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.text(entry.general().status().label, 13, timingColor, false), 6);
+        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.text(Timeline.APP_DEADLINE_CONFLICT, 13, timingColor, false), 6);
+        else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, timingColor, true), 6);
 
         Button primary = null;
         if (!entry.general().status().sourceClosed() && entry.link() != null) {
@@ -1436,7 +1448,7 @@ public final class MainActivity extends Activity {
             if (provider != null) primary = ui.button("从" + provider.label + "补齐作业", false,
                     () -> LinkRouter.recoverCourse(this, provider));
         } else if (entry.kind() == Intake.Kind.HOMEWORK) {
-            ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, Paper.MUTED, false), 8);
+            ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, ui.colors.muted(), false), 8);
         }
         LinearLayout primaryRow = null;
         if (primary != null) {
@@ -1539,7 +1551,7 @@ public final class MainActivity extends Activity {
                 wide = wider;
                 if (disclosure != null) {
                     disclosure.getLayoutParams().width = wide ? -2 : -1;
-                    disclosure.setTextColor(wide ? Paper.MUTED : Paper.INK);
+                    disclosure.setTextColor(wide ? ui.colors.muted() : ui.colors.ink());
                     disclosure.setBackground(wide ? ui.touchSurface(android.graphics.Color.TRANSPARENT, 8) : originalBackground);
                 }
             }
@@ -1579,10 +1591,10 @@ public final class MainActivity extends Activity {
 
     private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var heading = ui.text(section.label, 15, Paper.MAROON, true);
+        var heading = ui.text(section.label, 15, ui.colors.accentText(), true);
         heading.setTag(section);
         ui.add(body, heading, 10);
-        var content = ui.text(text, 14, Paper.INK, false);
+        var content = ui.text(text, 14, ui.colors.ink(), false);
         content.setTextIsSelectable(true);
         ui.add(body, content, 4);
     }
@@ -1618,12 +1630,12 @@ public final class MainActivity extends Activity {
 
     private void fillOriginals(LinearLayout body, InboxStore.Entry entry, List<InboxStore.Evidence> records) {
         for (InboxStore.Evidence evidence : records) {
-            LinearLayout card = ui.panel(Paper.SIDEBAR);
+            LinearLayout card = ui.panel(ui.colors.rail());
             String label = evidence.web() ? "网页汇入" : evidence.source().label;
             String origin = evidence.context().isEmpty() ? label : label + " · " + evidence.context();
-            ui.add(card, ui.text(origin, 13, Paper.MAROON, true), 0);
-            ui.add(card, ui.text(Reminders.date(evidence.timestamp()), 12, Paper.MUTED, false), 3);
-            TextView quote = ui.text(evidence.body(), 14, Paper.INK, false);
+            ui.add(card, ui.text(origin, 13, ui.colors.accentText(), true), 0);
+            ui.add(card, ui.text(Reminders.date(evidence.timestamp()), 12, ui.colors.muted(), false), 3);
+            TextView quote = ui.text(evidence.body(), 14, ui.colors.ink(), false);
             quote.setTextIsSelectable(true);
             ui.add(card, quote, 7);
             if (evidence.link() != null && !evidence.link().equals(entry.link())) {
@@ -1637,21 +1649,21 @@ public final class MainActivity extends Activity {
 
     private void settings(LinearLayout body) {
         var rule = preferences.rule();
-        ui.add(body, ui.text("汇入状态", 19, Paper.INK, true), 0);
+        ui.add(body, ui.text("汇入状态", 19, ui.colors.ink(), true), 0);
         if (deviceSync != null && SourceCoverage.recoveryAvailable(deviceSync.view().status())) {
             int missing = sourceRecoveryTargets().size();
             if (missing > 0) ui.add(body, ui.button(SourceCoverage.recoveryLabel(missing), false, this::openSourceRecovery), 5);
         }
-        LinearLayout capture = ui.panel(Paper.SURFACE);
-        ui.add(capture, ui.text("系统通知采集", 17, Paper.MAROON, true), 0);
+        LinearLayout capture = ui.panel(ui.colors.surface());
+        ui.add(capture, ui.text("系统通知采集", 17, ui.colors.accentText(), true), 0);
         boolean configured = notificationSourcesConfigured(rule);
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
         boolean connected = NotificationCapture.isConnected();
         String captureState = notificationCoverageState(configured, granted, enabled, connected);
-        ui.add(capture, ui.text(captureState, 13, Paper.MUTED, false), 4);
+        ui.add(capture, ui.text(captureState, 13, ui.colors.muted(), false), 4);
         for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
-            ui.add(capture, ui.text(source.label + " · " + notificationSourceCoverage(source, rule), 13, Paper.INK, false), 4);
+            ui.add(capture, ui.text(source.label + " · " + notificationSourceCoverage(source, rule), 13, ui.colors.ink(), false), 4);
         }
         LinearLayout captureButtons = ui.row();
         if (configured && (!granted || !enabled || !connected)) {
@@ -1667,19 +1679,19 @@ public final class MainActivity extends Activity {
         if (captureButtons.getChildCount() > 0) ui.add(capture, captureButtons, 8);
         ui.add(body, capture, 11);
 
-        LinearLayout course = ui.panel(Paper.SURFACE);
-        ui.add(course, ui.text("课程平台", 17, Paper.INK, true), 0);
+        LinearLayout course = ui.panel(ui.colors.surface());
+        ui.add(course, ui.text("课程平台", 17, ui.colors.ink(), true), 0);
         for (Provider provider : COURSE_PLATFORMS) {
             boolean tracks = courses.tracksAssignments(rule, provider);
             var platform = ui.column();
             var actions = ui.row();
-            ui.weight(actions, ui.text(provider.label, 14, Paper.INK, true));
+            ui.weight(actions, ui.text(provider.label, 14, ui.colors.ink(), true));
             var open = ui.button(tracks ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
                     false, () -> openCourseCoverage(provider));
             open.setContentDescription(open.getText() + " · " + provider.label);
             ui.marginButton(actions, open);
             ui.add(platform, actions, 0);
-            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, Paper.MUTED, false), 3);
+            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, ui.colors.muted(), false), 3);
             if (!tracks && CourseSync.rosterOnly(rule, provider)) {
                 ui.add(platform, ui.button("连接课程目录", false, () -> LinkRouter.connect(this, provider)), 5);
             }
@@ -1687,8 +1699,8 @@ public final class MainActivity extends Activity {
         }
         ui.add(body, course, 10);
 
-        LinearLayout web = ui.panel(Paper.SURFACE);
-        ui.add(web, ui.text("网页汇入", 17, Paper.MAROON, true), 0);
+        LinearLayout web = ui.panel(ui.colors.surface());
+        ui.add(web, ui.text("网页汇入", 17, ui.colors.accentText(), true), 0);
         var feeds = preferences.webFeeds();
         var waiting = preferences.pendingWebsites();
         boolean webIncluded = rule.sources().contains(Intake.Source.IMPORT);
@@ -1696,14 +1708,14 @@ public final class MainActivity extends Activity {
         String webState = !activeFeeds && !webIncluded && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
                 : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
-        ui.add(web, ui.text(webState, 13, Paper.MUTED, false), 4);
+        ui.add(web, ui.text(webState, 13, ui.colors.muted(), false), 4);
         for (String details : WebFeedJob.checks(this).describe(feeds, rule, Reminders::date)) {
-            ui.add(web, ui.text(details, 13, Paper.INK, false), 5);
+            ui.add(web, ui.text(details, 13, ui.colors.ink(), false), 5);
         }
-        for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, Paper.INK, false), 5);
-        if (preferences.calendarAddressPending()) ui.add(web, ui.text(InstructionPlan.CALENDAR_WAITING, 13, Paper.INK, false), 5);
+        for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, ui.colors.ink(), false), 5);
+        if (preferences.calendarAddressPending()) ui.add(web, ui.text(InstructionPlan.CALENDAR_WAITING, 13, ui.colors.ink(), false), 5);
         var awaitingWeb = preferences.pendingWebAddresses();
-        for (String line : PendingWebAddress.summaries(awaitingWeb)) ui.add(web, ui.text(line, 13, Paper.INK, false), 5);
+        for (String line : PendingWebAddress.summaries(awaitingWeb)) ui.add(web, ui.text(line, 13, ui.colors.ink(), false), 5);
         var webActions = ui.row();
         webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
         if (activeFeeds) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
@@ -1713,9 +1725,9 @@ public final class MainActivity extends Activity {
         if (!awaitingWeb.isEmpty()) ui.add(web, ui.button(PendingWebAddress.FILL, false, () -> editSourceAddress(false)), 5);
         ui.add(body, web, 10);
 
-        LinearLayout rules = ui.panel(Paper.SURFACE);
-        ui.add(rules, ui.text("汇入规则", 17, Paper.MAROON, true), 0);
-        ui.add(rules, ui.text(ruleSummary(rule), 13, Paper.MUTED, false), 4);
+        LinearLayout rules = ui.panel(ui.colors.surface());
+        ui.add(rules, ui.text("汇入规则", 17, ui.colors.accentText(), true), 0);
+        ui.add(rules, ui.text(ruleSummary(rule), 13, ui.colors.muted(), false), 4);
         var ruleActions = ui.row();
         ruleActions.addView(ui.button("编辑规则", false, this::editRule));
         ui.add(rules, ruleActions, 7);
@@ -1725,28 +1737,28 @@ public final class MainActivity extends Activity {
         ui.add(body, rules, 10);
 
         if (!itemRules.rules().isEmpty()) {
-            var itemSettings = ui.panel(Paper.SURFACE);
-            ui.add(itemSettings, ui.text("事项规则", 17, Paper.MAROON, true), 0);
-            ui.add(itemSettings, ui.text(itemRules.summary(), 13, Paper.MUTED, false), 5);
+            var itemSettings = ui.panel(ui.colors.surface());
+            ui.add(itemSettings, ui.text("事项规则", 17, ui.colors.accentText(), true), 0);
+            ui.add(itemSettings, ui.text(itemRules.summary(), 13, ui.colors.muted(), false), 5);
             ui.add(itemSettings, ui.button(ItemRules.REMOVE_ACTION, false, this::removeItemRule), 0);
             ui.add(body, itemSettings, 10);
         }
 
         if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync);
 
-        LinearLayout provider = ui.panel(Paper.SURFACE);
+        LinearLayout provider = ui.panel(ui.colors.surface());
         ModelClient.Configuration config = model.configuration();
-        ui.add(provider, ui.text("模型", 17, Paper.MAROON, true), 0);
+        ui.add(provider, ui.text("模型", 17, ui.colors.accentText(), true), 0);
         ui.add(provider, ui.text(config.url().isEmpty() ? "连接模型后可生成汇入规则，并从已核对的通知学习。" :
-                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条通知规则", 13, Paper.MUTED, false), 4);
+                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条通知规则", 13, ui.colors.muted(), false), 4);
         var modelOptions = ui.row();
         modelOptions.addView(ui.button("配置兼容模型", false, this::configureModel));
         ui.marginButton(modelOptions, ui.button(ModelUsage.LABEL, false, this::showModelUsage));
         ui.add(provider, modelOptions, 7);
         ui.add(body, provider, 10);
 
-        LinearLayout samples = ui.panel(Paper.SIDEBAR);
-        ui.add(samples, ui.text("示例数据", 17, Paper.MAROON, true), 0);
+        LinearLayout samples = ui.panel(ui.colors.rail());
+        ui.add(samples, ui.text("示例数据", 17, ui.colors.accentText(), true), 0);
         LinearLayout controls = ui.row();
         controls.addView(ui.button("体验示例", false, this::loadDemo));
         ui.marginButton(controls, ui.button("清除示例", false, () -> {
@@ -1755,7 +1767,7 @@ public final class MainActivity extends Activity {
         }));
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
-        ui.add(body, ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, 12, Paper.MUTED, false), 14);
+        ui.add(body, ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, 12, ui.colors.muted(), false), 14);
     }
 
     private void showModelUsage() {
@@ -1973,8 +1985,8 @@ public final class MainActivity extends Activity {
         var item = scope == null ? null : store.rememberedEntry(scope);
         if (scope != null && item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
         LinearLayout content = dialogContent();
-        if (target != null) ui.add(content, ui.text(target.title(), 15, Paper.INK, true), 0);
-        else if (item != null) ui.add(content, ui.text(title(item), 15, Paper.INK, true), 0);
+        if (target != null) ui.add(content, ui.text(target.title(), 15, ui.colors.ink(), true), 0);
+        else if (item != null) ui.add(content, ui.text(title(item), 15, ui.colors.ink(), true), 0);
         String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：最近有什么变化？" : DeadlineEdit.HINT;
         EditText input = field(example, initial, 3);
         input.setSelection(input.length());
@@ -1988,7 +2000,7 @@ public final class MainActivity extends Activity {
         if (modelConfigured) builder.setNeutralButton("本地处理", null);
         AlertDialog dialog = builder.create();
         boolean offerSetup = !modelConfigured && setupMessage != null;
-        var connectionMessage = ui.text(offerSetup ? setupMessage : "", 13, Paper.MAROON, false);
+        var connectionMessage = ui.text(offerSetup ? setupMessage : "", 13, ui.colors.accentText(), false);
         connectionMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         var modelSettings = ui.button("配置模型", false, () -> {
             String saved = input.getText().toString();
@@ -2016,7 +2028,7 @@ public final class MainActivity extends Activity {
                     : !modelConfigured ? "可查本周作业，也可说「汇入钉钉的审批通知」。" :
                     "可直接说「汇入钉钉的审批通知」。复杂范围由模型协助理解。";
             var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
-                    12, Paper.MUTED, false);
+                    12, ui.colors.muted(), false);
             var itemHint = ui.button("事项规则", false, () -> {
                 String text = InstructionPlan.withItemsPrefix(input.getText().toString());
                 if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
@@ -2055,7 +2067,7 @@ public final class MainActivity extends Activity {
             if (initial.codePoints().allMatch(Character::isWhitespace)) {
                 var feedback = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(), System.currentTimeMillis());
                 if (feedback != null) {
-                    var detail = ui.text(feedback.message(), 13, Paper.MUTED, false);
+                    var detail = ui.text(feedback.message(), 13, ui.colors.muted(), false);
                     var choices = ui.row();
                     choices.addView(ui.button(IntakeFeedback.REVIEW, false, () -> {
                         dialog.dismiss();
@@ -2258,8 +2270,8 @@ public final class MainActivity extends Activity {
         var dialog = new AlertDialog.Builder(this).setTitle(title);
         if (examples == null || !examples.available()) return dialog.setMessage(summary);
         var content = dialogContent();
-        ui.add(content, ui.text(summary, 14, Paper.INK, false), 0);
-        var sample = ui.text("", 13, Paper.INK, false);
+        ui.add(content, ui.text(summary, 14, ui.colors.ink(), false), 0);
+        var sample = ui.text("", 13, ui.colors.ink(), false);
         sample.setVisibility(View.GONE);
         var toggle = ui.button(IntakeExamples.SHOW, false, (View.OnClickListener) null);
         ui.add(content, toggle, 8);
@@ -2281,13 +2293,13 @@ public final class MainActivity extends Activity {
     private void applicationNoticeSettings(LinearLayout body) {
         var bindings = preferences.appNotices().values();
         if (bindings.isEmpty()) return;
-        var card = ui.panel(Paper.SURFACE);
-        ui.add(card, ui.text("应用通知", 17, Paper.MAROON, true), 0);
+        var card = ui.panel(ui.colors.surface());
+        ui.add(card, ui.text("应用通知", 17, ui.colors.accentText(), true), 0);
         for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label))
                 .collect(java.util.stream.Collectors.toList())) {
-            ui.add(card, ui.text(binding.label() + " · " + binding.scope().summary(), 13, Paper.MUTED, false), 6);
+            ui.add(card, ui.text(binding.label() + " · " + binding.scope().summary(), 13, ui.colors.muted(), false), 6);
             if (preferences.appNoticeMissingBody(binding.identity())) {
-                ui.add(card, ui.text(APP_BODY_MISSING, 13, Paper.MUTED, false), 3);
+                ui.add(card, ui.text(APP_BODY_MISSING, 13, ui.colors.muted(), false), 3);
                 ui.add(card, ui.button("导入原文", false, () -> importDialog("", binding.label())), 3);
             }
             ui.add(card, ui.button("停止汇入「" + binding.label() + "」", false, () -> new AlertDialog.Builder(this)
@@ -2527,7 +2539,7 @@ public final class MainActivity extends Activity {
         }
         if (restored != null && !canRecheck) lines.add("这个来源的汇入范围已更新。");
         var body = dialogContent();
-        var details = ui.text(String.join("\n", lines), 14, Paper.INK, false);
+        var details = ui.text(String.join("\n", lines), 14, ui.colors.ink(), false);
         ui.add(body, details, 0);
         var builder = new AlertDialog.Builder(this).setTitle(named.heading() + " · " + SourceCoverage.HEADING).setView(scrollDialog(body))
                 .setNegativeButton("关闭", null);
@@ -2553,7 +2565,7 @@ public final class MainActivity extends Activity {
             importOriginal.setVisibility(preferences.appNoticeMissingBody(named.identity()) ? View.VISIBLE : View.GONE);
             ui.add(body, importOriginal, 5);
         }
-        var result = ui.text("", 13, Paper.MUTED, false);
+        var result = ui.text("", 13, ui.colors.muted(), false);
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(body, result, 8);
@@ -2597,9 +2609,9 @@ public final class MainActivity extends Activity {
     private void showNamedWebCoverage(SourceCoverage.Named named) {
         String address = named.identity();
         var body = dialogContent();
-        var details = ui.text("", 14, Paper.INK, false);
+        var details = ui.text("", 14, ui.colors.ink(), false);
         ui.add(body, details, 0);
-        var result = ui.text("", 13, Paper.MUTED, false);
+        var result = ui.text("", 13, ui.colors.muted(), false);
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(body, result, 8);
@@ -2839,8 +2851,8 @@ public final class MainActivity extends Activity {
         boolean connected = NotificationCapture.isConnected();
         String captureAction = !granted ? "授权采集" : !enabled ? "开启采集" : !connected ? "重新接入通知" : "查看采集设置";
         Runnable capture = granted && enabled && connected ? () -> { settingsOpen = true; render(false); } : this::enableCapture;
-        if (recovering) ui.add(content, ui.text(SourceCoverage.RECOVERY_HINT, 13, Paper.MUTED, false), 0);
-        if (query.diagnosing()) ui.add(content, ui.text(SourceCoverage.LIMIT, 13, Paper.MUTED, false), 0);
+        if (recovering) ui.add(content, ui.text(SourceCoverage.RECOVERY_HINT, 13, ui.colors.muted(), false), 0);
+        if (query.diagnosing()) ui.add(content, ui.text(SourceCoverage.LIMIT, 13, ui.colors.muted(), false), 0);
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
             var sources = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
             var lines = new ArrayList<String>();
@@ -2870,7 +2882,7 @@ public final class MainActivity extends Activity {
             if (!(granted && enabled && connected)) {
                 addCoverage(content, dialog, source.label, detail, captureAction, capture);
             } else {
-                var summary = ui.text(detail, 13, Paper.INK, false);
+                var summary = ui.text(detail, 13, ui.colors.ink(), false);
                 var card = coverageCard(content, source.label, summary);
                 ui.add(card, ui.button("补查保留通知", false, view -> recheckNotifications(source, dialog, summary, view)), 7);
             }
@@ -3022,7 +3034,7 @@ public final class MainActivity extends Activity {
             return;
         }
         var message = dialogContent();
-        var text = ui.text(report.text(), 14, Paper.INK, false);
+        var text = ui.text(report.text(), 14, ui.colors.ink(), false);
         text.setTextIsSelectable(true);
         ui.add(message, text, 0);
         var dialog = new AlertDialog.Builder(this).setTitle(IntakeProbe.RESULT).setView(scrollDialog(message)).setNegativeButton("关闭", null)
@@ -3045,7 +3057,7 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException invalid) { toast(invalid.getMessage()); return; }
         var content = dialogContent();
         var selected = new android.widget.Spinner(this);
-        if (targets.size() == 1) ui.add(content, ui.text(targets.get(0).choice(), 14, Paper.INK, false), 0);
+        if (targets.size() == 1) ui.add(content, ui.text(targets.get(0).choice(), 14, ui.colors.ink(), false), 0);
         else {
             var labels = new ArrayList<String>();
             labels.add("选择要修改的一条范围");
@@ -3104,7 +3116,7 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout addCoverage(LinearLayout content, AlertDialog dialog, String name, String details, String label, Runnable open) {
-        var card = coverageCard(content, name, ui.text(details, 13, Paper.INK, false));
+        var card = coverageCard(content, name, ui.text(details, 13, ui.colors.ink(), false));
         ui.add(card, ui.button(label, false, () -> {
             dialog.dismiss();
             open.run();
@@ -3113,8 +3125,8 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout coverageCard(LinearLayout content, String name, TextView details) {
-        var card = ui.panel(Paper.SURFACE);
-        ui.add(card, ui.text(name, 16, Paper.INK, true), 0);
+        var card = ui.panel(ui.colors.surface());
+        ui.add(card, ui.text(name, 16, ui.colors.ink(), true), 0);
         ui.add(card, details, 4);
         ui.add(content, card, 8);
         return card;
@@ -3152,13 +3164,13 @@ public final class MainActivity extends Activity {
     private void showDuplicateResults(app.luohui.core.DuplicateReview.Results found) {
         if (found == null) { toast(DuplicateQuestion.STALE); return; }
         var panel = dialogContent();
-        if (found.matches().isEmpty()) ui.add(panel, ui.text(DuplicateResolution.EMPTY, 14, Paper.MUTED, false), 0);
+        if (found.matches().isEmpty()) ui.add(panel, ui.text(DuplicateResolution.EMPTY, 14, ui.colors.muted(), false), 0);
         var dialog = new AlertDialog.Builder(this).setTitle(DuplicateResolution.HEADING).setView(scrollDialog(panel))
                 .setNegativeButton("关闭", null).create();
         var zone = ZoneId.systemDefault();
         for (var match : found.matches()) {
             var target = match.other();
-            ui.add(panel, ui.text(agendaItemTitle(target) + DuplicateResolution.caption(target, zone), 14, Paper.INK, true), 5);
+            ui.add(panel, ui.text(agendaItemTitle(target) + DuplicateResolution.caption(target, zone), 14, ui.colors.ink(), true), 5);
             ui.add(panel, ui.button("核对", false, () -> {
                 var comparison = store.duplicatePreview(match.first().ref(), target.ref());
                 if (comparison == null) { toast(DuplicateQuestion.STALE); return; }
@@ -3166,7 +3178,7 @@ public final class MainActivity extends Activity {
                 showDuplicatePair(comparison);
             }), 5);
         }
-        if (found.limited()) ui.add(panel, ui.text(DuplicateResolution.LIMITED, 12, Paper.MUTED, false), 5);
+        if (found.limited()) ui.add(panel, ui.text(DuplicateResolution.LIMITED, 12, ui.colors.muted(), false), 5);
         dialog.show();
     }
 
@@ -3175,9 +3187,9 @@ public final class MainActivity extends Activity {
         var first = comparison.match().first();
         var other = comparison.match().other();
         var zone = ZoneId.systemDefault();
-        ui.add(panel, ui.text(agendaItemTitle(first) + DuplicateResolution.caption(first, zone), 14, Paper.INK, true), 0);
-        ui.add(panel, ui.text(agendaItemTitle(other) + DuplicateResolution.caption(other, zone), 14, Paper.INK, true), 4);
-        ui.add(panel, ui.text(comparison.summary(), 14, Paper.INK, false), 8);
+        ui.add(panel, ui.text(agendaItemTitle(first) + DuplicateResolution.caption(first, zone), 14, ui.colors.ink(), true), 0);
+        ui.add(panel, ui.text(agendaItemTitle(other) + DuplicateResolution.caption(other, zone), 14, ui.colors.ink(), true), 4);
+        ui.add(panel, ui.text(comparison.summary(), 14, ui.colors.ink(), false), 8);
         var builder = new AlertDialog.Builder(this).setTitle(DuplicateResolution.HEADING).setView(scrollDialog(panel))
                 .setNegativeButton("关闭", null);
         if (comparison.canMerge()) builder.setPositiveButton(DuplicateResolution.MERGE, (dialog, which) -> confirmDuplicateMerge(comparison));
@@ -3202,7 +3214,7 @@ public final class MainActivity extends Activity {
         if (item == null) { toast(DuplicateQuestion.STALE); return; }
         var panel = dialogContent();
         var originals = store.evidence(item.id());
-        if (originals.isEmpty()) ui.add(panel, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, Paper.MUTED, false), 0);
+        if (originals.isEmpty()) ui.add(panel, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, ui.colors.muted(), false), 0);
         else fillOriginals(panel, item, originals);
         new AlertDialog.Builder(this).setTitle(title(item)).setView(scrollDialog(panel))
                 .setPositiveButton(AgendaItemQuery.RETURN_TO_ANSWER, null).show();
@@ -3275,8 +3287,8 @@ public final class MainActivity extends Activity {
                 showSubmissionAnswer(row, ref);
             }
             else {
-                ui.add(row, ui.text(match.term(), 16, Paper.INK, true), 0);
-                if (match.options().isEmpty()) ui.add(row, ui.text(SubmissionQuestion.MISSING, 14, Paper.MUTED, false), 4);
+                ui.add(row, ui.text(match.term(), 16, ui.colors.ink(), true), 0);
+                if (match.options().isEmpty()) ui.add(row, ui.text(SubmissionQuestion.MISSING, 14, ui.colors.muted(), false), 4);
                 else ui.add(row, ui.button("选择作业", false, () -> chooseItem(match.choices(), "选择「" + match.term() + "」的作业",
                         item -> (item.course().isEmpty() ? "" : " · " + item.course()) + (item.due() == null ? "" : " · " + Reminders.date(item.due())),
                         item -> {
@@ -3293,11 +3305,11 @@ public final class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         var facts = store.answer(SubmissionQuestion.ITEM, ref, preferences);
         row.removeAllViews();
-        if (facts == null) { ui.add(row, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 0); return; }
+        if (facts == null) { ui.add(row, ui.text(AgendaItemQuery.UNAVAILABLE, 14, ui.colors.muted(), false), 0); return; }
         var check = courses.checkDetail(store.rememberedEntry(facts.ref()), preferences.rule(), checkingCourse, now);
         var answer = SubmissionQuestion.ITEM.answer(facts, ZoneId.systemDefault(), null, check).get(0).text();
-        ui.add(row, ui.text(agendaItemTitle(facts), 16, Paper.INK, true), 0);
-        var line = ui.text(answer, 14, Paper.INK, false);
+        ui.add(row, ui.text(agendaItemTitle(facts), 16, ui.colors.ink(), true), 0);
+        var line = ui.text(answer, 14, ui.colors.ink(), false);
         line.setTextIsSelectable(true);
         ui.add(row, line, 4);
         addCourseAnswerAction(row, facts.ref(), check, now);
@@ -3309,7 +3321,7 @@ public final class MainActivity extends Activity {
         try { preferences.rememberDiscussed(facts.ref(), System.currentTimeMillis(), question.fields()); }
         catch (Exception unavailable) { toast("暂无法保存这次问答的事项。"); }
         var content = dialogContent();
-        var title = ui.text(agendaItemTitle(facts), 16, Paper.INK, true);
+        var title = ui.text(agendaItemTitle(facts), 16, ui.colors.ink(), true);
         ui.add(content, title, 0);
         boolean fromQuery = question.reference() != null && question.reference().query();
         var dialog = new AlertDialog.Builder(this).setTitle(AgendaItemQuery.HEADING).setView(scrollDialog(content))
@@ -3324,7 +3336,7 @@ public final class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             var current = updates ? store.answer(question, facts.ref(), preferences) : facts;
             fields.removeAllViews();
-            if (current == null) { ui.add(fields, ui.text(AgendaItemQuery.UNAVAILABLE, 14, Paper.MUTED, false), 8); return; }
+            if (current == null) { ui.add(fields, ui.text(AgendaItemQuery.UNAVAILABLE, 14, ui.colors.muted(), false), 8); return; }
             if (updates) title.setText(agendaItemTitle(current));
             var item = updates ? store.rememberedEntry(current.ref()) : null;
             var entry = asksEntry && item != null ? itemEntry(item, entryEvidence(item)) : null;
@@ -3347,7 +3359,7 @@ public final class MainActivity extends Activity {
     private void addAnswerFields(LinearLayout panel, AlertDialog dialog, List<AgendaItemQuery.Answer> answers,
                                  AgendaItemQuery.Facts facts, AgendaItemQuery question, boolean fromQuery) {
         for (var answer : answers) {
-            var line = ui.text(answer.text(), 14, Paper.INK, false);
+            var line = ui.text(answer.text(), 14, ui.colors.ink(), false);
             line.setTextIsSelectable(true);
             ui.add(panel, line, 8);
             if (answer.section() != null) {
@@ -3373,7 +3385,7 @@ public final class MainActivity extends Activity {
         if (item != null && action.proof().kind() == DeadlineBasis.Kind.COURSE_DETAIL) {
             var work = store.workDetail(item);
             if (work != null) {
-                var quote = ui.text(work.overview(), 14, Paper.INK, false);
+                var quote = ui.text(work.overview(), 14, ui.colors.ink(), false);
                 quote.setTextIsSelectable(true);
                 ui.add(body, quote, 0);
             }
@@ -3381,7 +3393,7 @@ public final class MainActivity extends Activity {
             store.evidence(item.id()).stream().filter(source -> source.key().equals(action.proof().evidenceKey())).findFirst()
                     .ifPresent(source -> fillOriginals(body, item, List.of(source)));
         }
-        if (body.getChildCount() == 0) ui.add(body, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, Paper.MUTED, false), 0);
+        if (body.getChildCount() == 0) ui.add(body, ui.text(AgendaItemQuery.PROOF_UNAVAILABLE, 14, ui.colors.muted(), false), 0);
         new AlertDialog.Builder(this).setTitle(action.label()).setView(scrollDialog(body))
                 .setPositiveButton(AgendaItemQuery.RETURN_TO_ANSWER, null).show();
     }
@@ -3566,7 +3578,7 @@ public final class MainActivity extends Activity {
             return;
         }
         var content = dialogContent();
-        ui.add(content, ui.text(proposal.preview(), 14, Paper.INK, false), 0);
+        ui.add(content, ui.text(proposal.preview(), 14, ui.colors.ink(), false), 0);
         var builder = new AlertDialog.Builder(this).setTitle(InstructionMemory.PREVIEW).setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", (window, button) -> executor.execute(() -> {
                     String result;
@@ -3657,9 +3669,9 @@ public final class MainActivity extends Activity {
         renderQueryReturn();
         var pane = dialogContent();
         String summary = (prior != null && template.anchor(today).equals(query) ? template : query).summary();
-        ui.add(pane, ui.text(summary + " · " + results.size() + " 项", 13, Paper.MUTED, false), 0);
+        ui.add(pane, ui.text(summary + " · " + results.size() + " 项", 13, ui.colors.muted(), false), 0);
         String sourceNote = resolution.note();
-        if (!sourceNote.isEmpty()) ui.add(pane, ui.text(sourceNote, 13, Paper.MUTED, false), 8);
+        if (!sourceNote.isEmpty()) ui.add(pane, ui.text(sourceNote, 13, ui.colors.muted(), false), 8);
         var builder = new AlertDialog.Builder(this).setTitle("事项查询").setView(pane).setNegativeButton("关闭", null)
                 .setNeutralButton("继续问", (dialog, action) -> instructionDialog());
         if (plan.hasRuleChanges()) builder.setPositiveButton("预览规则", (dialog, which) -> confirmPlan(plan));
@@ -3668,7 +3680,7 @@ public final class MainActivity extends Activity {
                 () -> linkAgendaApplication(dialog, resolution.intents(), () -> showAgenda(plan, query, prior))), 6);
         var save = ui.button(SavedAgendaQuery.SAVE, false, () -> saveAgendaQuery(template, ""));
         if (results.isEmpty()) {
-            ui.add(pane, ui.text(active.emptyText(facts), 14, Paper.INK, false), 9);
+            ui.add(pane, ui.text(active.emptyText(facts), 14, ui.colors.ink(), false), 9);
             ui.add(pane, save, 8);
             dialog.show();
             return;
@@ -3778,9 +3790,9 @@ public final class MainActivity extends Activity {
         Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
         if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
             String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
-            ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, Paper.MUTED, false), 4);
+            ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, ui.colors.muted(), false), 4);
         } else if (Integer.valueOf(0).equals(entry.reminderOverride())) {
-            ui.add(body, ui.text("此事项的时间提醒已关闭", 12, Paper.MUTED, false), 4);
+            ui.add(body, ui.text("此事项的时间提醒已关闭", 12, ui.colors.muted(), false), 4);
         }
     }
 
@@ -3813,8 +3825,8 @@ public final class MainActivity extends Activity {
     private void previewAgendaAction(String heading, String description, List<String> rows, String confirm, String success,
                                      java.util.function.BooleanSupplier apply) {
         var body = dialogContent();
-        ui.add(body, ui.text(description + " · " + rows.size() + " 项", 14, Paper.INK, true), 0);
-        for (String row : rows) ui.add(body, ui.text(row, 14, Paper.INK, false), 7);
+        ui.add(body, ui.text(description + " · " + rows.size() + " 项", 14, ui.colors.ink(), true), 0);
+        for (String row : rows) ui.add(body, ui.text(row, 14, ui.colors.ink(), false), 7);
         new AlertDialog.Builder(this).setTitle(heading).setView(scrollDialog(body)).setNegativeButton("取消", null)
                 .setPositiveButton(confirm, (dialog, action) -> {
                     try {
@@ -3842,7 +3854,7 @@ public final class MainActivity extends Activity {
         String summary = memory.summary(previous, opened == null ? "" : title(opened),
                 discussed == null ? "" : discussion.summary(title(discussed)));
         var body = dialogContent();
-        var text = ui.text(summary, 14, Paper.INK, false);
+        var text = ui.text(summary, 14, ui.colors.ink(), false);
         text.setTextIsSelectable(true);
         var builder = new AlertDialog.Builder(this).setTitle("汇入 · 记忆").setView(scrollDialog(body)).setNegativeButton("完成", null);
         if (!memory.notes().isEmpty()) builder.setNeutralButton("忘记一条", (view, action) -> new AlertDialog.Builder(this)
@@ -3880,7 +3892,7 @@ public final class MainActivity extends Activity {
         var shareable = AppAgenda.shareable(query, preferences.appNoticeNames());
         var share = new android.widget.CheckBox(this);
         share.setText(SavedAgendaQuery.SHARE_APPLICATION_QUERY);
-        ui.add(body, ui.text(query.summary(), 13, Paper.MUTED, false), 0);
+        ui.add(body, ui.text(query.summary(), 13, ui.colors.muted(), false), 0);
         var name = field(SavedAgendaQuery.NAME_HINT, initial, 1);
         name.setSelection(name.length());
         ui.add(body, name, 7);
@@ -4070,7 +4082,7 @@ public final class MainActivity extends Activity {
     private void previewApplicationDeadline(AppDeadlineRequest request,
                                              AppDeadlineLearning.Suggestion suggestion, InstructionPlan plan) {
         var summary = dialogContent();
-        ui.add(summary, ui.text(request.preview(suggestion), 15, Paper.INK, false), 0);
+        ui.add(summary, ui.text(request.preview(suggestion), 15, ui.colors.ink(), false), 0);
         new AlertDialog.Builder(this).setTitle("确认截止规则").setView(scrollDialog(summary)).setNegativeButton("取消", null)
                 .setPositiveButton("应用规则", (dialog, which) -> applyIntakePlan(plan, null, IntakeConnections.Course.NONE, List.of(),
                         () -> suggestion.equals(store.suggestApplicationDeadline(request, System.currentTimeMillis())))).show();
@@ -4228,7 +4240,7 @@ public final class MainActivity extends Activity {
         var input = field(calendar ? "日历提供的 HTTPS 地址" : "网页或 RSS 源的 HTTPS 地址", "", 1);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         ui.add(content, input, 0);
-        if (!calendar) ui.add(content, ui.text(selected.scope().summary(), 13, Paper.INK, false), 6);
+        if (!calendar) ui.add(content, ui.text(selected.scope().summary(), 13, ui.colors.ink(), false), 6);
         var dialog = new AlertDialog.Builder(this).setTitle(calendar ? InstructionPlan.CALENDAR_ADDRESS : PendingWebAddress.FILL).setView(content)
                 .setNegativeButton("取消", null).setPositiveButton(calendar ? "接入日历" : "接入网页", null).create();
         dialog.show();
@@ -4249,7 +4261,7 @@ public final class MainActivity extends Activity {
         var input = field("每行一个 HTTPS 网页或日历地址", String.join("\n", urls), 4);
         ui.add(content, input, 0);
         var lines = WebFeedJob.checks(this).describe(urls, preferences.rule(), Reminders::date);
-        if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, Paper.MUTED, false), 8);
+        if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, ui.colors.muted(), false), 8);
         var dialog = new AlertDialog.Builder(this).setTitle("网页汇入").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setNeutralButton("立即更新", (popup, which) -> requestFeedUpdate())
                 .setPositiveButton("保存并更新", null).show();
@@ -4287,8 +4299,8 @@ public final class MainActivity extends Activity {
         var dialog = new AlertDialog.Builder(this).setTitle("待接入网页").setNegativeButton("关闭", null).create();
         for (var site : waiting) {
             var source = ui.column();
-            ui.add(source, ui.text(site.summary(enabled, Reminders::date), 14, Paper.INK, true), 0);
-            ui.add(source, ui.text(FeedChecks.label(site.candidate().address()), 12, Paper.MUTED, false), 3);
+            ui.add(source, ui.text(site.summary(enabled, Reminders::date), 14, ui.colors.ink(), true), 0);
+            ui.add(source, ui.text(FeedChecks.label(site.candidate().address()), 12, ui.colors.muted(), false), 3);
             var actions = ui.row();
             actions.addView(ui.button(PendingWebsites.CORRECT_ADDRESS, true, () -> {
                 dialog.dismiss();
@@ -4306,8 +4318,8 @@ public final class MainActivity extends Activity {
     private void correctPendingWebsite(PendingWebsites.Pending site) {
         var candidate = site.candidate();
         var content = dialogContent();
-        ui.add(content, ui.text(candidate.publisher() + " · " + candidate.scope().summary(), 14, Paper.INK, true), 0);
-        ui.add(content, ui.text("公开官网或栏目的 HTTPS 地址", 13, Paper.MUTED, false), 8);
+        ui.add(content, ui.text(candidate.publisher() + " · " + candidate.scope().summary(), 14, ui.colors.ink(), true), 0);
+        ui.add(content, ui.text("公开官网或栏目的 HTTPS 地址", 13, ui.colors.muted(), false), 8);
         var input = field("https://", candidate.address(), 1);
         input.setSelectAllOnFocus(true);
         ui.add(content, input, 4);
@@ -4344,8 +4356,8 @@ public final class MainActivity extends Activity {
     private void editRule() {
         Intake.Rule current = preferences.rule();
         LinearLayout content = dialogContent();
-        if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，会统一收录范围。各来源的排除词继续生效。", 12, Paper.MUTED, false), 0);
-        ui.add(content, ui.text("自动采集来源", 13, Paper.MAROON, true), 0);
+        if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，会统一收录范围。各来源的排除词继续生效。", 12, ui.colors.muted(), false), 0);
+        ui.add(content, ui.text("自动采集来源", 13, ui.colors.accentText(), true), 0);
         List<CheckBox> sourceChecks = new ArrayList<>();
         var standardSources = List.copyOf(Intake.Source.standard());
         for (Intake.Source source : standardSources) {
@@ -4353,7 +4365,7 @@ public final class MainActivity extends Activity {
             sourceChecks.add(check);
             ui.add(content, check, 1);
         }
-        ui.add(content, ui.text("自动收录类型", 13, Paper.MAROON, true), 8);
+        ui.add(content, ui.text("自动收录类型", 13, ui.colors.accentText(), true), 8);
         List<CheckBox> kindChecks = new ArrayList<>();
         for (Intake.Kind kind : KINDS) {
             CheckBox check = check(kind.label, current.kinds().contains(kind));
@@ -4362,12 +4374,12 @@ public final class MainActivity extends Activity {
         }
         EditText hours = field("提前小时数，0 表示关闭", Integer.toString(current.reminderHours()), 1);
         hours.setInputType(InputType.TYPE_CLASS_NUMBER);
-        ui.add(content, ui.text("截止提醒 · 提前小时数", 13, Paper.MAROON, true), 8);
+        ui.add(content, ui.text("截止提醒 · 提前小时数", 13, ui.colors.accentText(), true), 8);
         ui.add(content, hours, 0);
-        ui.add(content, ui.text("关键词 · 任一匹配；留空表示不限", 13, Paper.MAROON, true), 8);
+        ui.add(content, ui.text("关键词 · 任一匹配；留空表示不限", 13, ui.colors.accentText(), true), 8);
         EditText keywords = field("例如：高数、项目协作", String.join("、", current.keywords()), 1);
         ui.add(content, keywords, 0);
-        ui.add(content, ui.text("通用排除词 · 任一匹配即跳过", 13, Paper.MAROON, true), 8);
+        ui.add(content, ui.text("通用排除词 · 任一匹配即跳过", 13, ui.colors.accentText(), true), 8);
         EditText excluded = field("例如：推广、拼团", String.join("、", current.excludedKeywords()), 1);
         ui.add(content, excluded, 0);
         CheckBox changed = check("确认改期后提醒", current.notifyChanges());
@@ -4419,8 +4431,8 @@ public final class MainActivity extends Activity {
         ui.add(content, url, 0);
         ui.add(content, name, 5);
         ui.add(content, key, 5);
-        ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", 12, Paper.MUTED, false), 6);
-        var state = ui.text(ModelConnection.TEST_HINT, 13, Paper.MUTED, false);
+        ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", 12, ui.colors.muted(), false), 6);
+        var state = ui.text(ModelConnection.TEST_HINT, 13, ui.colors.muted(), false);
         var test = ui.button(ModelConnection.TEST, false, (View.OnClickListener) null);
         var discover = ui.button("获取模型列表", false, (View.OnClickListener) null);
         var actions = ui.row();
@@ -4590,8 +4602,8 @@ public final class MainActivity extends Activity {
 
     private EditText field(String hint, String initial, int lines) {
         EditText input = new EditText(this);
-        input.setTextColor(Paper.INK);
-        input.setHintTextColor(Paper.MUTED);
+        input.setTextColor(ui.colors.ink());
+        input.setHintTextColor(ui.colors.muted());
         input.setTextSize(15);
         input.setHint(hint);
         input.setText(initial);

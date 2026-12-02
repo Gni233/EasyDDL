@@ -27,12 +27,12 @@ final class SyncSettings {
     static void add(Activity activity, Paper ui, LinearLayout body, AndroidSync sync) {
         var state = sync.view();
         boolean repositoryAccessRequired = state.status() != null && state.status().repositoryAccessRequired();
-        var card = ui.panel(Paper.SURFACE);
-        ui.add(card, ui.text("跨设备同步", 17, Paper.MAROON, true), 0);
-        ui.add(card, ui.text(caption(state), 13, Paper.MUTED, false), 4);
+        var card = ui.panel(ui.colors.surface());
+        ui.add(card, ui.text("跨设备同步", 17, ui.colors.accentText(), true), 0);
+        ui.add(card, ui.text(caption(state), 13, ui.colors.muted(), false), 4);
         String note = state.error();
         if (note.isEmpty() && !state.busy() && repositoryAccessRequired) note = GitHubSync.RepositoryAccessRequired.MESSAGE;
-        if (!note.isEmpty()) ui.add(card, ui.text(note, 13, Paper.INK, false), 5);
+        if (!note.isEmpty()) ui.add(card, ui.text(note, 13, ui.colors.ink(), false), 5);
 
         if (!state.userCode().isEmpty()) {
             var actions = ui.row();
@@ -117,7 +117,7 @@ final class SyncSettings {
         if (activity.isDestroyed() || activity.isFinishing()) return;
         var panel = ui.column();
         panel.setPadding(ui.dp(22), ui.dp(10), ui.dp(22), ui.dp(6));
-        var value = ui.text(key, 16, Paper.INK, false);
+        var value = ui.text(key, 16, ui.colors.ink(), false);
         value.setTypeface(android.graphics.Typeface.MONOSPACE);
         panel.addView(value);
         var dialog = new AlertDialog.Builder(activity).setTitle("恢复密钥 · 请妥善保存").setView(panel)

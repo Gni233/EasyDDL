@@ -93,11 +93,11 @@ public final class CoursePageActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         var ui = new Paper(this);
         var root = ui.column();
-        root.setBackgroundColor(Paper.BACKGROUND);
+        root.setBackgroundColor(ui.colors.paper());
         var bar = ui.row();
         bar.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
         bar.addView(ui.button("返回", false, assignmentKey == null ? this::onBackPressed : this::finish));
-        heading = ui.text("课程平台", 16, Paper.INK, true);
+        heading = ui.text("课程平台", 16, ui.colors.ink(), true);
         heading.setPadding(ui.dp(11), 0, 0, 0);
         heading.setSingleLine(true);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -111,13 +111,13 @@ public final class CoursePageActivity extends Activity {
         ui.line(root, 0);
         entryProblem = ui.row();
         entryProblem.setPadding(ui.dp(13), ui.dp(5), ui.dp(11), ui.dp(5));
-        entryMessage = ui.text("", 13, Paper.INK, false);
+        entryMessage = ui.text("", 13, ui.colors.ink(), false);
         ui.weight(entryProblem, entryMessage);
         ui.marginButton(entryProblem, ui.button("重新打开", false, this::retryEntry));
         entryProblem.setVisibility(View.GONE);
         ui.add(root, entryProblem, 0);
         page = new WebView(this);
-        page.setBackgroundColor(Paper.SURFACE);
+        page.setBackgroundColor(android.graphics.Color.WHITE);
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         root.setOnApplyWindowInsetsListener((view, insets) -> {

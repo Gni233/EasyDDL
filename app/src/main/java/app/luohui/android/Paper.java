@@ -1,12 +1,13 @@
 package app.luohui.android;
 
-import app.luohui.core.Intake;
 import app.luohui.core.PaperColors;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
@@ -24,30 +25,17 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Paper {
-    static final int BACKGROUND = PaperColors.PAPER;
-    static final int SIDEBAR = PaperColors.RAIL;
-    static final int SURFACE = PaperColors.SURFACE;
-    static final int PANEL = PaperColors.PANEL;
-    static final int SELECTED = PaperColors.SELECTED;
-    static final int BORDER = PaperColors.EDGE;
-    static final int AXIS_LINE = PaperColors.AXIS;
-    static final int HISTORY_LINE = PaperColors.PAST;
-    static final int HISTORY_TEXT = PaperColors.PAST_TEXT;
-    static final int INK = PaperColors.INK;
-    static final int MUTED = PaperColors.MUTED;
-    static final int PEACH = PaperColors.ACCENT;
-    static final int MAROON = PaperColors.ACCENT_DARK;
-    static final int OCHRE = PaperColors.OCHRE;
-    static final int GREEN = PaperColors.GREEN;
-    static final int TEAL = PaperColors.TEAL;
-    static final int MAUVE = PaperColors.MAUVE;
-    private static final int TOUCH = 0x168c4434;
     private static final PathInterpolator REVEAL = new PathInterpolator(.18f, .75f, .25f, 1);
 
     private final Context context;
+    final PaperColors.Palette colors;
+    private final ColorStateList touch;
 
     Paper(Context context) {
         this.context = context;
+        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        colors = mode == Configuration.UI_MODE_NIGHT_YES ? PaperColors.DARK : PaperColors.LIGHT;
+        touch = ColorStateList.valueOf(Color.argb(22, Color.red(colors.accent()), Color.green(colors.accent()), Color.blue(colors.accent())));
     }
 
     int dp(float value) {
@@ -87,15 +75,16 @@ final class Paper {
         button.setAllCaps(false);
         button.setTextSize(13);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setTextColor(primary ? SURFACE : INK);
+        button.setTextColor(primary ? colors.onAccent() : colors.ink());
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinimumHeight(dp(48));
         button.setMinHeight(dp(48));
         button.setPadding(dp(12), dp(4), dp(12), dp(4));
         button.setStateListAnimator(null);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x25ffffff : TOUCH),
-                shape(primary ? PEACH : SURFACE, primary ? PEACH : BORDER, 10), null));
+        var ripple = primary ? ColorStateList.valueOf((colors.onAccent() & 0x00ffffff) | 0x25000000) : touch;
+        button.setBackground(new RippleDrawable(ripple, shape(primary ? colors.accent() : colors.surface(),
+                primary ? colors.accent() : colors.edge(), 10), null));
         button.setOnClickListener(click);
         return button;
     }
@@ -103,22 +92,21 @@ final class Paper {
     Button tab(String label, boolean active, Runnable click) {
         Button tab = button(label, false, click);
         tab.setSelected(active);
-        tab.setTextColor(active ? MAROON : MUTED);
-        Drawable surface = shape(SURFACE, SURFACE, 0);
+        tab.setTextColor(active ? colors.accentText() : colors.muted());
+        Drawable surface = shape(colors.surface(), colors.surface(), 0);
         if (active) {
-            var selected = new LayerDrawable(new Drawable[]{surface, shape(PEACH, PEACH, 2)});
+            var selected = new LayerDrawable(new Drawable[]{surface, shape(colors.accent(), colors.accent(), 2)});
             selected.setLayerSize(1, dp(20), dp(2));
             selected.setLayerGravity(1, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             selected.setLayerInsetBottom(1, dp(4));
             surface = selected;
         }
-        tab.setBackground(new RippleDrawable(ColorStateList.valueOf(TOUCH), surface, null));
+        tab.setBackground(new RippleDrawable(touch, surface, null));
         return tab;
     }
 
     RippleDrawable touchSurface(int fill, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(TOUCH), shape(fill, fill, radius),
-                shape(0xffffffff, 0xffffffff, radius));
+        return new RippleDrawable(touch, shape(fill, fill, radius), shape(Color.WHITE, Color.WHITE, radius));
     }
 
     void disclosure(Button button, boolean expanded) {
@@ -127,7 +115,7 @@ final class Paper {
             private final Path path = new Path();
 
             {
-                paint.setColor(MUTED);
+                paint.setColor(colors.muted());
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
@@ -171,7 +159,7 @@ final class Paper {
 
     LinearLayout panel(int color) {
         LinearLayout view = column();
-        view.setBackground(shape(color, BORDER, 14));
+        view.setBackground(shape(color, colors.edge(), 14));
         view.setPadding(dp(14), dp(13), dp(14), dp(13));
         return view;
     }
@@ -202,18 +190,9 @@ final class Paper {
 
     void line(LinearLayout parent, int top) {
         View line = new View(context);
-        line.setBackgroundColor(BORDER);
+        line.setBackgroundColor(colors.edge());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
         params.topMargin = dp(top);
         parent.addView(line, params);
-    }
-
-    static int category(Intake.Kind kind) {
-        return switch (kind) {
-            case HOMEWORK -> PEACH;
-            case EVENT -> OCHRE;
-            case REFERENCE -> TEAL;
-            case OTHER, SCHEDULE -> MAUVE;
-        };
     }
 }
