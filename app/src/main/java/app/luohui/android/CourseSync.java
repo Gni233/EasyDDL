@@ -383,7 +383,8 @@ final class CourseSync {
     }
 
     static void bindCourseBackfill(Context context, Provider provider, String scope, Set<String> reviewed, List<CourseBackfill.Work> rows,
-                                   CourseRoster roster, boolean completeRun, Consumer<List<AgendaSelection.Ref>> done) {
+                                   CourseRoster roster, boolean completeRun, Set<CourseBackfill.Work> exactClassRows,
+                                   Consumer<List<AgendaSelection.Ref>> done) {
         var application = context.getApplicationContext();
         var main = new Handler(Looper.getMainLooper());
         WRITER.execute(() -> {
@@ -392,7 +393,7 @@ final class CourseSync {
                 var preferences = new Preferences(application);
                 java.util.function.Supplier<List<AgendaSelection.Ref>> bind = () -> {
                     var refs = inbox.bindCourseBackfillRefs(rows, provider == Provider.UCAS
-                            ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of(), completeRun);
+                            ? CourseChatGroups.verifiedTargets(application, preferences.rule(), roster) : Map.of(), completeRun, exactClassRows);
                     if (!refs.isEmpty()) {
                         try { inbox.recordCourseChecks(provider, rows, System.currentTimeMillis()); }
                         catch (IOException unavailable) { return null; }

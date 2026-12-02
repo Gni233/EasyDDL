@@ -69,6 +69,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -3346,17 +3347,22 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, boolean completeRun) {
-        return saveCourseBackfill(rows, checkedGroups, completeRun, null).refs();
+        return bindCourseBackfillRefs(rows, checkedGroups, completeRun, Set.of());
+    }
+
+    List<AgendaSelection.Ref> bindCourseBackfillRefs(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
+                                                     boolean completeRun, Set<CourseBackfill.Work> exactClassRows) {
+        return saveCourseBackfill(rows, checkedGroups, completeRun, null, exactClassRows).refs();
     }
 
     record NoticeBackfill(List<AgendaSelection.Ref> refs, Set<Long> unconfirmed) {}
 
     NoticeBackfill reviewCourseNotices(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups, Set<Long> focusedItems) {
-        return saveCourseBackfill(rows, checkedGroups, false, focusedItems);
+        return saveCourseBackfill(rows, checkedGroups, false, focusedItems, Set.copyOf(rows));
     }
 
     private NoticeBackfill saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
-                                              boolean completeRun, Set<Long> focusedItems) {
+                                              boolean completeRun, Set<Long> focusedItems, Set<CourseBackfill.Work> exactClassRows) {
         var database = getWritableDatabase();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
@@ -3364,11 +3370,12 @@ final class InboxStore extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         long cutoff = CourseReview.cutoff(now, zone);
         var refs = new ArrayList<AgendaSelection.Ref>();
+        boolean checkMisplaced = focusedItems == null && !checkedGroups.isEmpty() && !exactClassRows.isEmpty();
         CourseBackfill.Matches matches;
         database.beginTransaction();
         try {
             var items = query("kind = 'HOMEWORK' AND demo = 0", null, "id");
-            if (items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
+            if (!checkMisplaced && items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
                 database.setTransactionSuccessful();
                 return new NoticeBackfill(List.of(), Set.of());
             }
@@ -3382,7 +3389,7 @@ final class InboxStore extends SQLiteOpenHelper {
             });
             var candidates = backfillLocals(new ArrayList<>(current.values()), checkedGroups, cutoff);
             matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun,
-                    focusedItems == null ? Set.of() : Set.copyOf(rows));
+                    focusedItems == null ? Set.of() : exactClassRows);
             for (var binding : matches.bindings().entrySet()) {
                 if (focusedItems != null && !focusedItems.contains(binding.getKey())) continue;
                 var notice = current.get(binding.getKey());
@@ -3405,11 +3412,78 @@ final class InboxStore extends SQLiteOpenHelper {
                 attachCourseRow(database, anchor, work, zone, dismissed, refs);
                 current.put(id, find(database, "id", Long.toString(id)));
             }
+            if (checkMisplaced) moveMisplacedCourseNotices(database, current.values(), checkedGroups, exactClassRows, zone, now, cutoff, dismissed, refs);
             database.setTransactionSuccessful();
         } finally { database.endTransaction(); }
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (!refs.isEmpty()) { changed(); Reminders.schedule(context); }
         return new NoticeBackfill(List.copyOf(refs), matches.unconfirmed());
+    }
+
+    private void moveMisplacedCourseNotices(SQLiteDatabase database, Collection<Entry> items,
+                                            Map<String, String> checkedGroups, Set<CourseBackfill.Work> exactClassRows,
+                                            ZoneId zone, long now, long cutoff, Set<Long> dismissed, List<AgendaSelection.Ref> refs) {
+        var byOriginal = new HashMap<String, Entry>();
+        var formal = new ArrayList<Entry>();
+        var notices = new ArrayList<CourseBackfill.AttachedNotice>();
+        var intake = preferences.rule();
+        for (var item : items) {
+            String ownerClass = CourseReview.target(CourseLinks.Provider.UCAS, item.link(), item.updated(), item.due(), 0);
+            if (!CourseReview.exactClass(ownerClass)) continue;
+            String assignment = CourseLinks.assignmentKey(item.link());
+            var originals = evidence(database, item.id());
+            if (originals.stream().noneMatch(original -> original.source() == Intake.Source.CHAOXING && !original.web()
+                    && courseOriginal(original.body()) && CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(original.link())) == 2)) continue;
+            formal.add(item);
+            for (var original : originals) {
+                if (original.timestamp() < cutoff || original.web() || !intake.courseGroup(original.source(), original.context())) continue;
+                var classes = new HashSet<String>();
+                addVerifiedClasses(classes, checkedGroups, original.provenance(), original.timestamp());
+                if (classes.size() != 1 || classes.contains(ownerClass)) continue;
+                var notice = CourseBackfill.attachedNotice(original.key(), item.link(), original.source(),
+                        new HomeworkMatch.Original(original.context(), original.body(), original.link(), false, false),
+                        classes.iterator().next(), original.timestamp(), zone);
+                if (notice != null) {
+                    notices.add(notice);
+                    byOriginal.put(original.key(), item);
+                }
+            }
+        }
+        var moves = CourseBackfill.misplacedNotices(notices, exactClassRows, zone, now);
+        if (moves.isEmpty()) return;
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var priorDeadlines = new LinkedHashMap<Entry, DeadlineBasis>();
+        for (var move : moves.entrySet()) {
+            var owner = byOriginal.get(move.getKey());
+            var targets = formal.stream().filter(item -> CourseLinks.assignmentMatch(move.getValue().key(),
+                    CourseLinks.assignmentKey(item.link())) > 0).collect(Collectors.toList());
+            if (targets.size() != 1 || CourseLinks.assignmentMatch(move.getValue().key(), CourseLinks.assignmentKey(targets.get(0).link())) != 2
+                    || keptApart(database, owner.id(), targets.get(0).id())) continue;
+            var target = targets.get(0);
+            for (var item : List.of(owner, target)) priorDeadlines.computeIfAbsent(item,
+                    entry -> observedDeadline(entry, rules, roster, () -> evidence(database, entry.id())));
+            var values = new ContentValues();
+            values.put("entry_id", target.id());
+            if (database.update("evidence", values, "entry_id = ? AND fingerprint = ?",
+                    new String[]{Long.toString(owner.id()), move.getKey()}) != 1) continue;
+            database.execSQL("INSERT OR IGNORE INTO item_merges (old_id, fingerprint) VALUES (?, ?)", new Object[]{owner.id(), move.getKey()});
+            refs.add(new AgendaSelection.Ref(target.id(), move.getKey()));
+        }
+        for (var saved : priorDeadlines.entrySet()) {
+            var item = saved.getKey();
+            var before = saved.getValue();
+            var after = observedDeadline(item, rules, roster, () -> evidence(database, item.id()));
+            Long due = HomeworkDates.exactTime(null, after.date());
+            boolean conflict = after.proofs().stream().anyMatch(proof -> proof.kind() == DeadlineBasis.Kind.CONFLICT);
+            if (before.equals(after) || Objects.equals(item.due(), due) && conflict == item.attention()
+                    || item.due() != null && !item.due().equals(HomeworkDates.exactTime(null, before.date()))) continue;
+            var fields = new ContentValues();
+            fields.put("due", due);
+            fields.put("attention", conflict ? 1 : 0);
+            database.update("entries", fields, "id = ?", new String[]{Long.toString(item.id())});
+            if (item.correctedDeadline() == null) dismissed.add(item.id());
+        }
     }
 
     private void attachCourseRow(SQLiteDatabase database, Entry anchor, CourseBackfill.Work work, ZoneId zone,

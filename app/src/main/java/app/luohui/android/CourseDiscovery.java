@@ -665,8 +665,10 @@ final class CourseDiscovery {
             if (!rosterOnly && reviewedCourses.isEmpty()) CourseSync.reconcileHomework(context, provider, report, scope, Map.copyOf(verifiedAssignments));
             boolean completeRun = state == State.READY && checked == courses.size() && alreadyChecked.isEmpty() && !backfillIncomplete;
             var rows = completeRun ? List.copyOf(backfill) : classCoverage.rows();
-            if (!rosterOnly && rows.stream().anyMatch(CourseBackfill.Work::canBind)) {
-                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun,
+            var exactClassRows = Set.copyOf(classCoverage.rows());
+            if (!rosterOnly && (rows.stream().anyMatch(CourseBackfill.Work::canBind)
+                    || exactClassRows.stream().anyMatch(CourseBackfill.Work::identityOnly))) {
+                CourseSync.bindCourseBackfill(context, provider, scope, reviewedCourses, rows, roster, completeRun, exactClassRows,
                         refs -> {
                             if (refs != null) for (var ref : refs) recovered.put(ref.id(), ref);
                             finishBackfill(new Report(report.state(), report.term(), report.checked(), report.total(), report.added(),
