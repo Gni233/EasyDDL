@@ -865,7 +865,9 @@ final class DesktopInbox {
             if (formal) {
                 titles.add(item.title);
                 if (item.updated >= since) {
-                    timing.addAll(HomeworkTiming.samples(CourseLinks.assignmentKey(item.link), deadlineEvidence(item), since, zone));
+                    Long detail = item.workDetail == null ? null : item.workDetail.deadline;
+                    if (detail != null && (item.general.status().awaitingDeadline() || !fitsStoredDay(item, detail))) detail = null;
+                    timing.addAll(HomeworkTiming.samples(CourseLinks.assignmentKey(item.link), deadlineEvidence(item), detail, since, zone));
                 }
             }
             for (Evidence source : item.evidence) {
