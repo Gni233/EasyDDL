@@ -183,6 +183,52 @@ final class HomeworkMerge {
 
     record BackfillChange(List<AgendaSelection.Ref> refs, Map<Long, Long> transfers, Set<Long> unconfirmed) {}
 
+    record OriginalMove(long from, long to, Evidence original) {}
+    private record OwnedOriginal(long itemId, Evidence evidence) {}
+
+    static List<OriginalMove> misplacedOriginals(List<Item> items, Map<String, String> checkedGroups, Set<CourseBackfill.Work> exactRows,
+                                                 ZoneId zone, long now, Set<DuplicateResolution.Pair> keptApart) {
+        if (checkedGroups.isEmpty() || exactRows.isEmpty()) return List.of();
+        var formal = items.stream().filter(HomeworkMerge::hasExactCourseOriginal).toList();
+        var notices = new ArrayList<CourseBackfill.AttachedNotice>();
+        var owners = new HashMap<String, OwnedOriginal>();
+        long cutoff = CourseReview.cutoff(now, zone);
+        for (var item : formal) {
+            for (var original : item.evidence()) {
+                String checked = DesktopInbox.verifiedChatClass(original, checkedGroups, cutoff);
+                if (checked == null) continue;
+                String fingerprint = item.id() + ":" + original.key();
+                var notice = CourseBackfill.attachedNotice(fingerprint, item.link(), original.channel().source,
+                        new HomeworkMatch.Original(original.origin(), original.body(), original.link(), false, original.approximate()),
+                        checked, original.time(), zone);
+                if (notice != null) {
+                    notices.add(notice);
+                    owners.put(fingerprint, new OwnedOriginal(item.id(), original));
+                }
+            }
+        }
+        var moves = new ArrayList<OriginalMove>();
+        CourseBackfill.misplacedNotices(notices, exactRows, zone, now).forEach((fingerprint, work) -> {
+            var owner = owners.get(fingerprint);
+            var matches = formal.stream().filter(item -> CourseLinks.assignmentMatch(work.key(), CourseLinks.assignmentKey(item.link())) > 0).toList();
+            if (matches.size() != 1) return;
+            var target = matches.getFirst();
+            if (target.id() != owner.itemId() && CourseLinks.assignmentMatch(work.key(), CourseLinks.assignmentKey(target.link())) == 2
+                    && !keptApart.contains(DuplicateResolution.Pair.of(owner.itemId(), target.id()))) {
+                moves.add(new OriginalMove(owner.itemId(), target.id(), owner.evidence()));
+            }
+        });
+        return List.copyOf(moves);
+    }
+
+    private static boolean hasExactCourseOriginal(Item item) {
+        if (item.sample() || item.kind() != Kind.HOMEWORK || !official(item)
+                || !CourseLinks.Provider.UCAS.accepts(item.link())) return false;
+        String key = CourseLinks.assignmentKey(item.link());
+        return item.evidence().stream().anyMatch(original -> original.channel() == Channel.CHAOXING && !original.approximate()
+                && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(original.link())) == 2);
+    }
+
     static List<CourseBackfill.Local> backfillLocals(List<Item> items, HomeworkPatterns.Rules learned, long cutoff,
                                                      Map<String, String> checkedGroups) {
         var candidates = new ArrayList<CourseBackfill.Local>();

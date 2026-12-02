@@ -189,6 +189,7 @@ final class DesktopInbox {
     private AgendaSelection.Opened recentlyOpened;
     private AgendaItemQuery.Discussion discussion;
     private Map<Long, Long> itemTransfers = Map.of();
+    private Map<OriginalPointer, Long> originalTransfers = Map.of();
     private Map<Long, String> transferredSyncProofs = Map.of();
     private Set<DuplicateResolution.Pair> keptApart = Set.of();
     private Map<Long, List<AgendaActivity>> activity = Map.of();
@@ -1887,12 +1888,17 @@ final class DesktopInbox {
     static Set<String> verifiedChatClasses(Item item, Map<String, String> checkedGroups, long cutoff) {
         var classes = new LinkedHashSet<String>();
         for (var source : item.evidence) {
-            if (!ChatGroups.supports(source.channel.source) || source.approximate || source.time < cutoff) continue;
-            String group = AgendaSource.groupKey(source.channel.source, source.origin);
-            String target = checkedGroups.get(group);
-            if (target != null && AgendaSource.receipts(source.provenance, source.time).containsKey(group)) classes.add(target);
+            String target = verifiedChatClass(source, checkedGroups, cutoff);
+            if (target != null) classes.add(target);
         }
         return classes;
+    }
+
+    static String verifiedChatClass(Evidence source, Map<String, String> checkedGroups, long cutoff) {
+        if (!ChatGroups.supports(source.channel.source) || source.approximate || source.time < cutoff) return null;
+        String group = AgendaSource.groupKey(source.channel.source, source.origin);
+        String target = checkedGroups.get(group);
+        return target != null && AgendaSource.receipts(source.provenance, source.time).containsKey(group) ? target : null;
     }
 
     CourseBackfill.Target courseBackfillTarget(long id, Map<String, String> checkedGroups, long now) {
@@ -1947,13 +1953,82 @@ final class DesktopInbox {
     private HomeworkMerge.BackfillChange saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
                                                            boolean completeRun, Set<Long> focusedItems,
                                                            Set<CourseBackfill.Work> exactClassRows) throws IOException {
+        long now = System.currentTimeMillis();
+        var misplaced = focusedItems == null ? HomeworkMerge.misplacedOriginals(items, checkedGroups, exactClassRows, zone, now, keptApart)
+                : List.<HomeworkMerge.OriginalMove>of();
         var working = new ArrayList<>(items);
-        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, System.currentTimeMillis(),
+        var result = HomeworkMerge.attachBackfill(working, rows, homeworkPatterns, zone, now,
                 checkedGroups, completeRun, syncWorkspace, rule, keptApart, focusedItems, exactClassRows);
-        if (result.refs().isEmpty()) return result;
+        var refs = new ArrayList<>(result.refs());
+        var moved = moveCourseOriginals(working, misplaced, result.transfers(), refs, now);
+        if (refs.isEmpty()) return result;
         commit(working, rule, feeds, pendingWebsites, nextId, itemRules, instructionMemory, recentAgenda,
-                agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0);
-        return result;
+                agendaSelection, recentlyOpened, discussion, result.transfers(), Map.of(), 0,
+                calendarAddressPending, pendingWebAddresses, applicationSettings, moved);
+        return new HomeworkMerge.BackfillChange(List.copyOf(refs), result.transfers(), result.unconfirmed());
+    }
+
+    private record OriginalPointer(long itemId, String key) {}
+
+    private Map<OriginalPointer, Long> moveCourseOriginals(List<Item> working, List<HomeworkMerge.OriginalMove> moves,
+                                                           Map<Long, Long> transfers, List<AgendaSelection.Ref> refs, long now) {
+        if (moves.isEmpty()) return Map.of();
+        var positions = new HashMap<Long, Integer>();
+        for (int index = 0; index < working.size(); index++) positions.put(working.get(index).id, index);
+        var aliases = remainingTransfers(working, itemTransfers, transfers);
+        var moved = new LinkedHashMap<OriginalPointer, Long>();
+        var changed = new LinkedHashMap<Long, Item>();
+        for (var move : moves) {
+            Integer from = positions.get(move.from()), to = positions.get(move.to());
+            if (from == null || to == null) continue;
+            var owner = working.get(from);
+            var target = working.get(to);
+            var original = move.original();
+            var before = new ArrayList<>(owner.evidence);
+            if (!before.remove(original)) continue;
+            var after = new ArrayList<>(target.evidence);
+            int existing = -1;
+            for (int index = 0; index < after.size(); index++) {
+                if (after.get(index).key.equals(original.key)) { existing = index; break; }
+            }
+            if (existing < 0) after.add(original);
+            else {
+                var known = after.get(existing);
+                for (var receipt : AgendaSource.receipts(original.provenance, original.time).entrySet()) {
+                    known = known.withSource(receipt.getKey(), receipt.getValue());
+                }
+                after.set(existing, known);
+            }
+            after.sort(Comparator.comparingLong(Evidence::time));
+            changed.putIfAbsent(owner.id, owner);
+            changed.putIfAbsent(target.id, target);
+            working.set(from, withEvidence(owner, before));
+            working.set(to, withEvidence(target, after));
+            moved.put(new OriginalPointer(owner.id, original.key), target.id);
+            aliases.forEach((old, current) -> {
+                if (current == owner.id) moved.put(new OriginalPointer(old, original.key), target.id);
+            });
+            refs.add(new AgendaSelection.Ref(target.id, original.key));
+        }
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        changed.forEach((id, before) -> {
+            int index = positions.get(id);
+            working.set(index, recheckMovedDeadline(before, working.get(index), roster));
+        });
+        return Map.copyOf(moved);
+    }
+
+    private Item recheckMovedDeadline(Item previous, Item item, CourseRoster roster) {
+        var before = observedDeadline(previous, itemRules, roster);
+        var after = observedDeadline(item, itemRules, roster);
+        Long due = HomeworkDates.exactTime(null, after.date());
+        boolean conflict = after.proofs().stream().anyMatch(proof -> proof.kind() == DeadlineBasis.Kind.CONFLICT);
+        if (before.equals(after) || Objects.equals(item.due, due) && item.attention == conflict
+                || item.due != null && !item.due.equals(HomeworkDates.exactTime(null, before.date()))) return item;
+        var revised = homeworkRevision(item);
+        return new Item(item.id, item.kind, item.title, item.identity, due, item.link, item.updated, item.done,
+                conflict, item.sample, item.amended || revised != null && revised.revised(), item.remindedFor, item.evidence,
+                item.workDetail, item.completedAt, item.submitted, item.general, item.reminderOverride, item.localDeadline);
     }
 
     boolean saveCourseReceipt(Item item, CourseLinks.Provider provider, CourseChecks.Receipt receipt, long now) throws IOException {
@@ -2276,7 +2351,8 @@ final class DesktopInbox {
     }
 
     Item rememberedItem(AgendaSelection.Ref ref) {
-        var item = item(itemTransfers.getOrDefault(ref.id(), ref.id()));
+        long owner = itemTransfers.getOrDefault(ref.id(), ref.id());
+        var item = item(originalTransfers.getOrDefault(new OriginalPointer(ref.id(), ref.evidenceKey()), owner));
         return item != null && visible(item) && (LocalSync.isRestoredIdentity(item.identity) && ref.evidenceKey().equals(digest(item.identity))
                 || ref.evidenceKey().equals(transferredSyncProofs.get(ref.id()))
                 || syncActionRefs.getOrDefault(item.id, Set.of()).contains(ref.evidenceKey())
@@ -2505,6 +2581,7 @@ final class DesktopInbox {
                 }
             }
             itemTransfers = remainingTransfers(items, transfers, Map.of());
+            originalTransfers = readOriginalTransfers(values);
             var proofs = new HashMap<Long, String>();
             itemTransfers.keySet().forEach(id -> {
                 String key = values.getProperty("mergedProof." + id, "");
@@ -2573,6 +2650,42 @@ final class DesktopInbox {
         kept.putAll(transfers);
         kept.replaceAll((from, to) -> transferredId(to, transfers));
         kept.entrySet().removeIf(pair -> live.contains(pair.getKey()) || !live.contains(pair.getValue()));
+        return Map.copyOf(kept);
+    }
+
+    private static final String ORIGINAL_TRANSFER = "movedOriginal.";
+
+    private Map<OriginalPointer, Long> readOriginalTransfers(Properties values) {
+        var restored = new HashMap<OriginalPointer, Long>();
+        for (String property : values.stringPropertyNames()) {
+            if (!property.startsWith(ORIGINAL_TRANSFER)) continue;
+            String[] fields = property.substring(ORIGINAL_TRANSFER.length()).split("\\.", 2);
+            if (fields.length != 2 || !fields[1].matches("[0-9a-f]{64}")) continue;
+            try {
+                long from = Long.parseLong(fields[0]);
+                long to = Long.parseLong(values.getProperty(property));
+                if (from > 0 && from < nextId && to > 0) restored.put(new OriginalPointer(from, fields[1]), to);
+            } catch (NumberFormatException invalid) {
+                // An invalid optional original reference cannot stop the inbox from loading.
+            }
+        }
+        return remainingOriginalTransfers(items, restored, Map.of(), Map.of());
+    }
+
+    private static Map<OriginalPointer, Long> remainingOriginalTransfers(List<Item> updated, Map<OriginalPointer, Long> existing,
+                                                                          Map<OriginalPointer, Long> moved, Map<Long, Long> transfers) {
+        if (existing.isEmpty() && moved.isEmpty()) return Map.of();
+        var destinations = new HashMap<Long, Item>();
+        for (var item : updated) destinations.put(item.id, item);
+        var kept = new HashMap<>(existing);
+        kept.putAll(moved);
+        kept.replaceAll((original, id) -> transferredId(moved.getOrDefault(new OriginalPointer(id, original.key), id), transfers));
+        kept.entrySet().removeIf(entry -> {
+            var original = entry.getKey();
+            var target = destinations.get(entry.getValue());
+            return target == null || target.id == original.itemId
+                    || target.evidence.stream().noneMatch(evidence -> evidence.key.equals(original.key));
+        });
         return Map.copyOf(kept);
     }
 
@@ -2647,8 +2760,19 @@ final class DesktopInbox {
                         AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
                         Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
                         boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses, AppSettings appSettings) throws IOException {
+        commit(updated, newRule, newFeeds, waiting, newNextId, processing, memory, agenda, selection, opened, discussed,
+                transfers, events, reviewedThrough, awaitingCalendarAddress, awaitingWebAddresses, appSettings, Map.of());
+    }
+
+    private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, List<PendingWebsites.Pending> waiting,
+                        long newNextId, ItemRules processing, InstructionMemory memory, AgendaQuery agenda,
+                        AgendaSelection selection, AgendaSelection.Opened opened, AgendaItemQuery.Discussion discussed,
+                        Map<Long, Long> transfers, Map<Long, List<AgendaActivity>> events, long reviewedThrough,
+                        boolean awaitingCalendarAddress, List<PendingWebAddress.Entry> awaitingWebAddresses, AppSettings appSettings,
+                        Map<OriginalPointer, Long> movedOriginals) throws IOException {
         newRule = newRule.keepWebScopes(newFeeds);
         var updatedTransfers = remainingTransfers(updated, itemTransfers, transfers);
+        var updatedOriginals = remainingOriginalTransfers(updated, originalTransfers, movedOriginals, transfers);
         var separated = retainedSeparations(updated, keptApart, transfers);
         var updateHistory = mergedActivity(updated, transfers, events);
         var observed = updateObservations(updated, transfers, updateHistory, !events.isEmpty(), reviewedThrough);
@@ -2660,6 +2784,7 @@ final class DesktopInbox {
         if (!syncJournal.isEmpty()) put(values, "sync.journal", syncJournal);
         if (observed.sequence > 0) put(values, "updates.sequence", observed.sequence);
         updatedTransfers.forEach((from, to) -> put(values, "merged." + from, to));
+        updatedOriginals.forEach((from, to) -> put(values, ORIGINAL_TRANSFER + from.itemId + "." + from.key, to));
         transferredSyncProofs.forEach((from, key) -> { if (updatedTransfers.containsKey(from)) put(values, "mergedProof." + from, key); });
         if (!separated.isEmpty()) put(values, "duplicate.separate", separated.stream()
                 .map(pair -> pair.first() + ":" + pair.other()).sorted().collect(java.util.stream.Collectors.joining("\n")));
@@ -2732,6 +2857,7 @@ final class DesktopInbox {
         recentlyOpened = opened;
         discussion = discussed;
         itemTransfers = updatedTransfers;
+        originalTransfers = updatedOriginals;
         transferredSyncProofs = transferredSyncProofs.entrySet().stream().filter(entry -> updatedTransfers.containsKey(entry.getKey()))
                 .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
         keptApart = separated;

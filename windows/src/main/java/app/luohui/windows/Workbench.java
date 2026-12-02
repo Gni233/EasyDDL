@@ -5663,11 +5663,11 @@ public final class Workbench {
 
     private void saveCourseBackfill(CourseRun run, boolean completeRun, boolean saveProgress) throws IOException {
         var rows = completeRun ? List.copyOf(run.backfill) : run.classCoverage.rows();
-        var exactIdentities = run.classCoverage.rows().stream().filter(CourseBackfill.Work::identityOnly)
-                .collect(java.util.stream.Collectors.toSet());
+        var exactRows = Set.copyOf(run.classCoverage.rows());
         run.backfill.clear();
-        if (!run.storageFailed && (!exactIdentities.isEmpty() || rows.stream().anyMatch(CourseBackfill.Work::canBind))) {
-            var refs = inbox.bindCourseBackfillRefs(rows, verifiedCourseGroups(run.roster), completeRun, exactIdentities);
+        if (!run.storageFailed && (exactRows.stream().anyMatch(CourseBackfill.Work::identityOnly)
+                || rows.stream().anyMatch(CourseBackfill.Work::canBind))) {
+            var refs = inbox.bindCourseBackfillRefs(rows, verifiedCourseGroups(run.roster), completeRun, exactRows);
             if (!refs.isEmpty()) {
                 long now = System.currentTimeMillis();
                 inbox.recordCourseChecks(run.provider.core(), rows, now);
