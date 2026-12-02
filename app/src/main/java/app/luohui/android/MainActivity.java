@@ -1847,7 +1847,7 @@ public final class MainActivity extends Activity {
                 var synced = preferences.syncedCutoffLabels();
                 var previous = preferences.homeworkPatterns();
                 boolean configured = !model.configuration().url().isEmpty();
-                if (!configured && synced.isEmpty() && previous.timing().isEmpty()) return;
+                if (!configured && synced.isEmpty() && previous.cutoffLabels().isEmpty()) return;
                 HomeworkPatterns.Corpus corpus;
                 try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
                 var training = previous.training(corpus, synced);

@@ -108,6 +108,7 @@ public final class SyncStateCases {
         verifyLegacyActions();
         verifyPublicWebsites();
         verifyCutoffLabels();
+        verifyCutoffMemoryAfterConflict();
         verifyOfficialRegistrationIdentity();
         verifyPublicActions();
     }
@@ -144,6 +145,46 @@ public final class SyncStateCases {
         require(mixed.request().timing().equals(List.of(unrelated)), "only unknown label reaches the model");
         var conflict = new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(), Set.of(receiver));
         require(read.local().training(conflict, merged.cutoffLabels()).local().timing().isEmpty(), "conflicting official evidence revokes only the local binding");
+    }
+
+    private static void verifyCutoffMemoryAfterConflict() throws Exception {
+        var rule = new HomeworkTiming.Rule("c".repeat(64), "作答关门时间");
+        long nextDay = DUE + 86_400_000;
+        var first = new HomeworkTiming.Sample("work-1", rule, HomeworkDates.fromTime(DUE, false, ZoneOffset.UTC), DUE);
+        var second = new HomeworkTiming.Sample("work-2", rule, HomeworkDates.fromTime(nextDay, false, ZoneOffset.UTC), nextDay);
+        var disagreement = new HomeworkTiming.Sample("work-3", rule, HomeworkDates.fromTime(DUE, false, ZoneOffset.UTC), nextDay);
+        var corroborated = HomeworkPatterns.corpus(List.of(), List.of(), List.of(), List.of(first, second), ZoneOffset.UTC);
+        var initial = HomeworkPatterns.Rules.empty().training(corroborated, Set.of());
+        var approval = HomeworkPatterns.response("{\"rules\":[],\"deadlineLabels\":[\"作答关门时间\"]}", initial.request());
+        var approved = initial.finish(approval);
+        require(approved.timing().equals(Set.of(rule)), "the model-approved label has sufficient local examples");
+
+        var conflicting = HomeworkPatterns.corpus(List.of(), List.of(), List.of(), List.of(first, second, disagreement), ZoneOffset.UTC);
+        var paused = HomeworkPatterns.Rules.read(approved.training(conflicting, Set.of()).local().json().toString());
+        require(paused.timing().isEmpty(), "a local conflict removes the active group binding after restart");
+        var restored = paused.training(corroborated, Set.of());
+        require(restored.local().timing().equals(Set.of(rule)) && !restored.request().usable(),
+                "a previously approved label resumes after two local examples agree again, without another model request");
+
+        var oneExample = HomeworkPatterns.corpus(List.of(), List.of(), List.of(), List.of(first), ZoneOffset.UTC);
+        require(paused.training(oneExample, Set.of()).local().timing().isEmpty()
+                && paused.training(conflicting, Set.of()).local().timing().isEmpty(), "label memory does not replace fresh local verification");
+        var inconsistent = new HomeworkPatterns.Corpus(List.of(), List.of(), List.of(), List.of(rule), Set.of(rule));
+        require(paused.training(inconsistent, Set.of()).local().timing().isEmpty(), "a simultaneous conflict always prevents rebinding");
+
+        var malformed = approved.json().put("cutoffMemory", new org.json.JSONArray("[[\"HOMEWORK\",\"上传成功时间\"]]"));
+        require(HomeworkPatterns.Rules.read(malformed.toString()).timing().equals(Set.of(rule)),
+                "an invalid optional memory does not damage an older verified binding");
+        var legacy = approved.json();
+        legacy.remove("cutoffMemory");
+        require(HomeworkPatterns.Rules.read(legacy.toString()).cutoffLabels().equals(Set.of(rule.label())),
+                "old local files provide approved meanings through their existing bindings");
+        var nextDevice = LocalSync.open("", WORKSPACE).withCutoffLabels(paused.cutoffLabels()).state();
+        var received = SyncEnvelope.open(WORKSPACE, KEY, SyncEnvelope.seal(WORKSPACE, KEY, nextDevice));
+        require(received.cutoffLabels().equals(Set.of(rule.label())) && !received.encode().toString().contains(rule.group()),
+                "existing encrypted sync carries the remembered meaning and no group binding");
+        require(HomeworkPatterns.Rules.empty().training(oneExample, received.cutoffLabels()).local().timing().isEmpty(),
+                "the device receiving a remembered label still needs independent local proof");
     }
 
     private static void verifyApplicationOriginalText(SyncState initial) throws Exception {

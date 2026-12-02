@@ -77,8 +77,12 @@ public final class HomeworkPatterns {
 
     public record Training(Corpus observed, Rules local, Corpus request) {
         public Rules finish(Rules fetched) {
+            var requested = Set.copyOf(request.timing());
+            var accepted = fetched.timing().stream().filter(requested::contains).collect(Collectors.toList());
+            var remembered = new LinkedHashSet<>(local.cutoffLabels());
+            accepted.forEach(rule -> remembered.add(rule.label()));
             return new Rules(observed.fingerprint(), request.hasNames() ? fetched.mappings() : local.mappings(),
-                    bind(local.timing(), fetched.timing()), request.hasNames() ? observed.namesFingerprint() : local.namesFingerprint());
+                    bind(local.timing(), accepted), request.hasNames() ? observed.namesFingerprint() : local.namesFingerprint(), remembered);
         }
     }
 
@@ -91,9 +95,16 @@ public final class HomeworkPatterns {
         return next;
     }
 
-    public record Rules(String fingerprint, List<Example> mappings, Set<HomeworkTiming.Rule> timing, String namesFingerprint) {
+    public record Rules(String fingerprint, List<Example> mappings, Set<HomeworkTiming.Rule> timing, String namesFingerprint,
+                        Set<HomeworkTiming.Label> cutoffLabels) {
         public Rules {
             timing = Collections.unmodifiableSet(new LinkedHashSet<>(timing));
+            var remembered = new LinkedHashSet<>(cutoffLabels);
+            timing.forEach(rule -> remembered.add(rule.label()));
+            cutoffLabels = Set.copyOf(remembered);
+        }
+        public Rules(String fingerprint, List<Example> mappings, Set<HomeworkTiming.Rule> timing, String namesFingerprint) {
+            this(fingerprint, mappings, timing, namesFingerprint, Set.of());
         }
         public Rules(String fingerprint, List<Example> mappings, Set<HomeworkTiming.Rule> timing) { this(fingerprint, mappings, timing, ""); }
         public Rules(String fingerprint, List<Example> mappings) { this(fingerprint, mappings, Set.of()); }
@@ -103,24 +114,21 @@ public final class HomeworkPatterns {
 
         public boolean knowsSignupDeadline() { return timing.stream().anyMatch(field -> field.kind() == Intake.Kind.EVENT); }
 
-        public Set<HomeworkTiming.Label> cutoffLabels() {
-            return timing.stream().map(HomeworkTiming.Rule::label).collect(Collectors.toSet());
-        }
-
         public Training training(Corpus observed, Set<HomeworkTiming.Label> synchronizedLabels) {
-            var known = cutoffLabels();
+            var known = new LinkedHashSet<>(cutoffLabels);
             known.addAll(synchronizedLabels);
             var retained = new LinkedHashSet<>(timing);
             retained.removeAll(observed.conflicts());
-            var bound = bind(retained, observed.timing().stream().filter(rule -> known.contains(rule.label())).collect(Collectors.toList()));
+            var candidates = observed.timing().stream().filter(rule -> !observed.conflicts().contains(rule)).collect(Collectors.toList());
+            var bound = bind(retained, candidates.stream().filter(rule -> known.contains(rule.label())).collect(Collectors.toList()));
             boolean studied = fingerprint.equals(observed.fingerprint());
-            var unknown = studied ? List.<HomeworkTiming.Rule>of() : observed.timing().stream().filter(rule -> !known.contains(rule.label()))
+            var unknown = studied ? List.<HomeworkTiming.Rule>of() : candidates.stream().filter(rule -> !known.contains(rule.label()))
                     .collect(Collectors.toList());
             boolean newNames = !studied && observed.hasNames() && !namesFingerprint.equals(observed.namesFingerprint());
             var request = new Corpus(newNames ? observed.notices() : List.of(), newNames ? observed.assignments() : List.of(),
                     newNames ? observed.confirmed() : List.of(), unknown);
             String next = !request.usable() && observed.usable() ? observed.fingerprint() : fingerprint;
-            return new Training(observed, new Rules(next, mappings, bound, namesFingerprint), request);
+            return new Training(observed, new Rules(next, mappings, bound, namesFingerprint, cutoffLabels), request);
         }
 
         public Set<String> recognitionShapes() {
@@ -148,6 +156,7 @@ public final class HomeworkPatterns {
         public JSONObject json() throws Exception {
             var data = new JSONObject().put("fingerprint", fingerprint).put("rules", examples(mappings));
             if (!namesFingerprint.isEmpty()) data.put("namesFingerprint", namesFingerprint);
+            if (!cutoffLabels.isEmpty()) data.put("cutoffMemory", HomeworkTiming.encodeLabels(cutoffLabels));
             if (!timing.isEmpty()) {
                 var array = new JSONArray();
                 for (var field : timing) {
@@ -167,9 +176,15 @@ public final class HomeworkPatterns {
                 if (fingerprint.length() > 4096) return empty();
                 String names = data.optString("namesFingerprint", "");
                 return new Rules(fingerprint, decode(data.getJSONArray("rules"), null), storedTiming(data.optJSONArray("timing")),
-                        names.matches("[a-f0-9]{64}") ? names : "");
+                        names.matches("[a-f0-9]{64}") ? names : "", storedCutoffLabels(data.optJSONArray("cutoffMemory")));
             } catch (Exception invalid) { return empty(); }
         }
+    }
+
+    private static Set<HomeworkTiming.Label> storedCutoffLabels(JSONArray memory) {
+        if (memory == null) return Set.of();
+        try { return HomeworkTiming.decodeLabels(memory); }
+        catch (org.json.JSONException | IllegalArgumentException invalid) { return Set.of(); }
     }
 
     public static List<String> searchCues(Collection<String> shapes) {
