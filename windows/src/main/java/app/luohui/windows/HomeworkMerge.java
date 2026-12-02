@@ -197,6 +197,8 @@ final class HomeworkMerge {
             for (var original : item.evidence()) {
                 String checked = DesktopInbox.verifiedChatClass(original, checkedGroups, cutoff);
                 if (checked == null) continue;
+                if (AgendaSource.receipts(original.provenance(), original.time()).keySet().stream()
+                        .map(checkedGroups::get).anyMatch(target -> target != null && !target.equals(checked))) continue;
                 String fingerprint = item.id() + ":" + original.key();
                 var notice = CourseBackfill.attachedNotice(fingerprint, item.link(), original.channel().source,
                         new HomeworkMatch.Original(original.origin(), original.body(), original.link(), false, original.approximate()),
