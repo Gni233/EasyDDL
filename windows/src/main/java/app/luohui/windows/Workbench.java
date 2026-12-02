@@ -1429,8 +1429,7 @@ public final class Workbench {
             } else if (!search.getText().isBlank() || channel != null) {
                 add(pane, label("没有匹配的待处理事项", 16, MUTED, false), 0);
             } else if (inbox.items().isEmpty()) {
-                add(pane, button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
-                add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
+                firstCourseActions(pane);
             } else {
                 add(pane, label("暂无待处理事项", 16, MUTED, false), 0);
             }
@@ -5601,6 +5600,7 @@ public final class Workbench {
                             if (state == ChaoxingConnect.State.LOGIN) run.finishedClasses.clear();
                             courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
                         }
+                        if (!run.background && run.finished) status.setText(run.message);
                         updateCourseStatus();
                     });
                 }
@@ -5707,6 +5707,38 @@ public final class Workbench {
                 : readyCourseProviders().stream().anyMatch(provider -> !reviewCourses(provider).isEmpty())
                 ? "立即核对提交" : IntakeConnections.ADD_COURSE);
         for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
+        if (frame.isDisplayable() && selected < 0 && inbox.items().isEmpty()) detail();
+    }
+
+    private void firstCourseActions(JPanel pane) {
+        var rule = inbox.rule();
+        if (!rule.courseHomework() || rule.courseProviders().size() != 1) {
+            add(pane, button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
+            add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
+            return;
+        }
+        var provider = Provider.valueOf(rule.courseProviders().iterator().next().name());
+        var saved = courseSync.snapshot(provider);
+        String scope = CourseProgress.hash(courseScope(provider));
+        String action = "继续连接" + provider.label;
+        String explanation = "";
+        if (saved != null && scope.equals(saved.scopeHash())) {
+            if (saved.problem() == ChaoxingConnect.State.LOGIN) {
+                action = "登录" + provider.label;
+            } else if (saved.problem() != null) {
+                action = "重试" + provider.label;
+                explanation = courseMessage(saved.problem());
+            } else if (saved.report() != null && scope.equals(saved.reportScope())) {
+                var report = saved.report();
+                action = "重新检查" + provider.label;
+                if (report.partial() || report.scanned() != report.total() || !report.unverified().isEmpty()) {
+                    explanation = "已检查 " + report.scanned() + " / " + report.total() + " 门课，仍有课程待核对";
+                } else if (report.total() > 0) explanation = "上次检查了 " + report.scanned() + " 门课，未发现待汇入的作业";
+                else explanation = "当前学期没有读到课程";
+            }
+        }
+        if (!explanation.isEmpty()) add(pane, label(explanation, 14, MUTED, false), 8);
+        add(pane, button(action, true, event -> launchChaoxing(provider, false)), 0);
     }
 
     private String courseStatus() {
@@ -5763,7 +5795,7 @@ public final class Workbench {
     private static String courseMessage(ChaoxingConnect.State state) {
         return switch (state) {
             case SCANNING -> "正在检查可读取的课程和作业。";
-            case LOGIN -> "登录需要更新。打开课程平台继续。";
+            case LOGIN -> "请在课程窗口登录后继续。";
             case LOAD_FAILED -> "课程网页加载失败，稍后重试。";
             case CATALOG_UNKNOWN -> "课程列表未能确认，稍后重试。";
             case TIMEOUT -> "课程检查已超时，稍后重试。";
