@@ -3948,9 +3948,17 @@ public final class MainActivity extends Activity {
         if (item != null && action.proof().kind() == DeadlineBasis.Kind.COURSE_DETAIL) {
             var work = store.workDetail(item);
             if (work != null) {
-                var quote = ui.text(work.overview(), 14, ui.colors.ink(), false);
-                quote.setTextIsSelectable(true);
-                ui.add(body, quote, 0);
+                if (work.deadline() != null) {
+                    var deadline = ui.text("截止时间 " + DeadlineEdit.display(current.basis().date(), ZoneId.systemDefault()),
+                            14, ui.colors.ink(), false);
+                    deadline.setTextIsSelectable(true);
+                    ui.add(body, deadline, 0);
+                }
+                if (!work.overview().isEmpty()) {
+                    var quote = ui.text(work.overview(), 14, ui.colors.ink(), false);
+                    quote.setTextIsSelectable(true);
+                    ui.add(body, quote, work.deadline() == null ? 0 : 6);
+                }
             }
         } else if (item != null && action.proof().evidenceKey() != null) {
             store.evidence(item.id()).stream().filter(source -> source.key().equals(action.proof().evidenceKey())).findFirst()

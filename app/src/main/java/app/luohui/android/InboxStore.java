@@ -106,7 +106,17 @@ final class InboxStore extends SQLiteOpenHelper {
             this(source, context, body, timestamp, link, web, key, "");
         }
     }
-    record WorkDetail(String overview, String prompts, String attachments) {}
+    record WorkDetail(String overview, String prompts, String attachments, Long deadline) {
+        WorkBrief brief() { return new WorkBrief(overview, prompts, attachments); }
+
+        WorkDetail fillFrom(WorkDetail other) {
+            if (other == null) return this;
+            return new WorkDetail(overview.isEmpty() ? other.overview : overview, prompts.isEmpty() ? other.prompts : prompts,
+                    attachments.isEmpty() ? other.attachments : attachments, deadline == null ? other.deadline : deadline);
+        }
+
+        WorkDetail withoutDeadline() { return deadline == null ? this : new WorkDetail(overview, prompts, attachments, null); }
+    }
     record TimedReminder(Entry entry, long deadline, long at) {}
     record Result(long id, boolean added, boolean changed, List<AgendaSelection.Ref> refs) {
         static final Result IGNORED = new Result(-1, false, false);
@@ -121,7 +131,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private List<Long> withdrawnSignupReminders = List.of();
 
     InboxStore(Context context) {
-        super(context.getApplicationContext(), "luohui-inbox.db", null, 20);
+        super(context.getApplicationContext(), "luohui-inbox.db", null, 21);
         this.context = context.getApplicationContext();
         preferences = new Preferences(this.context);
     }
@@ -162,7 +172,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || newVersion != 20) throw new IllegalStateException("Unsupported inbox schema upgrade");
+        if (oldVersion < 1 || newVersion != 21) throw new IllegalStateException("Unsupported inbox schema upgrade");
         if (oldVersion == 1) database.execSQL("ALTER TABLE entries ADD COLUMN completed_at INTEGER");
         if (oldVersion < 3) database.execSQL("ALTER TABLE entries ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0");
         if (oldVersion < 4) {
@@ -204,6 +214,7 @@ final class InboxStore extends SQLiteOpenHelper {
             database.execSQL("DELETE FROM agenda_updates WHERE entry_id IN (SELECT id FROM entries WHERE done <> 0)");
         }
         if (oldVersion < 20) SourceIntakeHistory.create(database, System.currentTimeMillis());
+        if (oldVersion >= 5 && oldVersion < 21) database.execSQL("ALTER TABLE work_details ADD COLUMN deadline INTEGER");
     }
 
     SourceIntakeHistory.Input sourceIntakeHistory(long now, ZoneId zone) {
@@ -715,7 +726,8 @@ final class InboxStore extends SQLiteOpenHelper {
         database.execSQL("""
                 CREATE TABLE work_details (
                     entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                    assignment_key TEXT NOT NULL, overview TEXT NOT NULL, prompts TEXT NOT NULL, attachments TEXT NOT NULL
+                    assignment_key TEXT NOT NULL, overview TEXT NOT NULL, prompts TEXT NOT NULL, attachments TEXT NOT NULL,
+                    deadline INTEGER
                 )
                 """);
     }
@@ -2410,7 +2422,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private DeadlineBasis homeworkDeadline(Entry item, List<ItemRules.DeadlineMarker> markers, List<Evidence> originals) {
         var detail = workDetail(item);
         return HomeworkDates.explain(deadlineEvidence(originals), detail == null ? null : detail.overview(),
-                item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
+                detail == null ? null : detail.deadline(), item.updated(), ZoneId.systemDefault(), markers, preferences.homeworkPatterns().timing());
     }
 
     HomeworkDates.Date recoveredDeadline(Entry entry, ItemRules rules, CourseRoster roster) {
@@ -2771,10 +2783,9 @@ final class InboxStore extends SQLiteOpenHelper {
             database.update("entries", values, "id = ?", new String[]{Long.toString(survivor)});
             var key = CourseLinks.assignmentKey(selected.link());
             if (key != null && (work != null || remaining != null)) {
-                var detail = work == null || remaining == null ? work == null ? remaining : work : new WorkDetail(
-                        work.overview().isEmpty() ? remaining.overview() : work.overview(),
-                        work.prompts().isEmpty() ? remaining.prompts() : work.prompts(),
-                        work.attachments().isEmpty() ? remaining.attachments() : work.attachments());
+                if (work != null && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(keep.link())) != 2) work = work.withoutDeadline();
+                if (remaining != null && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(loose.link())) != 2) remaining = remaining.withoutDeadline();
+                var detail = work == null ? remaining : work.fillFrom(remaining);
                 writeWorkDetail(database, survivor, key, detail);
             }
             rememberSyncAction(database, removed, syncReference(database, removed), survivor);
@@ -3000,35 +3011,40 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static WorkDetail workDetail(SQLiteDatabase database, long id, String key) {
-        try (var row = database.rawQuery("SELECT overview,prompts,attachments,assignment_key FROM work_details WHERE entry_id = ?",
+        try (var row = database.rawQuery("SELECT overview,prompts,attachments,assignment_key,deadline FROM work_details WHERE entry_id = ?",
                 new String[]{Long.toString(id)})) {
-            return row.moveToFirst() && CourseLinks.assignmentMatch(key, row.getString(3)) > 0
-                    ? new WorkDetail(row.getString(0), row.getString(1), row.getString(2)) : null;
+            if (!row.moveToFirst()) return null;
+            int match = CourseLinks.assignmentMatch(key, row.getString(3));
+            return match == 0 ? null : new WorkDetail(row.getString(0), row.getString(1), row.getString(2),
+                    match == 2 && !row.isNull(4) ? row.getLong(4) : null);
         }
     }
 
-    void saveWorkDetail(String key, String overview, String prompts, String attachments) {
-        saveWorkDetail(key, overview, prompts, attachments, null);
+    void saveWorkDetail(String key, WorkBrief brief, Long deadline) {
+        saveWorkDetail(key, brief, deadline, null);
     }
 
     boolean needsWorkPreview(long id, String key) {
         var entry = find(id);
         if (entry == null || entry.done() || entry.demo() || entry.submitted() || entry.kind() != Intake.Kind.HOMEWORK
-                || !key.equals(CourseLinks.assignmentKey(entry.link()))) return false;
+                || entry.general().status().sourceClosed() || !key.equals(CourseLinks.assignmentKey(entry.link()))) return false;
         var current = workDetail(entry);
-        return current == null || !CoursePreviews.available(new WorkBrief(current.overview(), current.prompts(), current.attachments()), entry.title());
+        return current == null || !CoursePreviews.available(current.brief(), entry.title()) || entry.due() == null && current.deadline() == null;
     }
 
-    void saveWorkPreview(long id, String key, WorkBrief work) {
-        saveWorkDetail(key, work.overview(), work.prompts(), work.attachments(), id);
+    void saveWorkPreview(long id, String key, WorkBrief brief, Long deadline) {
+        saveWorkDetail(key, brief, deadline, id);
     }
 
-    private void saveWorkDetail(String key, String overview, String prompts, String attachments, Long onlyId) {
-        String summary = trim(overview, 3000);
-        String questions = trim(prompts, 18_000);
-        String files = trim(attachments, 3000);
-        if (summary.isEmpty() && questions.isEmpty() && files.isEmpty()) return;
+    private void saveWorkDetail(String key, WorkBrief brief, Long deadline, Long onlyId) {
+        String summary = trim(brief.overview(), 3000);
+        String questions = trim(brief.prompts(), 18_000);
+        String files = trim(brief.attachments(), 3000);
+        if (deadline == null && summary.isEmpty() && questions.isEmpty() && files.isEmpty()) return;
         var database = getWritableDatabase();
+        var zone = ZoneId.systemDefault();
+        long now = System.currentTimeMillis();
+        var dismissed = new ArrayList<Long>();
         boolean updated = false;
         database.beginTransaction();
         try {
@@ -3037,33 +3053,49 @@ final class InboxStore extends SQLiteOpenHelper {
                             new String[]{onlyId.toString()}, "id");
             for (var entry : entries) {
                 String entryKey = CourseLinks.assignmentKey(entry.link());
-                if (CourseLinks.assignmentMatch(key, entryKey) == 0) continue;
+                int match = CourseLinks.assignmentMatch(key, entryKey);
+                if (match == 0 || deadline != null && match != 2
+                        || onlyId != null && (!key.equals(entryKey) || entry.general().status().sourceClosed())) continue;
                 var old = workDetail(database, entry.id(), entryKey);
-                if (onlyId != null && (!key.equals(entryKey) || !CoursePreviews.available(new WorkBrief(summary, questions, files), entry.title())
-                        || old != null && CoursePreviews.available(new WorkBrief(old.overview(), old.prompts(), old.attachments()), entry.title()))) continue;
-                var detail = new WorkDetail(summary.isEmpty() && old != null ? old.overview() : summary,
-                        questions.isEmpty() && old != null ? old.prompts() : questions,
-                        files.isEmpty() && old != null ? old.attachments() : files);
-                if (!detail.equals(old)) {
+                Long incomingDeadline = onlyId != null && old != null && old.deadline() != null ? null : deadline;
+                var incoming = new WorkDetail(summary, questions, files, incomingDeadline);
+                boolean cachedBrief = onlyId != null && old != null && CoursePreviews.available(old.brief(), entry.title());
+                if (onlyId != null && incomingDeadline == null && (cachedBrief || !CoursePreviews.available(incoming.brief(), entry.title()))) continue;
+                var detail = cachedBrief ? new WorkDetail(old.overview(), old.prompts(), old.attachments(), incomingDeadline).fillFrom(incoming)
+                        : incoming.fillFrom(old);
+                boolean detailChanged = !detail.equals(old);
+                if (detailChanged) {
                     writeWorkDetail(database, entry.id(), entryKey, detail);
                     updated = true;
                 }
-                Long due = HomeworkDates.detailTime(summary, System.currentTimeMillis(), ZoneId.systemDefault());
-                if (due != null && (!due.equals(entry.due()) || entry.attention())) {
-                    var revision = HomeworkDates.revisionDecision(deadlineEvidence(evidence(entry.id())), ZoneId.systemDefault());
-                    if (revision == null) {
+                if (incomingDeadline != null && entry.due() == null) {
+                    Long due = HomeworkDates.courseDetailTime(deadlineEvidence(evidence(database, entry.id())), incomingDeadline, zone);
+                    if (due == null) continue;
+                    if (entry.attention()) {
                         var values = new ContentValues();
-                        values.put("due", due);
                         values.put("attention", 0);
                         database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
                         updated = true;
                     }
+                    if (detailChanged && entry.correctedDeadline() == null && entry.reminderSentFor() != null && !due.equals(entry.reminderSentFor())) {
+                        dismissed.add(entry.id());
+                    }
+                } else if (detail.deadline() == null) {
+                    Long due = HomeworkDates.detailTime(summary, now, zone);
+                    if (due == null || due.equals(entry.due()) && !entry.attention()
+                            || HomeworkDates.revisionDecision(deadlineEvidence(evidence(database, entry.id())), zone) != null) continue;
+                    var values = new ContentValues();
+                    values.put("due", due);
+                    values.put("attention", 0);
+                    database.update("entries", values, "id = ?", new String[]{Long.toString(entry.id())});
+                    updated = true;
                 }
             }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
         }
+        for (long id : dismissed) Reminders.dismissDeadline(context, id);
         if (updated) {
             changed();
             Reminders.schedule(context);
@@ -3077,6 +3109,7 @@ final class InboxStore extends SQLiteOpenHelper {
         values.put("overview", detail.overview());
         values.put("prompts", detail.prompts());
         values.put("attachments", detail.attachments());
+        values.put("deadline", detail.deadline());
         database.replaceOrThrow("work_details", null, values);
     }
 
@@ -3663,10 +3696,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var detail = workDetail(database, notice.id(), key);
         if (detail != null) {
             var current = workDetail(database, anchor.id(), key);
-            var combined = current == null ? detail : new WorkDetail(
-                    current.overview().isEmpty() ? detail.overview() : current.overview(),
-                    current.prompts().isEmpty() ? detail.prompts() : current.prompts(),
-                    current.attachments().isEmpty() ? detail.attachments() : current.attachments());
+            var combined = current == null ? detail : current.fillFrom(detail);
             if (!combined.equals(current)) writeWorkDetail(database, anchor.id(), key, combined);
         }
         absorbEvidence(database, notice.id(), anchor.id());

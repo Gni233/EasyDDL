@@ -561,14 +561,17 @@ final class CourseSync {
             return List.of();
         }
     }
-    static void saveWorkDetail(Context context, Provider provider, String key, String raw) {
+    static void saveWorkDetail(Context context, Provider provider, String key, String url, String raw) {
         var detail = CourseDiscovery.object(raw);
         if (detail == null) return;
+        var parsed = CoursePreviews.readDetail(detail, key, ZoneId.systemDefault());
+        boolean unboundDeadline = !detail.optString("deadline").trim().isEmpty()
+                && (parsed.deadline() == null || !provider.accepts(url) || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(url)) != 2);
         var receipt = CourseChecks.detailReceipt(provider, key, detail, System.currentTimeMillis());
         var application = context.getApplicationContext();
         WRITER.execute(() -> {
             try (var inbox = new InboxStore(application)) {
-                inbox.saveWorkDetail(key, detail.optString("overview"), detail.optString("prompts"), detail.optString("attachments"));
+                if (!unboundDeadline) inbox.saveWorkDetail(key, parsed.work(), parsed.deadline());
                 if (receipt != null) inbox.saveAssignmentReceipt(provider, key, receipt);
             } catch (IOException | RuntimeException unavailable) {
                 System.err.println("Course detail unavailable: " + unavailable.getClass().getSimpleName());
@@ -578,27 +581,29 @@ final class CourseSync {
 
     static void savePreviews(Context context, Provider provider, String scope, List<Preview> approved, JSONObject result) {
         var responses = result.optJSONArray("results");
-        if (responses == null || responses.length() > CoursePreviews.LIMIT) return;
+        if (scope == null || responses == null || responses.length() > CoursePreviews.LIMIT) return;
         var application = context.getApplicationContext();
-        WRITER.execute(() -> {
-            var rule = new Preferences(application).rule();
-            if (!rule.courseHomework(provider) || !scope.equals(CourseProgress.scope(rule, provider))) return;
+        WRITER.execute(() -> new Preferences(application).withCurrentCourseScope(provider, scope, () -> {
             try (var inbox = new InboxStore(application)) {
                 for (int i = 0; i < responses.length(); i++) {
                     var row = responses.optJSONObject(i);
                     if (row == null) continue;
-                    var work = CoursePreviews.read(row);
-                    if (work == null) continue;
                     String reference = row.optString("reference", "");
+                    String key = provider.accepts(reference) ? CourseLinks.assignmentKey(reference) : null;
+                    if (key == null) continue;
                     for (var preview : approved) if (reference.equals(preview.candidate().reference())) {
-                        inbox.saveWorkPreview(preview.id(), CourseLinks.assignmentKey(reference), work);
+                        var detail = CoursePreviews.read(row, key, ZoneId.systemDefault());
+                        if (detail != null && (detail.deadline() != null || row.optJSONObject("work").optString("deadline").trim().isEmpty())) {
+                            inbox.saveWorkPreview(preview.id(), key, detail.work(), detail.deadline());
+                        }
                         break;
                     }
                 }
             } catch (RuntimeException unavailable) {
                 System.err.println("Course preview unavailable: " + unavailable.getClass().getSimpleName());
             }
-        });
+            return null;
+        }, null));
     }
 
     static Imported importAssignments(Context context, Provider provider, JSONObject page, String courseName,

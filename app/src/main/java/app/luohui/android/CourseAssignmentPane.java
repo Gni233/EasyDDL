@@ -297,7 +297,7 @@ final class CourseAssignmentPane {
             if (!current(view, url, generation)) return;
             if (raw != null && !raw.equals(lastDetail)) {
                 lastDetail = raw;
-                CourseSync.saveWorkDetail(host, provider, assignment, raw);
+                CourseSync.saveWorkDetail(host, provider, assignment, url, raw);
             }
             if (attempt < 3) main.postDelayed(() -> readDetail(view, url, generation, attempt + 1), 600);
         });
