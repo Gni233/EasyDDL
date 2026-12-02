@@ -7,6 +7,15 @@ import java.time.temporal.ChronoUnit;
 
 public final class ModelUsageCases {
     public static void main(String[] args) throws Exception {
+        for (String question : new String[]{"模型用量", "看看轻松汇的模型用量", "查一下今天的 Token 用量",
+                "今天用了多少 Token？", "我今天消耗了多少个 ＴＯＫＥＮ？", "近七天用了多少token",
+                "刚才那次模型用掉了多少 Token", "最近一次请求花了多少 token"}) {
+            require(ModelUsage.requestsReport(question), "local usage question: " + question);
+        }
+        for (String unrelated : new String[]{"汇入群里的模型用量公告", "问班长今天用了多少 Token",
+                "把作业标题统一为模型用量", "今天用了多少 Token，再汇入微信作业", "这个模型如何减少消耗"}) {
+            require(!ModelUsage.requestsReport(unrelated), "keep the original route: " + unrelated);
+        }
         var tokens = ModelUsage.tokens("{\"usage\":{\"prompt_tokens\":104,\"completion_tokens\":9,\"total_tokens\":113}}");
         require(tokens.equals(new ModelUsage.Tokens(104, 9, 113)), "read the provider's counts");
         require(ModelUsage.tokens("{\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":15}}").total() == 1015,

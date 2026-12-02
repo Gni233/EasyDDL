@@ -12,10 +12,27 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Properties;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /** Stores only reported token counts and the number of responses without counts. */
 public final class ModelUsage {
+    public static final String LABEL = "模型用量";
+    private static final String PERIOD = "(?:今天|今日|近[7七]天|最近[7七]天|最近一次(?:请求)?|刚才(?:那次)?|这次)";
+    private static final Pattern REPORT = Pattern.compile(
+            "(?:请问|我想知道|(?:帮我)?(?:查看一下|查一下|看一下|查看|查询|看看|看下|查))?"
+            + "(?:我的|轻松汇的)?(?:" + PERIOD + "的?)?"
+            + "(?:模型(?:调用)?(?:用量|消耗)|(?:模型)?token(?:用量|消耗))(?:是多少|多少)?");
+    private static final Pattern AMOUNT = Pattern.compile(
+            "(?:请问|我想知道|帮我查一下)?(?:我|轻松汇)?(?:" + PERIOD + ")?"
+            + "(?:(?:当前|这个)?模型)?(?:已经)?(?:用掉|花掉|消耗|花|用)了?多少个?token");
+
+    public static boolean requestsReport(String question) {
+        if (question == null || question.length() > 160) return false;
+        String text = Intake.normalize(question).replaceAll("\\s+", "").replaceFirst("[?。！!]+$", "");
+        return REPORT.matcher(text).matches() || AMOUNT.matcher(text).matches();
+    }
+
     public record Tokens(long input, long output, long total) {
         private Tokens plus(Tokens other) {
             return new Tokens(input + other.input, output + other.output, total + other.total);

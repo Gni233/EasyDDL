@@ -48,6 +48,7 @@ import app.luohui.core.AppNotice;
 import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.ApplicationIntake;
 import app.luohui.core.ModelRules;
+import app.luohui.core.ModelUsage;
 import app.luohui.core.PublicWebSuggestions;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.PendingWebAddress;
@@ -496,8 +497,7 @@ public final class Workbench {
         add(toolsCard, learnedStatus, 8);
         JPanel tools = row(SURFACE, FlowLayout.LEFT);
         tools.add(button("配置模型", false, event -> configureModel()));
-        tools.add(button("模型用量", false, event -> JOptionPane.showMessageDialog(settingsWindow, model.usage().describe(),
-                "模型用量", JOptionPane.PLAIN_MESSAGE)));
+        tools.add(button(ModelUsage.LABEL, false, event -> showModelUsage(settingsWindow)));
         tools.add(button("载入示例", false, event -> sample()));
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
@@ -517,6 +517,10 @@ public final class Workbench {
         updateChatStatuses();
         updateCourseStatus();
         updateWebStatus();
+    }
+
+    private void showModelUsage(Component owner) {
+        JOptionPane.showMessageDialog(owner, model.usage().describe(), ModelUsage.LABEL, JOptionPane.PLAIN_MESSAGE);
     }
 
     private static JPanel settingsCard(String title) {
@@ -1818,6 +1822,7 @@ public final class Workbench {
             long now = System.currentTimeMillis();
             try {
                 boolean remote = config.configured() && choice == 0;
+                if (target == null && ModelUsage.requestsReport(text)) { showModelUsage(frame); return; }
                 if (target == null && AgendaSelection.returnRequest(text)) { returnToAgenda(); return; }
                 if (target == null) {
                     var duplicate = DuplicateQuestion.read(text, scope != null);

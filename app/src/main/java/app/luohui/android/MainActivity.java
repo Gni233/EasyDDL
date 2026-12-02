@@ -25,6 +25,7 @@ import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.ModelRules;
+import app.luohui.core.ModelUsage;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
@@ -1490,8 +1491,7 @@ public final class MainActivity extends Activity {
                 config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条通知规则", 13, Paper.MUTED, false), 4);
         var modelOptions = ui.row();
         modelOptions.addView(ui.button("配置兼容模型", false, this::configureModel));
-        ui.marginButton(modelOptions, ui.button("模型用量", false, () -> new AlertDialog.Builder(this)
-                .setTitle("模型用量").setMessage(model.usage().describe()).setPositiveButton("关闭", null).show()));
+        ui.marginButton(modelOptions, ui.button(ModelUsage.LABEL, false, this::showModelUsage));
         ui.add(provider, modelOptions, 7);
         ui.add(body, provider, 10);
 
@@ -1506,6 +1506,11 @@ public final class MainActivity extends Activity {
         ui.add(samples, controls, 5);
         ui.add(body, samples, 10);
         ui.add(body, ui.text("轻松汇 · Android " + BuildConfig.VERSION_NAME, 12, Paper.MUTED, false), 14);
+    }
+
+    private void showModelUsage() {
+        new AlertDialog.Builder(this).setTitle(ModelUsage.LABEL).setMessage(model.usage().describe())
+                .setPositiveButton("关闭", null).show();
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -1825,7 +1830,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(localButton).setOnClickListener(view -> {
             try {
                 String phrase = input.getText().toString();
-                if (target == null && scope == null && openCourseInstruction(phrase, dialog)) return;
+                if (target == null && openLocalIntakeAction(phrase, scope, dialog)) return;
                 var present = prepareInstruction(phrase, target, scope, false).call();
                 dialog.dismiss();
                 present.run();
@@ -1845,7 +1850,7 @@ public final class MainActivity extends Activity {
                     input.setError("请输入 1 至 " + limit + " 字的要求。");
                     return;
                 }
-                if (target == null && scope == null && openCourseInstruction(instruction, dialog)) return;
+                if (target == null && openLocalIntakeAction(instruction, scope, dialog)) return;
                 java.util.concurrent.Callable<Runnable> proposal;
                 try {
                     proposal = prepareInstruction(instruction, target, scope, true);
@@ -2048,7 +2053,13 @@ public final class MainActivity extends Activity {
         ui.add(body, card, 10);
     }
 
-    private boolean openCourseInstruction(String text, AlertDialog dialog) {
+    private boolean openLocalIntakeAction(String text, AgendaSelection.Ref scope, AlertDialog dialog) {
+        if (ModelUsage.requestsReport(text)) {
+            dialog.dismiss();
+            showModelUsage();
+            return true;
+        }
+        if (scope != null) return false;
         var course = IntakeConnections.courseAddition(text);
         if (course == IntakeConnections.Course.NONE) return false;
         dialog.dismiss();
