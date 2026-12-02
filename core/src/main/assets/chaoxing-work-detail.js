@@ -29,6 +29,126 @@
         return value;
     };
     const text = element => (preview ? detachedText(element).replace(/[\t ]+/g, ' ').replace(/\n\s*\n/g, '\n') : element.innerText || '').trim();
+    const identityFields = /^(courseid|clazzid|classid|workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
+    const workIds = /^(workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
+    const validId = /^[A-Za-z0-9_-]{1,100}$/;
+    const identityPage = current => {
+        const page = new URL(current.origin + current.pathname);
+        for (const [name, value] of current.searchParams) {
+            if (identityFields.test(name) && validId.test(value)) page.searchParams.append(name, value);
+        }
+        return page;
+    };
+    const deadlineIdentity = current => {
+        const host = current.hostname;
+        if (current.protocol !== 'https:' || current.username || current.password || current.port
+                || /^(?:passport\d*|sso|cas)\./i.test(host)
+                || !(host === 'chaoxing.com' || host.endsWith('.chaoxing.com')
+                    || host === 'mooc.ucas.edu.cn' || host === 'mooc.mooc.ucas.edu.cn')) return null;
+        const keys = new Map();
+        for (const [name, value] of current.searchParams) {
+            if (!identityFields.test(name)) continue;
+            const key = name.toLowerCase().replace(/^clazzid$/, 'classid');
+            if (!validId.test(value) || keys.has(key) && keys.get(key) !== value) return null;
+            keys.set(key, value);
+        }
+        return [...keys.keys()].some(name => workIds.test(name)) ? identityPage(current) : null;
+    };
+
+    const normalize = value => value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+    const dateText = value => value.replace(/[年月./]/g, '-').replace(/[日号]/g, ' ').trim();
+    const pad = value => value.padStart(2, '0');
+    const fullMoment = value => {
+        const parts = /^(\d{4})\s*-\s*(\d{1,2})\s*-\s*(\d{1,2})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(dateText(value));
+        if (!parts) return null;
+        const [, year, month, day, hour, minute, second] = parts;
+        if (+year < 1000 || +month < 1 || +month > 12 || +day < 1 || +hour > 23 || +minute > 59 || +second > 59) return null;
+        if (+day > new Date(Date.UTC(+year, +month, 0)).getUTCDate()) return null;
+        return {day: `${year}-${pad(month)}-${pad(day)}`, clock: hour ? `${pad(hour)}:${minute}` : ''};
+    };
+
+    const readDeadline = () => {
+        if (!shell) return '';
+        const metadata = '.infoHead, .work-meta, .workMeta, .work-info, .workInfo, .work-status, .work-header, .workHeader, .detailsHead, header';
+        const excluded = [
+            '.work-description, .work-requirements, .requirements, .instructions',
+            '.questionLi, .question-stem, .question-list, .questionList, .question, .mark_name, [data-question-id]',
+            '.example, .student-answer, .answer-content, [contenteditable], blockquote, textarea, input, select',
+            '.previous-deadline, .original-deadline, .old-deadline, .sr-only, .visually-hidden',
+        ].join(', ');
+        const metadataVisible = element => {
+            if (!visible(element) || element.closest(excluded)) return false;
+            for (let node = element; node; node = node.parentElement) {
+                const style = preview ? node.style : getComputedStyle(node);
+                if (style?.opacity === '0' || style?.visibility === 'collapse') return false;
+            }
+            return true;
+        };
+        const fieldText = element => {
+            const pieces = [];
+            for (const child of element.childNodes) {
+                if (child.nodeType === 3) pieces.push(child.textContent);
+                else if (child.nodeType === 1 && metadataVisible(child)) pieces.push(child.tagName === 'BR' ? ' ' : fieldText(child));
+            }
+            return pieces.join('');
+        };
+        const fields = 'p, li, td, th, dt, dd, div, span, label, strong, b, em, [role="rowheader"]';
+        const scoped = (selectors, scopes) => scopes.flatMap(scope => selectors.split(', ').map(selector => scope + selector)).join(', ');
+        const areas = [...shell.querySelectorAll(scoped(metadata, [':scope > ', ':scope > div > ', ':scope > header > ']))];
+        if (shell.matches('.detailsHead')) areas.unshift(shell);
+        const topFields = scoped(fields, [':scope > ', ':scope > dl ', ':scope > table ', ':scope > ul ', ':scope > ol ']);
+        const containers = scoped('p, li, div, dt, dd, dl, table, section, header, ul, ol', [':scope > ']);
+        const candidates = new Set(areas.filter(metadataVisible).flatMap(area => [
+            area, ...area.querySelectorAll(area.matches('.detailsHead') ? topFields : fields)
+        ]));
+        const label = '(?:(?:作业|作答|提交)\\s*)?截止(?:时间|日期)?';
+        const named = new RegExp(`^${label}\\s*:?$`);
+        const withValue = new RegExp(`^${label}(?:\\s*:\\s*|\\s+(?=[0-9])|(?=\\d{4}[-/.年]))(.+)$`);
+        const nonDeadline = /^(?:(?:原|旧|上次)(?:作业|作答|提交)?截止|(?:作业|作答|提交)?(?:发布|开始|更新))(?:时间|日期)?\s*:?$/;
+        const qualified = /^(?:原|旧|历史|上次|修改前|更新前|调整前|变更前|示例|例子)\s*:?$/;
+        const days = new Set();
+        const clocks = new Set();
+        let ambiguous = false;
+        const collect = (value, element) => {
+            const times = [...(element.matches('time') ? [element] : element.querySelectorAll('time'))].filter(metadataVisible);
+            if (times.length > 1) { ambiguous = true; return; }
+            const display = fullMoment(value);
+            const machineText = normalize(times[0]?.getAttribute('datetime') || '');
+            const machineDate = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?$/i.exec(machineText)?.[1];
+            const machine = machineDate ? fullMoment(machineDate) : null;
+            if (display) {
+                if (machine && (machine.day !== display.day || display.clock && machine.clock !== display.clock)) ambiguous = true;
+                days.add(display.day);
+                if (display.clock) clocks.add(display.clock);
+                return;
+            }
+            const short = /^(\d{1,2})\s*-\s*(\d{1,2})[ ]+(\d{1,2}):(\d{2})$/.exec(dateText(value));
+            if (machine && short && machine.day.endsWith(`-${pad(short[1])}-${pad(short[2])}`)
+                    && machine.clock === `${pad(short[3])}:${short[4]}`) {
+                days.add(machine.day);
+                clocks.add(machine.clock);
+            } else if (/\d{4}\s*[-/.年]|\d{1,2}:\d{2}/.test(value)) {
+                // An explicit field with several or malformed values cannot corroborate another field.
+                ambiguous = true;
+            }
+        };
+        for (const field of candidates) {
+            if (!metadataVisible(field) || field.querySelector(containers)) continue;
+            const previous = field.previousElementSibling;
+            if (qualified.test(normalize(field.previousSibling?.nodeType === 3 ? field.previousSibling.textContent : ''))
+                    || previous && metadataVisible(previous) && qualified.test(normalize(fieldText(previous)))) continue;
+            const labelText = normalize(fieldText(field));
+            const inline = withValue.exec(labelText)?.[1];
+            if (inline && !Array.from(field.children).some(child =>
+                    metadataVisible(child) && nonDeadline.test(normalize(fieldText(child))))) collect(inline, field);
+            if (!named.test(labelText)) continue;
+            const next = field.nextElementSibling;
+            const adjacent = field.matches('dt') ? 'dd' : field.matches('td, th, [role="rowheader"]')
+                ? 'td, th, [role="cell"]' : 'time, output, span, strong, b, em, div';
+            if (next?.matches(adjacent) && metadataVisible(next)) collect(normalize(fieldText(next)), next);
+        }
+        return !ambiguous && days.size === 1 && clocks.size === 1 ? `${[...days][0]} ${[...clocks][0]}` : '';
+    };
     const overview = [...(shell?.querySelectorAll('.infoHead, .work-description, .work-requirements') || [])]
         .filter(visible).map(text).filter(Boolean).join('\n').slice(0, 3000);
     const sections = prompts.filter(visible).slice(0, 60).map(element => {
@@ -42,6 +162,14 @@
             (link.hasAttribute('download') || /附件|下载|\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|txt)$/i.test(text(link))))
             .map(text).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
     const work = {overview, prompts: sections, attachments};
+    const deadline = readDeadline();
+    if (deadline) {
+        const page = deadlineIdentity(new URL(preview ? preview.url : location.href));
+        if (page) {
+            work.deadline = deadline;
+            work.deadlinePage = page.href;
+        }
+    }
     if (preview || !/\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(path)) return work;
 
     const header = shell?.querySelector(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status');
@@ -60,12 +188,7 @@
         if (status) statuses.add(status);
     }
     if (statuses.size !== 1) return work;
-    const current = new URL(location.href);
-    const page = new URL(current.origin + current.pathname);
-    const ids = /^(courseid|clazzid|classid|workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
-    for (const [name, value] of current.searchParams) {
-        if (ids.test(name) && /^[A-Za-z0-9_-]{1,100}$/.test(value)) page.searchParams.append(name, value);
-    }
+    const page = identityPage(new URL(location.href));
     work.receipt = {page: page.href, status: [...statuses][0]};
     return work;
 })()
