@@ -11,7 +11,10 @@ public final class EasyDdlApplication extends Application {
     @Override public void onCreate() {
         super.onCreate();
         Runnable changed = () -> DeadlineWidget.requestRefresh(this);
-        InboxStore.subscribe(changed);
+        InboxStore.subscribe(() -> {
+            changed.run();
+            HomeworkLearningJob.request(this);
+        });
         deadlineRules = new Preferences(this).observeDeadlineRules(changed);
     }
 

@@ -43,11 +43,16 @@ final class ModelClient {
     private static final String CIPHER = "AES/GCM/NoPadding";
 
     record Configuration(String url, String model) {}
+    record TrainingConfiguration(Configuration model, String revision) {
+        boolean configured() { return !model.url().isEmpty(); }
+    }
 
+    private final Context context;
     private final SharedPreferences store;
     private final ModelUsage usage;
 
     ModelClient(Context context) {
+        this.context = context.getApplicationContext();
         store = context.getSharedPreferences("model", Context.MODE_PRIVATE);
         usage = new ModelUsage(context.getFilesDir().toPath());
     }
@@ -58,6 +63,14 @@ final class ModelClient {
         synchronized (MODEL_SETTINGS) {
             return new Configuration(store.getString("url", ""), store.getString("model", ""));
         }
+    }
+
+    TrainingConfiguration trainingConfiguration() {
+        synchronized (MODEL_SETTINGS) { return new TrainingConfiguration(configuration(), store.getString("revision", "")); }
+    }
+
+    boolean withTrainingConfiguration(TrainingConfiguration expected, java.util.concurrent.Callable<Boolean> action) throws Exception {
+        synchronized (MODEL_SETTINGS) { return expected.equals(trainingConfiguration()) && action.call(); }
     }
 
     boolean hasKey() {
@@ -76,7 +89,8 @@ final class ModelClient {
         String secret = pastedKey(suppliedKey);
         synchronized (MODEL_SETTINGS) {
             Configuration old = configuration();
-            SharedPreferences.Editor editor = store.edit().putString("url", draft.url()).putString("model", draft.model());
+            SharedPreferences.Editor editor = store.edit().putString("url", draft.url()).putString("model", draft.model())
+                    .putString("revision", java.util.UUID.randomUUID().toString());
             if (!old.url().equals(draft.url())) editor.remove("encrypted").remove("iv");
             if (!secret.isEmpty()) {
                 Cipher cipher = Cipher.getInstance(CIPHER);
@@ -86,10 +100,12 @@ final class ModelClient {
             }
             editor.apply();
         }
+        HomeworkLearningJob.request(context);
     }
 
     void clear() {
-        synchronized (MODEL_SETTINGS) { store.edit().clear().apply(); }
+        synchronized (MODEL_SETTINGS) { store.edit().clear().putString("revision", java.util.UUID.randomUUID().toString()).apply(); }
+        HomeworkLearningJob.request(context);
     }
 
     void testConnection(String url, String model, String suppliedKey) throws Exception {
@@ -152,10 +168,16 @@ final class ModelClient {
         return Character.isWhitespace(character) || Character.isSpaceChar(character) || character == '\ufeff' || character == '\u200b';
     }
 
-    HomeworkPatterns.Rules learnHomework(HomeworkPatterns.Corpus corpus) throws Exception {
-        Configuration settings = configuration();
-        if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return HomeworkPatterns.response(complete(settings, HomeworkPatterns.request(settings.model(), corpus).toString()), corpus);
+    HomeworkPatterns.Rules learnHomework(TrainingConfiguration expected, HomeworkPatterns.Corpus corpus) throws Exception {
+        var settings = expected.model();
+        var endpoint = endpoint(settings.url());
+        String request = HomeworkPatterns.request(settings.model(), corpus).toString();
+        String secret;
+        synchronized (MODEL_SETTINGS) {
+            if (!expected.configured() || !expected.equals(trainingConfiguration())) throw ModelConnection.settingsChanged();
+            secret = readSecret();
+        }
+        return HomeworkPatterns.response(complete(endpoint, request, secret, 10_000, 30_000), corpus);
     }
 
     InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {

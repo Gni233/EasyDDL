@@ -63,6 +63,7 @@ public final class Reminders extends BroadcastReceiver {
     static void deadlineEvidenceChanged(Context context) {
         DEADLINE_REVIEW_REQUESTED.set(true);
         schedule(context);
+        HomeworkLearningJob.request(context);
     }
 
     private static void reviewKnownDeadlines(Context context) {
@@ -88,6 +89,7 @@ public final class Reminders extends BroadcastReceiver {
             if (evidenceChanged || !alarm) reviewKnownDeadlines(context);
             if (alarm) notifyDue(context);
             else {
+                HomeworkLearningJob.request(context);
                 CourseSyncJob.schedule(context);
                 WebFeedJob.schedule(context, false);
             }

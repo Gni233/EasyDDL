@@ -50,7 +50,6 @@ import app.luohui.core.AppDeadlineLearning;
 import app.luohui.core.AppDeadlineRequest;
 import app.luohui.core.ApplicationIntake;
 import app.luohui.core.NotificationReplay;
-import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlinePresentation;
@@ -186,8 +185,6 @@ public final class MainActivity extends Activity {
     private boolean settingsOpen;
     private boolean sourcesOpen;
     private String sourceCheckFeedback = "";
-    private boolean learning;
-    private long learnAfter;
     private int itemLimit = 60;
     private int inboxScroll;
 
@@ -231,7 +228,6 @@ public final class MainActivity extends Activity {
             if (namedNotificationCheck != null) namedNotificationCheck.resume();
             if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
             courseAnswersChanged.run();
-            learnHomework();
         }
     };
     private final Runnable changes = () -> {
@@ -344,7 +340,6 @@ public final class MainActivity extends Activity {
         if (namedNotificationCheck != null) namedNotificationCheck.resume();
         courseAnswersChanged.run();
         Reminders.restore(this);
-        learnHomework();
         if (returnedAssignment != null) checkReturnedAssignment();
         CourseSyncJob.schedule(this);
         if (deviceSync != null) deviceSync.restore();
@@ -2117,55 +2112,6 @@ public final class MainActivity extends Activity {
         var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);
         if (replay != null) coverage += "\n" + replay.describe(Reminders::date);
         return coverage;
-    }
-
-    private void learnHomework() {
-        if (learning) return;
-        learning = true;
-        var context = getApplicationContext();
-        executor.execute(() -> {
-            boolean attempted = false;
-            try {
-                var synced = preferences.syncedCutoffLabels();
-                var previous = preferences.homeworkPatterns();
-                boolean configured = !model.configuration().url().isEmpty();
-                if (!configured && synced.isEmpty() && previous.cutoffLabels().isEmpty()) return;
-                HomeworkPatterns.Corpus corpus;
-                try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
-                var training = previous.training(corpus, synced);
-                if (!applyLearnedPatterns(previous, training.local())) return;
-                if (!configured || !training.request().usable() || System.currentTimeMillis() < learnAfter) return;
-                attempted = true;
-                var learned = model.learnHomework(training.request());
-                try (var evidence = new InboxStore(context)) {
-                    if (!preferences.homeworkPatterns().equals(training.local()) || !evidence.homeworkCorpus().equals(corpus)) {
-                        attempted = false;
-                        return;
-                    }
-                }
-                if (!applyLearnedPatterns(training.local(), training.finish(learned))) attempted = false;
-            } catch (Exception unavailable) {
-                System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName());
-            } finally {
-                boolean trained = attempted;
-                main.post(() -> {
-                    learning = false;
-                    if (trained) learnAfter = System.currentTimeMillis() + 10 * 60_000;
-                });
-            }
-        });
-    }
-
-    private boolean applyLearnedPatterns(HomeworkPatterns.Rules previous, HomeworkPatterns.Rules learned) throws Exception {
-        if (!preferences.replaceHomeworkPatterns(previous, learned)) return false;
-        if (previous.equals(learned)) return true;
-        var replay = NotificationReplay.learnedHomework(preferences.rule(), previous, learned);
-        if (!replay.isEmpty()) main.post(() -> { if (!isDestroyed()) replayNotificationScopes(replay); });
-        if (!learned.timing().equals(previous.timing())) {
-            InboxStore.changed();
-            Reminders.schedule(getApplicationContext());
-        }
-        return true;
     }
 
     private void checkReturnedAssignment() {
@@ -4746,6 +4692,7 @@ public final class MainActivity extends Activity {
         }
         replayNotificationsAfterRules(previous, proposal);
         Reminders.schedule(this);
+        HomeworkLearningJob.request(this);
         WebFeedJob.schedule(this, false);
         render(true);
         if (!message.isEmpty()) toast(message);

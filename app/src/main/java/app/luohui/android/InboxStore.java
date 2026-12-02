@@ -1983,7 +1983,13 @@ final class InboxStore extends SQLiteOpenHelper {
             boolean platform = assignment != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
             if (platform) {
                 if (includeNames) titles.add(item.title());
-                if (item.updated() >= since) timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), since, zone));
+                if (item.updated() >= since) {
+                    var detail = workDetail(item);
+                    Long detailDeadline = detail == null ? null : detail.deadline();
+                    if (detailDeadline != null && (!fitsStoredDay(item, detailDeadline, zone)
+                            || item.due() != null && !item.due().equals(detailDeadline))) detailDeadline = null;
+                    timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), detailDeadline, since, zone));
+                }
             }
             if (!includeNames) continue;
             for (Evidence source : sources) {
@@ -3110,7 +3116,8 @@ final class InboxStore extends SQLiteOpenHelper {
         for (long id : dismissed) Reminders.dismissDeadline(context, id);
         if (updated) {
             changed();
-            Reminders.schedule(context);
+            if (deadline == null) Reminders.schedule(context);
+            else Reminders.deadlineEvidenceChanged(context);
         }
     }
 
