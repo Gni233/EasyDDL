@@ -263,13 +263,25 @@ final class SourceHealthScreen {
         var name = ui.text(row.label(), 16, ui.colors.ink(), true);
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        ui.weight(title, name);
         int tint = row.connection().recentHealth() == Health.HEALTHY ? ui.colors.green()
                 : row.connection().recentHealth() == Health.ATTENTION ? ui.colors.ochre() : ui.colors.muted();
         var status = ui.text(row.status(), 12, tint, true);
         status.setPadding(ui.dp(7), ui.dp(4), ui.dp(7), ui.dp(4));
         status.setBackground(ui.shape(ui.colors.rail(), ui.colors.rail(), 7));
-        ui.marginButton(title, status);
+        int available = ui.dp(body.getResources().getConfiguration().screenWidthDp - 36)
+                - card.getPaddingLeft() - card.getPaddingRight();
+        float needed = name.getPaint().measureText(row.label()) + status.getPaint().measureText(row.status()) + ui.dp(23);
+        if (needed > available) {
+            title.setOrientation(LinearLayout.VERTICAL);
+            title.setGravity(Gravity.START);
+            title.addView(name, new LinearLayout.LayoutParams(-1, -2));
+            var label = new LinearLayout.LayoutParams(-2, -2);
+            label.topMargin = ui.dp(3);
+            title.addView(status, label);
+        } else {
+            ui.weight(title, name);
+            ui.marginButton(title, status);
+        }
         ui.add(card, title, 0);
         String coverage = row.coverage().isEmpty() ? row.type() : row.type() + " · " + row.coverage();
         ui.add(card, ui.text(coverage, 13, ui.colors.muted(), false), 3);

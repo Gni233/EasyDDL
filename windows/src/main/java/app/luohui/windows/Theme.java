@@ -20,7 +20,6 @@ import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
-import java.awt.image.BaseMultiResolutionImage;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.awt.event.MouseWheelEvent;
@@ -320,12 +319,20 @@ final class Theme {
 
     static class RevealPanel extends JPanel {
         private float opacity = 1;
+        private float from;
+        private long duration;
         private long started;
         private final Timer motion = new Timer(15, event -> advance());
 
         void reveal() {
+            reveal(.78f, 145);
+        }
+
+        void reveal(float initial, int milliseconds) {
             if (!isShowing() || !motionEnabled()) return;
-            opacity = .78f;
+            from = initial;
+            duration = milliseconds * 1_000_000L;
+            opacity = from;
             started = System.nanoTime();
             motion.restart();
             repaint();
@@ -338,8 +345,8 @@ final class Theme {
         }
 
         private void advance() {
-            float t = Math.min(1, (System.nanoTime() - started) / 145_000_000f);
-            opacity = .78f + .22f * ease(t);
+            float t = Math.min(1, (System.nanoTime() - started) / (float) duration);
+            opacity = from + (1 - from) * ease(t);
             repaint();
             if (t >= 1 || !isShowing()) settle();
         }
@@ -573,10 +580,6 @@ final class Theme {
         graphics.drawImage(new ImageIcon(scaled).getImage(), 0, 0, null);
         graphics.dispose();
         return image;
-    }
-
-    static Image brandIcon() {
-        return new BaseMultiResolutionImage(icon(28), icon(35), icon(42), icon(49), icon(56), icon(84));
     }
 
     static List<Image> windowIcons() {

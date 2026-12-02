@@ -47,7 +47,7 @@ final class WorkbenchPages extends JLayeredPane {
         pages.get(current).settle();
         current = page;
         layout.show(workspace, page.name());
-        pages.get(page).reveal();
+        if (navigation.animationsEnabled()) pages.get(page).reveal(.63f, 190);
         navigation.select(switch (page) {
             case AGENDA -> FloatingNavigation.Destination.ITEMS;
             case INTAKE -> FloatingNavigation.Destination.INTAKE;

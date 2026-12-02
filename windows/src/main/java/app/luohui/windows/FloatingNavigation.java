@@ -125,7 +125,7 @@ final class FloatingNavigation extends JPanel {
         });
     }
 
-    private boolean animationsEnabled() {
+    boolean animationsEnabled() {
         return windowsMotion && !Boolean.getBoolean("luohui.reduceMotion")
                 && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
     }
