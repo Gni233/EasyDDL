@@ -14,6 +14,7 @@ import app.luohui.core.CourseNoticeChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.SourceCoverage;
+import app.luohui.core.SourceStatistics;
 import app.luohui.core.SyncRules;
 import app.luohui.core.IntakeExamples;
 import app.luohui.core.IntakeFeedback;
@@ -185,6 +186,11 @@ public final class Workbench {
     private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
     private final JTextArea notificationReplayState = wrapped("", SURFACE);
     private final Set<Source> notificationBodies = java.util.EnumSet.noneOf(Source.class);
+    private record NotificationRead(String scope, long at) {}
+    private final Map<Source, NotificationRead> notificationReadAt = new EnumMap<>(Source.class);
+    private final Map<String, Long> applicationReadAt = new HashMap<>();
+    private record ApplicationCheck(String scope, NotificationReplay.Check result) {}
+    private final Map<String, ApplicationCheck> applicationChecks = new HashMap<>();
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
@@ -202,7 +208,6 @@ public final class Workbench {
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
-    private final JButton sourceUpdates = button("更新", false, event -> showUpdates());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
     private final JButton moreActions = moreButton(event -> showActions());
@@ -285,7 +290,7 @@ public final class Workbench {
     private Map<Source, String> runningNotificationReplay = Map.of();
     private TrayIcon tray;
     private JDialog settingsWindow;
-    private Runnable focusSourceStatus = () -> {};
+    private SourceStatisticsWindow sourceStatisticsWindow;
     private JDialog connectionsWindow;
     private CourseRun courseRun;
     private final Map<CourseBackfill.Target, Boolean> queuedNoticeReviews = new LinkedHashMap<>();
@@ -459,6 +464,7 @@ public final class Workbench {
 
     private void openItems() {
         if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+        if (sourceStatisticsWindow != null) sourceStatisticsWindow.close();
         if (recoveredView != null) restoreAgendaPosition();
         else if (updateReview != null) {
             var review = updateReview;
@@ -469,9 +475,7 @@ public final class Workbench {
     }
 
     private void openSources() {
-        openSettings();
-        settingsWindow.setTitle("汇入状态");
-        focusSourceStatus.run();
+        openSourceStatistics();
     }
 
     private void openSettings() {
@@ -487,10 +491,8 @@ public final class Workbench {
         JPanel setup = column(PAPER);
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
         add(setup, appearanceSettings(), 16);
-        var sourceStatus = panel(PAPER);
-        sourceStatus.add(label("汇入状态", 18, INK, true), BorderLayout.WEST);
-        sourceStatus.add(sourceUpdates, BorderLayout.EAST);
-        add(setup, sourceStatus, 12);
+        add(setup, label("汇入状态", 18, INK, true), 12);
+        add(setup, button("来源统计", false, event -> openSourceStatistics()), 8);
         add(setup, deviceSync.sourceActions(), 0);
         var notice = settingsCard("系统通知");
         add(notice, notificationState, 7);
@@ -575,9 +577,6 @@ public final class Workbench {
         viewport.add(setup, BorderLayout.CENTER);
         var scroll = scroll(viewport);
         scroll.setBorder(null);
-        focusSourceStatus = () -> SwingUtilities.invokeLater(() -> {
-            if (scroll.isShowing()) scroll.getViewport().setViewPosition(new Point(0, sourceStatus.getY()));
-        });
         settingsWindow.setContentPane(scroll);
         settingsWindow.setMinimumSize(new Dimension(480, 365));
         var screen = frame.getGraphicsConfiguration().getBounds();
@@ -939,7 +938,7 @@ public final class Workbench {
     private void renderUpdateCount() {
         int count = inbox.updateCount();
         navigation.unread(count);
-        sourceUpdates.setText(count == 0 ? "更新" : AgendaUpdate.countLabel(count));
+        if (sourceStatisticsWindow != null) sourceStatisticsWindow.unread(count);
     }
 
     private void renderQueryReturn() {
@@ -965,11 +964,11 @@ public final class Workbench {
     }
 
     private void showUpdates(AgendaUpdate.Position position) {
-        var owner = sourceUpdates.isShowing() ? settingsWindow : frame;
+        var owner = sourceStatisticsWindow == null ? frame : sourceStatisticsWindow.ownerOr(frame);
         var pending = inbox.updates();
         if (pending.isEmpty()) {
             renderUpdateCount();
-            if (owner == settingsWindow) {
+            if (owner != frame) {
                 JOptionPane.showMessageDialog(owner, "暂无未读更新", AgendaUpdate.HEADING, JOptionPane.PLAIN_MESSAGE);
             } else status.setText("暂无未读更新");
             return;
@@ -1024,7 +1023,7 @@ public final class Workbench {
             var item = ref == null ? null : inbox.rememberedItem(ref);
             if (item == null) error(AgendaItemQuery.UNAVAILABLE);
             else {
-                if (owner == settingsWindow) settingsWindow.dispose();
+                if (owner != frame) owner.dispose();
                 var cell = list.getCellBounds(index, index);
                 int offset = cell == null ? 0 : cell.y - pane.getViewport().getViewPosition().y;
                 updateReview = new UpdateReview(ref, agendaPosition(), new AgendaUpdate.Position(item.id(), index, offset));
@@ -2688,6 +2687,9 @@ public final class Workbench {
                         var applicationItems = named.chatPlatform() ? null : inbox.items();
                         var check = connection == notificationAttempt && notificationReady() ? save.call() : null;
                         if (check != null) {
+                            if (named.source() == Source.APP && named.kind() == null) {
+                                applicationChecks.put(named.key(), new ApplicationCheck(attempt.scope(), check));
+                            }
                             result = check.describe(Workbench.this::date);
                             refs = check.refs();
                             boolean added = check.count().added() > 0;
@@ -2747,6 +2749,205 @@ public final class Workbench {
         var targets = sourceRecoveryTargets();
         if (targets.isEmpty()) { deviceSync.refreshSources(); return; }
         showSourceCoverage(new SourceCoverage.Query(targets, false), true);
+    }
+
+    private void openSourceStatistics() {
+        if (sourceStatisticsWindow != null && sourceStatisticsWindow.bringToFront()) return;
+        sourceStatisticsWindow = new SourceStatisticsWindow(frame, zone, this::sourceStatistics,
+                () -> composeDraft(null, null, ""), this::showUpdates, this::checkAllSources);
+        sourceStatisticsWindow.unread(inbox.updateCount());
+        sourceStatisticsWindow.checking(allSources != null, "");
+    }
+
+    private SourceStatisticsWindow.View sourceStatistics() {
+        var sources = new ArrayList<SourceStatisticsWindow.Source>();
+        var rule = inbox.rule();
+        boolean configured = !inbox.ruleSnapshot().implicitIntakeDefaults();
+        long now = System.currentTimeMillis();
+        boolean courseListed = false;
+        for (var provider : Provider.values()) {
+            if (!needsCourse(provider) || rule.courseProviders().isEmpty() && courseSync.snapshot(provider) == null
+                    && !rule.courseCatalogOnly(provider.core())) continue;
+            sources.add(courseStatistics(provider, now));
+            courseListed = true;
+        }
+        if (configured && rule.courseHomework() && !courseListed) sources.add(sourceRow("course:choose", "选择课程平台", "课", "课程",
+                false, false, SourceStatisticsWindow.Health.ACTION, "当前作业规则需要选择课程平台。", 0, 0, 0, false,
+                "", "课程作业", "选择课程平台", this::openChaoxing));
+        for (var chat : List.of(Channel.QQ, Channel.WECHAT)) {
+            if (configured && !rule.chatRoutes(chat.source).isEmpty()) sources.add(chatStatistics(chat, rule, now));
+        }
+        var apps = applicationNotices.bindings();
+        for (var app : apps.values().stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label)).toList()) {
+            var named = new SourceCoverage.Named(Source.APP, app.identity(), app.label());
+            long read = applicationReadAt.getOrDefault(app.identity(), 0L);
+            var recent = applicationChecks.get(named.key());
+            var requested = NotificationReplay.NamedRequest.begin(named, rule, apps, now);
+            var check = recent == null || requested == null || !requested.scope().equals(recent.scope()) ? null : recent.result();
+            long attempt = check == null ? read : Math.max(read, check.at());
+            if (check != null && check.outcome() == NotificationReplay.Outcome.CHECKED) read = Math.max(read, check.at());
+            var health = notificationHealth(read > 0);
+            if (notificationReady() && check != null && check.outcome() == NotificationReplay.Outcome.PARTIAL && check.at() > read) {
+                health = SourceStatisticsWindow.Health.ATTENTION;
+            }
+            String coverage = check != null ? check.describe(this::date)
+                    : read > 0 ? "已核对该应用的通知正文" : "等待系统提供该应用的通知正文";
+            sources.add(sourceRow(named.key(), app.label(), "应", "应用通知", notificationReady(), true, health,
+                    notificationStatusLine(), read, attempt, 0, health == SourceStatisticsWindow.Health.HEALTHY, coverage, app.scope().summary(),
+                    "查看通知接入", () -> showNamedSourceCoverage(named)));
+        }
+        sources.addAll(webStatistics(rule));
+        if (!inbox.pendingWebAddresses().isEmpty()) sources.add(sourceRow("web:pending", "待接入网页", "网", "网页",
+                false, false, SourceStatisticsWindow.Health.ACTION, "填写来源地址后才能检查。", 0, 0, 0, false,
+                "", "", PendingWebAddress.FILL, () -> editSourceAddress(false)));
+        if (inbox.calendarAddressPending()) sources.add(sourceRow("calendar:pending", "待接入日历", "历", "日历",
+                false, false, SourceStatisticsWindow.Health.ACTION, "填写日历地址后才能检查。", 0, 0, 0, false,
+                "", "", InstructionPlan.CALENDAR_ADDRESS, () -> editSourceAddress(true)));
+        var history = inbox.sourceIntakeHistory();
+        var coverage = SourceStatistics.compute(now, zone, history.startedAt(), sources.stream().map(SourceStatisticsWindow.Source::connection).toList(),
+                history.originals(), history.items());
+        var rows = sources.stream().map(source -> source.withRecent(coverage.sources().get(source.connection().key()).days())).toList();
+        return new SourceStatisticsWindow.View(coverage.connectedCount(), coverage.automaticHealthyCount(), coverage.weekOriginals(),
+                coverage.weekNewItems(), coverage.weekCoverageComplete(), rows);
+    }
+
+    private List<SourceStatisticsWindow.Source> webStatistics(Rule rule) {
+        var addresses = inbox.feeds();
+        var checks = feedChecks.health(addresses, rule);
+        var descriptions = feedChecks.coverage(addresses, rule, this::date);
+        var rows = new ArrayList<SourceStatisticsWindow.Source>();
+        for (int index = 0; index < addresses.size(); index++) {
+            String address = addresses.get(index);
+            var check = checks.get(address);
+            var detail = descriptions.get(index);
+            var health = switch (check.health()) {
+                case HEALTHY -> SourceStatisticsWindow.Health.HEALTHY;
+                case PAUSED -> SourceStatisticsWindow.Health.PAUSED;
+                case CHECKING -> SourceStatisticsWindow.Health.ATTENTION;
+                case ATTENTION -> check.latestAttempt() == FeedChecks.Attempt.PERMISSION_REQUIRED
+                        ? SourceStatisticsWindow.Health.ACTION : SourceStatisticsWindow.Health.ATTENTION;
+                case UNKNOWN -> check.lastSuccessAt() == 0 ? SourceStatisticsWindow.Health.FIRST : SourceStatisticsWindow.Health.WAITING;
+            };
+            String statement = switch (health) {
+                case HEALTHY -> "当前范围的后台检查已开启。";
+                case PAUSED -> "当前规则已暂停这个来源。";
+                case ACTION -> "该来源需要重新授权。";
+                case ATTENTION -> check.latestAttempt() == FeedChecks.Attempt.PARTIAL ? "检查已完成一部分，仍有内容待核对。"
+                        : detail.text();
+                default -> "等待按当前范围完成检查。";
+            };
+            String coverage = check.calendarDetail().strip();
+            if (coverage.isEmpty() && check.announcements() >= 0) coverage = "读取公告 " + check.announcements() + " 条";
+            if (check.coverage() == FeedChecks.Coverage.PREVIOUS && !coverage.isEmpty()) coverage = "先前范围 · " + coverage;
+            String name = FeedChecks.label(address);
+            var named = new SourceCoverage.Named(Source.IMPORT, address, name);
+            rows.add(sourceRow(named.key(), name, detail.calendar() ? "历" : "网", detail.calendar() ? "日历" : "网页",
+                    check.lastSuccessAt() > 0, check.active(), health, statement, check.lastSuccessAt(), check.lastAttemptAt(),
+                    0, check.currentCoverage(), coverage, rule.forWeb(address).filterScope().summary(),
+                    "查看检查与设置", () -> showNamedSourceCoverage(named)));
+        }
+        return List.copyOf(rows);
+    }
+
+    private SourceStatisticsWindow.Source courseStatistics(Provider provider, long now) {
+        var saved = courseSync.snapshot(provider);
+        var report = saved == null ? null : saved.report();
+        String scope = courseScope(provider);
+        boolean current = report != null && CourseProgress.hash(scope).equals(saved.reportScope());
+        boolean running = courseRun != null && courseRun.provider == provider && !courseRun.cancelled && !courseRun.finished
+                && scope.equals(courseRun.scope);
+        var problem = saved == null ? null : saved.problem();
+        boolean connected = saved != null && problem != ChaoxingConnect.State.LOGIN
+                && (report != null || saved.lastCheckedAt() > 0);
+        boolean automatic = courseSync.rememberLogin();
+        var health = running ? SourceStatisticsWindow.Health.CHECKING
+                : !connected ? SourceStatisticsWindow.Health.ACTION
+                : !automatic ? SourceStatisticsWindow.Health.PAUSED
+                : problem != null || current && report.partial() ? SourceStatisticsWindow.Health.ATTENTION
+                : report == null ? SourceStatisticsWindow.Health.FIRST
+                : !current || !report.confirmsCoverage() ? SourceStatisticsWindow.Health.WAITING : SourceStatisticsWindow.Health.HEALTHY;
+        String coverage = report == null ? "" : (current ? "" : "先前范围 · ") + "已检查 " + report.scanned() + " / " + report.total() + " 门"
+                + (report.term().isEmpty() ? "" : " · " + report.term())
+                + (report.unverified().isEmpty() ? "" : "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList()));
+        long success = report == null ? 0 : saved.lastCheckedAt();
+        long next = courseSync.nextCheck(provider, now, scope);
+        var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+        return sourceRow("course:" + provider.name(), provider.label, provider == Provider.UCAS ? "国" : "学", "课程平台",
+                connected, automatic, health, courseStatus(provider).lines().findFirst().orElse(""), success, success,
+                next > now && next < Long.MAX_VALUE ? next : 0, current && report.confirmsCoverage() && !report.partial(), coverage,
+                tracksCourseAssignments(provider) ? "课程作业与提交状态" : "匹配本学期课程群所用的课程目录",
+                "查看课程连接", () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
+    }
+
+    private SourceStatisticsWindow.Source chatStatistics(Channel chat, Rule rule, long now) {
+        var source = chat.source;
+        var routes = rule.chatRoutes(source);
+        var base = rule.forSource(source);
+        var settings = chatSettings.get(chat);
+        boolean fromNotifications = toastScope(rule, source) && routes.contains(base);
+        var history = routes.stream().filter(route -> !fromNotifications || !route.equals(base)).toList();
+        var replay = fromNotifications ? NotificationReplay.checked(inbox.directory(), rule, source) : null;
+        var live = notificationReadAt.get(source);
+        long read = fromNotifications && live != null && live.scope().equals(NotificationReplay.scope(rule, source)) ? live.at() : 0;
+        long attempt = replay == null ? read : Math.max(read, replay.at());
+        if (replay != null && replay.outcome() == NotificationReplay.Outcome.CHECKED) read = Math.max(read, replay.at());
+        boolean connected = fromNotifications && notificationReady();
+        boolean automatic = fromNotifications || settings.automatic();
+        var health = fromNotifications ? notificationHealth(read > 0) : SourceStatisticsWindow.Health.HEALTHY;
+        if (fromNotifications && notificationReady() && replay != null && replay.outcome() != NotificationReplay.Outcome.CHECKED
+                && replay.at() > read) health = SourceStatisticsWindow.Health.ATTENTION;
+        if (fromNotifications && notificationReady() && runningNotificationReplay.containsKey(source)) {
+            health = SourceStatisticsWindow.Health.CHECKING;
+        }
+        var ranges = new ArrayList<String>();
+        var actual = new ArrayList<String>();
+        if (fromNotifications) actual.add(replay != null ? replay.describe(this::date)
+                : read > 0 ? SourceCoverage.READABLE_NOTICE : "等待系统提供" + chat.label + "通知正文");
+        long next = 0;
+        for (var route : routes) ranges.add(SourceCoverage.chatRange(route, source));
+        for (var route : history) {
+            var saved = settings.coverage(route, base);
+            var roster = currentCourseRoster(route);
+            boolean current = saved.plan() != null && saved.plan().matches(route, settings.course(route), roster);
+            boolean successful = current && saved.checkedAt() > 0;
+            boolean needsClient = current && (saved.needsClient() || saved.foregroundOnly() && settings.automatic());
+            connected |= successful && !needsClient;
+            if (successful) read = Math.max(read, saved.checkedAt());
+            boolean running = runningChat == chat && route.equals(runningChatRule);
+            var routeHealth = running ? SourceStatisticsWindow.Health.CHECKING
+                    : needsClient ? SourceStatisticsWindow.Health.ACTION
+                    : !settings.automatic() ? SourceStatisticsWindow.Health.MANUAL
+                    : !successful ? SourceStatisticsWindow.Health.FIRST
+                    : settings.failed || saved.lastPartial() || !saved.state().equals("DONE") ? SourceStatisticsWindow.Health.ATTENTION
+                    : SourceStatisticsWindow.Health.HEALTHY;
+            if (routeHealth.priority() > health.priority()) health = routeHealth;
+            if (current && settings.automatic() && saved.nextCheckAt() > now) {
+                next = next == 0 ? saved.nextCheckAt() : Math.min(next, saved.nextCheckAt());
+            }
+            actual.addAll(chatStatus(chat, route, base).lines());
+        }
+        var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
+        return sourceRow("notification:" + source.name(), chat.label, chat == Channel.QQ ? "Q" : "微", "群聊", connected, automatic,
+                health, fromNotifications ? notificationStatusLine() : settings.automatic() ? "在电脑空闲时检查已启用的群聊范围。" : "群聊历史按需检查。",
+                read, Math.max(read, attempt), next, health == SourceStatisticsWindow.Health.HEALTHY,
+                String.join("\n", actual), String.join("\n", ranges), "查看群聊连接",
+                () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
+    }
+
+    private SourceStatisticsWindow.Health notificationHealth(boolean verified) {
+        if (notificationReady()) return verified ? SourceStatisticsWindow.Health.HEALTHY : SourceStatisticsWindow.Health.FIRST;
+        return notifications.running() ? SourceStatisticsWindow.Health.CHECKING : SourceStatisticsWindow.Health.ACTION;
+    }
+
+    private String notificationStatusLine() {
+        return notificationState.getText().lines().findFirst().orElse("系统通知尚未接入");
+    }
+
+    private static SourceStatisticsWindow.Source sourceRow(String key, String name, String marker, String kind, boolean connected,
+            boolean automatic, SourceStatisticsWindow.Health health, String status, long success, long attempt, long next,
+            boolean currentCoverage, String coverage, String scope, String action, Runnable open) {
+        var connection = new SourceStatistics.Connection(key, true, connected, automatic, health.shared(), attempt, success, currentCoverage);
+        return new SourceStatisticsWindow.Source(connection, name, marker, kind, health, status, next, coverage, scope, List.of(), action, open);
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) { showSourceCoverage(query, false); }
@@ -4416,6 +4617,9 @@ public final class Workbench {
         int attempt = ++notificationAttempt;
         notificationAllowed = false;
         notificationBodies.clear();
+        notificationReadAt.clear();
+        applicationReadAt.clear();
+        applicationChecks.clear();
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
@@ -4665,6 +4869,7 @@ public final class Workbench {
         if (!frame.isDisplayable() || !notificationAllowed) return;
         var binding = applicationNotices.bindings().get(WindowsApplicationNotices.key(message.identity()));
         if (binding == null) return;
+        if (!message.body().isBlank()) applicationReadAt.put(binding.identity(), System.currentTimeMillis());
         apply(() -> {
             var selectedBefore = inbox.itemRef(selected);
             var result = inbox.captureApplication(binding, message);
@@ -4684,6 +4889,10 @@ public final class Workbench {
 
     private void receiveNotification(DesktopInbox.Input message) {
         if (!frame.isDisplayable() || !notificationAllowed || !toastScope(inbox.rule(), message.channel().source)) return;
+        if (!message.body().isBlank()) {
+            var source = message.channel().source;
+            notificationReadAt.put(source, new NotificationRead(NotificationReplay.scope(inbox.rule(), source), System.currentTimeMillis()));
+        }
         if (notificationBodies.add(message.channel().source)) updateNotificationReplayStatus();
         if (!passesToastContext(message)) return;
         apply(() -> {
@@ -6441,6 +6650,7 @@ public final class Workbench {
             }
             status.setText("正在检查已接入的来源…");
             checkAllButton.setEnabled(false);
+            if (sourceStatisticsWindow != null) sourceStatisticsWindow.checking(true, status.getText());
             if (canReadNotifications()) {
                 var missing = new EnumMap<Source, String>(notices);
                 missing.entrySet().removeIf(entry -> entry.getValue().equals(runningNotificationReplay.get(entry.getKey())));
@@ -6612,6 +6822,7 @@ public final class Workbench {
             allSources = null;
             checkAllButton.setEnabled(true);
             status.setText(message);
+            if (sourceStatisticsWindow != null) sourceStatisticsWindow.checking(false, message);
         }
 
         void cancel() {
@@ -6783,6 +6994,7 @@ public final class Workbench {
         }
         String detail = calendar == null ? "" : calendar.summary(loaded.entries().size());
         var check = new FeedChecks.Result(loaded.address(), "", loaded.announcements(), loaded.history(), loaded.articles(), detail);
+        if (calendar != null && (!calendar.canCheckAbsences() || !calendar.incompleteSeries().isEmpty())) check = check.withLimitedCoverage();
         feedChecks.record(configured, target, check, false, System.currentTimeMillis());
         reminders();
         return new FeedRefresh.Report(FeedRefresh.State.CHECKED, added, saved.stream().flatMap(result -> result.refs().stream()).toList());
