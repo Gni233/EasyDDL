@@ -21,6 +21,9 @@ internal static class LuohuiBridge
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetCurrentPackageFullName(ref uint length, StringBuilder packageName);
 
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool SystemParametersInfo(uint action, uint parameter, out bool value, uint flags);
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -29,6 +32,14 @@ internal static class LuohuiBridge
             var utf8 = new UTF8Encoding(false);
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8));
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+            if (args.Length == 1 && args[0] == "ui-animations")
+            {
+                const uint getClientAreaAnimation = 0x1042;
+                bool enabled;
+                if (!SystemParametersInfo(getClientAreaAnimation, 0, out enabled, 0)) return 1;
+                Console.WriteLine(enabled ? "1" : "0");
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "key-read")
                 return ReadKey(args[1]);
             if (args.Length == 2 && args[0] == "key-write")

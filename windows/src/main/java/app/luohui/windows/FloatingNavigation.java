@@ -1,81 +1,220 @@
 package app.luohui.windows;
 
-import javax.swing.BorderFactory;
-import javax.swing.Icon;
-import javax.swing.JButton;
-import javax.swing.JPanel;
-import javax.swing.SwingConstants;
 import java.awt.BasicStroke;
-import java.awt.Component;
+import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
-import java.awt.GridLayout;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.Window;
+import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
+import java.awt.geom.RoundRectangle2D;
+import java.util.EnumMap;
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+import javax.swing.event.MouseInputAdapter;
 
 final class FloatingNavigation extends JPanel {
-    private static final int CIRCLE = 31;
-    private final NavigationButton sources;
+    private static final int WIDTH = 224;
+    private static final int HEIGHT = 84;
+    private static final int BUTTON_GAP = 64;
+    private static final int SURFACE_HEIGHT = 55;
+    private static final double MAGNET_RADIUS = 106;
+    private static final double RESPONSE = 19;
 
-    FloatingNavigation(Runnable showItems, Runnable intake, Runnable showSources) {
-        super(new FlowLayout(FlowLayout.CENTER, 0, 0));
-        setOpaque(false);
-        setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
-        getAccessibleContext().setAccessibleName("主导航");
+    private final EnumMap<Destination, NavigationButton> destinations = new EnumMap<>(Destination.class);
+    private final Timer timer = new Timer(16, event -> pulse());
+    private final WindowAdapter windowFocus = new WindowAdapter() {
+        @Override public void windowGainedFocus(WindowEvent event) { readWindowsMotion(); }
+        @Override public void windowLostFocus(WindowEvent event) { resetMotion(); }
+    };
+    private Window owner;
+    private int motionRequest;
+    private boolean windowsMotion;
+    private long previousFrame;
+    private double pointerX = Double.NaN;
 
-        var dock = new JPanel(new GridLayout(1, 0, 6, 0)) {
-            @Override protected void paintComponent(Graphics canvas) {
-                var g = (Graphics2D) canvas.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(Theme.EDGE);
-                g.fillRoundRect(0, 3, getWidth(), getHeight() - 3, 25, 25);
-                g.setColor(Theme.SURFACE);
-                g.fillRoundRect(0, 0, getWidth(), getHeight() - 3, 25, 25);
-                g.setColor(Theme.EDGE);
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 4, 25, 25);
-                g.dispose();
-            }
-        };
-        dock.setOpaque(false);
-        dock.setBorder(BorderFactory.createEmptyBorder(5, 10, 8, 10));
-        var items = new NavigationButton(Destination.ITEMS, showItems);
-        items.setSelected(true);
-        dock.add(items);
-        dock.add(new NavigationButton(Destination.INTAKE, intake));
-        sources = new NavigationButton(Destination.SOURCES, showSources);
-        dock.add(sources);
-        add(dock);
-        unread(0);
-    }
-
-    void unread(int count) {
-        sources.badge = count;
-        var summary = count == 0 ? "汇入状态" : "汇入状态 · " + count + " 条未读更新";
-        sources.getAccessibleContext().setAccessibleDescription(summary);
-        sources.setToolTipText(summary);
-        sources.repaint();
-    }
-
-    private enum Destination {
+    enum Destination {
         ITEMS("事项"), INTAKE("汇入"), SOURCES("来源");
         private final String title;
         Destination(String title) { this.title = title; }
     }
 
+    FloatingNavigation(Runnable showItems, Runnable intake, Runnable showSources) {
+        super(null);
+        setOpaque(false);
+        getAccessibleContext().setAccessibleName("主导航");
+        var pointer = new MouseInputAdapter() {
+            @Override public void mouseEntered(MouseEvent event) { follow(event); }
+            @Override public void mouseMoved(MouseEvent event) { follow(event); }
+            @Override public void mouseDragged(MouseEvent event) { follow(event); }
+            @Override public void mouseExited(MouseEvent event) { follow(event); }
+        };
+        addMouseListener(pointer);
+        addMouseMotionListener(pointer);
+        addButton(Destination.ITEMS, showItems, pointer);
+        addButton(Destination.INTAKE, intake, pointer);
+        addButton(Destination.SOURCES, showSources, pointer);
+        select(Destination.ITEMS);
+        unread(0);
+    }
+
+    private void addButton(Destination destination, Runnable action, MouseInputAdapter pointer) {
+        var button = new NavigationButton(destination, action);
+        button.addMouseListener(pointer);
+        button.addMouseMotionListener(pointer);
+        destinations.put(destination, button);
+        add(button);
+    }
+
+    void select(Destination destination) {
+        destinations.forEach((key, button) -> button.setSelected(key == destination));
+    }
+
+    void unread(int count) {
+        var sources = destinations.get(Destination.SOURCES);
+        sources.badge = count;
+        String summary = count == 0 ? "汇入状态" : "汇入状态 · " + count + " 条未读更新";
+        sources.getAccessibleContext().setAccessibleDescription(summary);
+        sources.setToolTipText(summary);
+        sources.repaint();
+    }
+
+    @Override public Dimension getPreferredSize() { return new Dimension(WIDTH, HEIGHT); }
+
+    @Override public void doLayout() {
+        int middle = getWidth() / 2;
+        destinations.forEach((destination, button) ->
+                button.setBounds(middle + (destination.ordinal() - 1) * BUTTON_GAP - BUTTON_GAP / 2,
+                        0, BUTTON_GAP, getHeight()));
+    }
+
+    @Override public void addNotify() {
+        super.addNotify();
+        owner = SwingUtilities.getWindowAncestor(this);
+        if (owner != null) owner.addWindowFocusListener(windowFocus);
+        readWindowsMotion();
+    }
+
+    @Override public void removeNotify() {
+        if (owner != null) owner.removeWindowFocusListener(windowFocus);
+        owner = null;
+        motionRequest++;
+        windowsMotion = false;
+        resetMotion();
+        super.removeNotify();
+    }
+
+    private void readWindowsMotion() {
+        int request = ++motionRequest;
+        Thread.startVirtualThread(() -> {
+            boolean enabled = WindowsBridge.animationsEnabled();
+            SwingUtilities.invokeLater(() -> {
+                if (request != motionRequest || !isDisplayable()) return;
+                windowsMotion = enabled;
+                animate();
+            });
+        });
+    }
+
+    private boolean animationsEnabled() {
+        return windowsMotion && !Boolean.getBoolean("luohui.reduceMotion")
+                && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
+    }
+
+    private void follow(MouseEvent event) {
+        var position = SwingUtilities.convertPoint(event.getComponent(), event.getPoint(), this);
+        // Child transitions share the same pointer. Fixed button centers avoid motion feeding back into hit testing.
+        pointerX = contains(position.x, position.y) ? position.x : Double.NaN;
+        animate();
+    }
+
+    private void animate() {
+        if (!animationsEnabled()) {
+            stopAnimation();
+            return;
+        }
+        if (!timer.isRunning()) {
+            previousFrame = System.nanoTime();
+            timer.start();
+        }
+    }
+
+    private void pulse() {
+        if (!animationsEnabled()) {
+            stopAnimation();
+            return;
+        }
+        long now = System.nanoTime();
+        double seconds = Math.min(.05, (now - previousFrame) / 1_000_000_000.0);
+        previousFrame = now;
+        boolean moving = false;
+        for (var button : destinations.values()) {
+            double distance = Math.abs(pointerX - button.getX() - button.getWidth() / 2.0);
+            double proximity = Double.isNaN(distance) ? 0 : Math.max(0, 1 - distance / MAGNET_RADIUS);
+            moving |= button.approach(proximity * proximity * (3 - 2 * proximity), seconds);
+        }
+        repaint();
+        if (!moving) timer.stop();
+    }
+
+    private void resetMotion() {
+        pointerX = Double.NaN;
+        stopAnimation();
+    }
+
+    private void stopAnimation() {
+        timer.stop();
+        destinations.values().forEach(button -> { button.magnification = 0; button.velocity = 0; });
+        repaint();
+    }
+
+    private RoundRectangle2D surface() {
+        return new RoundRectangle2D.Double((getWidth() - WIDTH) / 2.0 + 4, getHeight() - SURFACE_HEIGHT - 3,
+                WIDTH - 8, SURFACE_HEIGHT, 25, 25);
+    }
+
+    @Override public boolean contains(int x, int y) {
+        if (!super.contains(x, y)) return false;
+        if (surface().contains(x, y)) return true;
+        for (var button : destinations.values()) {
+            if (button.contains(x - button.getX(), y - button.getY())) return true;
+        }
+        return false;
+    }
+
+    @Override protected void paintComponent(Graphics canvas) {
+        var g = (Graphics2D) canvas.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        var surface = surface();
+        g.setColor(new Color(0, 0, 0, 38));
+        g.fill(new RoundRectangle2D.Double(surface.getX(), surface.getY() + 3, surface.getWidth(), surface.getHeight(), 25, 25));
+        g.setColor(Theme.SURFACE);
+        g.fill(surface);
+        g.setColor(Theme.EDGE);
+        g.draw(surface);
+        g.dispose();
+    }
+
     private static final class NavigationButton extends JButton {
+        private final Destination destination;
         private int badge;
+        private double magnification;
+        private double velocity;
 
         NavigationButton(Destination destination, Runnable action) {
-            super(destination.title, new Glyph(destination));
-            setPreferredSize(new Dimension(59, 51));
+            super(destination.title);
+            this.destination = destination;
             setFont(Theme.font(11, false));
-            setForeground(Theme.INK);
-            setVerticalTextPosition(SwingConstants.BOTTOM);
-            setHorizontalTextPosition(SwingConstants.CENTER);
-            setIconTextGap(3);
-            setBorder(BorderFactory.createEmptyBorder(2, 2, 2, 2));
+            setBorder(BorderFactory.createEmptyBorder());
             setOpaque(false);
             setContentAreaFilled(false);
             setFocusPainted(false);
@@ -84,67 +223,104 @@ final class FloatingNavigation extends JPanel {
             addActionListener(event -> action.run());
         }
 
+        boolean approach(double target, double seconds) {
+            // Analytic critically damped spring remains stable at irregular Swing timer intervals.
+            double difference = magnification - target;
+            double slope = velocity + RESPONSE * difference;
+            double decay = Math.exp(-RESPONSE * seconds);
+            magnification = target + (difference + slope * seconds) * decay;
+            velocity = (velocity - RESPONSE * slope * seconds) * decay;
+            if (Math.abs(magnification - target) > .002 || Math.abs(velocity) > .025) return true;
+            magnification = target;
+            velocity = 0;
+            return false;
+        }
+
+        private Ellipse2D circle() {
+            double progress = Math.max(0, Math.min(1, magnification));
+            double diameter = 31 + 18 * progress;
+            double centerY = getHeight() - 36 - 13 * progress;
+            return new Ellipse2D.Double((getWidth() - diameter) / 2, centerY - diameter / 2, diameter, diameter);
+        }
+
+        private String badgeText() { return badge > 99 ? "99+" : Integer.toString(badge); }
+
+        private RoundRectangle2D badgeShape(Ellipse2D circle, int textWidth) {
+            int width = Math.max(15, textWidth + 8);
+            double x = Math.min(getWidth() - width - 2, circle.getMaxX() - 8);
+            return new RoundRectangle2D.Double(x, Math.max(0, circle.getY() - 1), width, 15, 15, 15);
+        }
+
+        @Override public boolean contains(int x, int y) {
+            if (!super.contains(x, y)) return false;
+            var shape = circle();
+            if (shape.contains(x, y)) return true;
+            if (badge > 0 && badgeShape(shape, getFontMetrics(Theme.font(9, true)).stringWidth(badgeText())).contains(x, y)) return true;
+            return x >= 4 && x < getWidth() - 4 && y >= getHeight() - 36 && y < getHeight() - 5;
+        }
+
         @Override protected void paintComponent(Graphics canvas) {
-            super.paintComponent(canvas);
-            if (!hasFocus() && badge == 0) return;
             var g = (Graphics2D) canvas.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            var circle = circle();
+            var model = getModel();
+            g.setColor(model.isSelected() ? Theme.INK
+                    : model.isPressed() || model.isRollover() ? Theme.SELECTED : Theme.RAIL);
+            g.fill(circle);
             if (hasFocus()) {
                 g.setColor(Theme.INK);
-                g.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, 13, 13);
+                g.setStroke(new BasicStroke(1.5f));
+                g.draw(new Ellipse2D.Double(circle.getX() - 3, circle.getY() - 3, circle.getWidth() + 6, circle.getHeight() + 6));
             }
+            var glyph = (Graphics2D) g.create();
+            double scale = circle.getWidth() / 31;
+            glyph.translate(circle.getCenterX() - 9.5 * scale, circle.getCenterY() - 9.5 * scale);
+            glyph.scale(scale, scale);
+            glyph.setColor(model.isSelected() ? Theme.SURFACE : Theme.INK);
+            glyph.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            drawGlyph(glyph, destination);
+            glyph.dispose();
+            g.setColor(Theme.INK);
+            g.setFont(getFont());
+            g.drawString(getText(), (getWidth() - g.getFontMetrics().stringWidth(getText())) / 2, getHeight() - 10);
             if (badge > 0) {
-                String text = badge > 99 ? "99+" : Integer.toString(badge);
+                String text = badgeText();
                 g.setFont(Theme.font(9, true));
-                int textWidth = g.getFontMetrics().stringWidth(text);
-                int width = Math.max(15, textWidth + 8);
-                int x = Math.min(getWidth() - width - 3, (getWidth() + CIRCLE) / 2 - 7);
+                int width = g.getFontMetrics().stringWidth(text);
+                var shape = badgeShape(circle, width);
                 g.setColor(Theme.SURFACE);
-                g.fillRoundRect(x - 1, 0, width + 2, 17, 17, 17);
+                g.setStroke(new BasicStroke(2f));
+                g.draw(shape);
                 g.setColor(Theme.INK);
-                g.fillRoundRect(x, 1, width, 15, 15, 15);
+                g.fill(shape);
                 g.setColor(Theme.SURFACE);
-                g.drawString(text, x + (width - textWidth) / 2, 11);
+                g.drawString(text, (float) (shape.getCenterX() - width / 2.0), (float) (shape.getY() + 11));
             }
             g.dispose();
         }
     }
 
-    private record Glyph(Destination destination) implements Icon {
-        @Override public int getIconWidth() { return CIRCLE; }
-        @Override public int getIconHeight() { return CIRCLE; }
-
-        @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
-            var g = (Graphics2D) canvas.create();
-            var model = ((JButton) component).getModel();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(model.isSelected() ? Theme.INK
-                    : model.isPressed() || model.isRollover() ? Theme.SELECTED : Theme.RAIL);
-            g.fillOval(x, y, CIRCLE, CIRCLE);
-            g.translate(x + 6, y + 6);
-            g.setColor(model.isSelected() ? Theme.SURFACE : Theme.INK);
-            g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            switch (destination) {
-                case ITEMS -> {
-                    g.drawRoundRect(3, 2, 13, 15, 3, 3);
-                    line(g, 6, 6, 13, 6);
-                    line(g, 6, 9, 13, 9);
-                    line(g, 6, 12, 11, 12);
-                }
-                case INTAKE -> {
-                    line(g, 3, 10, 3, 16, 16, 16, 16, 10);
-                    line(g, 9, 2, 9, 12);
-                    line(g, 6, 9, 9, 12, 12, 9);
-                }
-                case SOURCES -> {
-                    line(g, 4, 12, 4, 7, 14, 7, 14, 12);
-                    g.drawOval(7, 2, 4, 4);
-                    g.drawOval(2, 12, 4, 4);
-                    g.drawOval(12, 12, 4, 4);
-                    g.drawLine(9, 6, 9, 7);
-                }
+    private static void drawGlyph(Graphics2D g, Destination destination) {
+        switch (destination) {
+            case ITEMS -> {
+                g.drawRoundRect(3, 2, 13, 15, 3, 3);
+                line(g, 6, 6, 13, 6);
+                line(g, 6, 9, 13, 9);
+                line(g, 6, 12, 11, 12);
             }
-            g.dispose();
+            case INTAKE -> {
+                line(g, 3, 10, 3, 16, 16, 16, 16, 10);
+                line(g, 9, 2, 9, 12);
+                line(g, 6, 9, 9, 12, 12, 9);
+            }
+            case SOURCES -> {
+                line(g, 4, 12, 4, 7, 14, 7, 14, 12);
+                g.drawOval(7, 2, 4, 4);
+                g.drawOval(2, 12, 4, 4);
+                g.drawOval(12, 12, 4, 4);
+                g.drawLine(9, 6, 9, 7);
+            }
         }
     }
 

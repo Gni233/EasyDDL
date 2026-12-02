@@ -43,6 +43,25 @@ final class WindowsBridge {
         }
     }
 
+    static boolean animationsEnabled() {
+        Process process = null;
+        try {
+            process = start("ui-animations");
+            process.getOutputStream().close();
+            if (!process.waitFor(1, TimeUnit.SECONDS) || process.exitValue() != 0) return false;
+            try (var output = process.getInputStream()) {
+                return output.read() == '1';
+            }
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
+    }
+
     static String readKey(Path file) throws IOException, InterruptedException {
         if (!Files.isRegularFile(file)) return "";
         Process process = start("key-read", file.toString());
