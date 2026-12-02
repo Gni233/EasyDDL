@@ -165,6 +165,13 @@ public final class SyncStateCases {
         var restored = paused.training(corroborated, Set.of());
         require(restored.local().timing().equals(Set.of(rule)) && !restored.request().usable(),
                 "a previously approved label resumes after two local examples agree again, without another model request");
+        var timingOnly = paused.reviewDeadlines(corroborated, Set.of());
+        require(timingOnly.timing().equals(Set.of(rule)) && timingOnly.fingerprint().equals(paused.fingerprint())
+                        && timingOnly.namesFingerprint().equals(paused.namesFingerprint()) && timingOnly.mappings().equals(paused.mappings()),
+                "background verification updates only the bindings and does not reclassify names or model history");
+        require(timingOnly.reviewDeadlines(corroborated, Set.of()).equals(timingOnly)
+                        && HomeworkPatterns.Rules.empty().reviewDeadlines(corroborated, Set.of()).timing().isEmpty(),
+                "repeating the same evidence is idempotent and unapproved fields remain inactive");
 
         var oneExample = HomeworkPatterns.corpus(List.of(), List.of(), List.of(), List.of(first), ZoneOffset.UTC);
         require(paused.training(oneExample, Set.of()).local().timing().isEmpty()

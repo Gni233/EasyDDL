@@ -1219,20 +1219,25 @@ final class InboxStore extends SQLiteOpenHelper {
         Result result;
         var absorbed = new ArrayList<Long>();
         boolean refreshedCountdown = false;
+        boolean reviewDeadline = false;
+        boolean scopedChat = liveHomework && ChatGroups.supports(source) && !sourceKey.isEmpty();
         database.beginTransaction();
         try {
             Long known = null;
+            boolean sourceAdded = false;
             try (Cursor existing = database.rawQuery("SELECT entry_id,body,timestamp,provenance FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation,
+                    sourceAdded = attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation,
                             timestamp, approvalEnvelope);
                 }
             }
             if (known != null && !platform) {
                 result = reconcileApprovalSplit(database, new Result(known, false, false), sourceKey, approvalEnvelope, text, zone, afterCommit);
+                var existing = scopedChat && sourceAdded ? find(database, "id", Long.toString(known)) : null;
                 database.setTransactionSuccessful();
+                reviewDeadline = existing != null && CourseLinks.assignmentKey(existing.link()) != null;
                 return result;
             }
             Entry keyed = group == null ? null : find(database, "item_key", group);
@@ -1347,8 +1352,11 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             result = reconcileApprovalSplit(database, result, sourceKey, approvalEnvelope, text, zone, afterCommit);
             database.setTransactionSuccessful();
+            reviewDeadline = liveHomework && (platform || scopedChat) && (known == null || reobservedCourse || !absorbed.isEmpty())
+                    && (assignment != null || previous != null && CourseLinks.assignmentKey(previous.link()) != null);
         } finally {
             database.endTransaction();
+            if (reviewDeadline) dispatchCapture(() -> Reminders.deadlineEvidenceChanged(context), afterCommit);
         }
         Result saved = result;
         dispatchCapture(() -> {
@@ -1685,6 +1693,7 @@ final class InboxStore extends SQLiteOpenHelper {
         dispatchCapture(() -> {
             if (!demo) for (long id : absorbed) Reminders.dismiss(context, id);
             if (!demo && clearReminder) Reminders.dismiss(context, saved.id());
+            if (!demo && candidate.kind() == Intake.Kind.EVENT && (web || !sourceKey.isEmpty())) Reminders.deadlineEvidenceChanged(context);
             afterCapture(saved, demo, cancelled);
         }, afterCommit);
         return result;
@@ -1722,14 +1731,14 @@ final class InboxStore extends SQLiteOpenHelper {
         attachSource(database, fingerprint, known, originalTime, sourceKey, conversationKey, observedAt, "");
     }
 
-    private static void attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey,
-                                     String conversationKey, long observedAt, String envelope) {
-        if (sourceKey.isEmpty()) return;
+    private static boolean attachSource(SQLiteDatabase database, String fingerprint, String known, long originalTime, String sourceKey,
+                                        String conversationKey, long observedAt, String envelope) {
+        if (sourceKey.isEmpty()) return false;
         String updated = retainApprovalEnvelope(receipts(known, originalTime, sourceKey, conversationKey, observedAt), envelope, observedAt);
-        if (updated.equals(known)) return;
+        if (updated.equals(known)) return false;
         var values = new ContentValues();
         values.put("provenance", updated);
-        database.update("evidence", values, "fingerprint = ?", new String[]{fingerprint});
+        return database.update("evidence", values, "fingerprint = ?", new String[]{fingerprint}) == 1;
     }
 
     private static String receipts(String known, long originalTime, String sourceKey, String conversationKey, long observedAt) {
@@ -1922,6 +1931,14 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     HomeworkPatterns.Corpus homeworkCorpus() {
+        return homeworkCorpus(true);
+    }
+
+    HomeworkPatterns.Corpus deadlineCorpus() {
+        return homeworkCorpus(false);
+    }
+
+    private HomeworkPatterns.Corpus homeworkCorpus(boolean includeNames) {
         var titles = new ArrayList<String>();
         var notices = new ArrayList<String>();
         var pairs = new ArrayList<HomeworkPatterns.Example>();
@@ -1929,7 +1946,9 @@ final class InboxStore extends SQLiteOpenHelper {
         var zone = ZoneId.systemDefault();
         long since = LocalDate.now(zone).minusMonths(4).atStartOfDay(zone).toInstant().toEpochMilli();
         boolean learnSignups = preferences.rule().includesKind(Intake.Kind.EVENT);
-        for (Entry item : all()) {
+        var items = includeNames ? all() : query("demo = 0 AND updated >= ? AND (kind = 'HOMEWORK' AND link IS NOT NULL OR kind = 'EVENT')",
+                new String[]{Long.toString(since)}, "id");
+        for (Entry item : items) {
             if (item.demo()) continue;
             if (learnSignups && item.kind() == Intake.Kind.EVENT && item.updated() >= since) {
                 timing.addAll(signupTiming(item, since, zone));
@@ -1939,9 +1958,10 @@ final class InboxStore extends SQLiteOpenHelper {
             var assignment = CourseLinks.assignmentKey(item.link());
             boolean platform = assignment != null && sources.stream().anyMatch(e -> e.source() == Intake.Source.CHAOXING);
             if (platform) {
-                titles.add(item.title());
+                if (includeNames) titles.add(item.title());
                 if (item.updated() >= since) timing.addAll(HomeworkTiming.samples(assignment, deadlineEvidence(sources), since, zone));
             }
+            if (!includeNames) continue;
             for (Evidence source : sources) {
                 if (source.source() == Intake.Source.CHAOXING || source.body().contains("请问")) continue;
                 notices.add(source.body());
@@ -2762,7 +2782,7 @@ final class InboxStore extends SQLiteOpenHelper {
         } finally { database.endTransaction(); }
         Reminders.dismiss(context, removed);
         if (dismissSurvivor) Reminders.dismiss(context, survivor);
-        Reminders.schedule(context);
+        Reminders.deadlineEvidenceChanged(context);
         changed();
         return itemRef(survivor);
     }
@@ -3273,7 +3293,7 @@ final class InboxStore extends SQLiteOpenHelper {
         var dismissed = new LinkedHashSet<Long>();
         int merged = preferences.withCurrentCourseScope(provider, scope, () -> mergeVerifiedHomework(preferences, verified, now, dismissed), 0);
         for (long id : dismissed) Reminders.dismiss(context, id);
-        if (merged > 0) { changed(); Reminders.schedule(context); }
+        if (merged > 0) { changed(); Reminders.deadlineEvidenceChanged(context); }
         return merged;
     }
 
@@ -3416,7 +3436,7 @@ final class InboxStore extends SQLiteOpenHelper {
             database.setTransactionSuccessful();
         } finally { database.endTransaction(); }
         for (long id : dismissed) Reminders.dismiss(context, id);
-        if (!refs.isEmpty()) { changed(); Reminders.schedule(context); }
+        if (!refs.isEmpty()) { changed(); Reminders.deadlineEvidenceChanged(context); }
         return new NoticeBackfill(List.copyOf(refs), matches.unconfirmed());
     }
 
@@ -3641,7 +3661,7 @@ final class InboxStore extends SQLiteOpenHelper {
     void delete(long id) {
         getWritableDatabase().delete("entries", "id = ?", new String[]{Long.toString(id)});
         changed();
-        Reminders.schedule(context);
+        Reminders.deadlineEvidenceChanged(context);
     }
 
     void deleteDemo() {

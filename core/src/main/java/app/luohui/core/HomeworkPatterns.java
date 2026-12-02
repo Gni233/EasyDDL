@@ -114,15 +114,30 @@ public final class HomeworkPatterns {
 
         public boolean knowsSignupDeadline() { return timing.stream().anyMatch(field -> field.kind() == Intake.Kind.EVENT); }
 
-        public Training training(Corpus observed, Set<HomeworkTiming.Label> synchronizedLabels) {
+        public Rules reviewDeadlines(Corpus observed, Set<HomeworkTiming.Label> synchronizedLabels) {
+            var bound = corroboratedBindings(observed, knownCutoffs(synchronizedLabels));
+            return new Rules(fingerprint, mappings, bound, namesFingerprint, cutoffLabels);
+        }
+
+        private Set<HomeworkTiming.Label> knownCutoffs(Set<HomeworkTiming.Label> synchronizedLabels) {
             var known = new LinkedHashSet<>(cutoffLabels);
             known.addAll(synchronizedLabels);
+            return known;
+        }
+
+        private Set<HomeworkTiming.Rule> corroboratedBindings(Corpus observed, Set<HomeworkTiming.Label> known) {
             var retained = new LinkedHashSet<>(timing);
             retained.removeAll(observed.conflicts());
-            var candidates = observed.timing().stream().filter(rule -> !observed.conflicts().contains(rule)).collect(Collectors.toList());
-            var bound = bind(retained, candidates.stream().filter(rule -> known.contains(rule.label())).collect(Collectors.toList()));
+            return bind(retained, observed.timing().stream().filter(rule -> !observed.conflicts().contains(rule) && known.contains(rule.label()))
+                    .collect(Collectors.toList()));
+        }
+
+        public Training training(Corpus observed, Set<HomeworkTiming.Label> synchronizedLabels) {
+            var known = knownCutoffs(synchronizedLabels);
+            var bound = corroboratedBindings(observed, known);
             boolean studied = fingerprint.equals(observed.fingerprint());
-            var unknown = studied ? List.<HomeworkTiming.Rule>of() : candidates.stream().filter(rule -> !known.contains(rule.label()))
+            var unknown = studied ? List.<HomeworkTiming.Rule>of() : observed.timing().stream()
+                    .filter(rule -> !observed.conflicts().contains(rule) && !known.contains(rule.label()))
                     .collect(Collectors.toList());
             boolean newNames = !studied && observed.hasNames() && !namesFingerprint.equals(observed.namesFingerprint());
             var request = new Corpus(newNames ? observed.notices() : List.of(), newNames ? observed.assignments() : List.of(),

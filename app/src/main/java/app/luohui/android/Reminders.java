@@ -28,6 +28,7 @@ public final class Reminders extends BroadcastReceiver {
     private static final DateTimeFormatter DISPLAY_DATE = DateTimeFormatter.ofPattern("M 月 d 日 HH:mm", Locale.SIMPLIFIED_CHINESE);
     private static final ExecutorService SCHEDULER = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean ALARM_UPDATE_QUEUED = new AtomicBoolean();
+    private static final AtomicBoolean DEADLINE_REVIEW_REQUESTED = new AtomicBoolean();
 
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
@@ -54,12 +55,37 @@ public final class Reminders extends BroadcastReceiver {
         if (!ALARM_UPDATE_QUEUED.compareAndSet(false, true)) return;
         SCHEDULER.execute(() -> {
             ALARM_UPDATE_QUEUED.set(false);
+            if (DEADLINE_REVIEW_REQUESTED.getAndSet(false)) reviewKnownDeadlines(app);
             rescheduleAlarm(app);
         });
     }
 
+    static void deadlineEvidenceChanged(Context context) {
+        DEADLINE_REVIEW_REQUESTED.set(true);
+        schedule(context);
+    }
+
+    private static void reviewKnownDeadlines(Context context) {
+        var preferences = new Preferences(context);
+        var previous = preferences.homeworkPatterns();
+        var synced = preferences.syncedCutoffLabels();
+        if (previous.cutoffLabels().isEmpty() && synced.isEmpty()) return;
+        try (var inbox = new InboxStore(context)) {
+            var reviewed = previous.reviewDeadlines(inbox.deadlineCorpus(), synced);
+            if (!preferences.replaceHomeworkPatterns(previous, reviewed)) {
+                deadlineEvidenceChanged(context);
+            } else if (!previous.timing().equals(reviewed.timing())) {
+                InboxStore.changed();
+            }
+        } catch (Exception unavailable) {
+            Log.w("Luohui", "Deadline rule review failed: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
     private static void refreshSchedules(Context context, boolean alarm) {
         try {
+            boolean evidenceChanged = DEADLINE_REVIEW_REQUESTED.getAndSet(false);
+            if (evidenceChanged || !alarm) reviewKnownDeadlines(context);
             if (alarm) notifyDue(context);
             else {
                 CourseSyncJob.schedule(context);

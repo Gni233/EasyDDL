@@ -1851,7 +1851,7 @@ public final class MainActivity extends Activity {
                 HomeworkPatterns.Corpus corpus;
                 try (var evidence = new InboxStore(context)) { corpus = evidence.homeworkCorpus(); }
                 var training = previous.training(corpus, synced);
-                applyLearnedPatterns(training.local());
+                if (!applyLearnedPatterns(previous, training.local())) return;
                 if (!configured || !training.request().usable() || System.currentTimeMillis() < learnAfter) return;
                 attempted = true;
                 var learned = model.learnHomework(training.request());
@@ -1861,7 +1861,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                 }
-                applyLearnedPatterns(training.finish(learned));
+                if (!applyLearnedPatterns(training.local(), training.finish(learned))) attempted = false;
             } catch (Exception unavailable) {
                 System.err.println("Homework patterns unavailable: " + unavailable.getClass().getSimpleName());
             } finally {
@@ -1874,16 +1874,16 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void applyLearnedPatterns(HomeworkPatterns.Rules learned) throws Exception {
-        var previous = preferences.homeworkPatterns();
-        if (previous.equals(learned)) return;
-        preferences.saveHomeworkPatterns(learned);
+    private boolean applyLearnedPatterns(HomeworkPatterns.Rules previous, HomeworkPatterns.Rules learned) throws Exception {
+        if (!preferences.replaceHomeworkPatterns(previous, learned)) return false;
+        if (previous.equals(learned)) return true;
         var replay = NotificationReplay.learnedHomework(preferences.rule(), previous, learned);
         if (!replay.isEmpty()) main.post(() -> { if (!isDestroyed()) replayNotificationScopes(replay); });
         if (!learned.timing().equals(previous.timing())) {
             InboxStore.changed();
             Reminders.schedule(getApplicationContext());
         }
+        return true;
     }
 
     private void checkReturnedAssignment() {

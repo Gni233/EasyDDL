@@ -38,6 +38,7 @@ import org.json.JSONObject;
 
 final class Preferences {
     private static final Object WEB_SETTINGS = new Object();
+    private static final Object HOMEWORK_PATTERNS = new Object();
     private final SharedPreferences store;
     record RuleEdit(Intake.Rule before, Intake.Rule after) {}
     record ReminderSettings(int defaultMinutes, ItemRules rules) {}
@@ -495,8 +496,18 @@ final class Preferences {
     }
 
     void saveHomeworkPatterns(HomeworkPatterns.Rules rules) throws Exception {
-        if (!store.edit().putString("homeworkPatterns", rules.json().toString()).commit()) {
-            throw new IllegalStateException("无法保存作业规则，请重试。");
+        synchronized (HOMEWORK_PATTERNS) {
+            if (!store.edit().putString("homeworkPatterns", rules.json().toString()).commit()) {
+                throw new IllegalStateException("无法保存作业规则，请重试。");
+            }
+        }
+    }
+
+    boolean replaceHomeworkPatterns(HomeworkPatterns.Rules expected, HomeworkPatterns.Rules rules) throws Exception {
+        synchronized (HOMEWORK_PATTERNS) {
+            if (!homeworkPatterns().equals(expected)) return false;
+            if (!expected.equals(rules)) saveHomeworkPatterns(rules);
+            return true;
         }
     }
 
