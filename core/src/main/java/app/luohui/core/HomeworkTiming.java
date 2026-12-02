@@ -70,6 +70,7 @@ public final class HomeworkTiming {
 
     public record Sample(String assignment, Rule rule, HomeworkDates.Date reported, long reference) {}
     private record Field(Rule rule, HomeworkDates.Date time) {}
+    private record PublishedText(ItemRules.Source source, String group, String body) {}
 
     public static String verifiedGroup(ItemRules.Source source, String provenance, long observedAt) {
         return verifiedGroup(source, provenance, observedAt, "");
@@ -96,9 +97,25 @@ public final class HomeworkTiming {
         Long reference = HomeworkDates.learningReference(originals, zone);
         if (reference == null) return List.of();
         var result = new ArrayList<Sample>();
-        for (var evidence : originals) {
+        for (var evidence : distinctHomeworkNotices(originals)) {
             if (evidence.observedAt() < since) continue;
             for (var field : fields(evidence, zone, Intake.Kind.HOMEWORK)) result.add(new Sample(assignment, field.rule, field.time, reference));
+        }
+        return result;
+    }
+
+    private static List<HomeworkDates.Evidence> distinctHomeworkNotices(Collection<HomeworkDates.Evidence> originals) {
+        var ordered = originals.stream().filter(evidence -> !evidence.group().isEmpty())
+                .sorted(Comparator.comparingLong(HomeworkDates.Evidence::observedAt)).collect(Collectors.toList());
+        var publishedAt = new HashMap<PublishedText, Long>();
+        var result = new ArrayList<HomeworkDates.Evidence>();
+        for (var evidence : ordered) {
+            String body = Intake.normalize(evidence.body()).replace("\r\n", "\n").strip();
+            var text = new PublishedText(evidence.source(), evidence.group(), body);
+            Long first = publishedAt.get(text);
+            if (first != null && evidence.observedAt() - first <= NoticeCopies.WINDOW) continue;
+            publishedAt.put(text, evidence.observedAt());
+            result.add(evidence);
         }
         return result;
     }
@@ -139,10 +156,21 @@ public final class HomeworkTiming {
                 || sample.reported.time() != null && sample.reported.time() != sample.reference;
     }
 
-    static List<HomeworkDates.Date> dates(HomeworkDates.Evidence evidence, ZoneId zone, Set<Rule> rules) {
-        if (rules.isEmpty()) return List.of();
-        return fields(evidence, zone, Intake.Kind.HOMEWORK).stream().filter(field -> rules.contains(field.rule)).map(Field::time)
-                .collect(Collectors.toList());
+    static DeadlineBasis homeworkDeadline(Collection<HomeworkDates.Evidence> originals, ZoneId zone, Set<Rule> rules) {
+        if (rules.isEmpty()) return DeadlineBasis.empty();
+        DeadlineBasis result = DeadlineBasis.empty();
+        HomeworkDates.Evidence basis = null;
+        for (var evidence : distinctHomeworkNotices(originals)) {
+            for (var field : fields(evidence, zone, Intake.Kind.HOMEWORK)) {
+                if (!rules.contains(field.rule)) continue;
+                if (result.date() != null && !HomeworkDates.compatible(result.date(), field.time)) return DeadlineBasis.conflict(basis, evidence);
+                if (result.date() == null || result.date().time() == null) {
+                    result = DeadlineBasis.observed(field.time, DeadlineBasis.Kind.LEARNED_NOTICE, evidence);
+                    basis = evidence;
+                }
+            }
+        }
+        return result;
     }
 
     public static DeadlineBasis signupDeadline(Collection<HomeworkDates.Evidence> originals, ZoneId zone, Set<Rule> rules) {

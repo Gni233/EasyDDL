@@ -197,8 +197,8 @@ public final class HomeworkDates {
         long lastRelative = Long.MIN_VALUE;
         DeadlineBasis notice = null;
         boolean conflict = false;
-        DeadlineBasis learnedNotice = null;
-        boolean learnedConflict = false;
+        var learnedSources = new ArrayList<Evidence>();
+        boolean unresolvedNotice = false;
         for (var source : evidence) {
             if (source.source == ItemRules.Source.CHAOXING) {
                 String text = Intake.normalize(source.body());
@@ -223,15 +223,12 @@ public final class HomeworkDates {
                         notice = DeadlineBasis.observed(date, DeadlineBasis.Kind.NOTICE, source);
                     } else if (!compatible(notice.date(), date)) conflict = true;
                 }
-                if (reading.unresolved()) learnedConflict = true;
-                for (var learnedDate : HomeworkTiming.dates(source, zone, learned)) {
-                    if (learnedNotice == null || learnedNotice.date().time() == null && compatible(learnedNotice.date(), learnedDate)) {
-                        learnedNotice = DeadlineBasis.observed(learnedDate, DeadlineBasis.Kind.LEARNED_NOTICE, source);
-                    } else if (!compatible(learnedNotice.date(), learnedDate)) learnedConflict = true;
-                }
+                if (reading.unresolved()) unresolvedNotice = true;
+                if (!learned.isEmpty() && !source.group().isEmpty()) learnedSources.add(source);
             }
         }
-        if (!conflict && !learnedConflict && learnedNotice != null
+        var learnedNotice = HomeworkTiming.homeworkDeadline(learnedSources, zone, learned);
+        if (!conflict && !unresolvedNotice && learnedNotice.date() != null
                 && (notice == null || notice.date().time() == null && compatible(notice.date(), learnedNotice.date()))) notice = learnedNotice;
         if (fromDetail != null && (platform == null || fromDetail.time != null)) {
             platform = new DeadlineBasis(fromDetail, List.of(new DeadlineBasis.Proof(DeadlineBasis.Kind.COURSE_DETAIL,
@@ -249,7 +246,8 @@ public final class HomeworkDates {
             return dateBasis;
         }
         if (conflict) return DeadlineBasis.conflict();
-        return notice == null ? DeadlineBasis.empty() : notice;
+        if (notice != null) return notice;
+        return learnedNotice.date() == null ? learnedNotice : DeadlineBasis.empty();
     }
 
     private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {

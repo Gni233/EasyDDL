@@ -79,6 +79,7 @@ public final class DeadlineBasisCases {
         check(learnedBasis.date().exactTime().equals(time("2026-12-01T21:00"))
                 && learnedBasis.proofs().equals(List.of(proof(COURSE_LIST, CHAOXING, "course-date"), proof(LEARNED_NOTICE, QQ, "learned"))),
                 "learned label cites the group post that supplied the time");
+        homeworkReplay(verifiedGroup, rule);
         var marker = HomeworkDates.explainMarked(List.of(original("本校实验室预约\n预约关门：12月1日 19:00", NEXT, WECHAT, "rule")),
                 ZONE, List.of(new ItemRules.DeadlineMarker(WECHAT, "预约关门")));
         check(marker.date().exactTime().equals(time("2026-12-01T19:00")) && marker.proofs().equals(List.of(proof(RULE, WECHAT, "rule"))),
@@ -86,6 +87,43 @@ public final class DeadlineBasisCases {
         signupLearning(verifiedGroup, rule);
         questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void homeworkReplay(String group, HomeworkTiming.Rule rule) {
+        String body = TITLE + "\n作答关门时间：明晚八点";
+        long firstPost = time("2026-11-27T08:00");
+        long secondPost = time("2026-11-28T08:00");
+        long due = time("2026-11-28T20:00");
+        var original = new HomeworkDates.Evidence(body, firstPost, QQ, group, "first-homework");
+        var copy = new HomeworkDates.Evidence(body, secondPost, QQ, group, "copy-homework");
+        var learned = Set.of(rule);
+        var initial = HomeworkDates.explain(List.of(original), null, firstPost, ZONE, List.of(), learned);
+        check(initial.date() != null && initial.date().exactTime().equals(due), "initial learned homework time is valid");
+        var replayed = HomeworkDates.explain(List.of(copy, original), null, secondPost, ZONE, List.of(), learned);
+        check(replayed.equals(initial) && replayed.proofs().equals(List.of(proof(LEARNED_NOTICE, QQ, "first-homework"))),
+                "an exact replay of homework in the same verified group keeps the date and the earliest original");
+
+        var official = original(TITLE + "\n截止时间 2026-11-28 20:00", firstPost, CHAOXING, "official-homework");
+        var examples = HomeworkTiming.samples("work1", List.of(copy, official, original), firstPost, ZONE);
+        check(examples.size() == 1 && examples.get(0).reported().exactTime().equals(due)
+                && HomeworkTiming.conflicts(examples, ZONE).isEmpty(), "the replay does not invalidate the learned field during training");
+        check(HomeworkTiming.samples("work1", List.of(copy, official, original), firstPost + 1, ZONE).isEmpty(),
+                "a replay cannot bring an old sample into the learning window");
+
+        var changed = new HomeworkDates.Evidence(body.replace("八点", "九点"), secondPost, QQ, group, "changed-homework");
+        var disputed = HomeworkDates.explain(List.of(copy, original, changed), null, secondPost, ZONE, List.of(), learned);
+        check(disputed.date() == null && disputed.proofs().equals(List.of(proof(CONFLICT, QQ, "first-homework"),
+                proof(CONFLICT, QQ, "changed-homework"))), "a different deadline still reports both conflicting originals");
+        var officialBasis = HomeworkDates.explain(List.of(changed, official, copy, original), null, secondPost, ZONE, List.of(), learned);
+        check(officialBasis.date().exactTime().equals(due) && officialBasis.proofs().equals(List.of(proof(COURSE_LIST, CHAOXING, "official-homework"))),
+                "an exact course date takes priority over group disagreement");
+        var late = new HomeworkDates.Evidence(body, firstPost + NoticeCopies.WINDOW + 1, QQ, group, "late-homework");
+        var other = new HomeworkDates.Evidence(body, secondPost, QQ, "b".repeat(64), "different-group");
+        check(HomeworkDates.explain(List.of(late, original), null, late.observedAt(), ZONE, List.of(), learned).date() == null,
+                "copy recognition is limited to closely spaced posts");
+        check(HomeworkDates.explain(List.of(other, original), null, secondPost, ZONE, List.of(),
+                Set.of(rule, new HomeworkTiming.Rule(other.group(), rule.marker()))).date() == null,
+                "identical words from another verified group do not inherit this group's post time");
     }
 
     private static void signupLearning(String group, HomeworkTiming.Rule homework) throws Exception {
