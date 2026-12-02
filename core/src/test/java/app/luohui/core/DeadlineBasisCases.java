@@ -45,6 +45,24 @@ public final class DeadlineBasisCases {
         var estimate = explain(clock);
         check(estimate.date().time().equals(time("2026-11-25T14:20")) && estimate.date().exactTime() == null
                 && estimate.proofs().equals(List.of(proof(COUNTDOWN, CHAOXING, "countdown"))), "countdown stays an estimate");
+        var atAGlance = estimate.date().point(ZONE);
+        check(atAGlance.axisCaption(Intake.Kind.HOMEWORK, false, false).equals("14:20 截止")
+                && atAGlance.scanTime(Intake.Kind.HOMEWORK, atAGlance.day(), true).equals("今天 14:20 截止")
+                && atAGlance.recoveredCaption(Intake.Kind.HOMEWORK).equals("2026-11-25 14:20 截止"),
+                "the agenda displays the time without repeating the available source explanation");
+        long afternoon = time("2026-11-25T13:00");
+        var evening = HomeworkDates.fromTime(time("2026-11-25T20:00"), false, ZONE);
+        var dateOnly = new HomeworkDates.Date(evening.day(), null, false);
+        var elapsed = HomeworkDates.fromTime(time("2026-11-25T11:00"), false, ZONE);
+        check(DeadlinePresentation.nearest(java.util.stream.Stream.of(dateOnly, evening, elapsed), afternoon, ZONE)
+                        .equals("最近的截止时间是今晚 20:00。")
+                && DeadlinePresentation.nearest(java.util.stream.Stream.of(dateOnly), afternoon, ZONE).equals("最近的截止日期是今天。")
+                && DeadlinePresentation.nearest(java.util.stream.Stream.of(elapsed), afternoon, ZONE).isEmpty(),
+                "nearest upcoming cutoff uses the local day and a known time before a date-only value on the same day");
+        check(DeadlinePresentation.card(evening, afternoon, ZONE, true).equals(new DeadlinePresentation.Card("今天 20:00", "剩余 7 小时"))
+                && DeadlinePresentation.row(evening, afternoon, ZONE, true).equals(new DeadlinePresentation.Row("20:00", "剩余 7 小时"))
+                && DeadlinePresentation.card(estimate.date(), afternoon, ZONE, true).remaining().isEmpty(),
+                "the concise row and urgent card use the same verified countdown");
         var dayGuess = explain(original(TITLE + "\n剩余 2天(抓取时)", FIRST, CHAOXING, "day-guess"));
         check(dayGuess.date().approximate() && dayGuess.date().time() == null, "rough countdown may only establish a day");
         var details = HomeworkDates.explain(List.of(course), "截止时间 2026-12-02 18:00", FIRST, ZONE, List.of(), Set.of());

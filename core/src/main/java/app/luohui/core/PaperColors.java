@@ -28,6 +28,9 @@ public final class PaperColors {
         public int deadlineBackground(Timeline.DeadlineStatus status) {
             return this == LIGHT && status == Timeline.DeadlineStatus.FUTURE ? 0xff272727 : 0;
         }
+
+        public int urgentSurface() { return this == LIGHT ? 0xfffaeae8 : 0xff382427; }
+        public int urgentText() { return this == LIGHT ? 0xffa62a29 : 0xffffa2a5; }
     }
 
     public static final Palette LIGHT = new Palette(

@@ -57,6 +57,7 @@ import app.luohui.core.ChatGroups;
 import app.luohui.core.HomeworkPatterns;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineBasis;
+import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateQuestion;
 import app.luohui.core.DuplicateResolution;
@@ -177,6 +178,8 @@ public final class Workbench {
     private final DesktopAppearance appearance;
     private final JFrame frame = new JFrame("EasyDDL");
     private final JLabel status = label("", 12, MUTED, false);
+    private final JLabel nearestDeadline = label("", 13, MUTED, false);
+    private List<HomeworkDates.Date> visibleDeadlines = List.of();
     private final JTextArea summary = wrapped("", SURFACE);
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
@@ -224,6 +227,7 @@ public final class Workbench {
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
     private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
+    private Theme.DeadlineCard detailDeadlineCard;
     private long shownDetail = -1;
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private ItemRules previousItemRules = ItemRules.empty();
@@ -631,7 +635,9 @@ public final class Workbench {
         commands.add(actions);
         commands.add(recoveredActions);
         top.add(commands, BorderLayout.EAST);
-        add(header, top, 10);
+        add(header, top, 6);
+        nearestDeadline.setVisible(false);
+        add(header, nearestDeadline, 0);
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { changed(); }
             @Override public void removeUpdate(DocumentEvent event) { changed(); }
@@ -640,7 +646,7 @@ public final class Workbench {
         });
 
         dateAxis.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
-                BorderFactory.createEmptyBorder(12, 1, 10, 1)));
+                BorderFactory.createEmptyBorder(4, 1, 10, 1)));
         JPanel axisTools = column(SURFACE);
         axisTools.setOpaque(false);
         add(axisTools, allDates, 0);
@@ -764,6 +770,9 @@ public final class Workbench {
                 .sorted(java.util.Comparator.comparing((Item item) -> display(item).priority())
                         .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                         .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))).toList();
+        visibleDeadlines = pending.stream().filter(item -> !item.submitted()).map(this::displayedDeadline)
+                .filter(java.util.Objects::nonNull).toList();
+        refreshNearestDeadline(now);
         renderDates(pending, filtered.stream().filter(Item::done).toList());
         var visible = new ArrayList<Item>();
         var waiting = new ArrayList<Item>();
@@ -1072,6 +1081,17 @@ public final class Workbench {
         return DeadlineBasis.effective(item.correctedDeadline(), () -> DeadlineBasis.source(item.due(), zone, () -> recoveredDate(item)));
     }
 
+    private HomeworkDates.Date displayedDeadline(Item item) {
+        return DeadlinePresentation.eligible(item.kind(), item.general().status(), dateUnconfirmed(item),
+                item.general().allDay(), currentDate(item));
+    }
+
+    private void refreshNearestDeadline(long now) {
+        String summary = DeadlinePresentation.nearest(visibleDeadlines.stream(), now, zone);
+        nearestDeadline.setText(summary);
+        nearestDeadline.setVisible(!summary.isEmpty());
+    }
+
     private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
 
     private boolean applicationDeadlineConflict(Item item) {
@@ -1139,13 +1159,30 @@ public final class Workbench {
     }
 
     private void refreshDeadlineColors(long now) {
+        refreshNearestDeadline(now);
         axisDeadlineColors.forEach((component, items) -> colorAxisDeadline(component, items, now));
         var shown = inbox.item(selected);
-        if (shown != null && !detailDeadlineColors.isEmpty()) {
+        if (shown != null) {
             var state = deadlineStatus(shown, point(shown), now);
             detailDeadlineColors.forEach(label -> label.color(state));
+            if (detailDeadlineCard != null) refreshDeadlineCard(shown, now, state);
         }
         list.repaint();
+    }
+
+    private void refreshDeadlineCard(Item item, long now, Timeline.DeadlineStatus state) {
+        var date = displayedDeadline(item);
+        if (date == null) return;
+        detailDeadlineCard.refresh(DeadlinePresentation.card(date, now, zone,
+                state == Timeline.DeadlineStatus.URGENT), state);
+    }
+
+    private JComponent knownDeadline(Item item, String caption, boolean original) {
+        if (item.kind() != Kind.HOMEWORK || displayedDeadline(item) == null) return detailDeadlineCaption(caption, 14, false, item);
+        long now = System.currentTimeMillis();
+        detailDeadlineCard = new Theme.DeadlineCard(original);
+        refreshDeadlineCard(item, now, deadlineStatus(item, point(item), now));
+        return detailDeadlineCard;
     }
 
     private Long axisOrder(Item item) {
@@ -1393,8 +1430,9 @@ public final class Workbench {
 
     private JPanel entryRow(Item item, boolean on, boolean showWaitingSection) {
         var marker = point(item);
-        var stateColor = deadlineStatus(item, marker, System.currentTimeMillis());
-        JPanel row = new JPanel(new BorderLayout()) {
+        long now = System.currentTimeMillis();
+        var stateColor = deadlineStatus(item, marker, now);
+        JPanel row = new JPanel(new BorderLayout(12, 0)) {
             @Override protected void paintComponent(Graphics canvas) {
                 super.paintComponent(canvas);
                 if (!on) return;
@@ -1413,6 +1451,26 @@ public final class Workbench {
         String state = dateUnconfirmed(item) ? "待确认" : change;
         if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
         add(meta, label(title(item), 14, INK, on), 3);
+        var deadline = displayedDeadline(item);
+        if (deadline != null) {
+            var timing = DeadlinePresentation.row(deadline, now, zone, stateColor == Timeline.DeadlineStatus.URGENT);
+            String support = withCourseOpenAction(item, state);
+            if (item.sample()) support = support.isEmpty() ? "示例" : support + " · 示例";
+            if (!support.isEmpty()) add(meta, label(support, 11, MUTED, false), 0);
+            var stamp = column(PAPER);
+            stamp.setOpaque(false);
+            var time = new DeadlineCaption(timing.time(), 13, true, stateColor);
+            time.setForeground(stateColor == Timeline.DeadlineStatus.URGENT ? Theme.urgentText : MUTED);
+            time.setHorizontalAlignment(JLabel.RIGHT);
+            var note = label(timing.note(), 11, MUTED, false);
+            note.setHorizontalAlignment(JLabel.RIGHT);
+            stamp.setLayout(new java.awt.GridLayout(2, 1));
+            stamp.add(time);
+            stamp.add(note);
+            row.add(stamp, BorderLayout.EAST);
+            row.add(meta);
+            return row;
+        }
         String date = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE
                 : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
@@ -1426,6 +1484,7 @@ public final class Workbench {
         boolean changedItem = shownDetail != selected;
         shownDetail = selected;
         detailDeadlineColors.clear();
+        detailDeadlineCard = null;
         if (expandedOriginals != selected) expandedOriginals = -1;
         workSections.clear();
         details.removeAll();
@@ -1462,10 +1521,10 @@ public final class Workbench {
                 add(pane, label(course.origin(), 13, MUTED, false), 5);
             }
             if (!cancelled && item.general().allDay() != null) {
-                add(pane, detailDeadlineCaption(item.general().allDay() + "  全天", 14, false, item), 3);
+                add(pane, knownDeadline(item, item.general().allDay() + "  全天", originalDeadline), 3);
             } else if (!cancelled && item.correctedDeadline() != null) {
                 var correction = item.correctedDeadline();
-                add(pane, detailDeadlineCaption("截止  " + DeadlineEdit.display(correction, zone), 14, false, item), 3);
+                add(pane, knownDeadline(item, "截止  " + DeadlineEdit.display(correction, zone), originalDeadline), 3);
                 var source = item.due() == null ? inbox.recoveredDeadline(item, inbox.itemRules(), itemRoster) : HomeworkDates.fromTime(item.due(), false, zone);
                 String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
                 add(pane, wrapped(basis, SURFACE), 6);
@@ -1473,15 +1532,17 @@ public final class Workbench {
             } else if (!cancelled && item.due() != null) {
                 String when = item.kind() == Kind.SCHEDULE ? "开始" : item.kind() == Kind.OTHER ? "事项时间"
                         : item.kind() == Kind.EVENT ? "报名截止" : originalDeadline ? "原截止" : "截止";
-                add(pane, detailDeadlineCaption(when + "  " + date(item.due()), 14, false, item), 3);
+                add(pane, knownDeadline(item, when + "  " + date(item.due()), originalDeadline), 3);
                 addDetailReminder(pane, item);
             } else if (!cancelled && recoveredDate(item) != null) {
                 var found = recoveredDate(item);
                 String when = found.point(zone).recoveredCaption(item.kind());
                 if (originalDeadline && when.startsWith("截止")) when = "原" + when;
-                add(pane, detailDeadlineCaption(when, 14, false, item), 3);
-                String basis = found.approximate() ? "根据平台倒计时推算" : found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-                add(pane, label(basis, 12, MUTED, false), 4);
+                add(pane, knownDeadline(item, when, originalDeadline), 3);
+                if (!found.approximate()) {
+                    String basis = found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
+                    add(pane, label(basis, 12, MUTED, false), 4);
+                }
                 if (found.exactTime() != null) addDetailReminder(pane, item);
             } else if (!cancelled && !item.general().status().awaitingDeadline() && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
                 add(pane, detailDeadlineCaption("截止时间待确认", 13, false, item), 7);

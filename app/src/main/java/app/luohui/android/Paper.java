@@ -2,6 +2,7 @@ package app.luohui.android;
 
 import app.luohui.core.PaperColors;
 import app.luohui.core.Timeline;
+import app.luohui.core.DeadlinePresentation;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -22,6 +23,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.animation.PathInterpolator;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -65,6 +68,45 @@ final class Paper {
         };
         text.setPaddingRelative(dp(11), 0, 0, 0);
         return styleText(text, value, size, status == Timeline.DeadlineStatus.PAST ? colors.pastText() : colors.muted(), bold);
+    }
+
+    final class DeadlineCard extends LinearLayout {
+        private final TextView time = text("", 19, colors.ink(), true);
+        private final TextView remaining = text("", 12, colors.urgentText(), true);
+        private final LinearLayout warning = column();
+
+        DeadlineCard(boolean original) {
+            super(context);
+            boolean stacked = getResources().getConfiguration().screenWidthDp < 360
+                    || getResources().getConfiguration().fontScale >= 1.3f;
+            setOrientation(stacked ? VERTICAL : HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(dp(13), dp(9), dp(13), dp(9));
+            LinearLayout term = column();
+            addView(term, stacked ? new LayoutParams(-1, -2) : new LayoutParams(0, -2, 1));
+            add(term, text(original ? "原截止时间" : "截止时间", 11, colors.muted(), false), 0);
+            add(term, time, 1);
+            int alignment = stacked ? Gravity.START : Gravity.END;
+            warning.setGravity(alignment);
+            var within = text("24 小时内截止", 11, colors.urgentText(), true);
+            remaining.setGravity(alignment);
+            within.setGravity(alignment);
+            add(warning, remaining, 0);
+            add(warning, within, 0);
+            var warningLayout = new LayoutParams(-2, -2);
+            if (stacked) warningLayout.topMargin = dp(6);
+            else warningLayout.leftMargin = dp(8);
+            addView(warning, warningLayout);
+        }
+
+        void refresh(DeadlinePresentation.Card card) {
+            time.setText(card.time());
+            remaining.setText(card.remaining());
+            boolean urgent = !card.remaining().isEmpty();
+            warning.setVisibility(urgent ? VISIBLE : GONE);
+            int fill = urgent ? colors.urgentSurface() : colors.rail();
+            setBackground(shape(fill, fill, 13));
+        }
     }
 
     void deadlineDot(Canvas canvas, Paint paint, float x, float y, float radius, Timeline.DeadlineStatus status) {
@@ -140,6 +182,51 @@ final class Paper {
         }
         tab.setBackground(new RippleDrawable(touch, surface, null));
         return tab;
+    }
+
+    final class PhoneNav extends LinearLayout {
+        private final String label;
+        private final TextView badge = text("", 10, colors.onAccent(), true);
+
+        PhoneNav(String label, int icon, boolean active, Runnable click) {
+            super(context);
+            this.label = label;
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setMinimumHeight(dp(54));
+            setPadding(dp(4), dp(4), dp(4), dp(4));
+            setBackground(touchSurface(colors.surface(), 9));
+            setSelected(active);
+            setFocusable(true);
+            setOnClickListener(view -> click.run());
+            int color = active ? colors.ink() : colors.muted();
+            var iconArea = new FrameLayout(context);
+            iconArea.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            var glyph = new ImageView(context);
+            glyph.setImageResource(icon);
+            glyph.setColorFilter(color);
+            iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+            badge.setGravity(Gravity.CENTER);
+            badge.setIncludeFontPadding(false);
+            badge.setPadding(dp(4), 0, dp(4), 0);
+            badge.setMinWidth(dp(16));
+            badge.setMinHeight(dp(16));
+            badge.setBackground(shape(colors.accent(), colors.accent(), 20));
+            iconArea.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+            addView(iconArea, new LayoutParams(dp(48), dp(24)));
+            var name = text(label, 12, color, active);
+            name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(name);
+            count(0);
+        }
+
+        void count(int count) {
+            badge.setText(count > 99 ? "99+" : Integer.toString(count));
+            badge.setVisibility(count > 0 ? VISIBLE : GONE);
+            setContentDescription(count > 0 ? label + "，未读 " + count + " 项" : label);
+        }
+
+        @Override public CharSequence getAccessibilityClassName() { return Button.class.getName(); }
     }
 
     RippleDrawable touchSurface(int fill, int radius) {

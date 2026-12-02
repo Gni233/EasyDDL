@@ -44,6 +44,7 @@ final class CourseSync {
     }
 
     record NoticeReview(CourseBackfill.Target target, String scope, Map<Long, String> keys) {}
+    record FirstImport(Provider provider, String action, String detail) {}
 
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
@@ -95,6 +96,44 @@ final class CourseSync {
     String openLabel(Provider provider) {
         if (state(provider).equals(State.LOGIN.name())) return "重新登录";
         return hasSession(provider) ? "打开" : "连接";
+    }
+
+    static Provider selectedImportProvider(Intake.Rule rule) {
+        return rule.courseHomework() && rule.courseProviders().size() == 1 ? rule.courseProviders().iterator().next() : null;
+    }
+
+    FirstImport firstImport(Intake.Rule rule) {
+        var provider = selectedImportProvider(rule);
+        if (provider == null) return null;
+        String key = provider.name();
+        String state = state(provider);
+        String scope = CourseProgress.hash(CourseReview.scope(rule, provider, Set.of()));
+        if (state.equals(State.LOGIN.name())) return new FirstImport(provider, "登录" + provider.label, "");
+        if (!scope.equals(values.getString(key + ".scope", ""))) return continueImport(provider);
+
+        if (state.equals(State.UNAVAILABLE.name())) {
+            return new FirstImport(provider, "重试" + provider.label, "课程页暂不可用");
+        }
+        if (state.equals(State.PARTIAL.name())) {
+            return new FirstImport(provider, "重新检查" + provider.label, incompleteImport(
+                    values.getInt(key + ".attemptChecked", -1), values.getInt(key + ".attemptTotal", -1)));
+        }
+        if (!state.equals(State.READY.name()) || values.getLong(key + ".success", 0) <= 0
+                || !scope.equals(values.getString(key + ".successScope", scope))) return continueImport(provider);
+        int checked = values.getInt(key + ".checked", -1);
+        int total = values.getInt(key + ".total", -1);
+        String detail = checked != total || total < 0 ? incompleteImport(checked, total)
+                : total > 0 ? "上次检查了 " + checked + " 门课，当前没有待处理作业" : "当前学期没有读到课程";
+        return new FirstImport(provider, "重新检查" + provider.label, detail);
+    }
+
+    private static FirstImport continueImport(Provider provider) {
+        return new FirstImport(provider, "继续连接" + provider.label, "");
+    }
+
+    private static String incompleteImport(int checked, int total) {
+        return checked >= 0 && total >= checked && total > 0
+                ? "已检查 " + checked + " / " + total + " 门课，仍有课程待核对" : "还有课程待核对";
     }
 
     CourseChecks.Detail checkDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {
@@ -229,6 +268,7 @@ final class CourseSync {
         String hash = CourseProgress.hash(scope);
         var edit = values.edit().putString(key + ".state", report.state().name())
                 .putString(key + ".scope", hash)
+                .putInt(key + ".attemptChecked", report.checked()).putInt(key + ".attemptTotal", report.total())
                 .putLong(key + ".next", now + (report.state() == State.READY ? INTERVAL : RETRY));
         if (report.verified()) edit.putLong(key + ".success", now).putString(key + ".term", report.term()).putString(key + ".successScope", hash)
                 .putInt(key + ".checked", report.checked()).putInt(key + ".total", report.total());

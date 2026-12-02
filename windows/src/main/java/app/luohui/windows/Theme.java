@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.Intake.Kind;
+import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.PaperColors;
 import app.luohui.core.Timeline;
 
@@ -54,6 +55,7 @@ final class Theme {
     static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, AXIS_LINE, HISTORY_LINE;
     static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
     private static Color onAccent, pastCaption;
+    static Color urgentSurface, urgentText;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
@@ -77,6 +79,8 @@ final class Theme {
         ACCENT_TEXT = new Color(palette.accentText());
         onAccent = new Color(palette.onAccent());
         pastCaption = new Color(palette.pastText());
+        urgentSurface = new Color(palette.urgentSurface());
+        urgentText = new Color(palette.urgentText());
         OCHRE = new Color(palette.ochre());
         GREEN = new Color(palette.green());
         TEAL = new Color(palette.teal());
@@ -164,6 +168,49 @@ final class Theme {
             mark = deadlineMark(status);
             setForeground(status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
             repaint();
+        }
+    }
+
+    static final class DeadlineCard extends JPanel {
+        private final DeadlineCaption heading;
+        private final JLabel time = label("", 18, INK, true);
+        private final JLabel remaining = label("", 11, urgentText, true);
+        private final JLabel within = label("24 小时内截止", 11, urgentText, true);
+        private final JPanel warning = column(SURFACE);
+
+        DeadlineCard(boolean original) {
+            super(new BorderLayout(12, 0));
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+            heading = new DeadlineCaption(original ? "原截止时间" : "截止时间", 11, false, Timeline.DeadlineStatus.UNDATED);
+            JPanel term = column(SURFACE);
+            term.setOpaque(false);
+            add(term, BorderLayout.CENTER);
+            Theme.add(term, heading, 1);
+            Theme.add(term, time, 0);
+            warning.setOpaque(false);
+            warning.setLayout(new java.awt.GridLayout(2, 1));
+            remaining.setHorizontalAlignment(JLabel.RIGHT);
+            within.setHorizontalAlignment(JLabel.RIGHT);
+            warning.add(remaining);
+            warning.add(within);
+            add(warning, BorderLayout.EAST);
+        }
+
+        void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status) {
+            heading.color(status);
+            time.setText(card.time());
+            remaining.setText(card.remaining());
+            warning.setVisible(!card.remaining().isEmpty());
+            repaint();
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            var graphics = (Graphics2D) canvas.create();
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.setColor(warning.isVisible() ? urgentSurface : RAIL);
+            graphics.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
+            graphics.dispose();
         }
     }
 

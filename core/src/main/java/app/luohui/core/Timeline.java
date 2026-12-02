@@ -40,7 +40,7 @@ public final class Timeline {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
             if (time.isEmpty()) return kind == Intake.Kind.OTHER ? "当天" : "当天" + basis(kind);
-            return (approximate ? "约 " : "") + time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
+            return time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
         }
 
         public String axisCaption(Intake.Kind kind, boolean review, boolean revised) {
