@@ -4,6 +4,7 @@ import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseReview;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.CourseSubmission;
@@ -101,16 +102,23 @@ final class ChaoxingConnect {
 
     synchronized boolean open(Path directory, Provider provider, boolean background, boolean catalogOnly, boolean reviewOnly,
                               Set<String> trackedCourses, CourseProgress.Checkpoint checkpoint,
-                              Observer observer) throws IOException {
+                              List<String> deadlinePriority, Observer observer) throws IOException {
         if (running()) return false;
         String resume = checkpoint == null ? "" : Base64.getEncoder().encodeToString(checkpoint.wire().getBytes(StandardCharsets.UTF_8));
         String targets = String.join(",", trackedCourses.stream().sorted().limit(120).toList());
         // Leave room for both the bridge command and the profile path on Windows.
         if (resume.length() + targets.length() > 26_000) resume = "";
+        String preferred = String.join(",", deadlinePriority.stream().filter(CourseReview::exactClass).distinct().limit(120).toList());
+        int remaining = 26_000 - resume.length() - targets.length();
+        if (preferred.length() > remaining) {
+            int divider = preferred.lastIndexOf(',', remaining);
+            preferred = divider < 0 ? "" : preferred.substring(0, divider);
+        }
         var arguments = new ArrayList<>(List.of("chaoxing", Long.toString(ProcessHandle.current().pid()),
                 directory.resolve("chaoxing-webview").toString(), provider.url, background ? "background" : "interactive",
                 resume, reviewOnly ? "review" : catalogOnly ? "catalog" : "homework"));
-        if (!targets.isEmpty()) arguments.add(targets);
+        if (!targets.isEmpty() || !preferred.isEmpty()) arguments.add(targets);
+        if (!preferred.isEmpty()) arguments.add(preferred);
         Process current = WindowsBridge.start(arguments.toArray(String[]::new));
         process = current;
         this.background = background;

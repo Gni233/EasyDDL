@@ -16,6 +16,7 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class ChaoxingWindow : Form
 {
     private const string ScopePart = @"[A-Za-z0-9_-]{1,100}";
+    internal const string ExactCoursePattern = ScopePart + "/" + ScopePart;
     internal const string CourseScopePattern = ScopePart + @"(?:/" + ScopePart + ")?";
     internal const string CourseReviewPattern = "(?:" + CourseScopePattern + "|@" + ScopePart + "/" + ScopePart + ")";
     private const string Home = "https://i.chaoxing.com/";
@@ -37,6 +38,7 @@ internal sealed class ChaoxingWindow : Form
     private readonly bool catalogOnly;
     private readonly bool reviewOnly;
     private readonly HashSet<string> trackedCourses;
+    private readonly string[] deadlinePriority;
     private readonly bool campus;
     private readonly string resumeCatalog;
     private readonly HashSet<string> resumeCourses = new HashSet<string>(StringComparer.Ordinal);
@@ -58,22 +60,23 @@ internal sealed class ChaoxingWindow : Form
     protected override bool ShowWithoutActivation { get { return background; } }
 
     internal static int Open(int parentId, string profile, string initial, bool background, string resume, bool catalogOnly,
-        bool reviewOnly, string[] trackedCourses)
+        bool reviewOnly, string[] trackedCourses, string[] deadlinePriority)
     {
         Application.EnableVisualStyles();
         using (Process parent = Process.GetProcessById(parentId))
-        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume, catalogOnly, reviewOnly, trackedCourses))
+        using (var window = new ChaoxingWindow(parent, profile, initial, background, resume, catalogOnly, reviewOnly, trackedCourses, deadlinePriority))
             Application.Run(window);
         return 0;
     }
 
     private ChaoxingWindow(Process parent, string profile, string initial, bool background, string resume, bool catalogOnly,
-        bool reviewOnly, string[] trackedCourses)
+        bool reviewOnly, string[] trackedCourses, string[] deadlinePriority)
     {
         this.background = background;
         this.catalogOnly = catalogOnly;
         this.reviewOnly = reviewOnly;
         this.trackedCourses = new HashSet<string>(trackedCourses, StringComparer.Ordinal);
+        this.deadlinePriority = deadlinePriority;
         campus = IsUcasHost(new Uri(initial).IdnHost);
         if (background && resume.Length > 0 && resume.Length <= 12000)
         {
@@ -417,7 +420,7 @@ internal sealed class ChaoxingWindow : Form
                 catalogKey = Hash(provider + "\n" + (term ?? "") + "\n" + string.Join("\n", available.Keys.OrderBy(key => key, StringComparer.Ordinal)));
             int checkedCourses = 0;
             var failedCourses = new List<string>();
-            foreach (var entry in available)
+            foreach (var entry in CourseCheckOrder(available, supplemental, deadlinePriority))
             {
                 if (ending || IsDisposed) return;
                 var course = entry.Value;
@@ -520,6 +523,17 @@ internal sealed class ChaoxingWindow : Form
         return !string.IsNullOrEmpty(target) && !string.IsNullOrEmpty(observed) && (target == observed ||
             target.IndexOf('/') < 0 && observed.StartsWith(target + "/", StringComparison.Ordinal) ||
             observed.IndexOf('/') < 0 && target.StartsWith(observed + "/", StringComparison.Ordinal));
+    }
+
+    private static IEnumerable<KeyValuePair<string, CourseLink>> CourseCheckOrder(Dictionary<string, CourseLink> courses,
+        ISet<string> supplemental, string[] deadlinePriority)
+    {
+        if (deadlinePriority.Length == 0) return courses;
+        return courses.OrderBy(entry =>
+        {
+            int rank = supplemental.Contains(entry.Key) ? -1 : Array.IndexOf(deadlinePriority, entry.Value.scope);
+            return rank < 0 ? int.MaxValue : rank;
+        });
     }
 
     private static bool CurrentTarget(string target) { return target != null && target.StartsWith("@", StringComparison.Ordinal); }

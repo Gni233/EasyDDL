@@ -9,11 +9,13 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.json.JSONObject;
 
 public final class CoursePreviews {
@@ -103,7 +105,36 @@ public final class CoursePreviews {
     }
 
     public static final class Attempts {
-        private final LinkedHashMap<String, Long> checked = new LinkedHashMap<>();
+        private record Attempt(long at, String course) {}
+
+        private final LinkedHashMap<String, Attempt> checked = new LinkedHashMap<>();
+
+        public synchronized boolean ready(String reference, long now) {
+            String key = CourseLinks.assignmentKey(reference);
+            return key != null && !coolingDown(checked.get(key), now);
+        }
+
+        private static boolean coolingDown(Attempt previous, long now) {
+            return previous != null && now >= previous.at && now - previous.at < RETRY;
+        }
+
+        synchronized List<String> orderCourses(CourseLinks.Provider provider, Set<String> courses, long now) {
+            var recent = new HashMap<String, Long>();
+            for (var attempt : checked.values()) {
+                if (attempt.course != null && attempt.at <= now) recent.merge(attempt.course, attempt.at, Math::max);
+            }
+            return courses.stream().sorted(Comparator.comparingLong((String course) -> recent.getOrDefault(courseKey(provider, course), 0L))
+                    .thenComparing(Comparator.naturalOrder())).collect(Collectors.toList());
+        }
+
+        private static String courseKey(CourseLinks.Provider provider, String course) { return provider.name() + ':' + course; }
+
+        private static String courseKey(String reference) {
+            String target = CourseLinks.assignmentCourseTarget(reference);
+            if (!CourseReview.exactClass(target)) return null;
+            var provider = CourseLinks.Provider.UCAS.accepts(reference) ? CourseLinks.Provider.UCAS : CourseLinks.Provider.CHAOXING;
+            return courseKey(provider, target);
+        }
 
         public synchronized List<Request> select(List<Request> offered, int remaining, long now) {
             int limit = Math.min(remaining, LIMIT);
@@ -113,9 +144,9 @@ public final class CoursePreviews {
             for (var request : offered) {
                 String key = CourseLinks.assignmentKey(request.candidate.reference);
                 if (key == null) continue;
-                Long previous = checked.get(key);
-                if (previous != null && now >= previous && now - previous < RETRY) continue;
-                ordered.add(new Ready(request, key, previous == null ? Long.MIN_VALUE : previous));
+                var previous = checked.get(key);
+                if (coolingDown(previous, now)) continue;
+                ordered.add(new Ready(request, key, previous == null ? Long.MIN_VALUE : previous.at));
             }
             ordered.sort(Comparator.comparing((Ready ready) -> ready.request.priority).thenComparingLong(Ready::lastAttempt));
             var selected = new ArrayList<Request>(limit);
@@ -129,7 +160,7 @@ public final class CoursePreviews {
                 items.add(request.id);
                 selected.add(request);
                 checked.remove(key);
-                checked.put(key, now);
+                checked.put(key, new Attempt(now, courseKey(request.candidate.reference)));
                 if (checked.size() > 256) checked.remove(checked.keySet().iterator().next());
             }
             return List.copyOf(selected);

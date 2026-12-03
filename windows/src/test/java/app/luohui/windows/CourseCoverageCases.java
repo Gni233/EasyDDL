@@ -102,6 +102,8 @@ public final class CourseCoverageCases {
                 && priority(store, estimated) == CoursePreviews.Priority.DEADLINE && priority(store, exact) == CoursePreviews.Priority.DETAILS
                 && priority(store, submitted) == null && priority(store, done) == null,
                 "preview ordering uses the same deadline evidence as source health and excludes handled work");
+        require(store.deadlinePreviewCourses(provider, now + 2, new CoursePreviews.Attempts()).equals(List.of("876/541")),
+                "the next catalog uses the exact course with requested deadline previews");
         var target = store.deadlineTarget(missing);
         long corrected = day.atTime(18, 0).atZone(zone).toInstant().toEpochMilli();
         require(store.applyDeadline(target, new DeadlineEdit(day, corrected)), "save the user's exact deadline");

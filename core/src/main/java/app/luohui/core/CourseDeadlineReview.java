@@ -1,7 +1,9 @@
 package app.luohui.core;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.function.Predicate;
 
 /** Describes gaps in the deadlines of locally tracked assignments. */
 public final class CourseDeadlineReview {
@@ -17,7 +19,7 @@ public final class CourseDeadlineReview {
         Reason(String label) { this.label = label; }
     }
 
-    public record Gap(AgendaSelection.Ref ref, String title, Reason reason) implements AgendaReference.Item {
+    public record Gap(AgendaSelection.Ref ref, String title, Reason reason, String assignment) implements AgendaReference.Item {
         @Override public Intake.Kind kind() { return Intake.Kind.HOMEWORK; }
     }
 
@@ -36,6 +38,19 @@ public final class CourseDeadlineReview {
     }
 
     public static String caption(int count) { return count + " 项" + HEADING; }
+
+    public static List<String> previewCourses(CourseLinks.Provider provider, List<Gap> gaps, CoursePreviews.Attempts attempts,
+                                              long now, Predicate<Gap> canFill) {
+        var courses = new LinkedHashSet<String>();
+        for (var gap : gaps) {
+            if (!provider.accepts(gap.assignment())) continue;
+            String target = CourseLinks.assignmentCourseTarget(gap.assignment());
+            if (CourseReview.exactClass(target) && !courses.contains(target) && attempts.ready(gap.assignment(), now) && canFill.test(gap)) {
+                courses.add(target);
+            }
+        }
+        return attempts.orderCourses(provider, courses, now);
+    }
 
     public static AgendaReference.Choices<Gap> choices(List<Gap> gaps) {
         var choices = new ArrayList<AgendaReference.Choice<Gap>>(gaps.size());

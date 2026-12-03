@@ -35,6 +35,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,6 +72,7 @@ final class CourseDiscovery {
     private final Set<String> trackedCourses;
     private final CourseSync.NoticeReview focusedNotice;
     private final List<CourseSync.NoticeReview> noticePlans;
+    private boolean orderingCourses;
     private final LinkedHashMap<String, Course> found = new LinkedHashMap<>();
     private final Set<String> missingCourses = new HashSet<>();
     private final Set<String> supplementalCourses = new HashSet<>();
@@ -291,6 +293,7 @@ final class CourseDiscovery {
 
     private void navigate(String address, Step next) {
         if (closed) return;
+        orderingCourses = false;
         step = next;
         pageFailed = false;
         if (!provider.accepts(address) || !CourseLinks.studyPage(address) || !withinSubmittedList(address)) { failedPage(); return; }
@@ -303,11 +306,11 @@ final class CourseDiscovery {
 
     private void again(long delay) {
         main.removeCallbacks(check);
-        if (!closed && !pageFailed) main.postDelayed(check, delay);
+        if (!closed && !pageFailed && !orderingCourses) main.postDelayed(check, delay);
     }
 
     private void check() {
-        if (closed || pageFailed) return;
+        if (closed || pageFailed || orderingCourses) return;
         if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
         if (submittedList != null && !CourseChecks.canReviewReturnedList(provider, assignmentKey, submittedList.prior(),
                 submittedList.started(), System.currentTimeMillis())) { finish(State.UNAVAILABLE); return; }
@@ -467,7 +470,23 @@ final class CourseDiscovery {
                 }
             }
         }
-        advance();
+        if (pageFailed || courses.size() < 2 || !reviewedCourses.isEmpty()) {
+            advance();
+            return;
+        }
+        orderingCourses = true;
+        main.removeCallbacks(check);
+        navigation++;
+        sync.readDeadlinePreviewCourses(provider, priority -> {
+            if (closed || pageFailed || !orderingCourses) return;
+            orderingCourses = false;
+            if (!currentScope()) { finish(State.UNAVAILABLE); return; }
+            if (!priority.isEmpty()) courses.sort(Comparator.comparingInt(course -> {
+                int index = course.target() == null || supplementalCourses.contains(course.key()) ? -1 : priority.indexOf(course.target());
+                return index < 0 ? Integer.MAX_VALUE : index;
+            }));
+            advance();
+        });
     }
 
     private boolean saveRoster() {
@@ -757,7 +776,7 @@ final class CourseDiscovery {
     }
 
     private void failedPage() {
-        if (closed || pageFailed) return;
+        if (closed || pageFailed || orderingCourses) return;
         // An HTTP error can be followed by a page-finished callback for its body.
         pageFailed = true;
         main.removeCallbacks(check);

@@ -361,6 +361,18 @@ final class CourseSync {
         }
     }
 
+    void readDeadlinePreviewCourses(Provider provider, Consumer<List<String>> done) {
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            List<String> priority;
+            try (var inbox = new InboxStore(context)) {
+                priority = inbox.deadlinePreviewCourses(provider, System.currentTimeMillis(), PREVIEW_ATTEMPTS);
+            } catch (RuntimeException unavailable) { priority = List.of(); }
+            var result = priority;
+            main.post(() -> done.accept(result));
+        });
+    }
+
     boolean tracksAssignments(Intake.Rule rule, Provider provider) {
         return rule.courseHomework(provider) || !reviewCourses(rule, provider).isEmpty();
     }

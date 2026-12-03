@@ -6001,7 +6001,7 @@ public final class Workbench {
             if (!courseSync.canResume(provider) || chaoxing.assignmentOpen(provider)) continue;
             var run = new ReturnReview(request, provider, course, CourseProgress.scope(inbox.rule(), provider.core()));
             try {
-                if (!chaoxing.open(inbox.directory(), provider, true, false, true, Set.of(course), null,
+                if (!chaoxing.open(inbox.directory(), provider, true, false, true, Set.of(course), null, List.of(),
                         new ChaoxingConnect.Observer() {
                     @Override public void scan(ChaoxingConnect.Scan scan) {
                         SwingUtilities.invokeLater(() -> {
@@ -6108,7 +6108,7 @@ public final class Workbench {
             var classes = Set.of("@" + target.course());
             var run = new CourseRun(provider, !interactive, CourseRecovery.NONE, inbox.rule(), reviewed, classes, new NoticeReview(target, keys));
             try {
-                if (!chaoxing.open(inbox.directory(), provider, !interactive, false, true, classes, null, noticeObserver(run))) continue;
+                if (!chaoxing.open(inbox.directory(), provider, !interactive, false, true, classes, null, List.of(), noticeObserver(run))) continue;
             } catch (IOException unavailable) {
                 apply(() -> courseNoticeChecks.record(keys.values(), CourseNoticeChecks.Result.INCOMPLETE, now));
                 updateCourseStatus();
@@ -6249,8 +6249,10 @@ public final class Workbench {
             if (!background) {
                 journal.clear();
             }
+            var priority = catalogOnly || !reviewed.isEmpty() ? List.<String>of()
+                    : inbox.deadlinePreviewCourses(provider.core(), System.currentTimeMillis(), previewAttempts);
             if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, !reviewed.isEmpty(), tracked,
-                    checkpoint, new ChaoxingConnect.Observer() {
+                    checkpoint, priority, new ChaoxingConnect.Observer() {
                 @Override public void catalog(String term, List<CourseRoster.Card> cards) {
                     onCourseEvent(run, () -> {
                         if (provider != Provider.UCAS) return;

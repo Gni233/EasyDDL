@@ -221,9 +221,15 @@ final class DesktopInbox {
             var reason = CourseDeadlineReview.reason(effectiveDeadline(item, roster), item.attention && item.correctedDeadline() == null);
             if (reason == null || HomeworkMerge.noticeEnvelope(item)) continue;
             var ref = itemRef(item);
-            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, item.title, reason));
+            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, item.title, reason, item.link));
         }
         return gaps;
+    }
+
+    List<String> deadlinePreviewCourses(CourseLinks.Provider provider, long now, CoursePreviews.Attempts attempts) {
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        return CourseDeadlineReview.previewCourses(provider, courseDeadlineGaps(provider, now), attempts, now,
+                gap -> workPreviewPriority(gap.ref().id(), CourseLinks.assignmentKey(gap.assignment()), roster) == CoursePreviews.Priority.DEADLINE);
     }
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();

@@ -19,6 +19,7 @@ public final class DeadlineBasisCases {
 
     public static void main(String[] args) throws Exception {
         prioritizeDeadlinePreviews();
+        rotateCoursesWithUnresolvedDeadlines();
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
         var group = original(TITLE + "\n截止时间：12月1日 20:00", NEXT, QQ, "group-clock");
         var merged = explain(course, group);
@@ -136,6 +137,28 @@ public final class DeadlineBasisCases {
     private static CoursePreviews.Request preview(int id, CoursePreviews.Priority priority) {
         String reference = "https://mooc.mooc.ucas.edu.cn/work/task?courseId=17&clazzId=21&workId=" + id;
         return new CoursePreviews.Request(id, CoursePreviews.candidate(reference, reference.replace("/task", "/detail")), priority);
+    }
+
+    private static void rotateCoursesWithUnresolvedDeadlines() {
+        var attempts = new CoursePreviews.Attempts();
+        var provider = CourseLinks.Provider.UCAS;
+        var first = preview(51, CoursePreviews.Priority.DEADLINE);
+        String again = preview(52, CoursePreviews.Priority.DEADLINE).candidate().reference();
+        String other = preview(53, CoursePreviews.Priority.DEADLINE).candidate().reference().replace("courseId=17", "courseId=18");
+        String incomplete = other.replace("&clazzId=21", "").replace("courseId=18", "courseId=19");
+        String external = other.replace("mooc.mooc.ucas.edu.cn", "mooc1.chaoxing.com").replace("courseId=18", "courseId=20");
+        var gaps = List.of(gap(first.candidate().reference()), gap(again), gap(other), gap(incomplete), gap(external));
+        check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST, gap -> true).equals(List.of("17/21", "18/21")),
+                "catalog ordering uses only exact targets on the selected platform");
+        attempts.select(List.of(first), 1, FIRST);
+        check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST + 1, gap -> true).equals(List.of("18/21", "17/21")),
+                "the course without a prior attempt goes ahead even if the first course has another untried gap");
+        check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST + 1, gap -> !again.equals(gap.assignment())).equals(List.of("18/21")),
+                "a course whose only eligible assignment is cooling down waits for another run");
+    }
+
+    private static CourseDeadlineReview.Gap gap(String address) {
+        return new CourseDeadlineReview.Gap(new AgendaSelection.Ref(1, address), TITLE, CourseDeadlineReview.Reason.MISSING, address);
     }
 
     private static void structuredCourseDetail(HomeworkDates.Evidence dateOnly, HomeworkDates.Evidence countdown,

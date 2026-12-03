@@ -241,9 +241,16 @@ final class InboxStore extends SQLiteOpenHelper {
             var reason = CourseDeadlineReview.reason(effectiveDeadline(entry, rules, roster), entry.attention() && entry.correctedDeadline() == null);
             if (reason == null || compoundOnlyAssignment(database, entry)) continue;
             var ref = itemRef(entry.id());
-            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, entry.title(), reason));
+            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, entry.title(), reason, entry.link()));
         }
         return gaps;
+    }
+
+    List<String> deadlinePreviewCourses(CourseLinks.Provider provider, long now, CoursePreviews.Attempts attempts) {
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        return CourseDeadlineReview.previewCourses(provider, courseDeadlineGaps(provider, now), attempts, now,
+                gap -> workPreviewPriority(gap.ref().id(), CourseLinks.assignmentKey(gap.assignment()), rules, roster) == CoursePreviews.Priority.DEADLINE);
     }
 
     @Override public void onOpen(SQLiteDatabase database) {
