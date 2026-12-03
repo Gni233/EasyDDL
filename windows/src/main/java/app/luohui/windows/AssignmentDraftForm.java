@@ -11,20 +11,27 @@ import java.awt.dnd.DropTargetAdapter;
 import java.awt.dnd.DropTargetDropEvent;
 import java.awt.dnd.DropTargetDragEvent;
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
 import javax.swing.JFileChooser;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 
 import static app.luohui.windows.Theme.*;
 
 /** A local starting point for composing an answer before opening the official form. */
 final class AssignmentDraftForm extends JPanel {
-    record Draft(String text, List<String> files) {}
+    record Draft(String text, List<String> files) {
+        Draft { files = List.copyOf(files); }
+        boolean empty() { return text.isEmpty() && files.isEmpty(); }
+    }
 
     private static final String HINT = "输入答案或拖入附件";
     private final javax.swing.JTextArea answer = new javax.swing.JTextArea(5, 35) {
@@ -41,7 +48,13 @@ final class AssignmentDraftForm extends JPanel {
     };
     private final JPanel attachments = column(SURFACE);
     private final LinkedHashSet<Path> files = new LinkedHashSet<>();
+    private final JButton addFile;
+    private final JButton send;
     private Runnable finish;
+    private Runnable changed;
+    private boolean loading;
+    private boolean restoring;
+    private long revision;
 
     AssignmentDraftForm() {
         super(new BorderLayout(0, 8));
@@ -57,6 +70,11 @@ final class AssignmentDraftForm extends JPanel {
         answer.setLineWrap(true);
         answer.setWrapStyleWord(true);
         answer.setBorder(BorderFactory.createEmptyBorder(9, 10, 9, 10));
+        answer.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent event) { edited(); }
+            @Override public void removeUpdate(DocumentEvent event) { edited(); }
+            @Override public void changedUpdate(DocumentEvent event) { edited(); }
+        });
         var box = new JScrollPane(answer);
         box.setBorder(BorderFactory.createLineBorder(EDGE));
         box.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
@@ -64,20 +82,22 @@ final class AssignmentDraftForm extends JPanel {
         Theme.add(contents, box, 7);
         Theme.add(contents, attachments, 4);
         var actions = row(SURFACE, FlowLayout.LEFT);
-        actions.add(button("添加附件", false, event -> chooseFiles()));
-        actions.add(button("暂存或提交", true, event -> { if (finish != null) finish.run(); }));
+        addFile = button("添加附件", false, event -> chooseFiles());
+        send = button("暂存或提交", true, event -> { if (finish != null) finish.run(); });
+        actions.add(addFile);
+        actions.add(send);
         Theme.add(contents, actions, 0);
         Theme.add(contents, label("暂存或提交时打开课程平台确认。", 12, MUTED, false), 0);
         add(contents, BorderLayout.CENTER);
         if (!GraphicsEnvironment.isHeadless()) {
             new DropTarget(answer, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
                 @Override public void dragOver(DropTargetDragEvent event) {
-                    if (event.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) event.acceptDrag(DnDConstants.ACTION_COPY);
+                    if (!loading && event.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) event.acceptDrag(DnDConstants.ACTION_COPY);
                     else event.rejectDrag();
                 }
 
                 @Override public void drop(DropTargetDropEvent event) {
-                    if (!event.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) { event.rejectDrop(); return; }
+                    if (loading || !event.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) { event.rejectDrop(); return; }
                     event.acceptDrop(DnDConstants.ACTION_COPY);
                     try {
                         var dropped = (List<?>) event.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
@@ -92,15 +112,36 @@ final class AssignmentDraftForm extends JPanel {
     }
 
     void action(Runnable action) { finish = action; }
+    void onChange(Runnable action) { changed = action; }
+    long revision() { return revision; }
+    boolean loading() { return loading; }
+
+    void loading(boolean busy) {
+        loading = busy;
+        answer.setEditable(!busy);
+        addFile.setEnabled(!busy);
+        send.setEnabled(!busy);
+    }
+
     boolean dirty() { return !answer.getText().isEmpty() || !files.isEmpty(); }
 
     Draft draft() { return new Draft(answer.getText(), files.stream().map(Path::toString).toList()); }
 
-    void transferred(Draft value) {
-        if (!draft().equals(value)) return;
-        answer.setText("");
-        files.clear();
-        showFiles();
+    void restore(Draft value) {
+        restoring = true;
+        try {
+            answer.setText(value.text());
+            files.clear();
+            value.files().stream().map(Path::of).forEach(files::add);
+            revision++;
+            showFiles();
+        } finally { restoring = false; }
+    }
+
+    private void edited() {
+        if (restoring) return;
+        revision++;
+        if (changed != null) changed.run();
     }
 
     private void chooseFiles() {
@@ -111,8 +152,12 @@ final class AssignmentDraftForm extends JPanel {
     }
 
     private void include(List<File> selected) {
-        for (var file : selected) if (file.isFile()) files.add(file.toPath().toAbsolutePath().normalize());
-        showFiles();
+        boolean added = false;
+        for (var file : selected) if (file.isFile()) added |= files.add(file.toPath().toAbsolutePath().normalize());
+        if (added) {
+            showFiles();
+            edited();
+        }
     }
 
     private void showFiles() {
@@ -120,8 +165,13 @@ final class AssignmentDraftForm extends JPanel {
         for (var file : files) {
             var line = new JPanel(new BorderLayout(8, 0));
             line.setBackground(SURFACE);
-            line.add(label(file.getFileName().toString(), 12, INK, false), BorderLayout.CENTER);
-            line.add(button("移除", false, event -> { files.remove(file); showFiles(); }), BorderLayout.EAST);
+            boolean available = Files.isRegularFile(file);
+            line.add(label(file.getFileName() + (available ? "" : " · 原文件不可用"), 12, available ? INK : MUTED, false), BorderLayout.CENTER);
+            line.add(button("移除", false, event -> {
+                files.remove(file);
+                showFiles();
+                edited();
+            }), BorderLayout.EAST);
             Theme.add(attachments, line, 3);
         }
         revalidate();

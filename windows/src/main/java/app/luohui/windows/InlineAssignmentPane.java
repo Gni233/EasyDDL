@@ -17,7 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
@@ -34,6 +37,14 @@ final class InlineAssignmentPane extends JPanel {
     private final Consumer<String> message;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private final Map<String, AssignmentDraftForm> drafts = new LinkedHashMap<>();
+    private final DesktopAssignmentDrafts local;
+    private final java.util.concurrent.ExecutorService draftIo = Executors.newSingleThreadExecutor(
+            Thread.ofVirtual().name("easyddl-assignment-drafts").factory());
+    private record Write(AssignmentDraftForm.Draft value) {}
+    private final Map<String, Write> pendingWrites = new LinkedHashMap<>();
+    private final Map<String, Write> latestWrites = new LinkedHashMap<>();
+    private final Timer autosave = new Timer(350, event -> flushDrafts(null));
+    private boolean closing;
     private final CardLayout cards = new CardLayout();
     private final Canvas form = new Canvas();
     private final JLabel caption = Theme.label("", 14, Theme.INK, true);
@@ -46,6 +57,7 @@ final class InlineAssignmentPane extends JPanel {
         this.directory = directory;
         this.zone = zone;
         this.message = message;
+        local = new DesktopAssignmentDrafts(directory);
         setLayout(cards);
         add(details, "summary");
         var work = new JPanel(new BorderLayout() {
@@ -70,6 +82,7 @@ final class InlineAssignmentPane extends JPanel {
         add(work, "assignment");
 
         resize.setRepeats(false);
+        autosave.setRepeats(false);
         form.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resize.restart(); }
             @Override public void componentMoved(ComponentEvent event) { resize.restart(); }
@@ -98,6 +111,8 @@ final class InlineAssignmentPane extends JPanel {
                 Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
         String key = CourseLinks.assignmentKey(link);
         if (key == null) { summary(); return false; }
+        var summaryDraft = drafts.get(key);
+        if (summaryDraft != null && summaryDraft.loading()) return false;
         if (active != null && active.key.equals(key)) return true;
         transmit(active, "hide");
         active = null;
@@ -122,11 +137,13 @@ final class InlineAssignmentPane extends JPanel {
         }
         active = session;
         send(session, "show");
-        var form = drafts.get(key);
-        if (active == session && form != null && form.dirty() && session.transfer == null) {
-            var draft = form.draft();
-            session.transfer = draft;
-            String json = new org.json.JSONObject().put("text", draft.text()).put("files", new org.json.JSONArray(draft.files())).toString();
+        if (active == session && summaryDraft != null && summaryDraft.dirty() && session.transfer == null) {
+            flushDrafts(null);
+            var transfer = new DraftTransfer(UUID.randomUUID().toString(), summaryDraft.revision(), summaryDraft.draft());
+            session.transfer = transfer;
+            var draft = transfer.value();
+            String json = new org.json.JSONObject().put("id", transfer.id()).put("text", draft.text())
+                    .put("files", new org.json.JSONArray(draft.files())).toString();
             send(session, "draft " + java.util.Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8)));
         }
         resize.restart();
@@ -136,19 +153,86 @@ final class InlineAssignmentPane extends JPanel {
     void followSelection(String link) {
         selectedKey = CourseLinks.assignmentKey(link);
         if (active != null && !active.key.equals(selectedKey)) summary();
-        drafts.entrySet().removeIf(entry -> !entry.getKey().equals(selectedKey) && !entry.getValue().dirty());
+        drafts.entrySet().removeIf(entry -> !entry.getKey().equals(selectedKey) && !entry.getValue().dirty()
+                && !entry.getValue().loading() && !pendingWrites.containsKey(entry.getKey()));
     }
 
     AssignmentDraftForm localDraft(String link, Runnable action) {
         String key = CourseLinks.assignmentKey(link);
-        var draft = drafts.computeIfAbsent(key, ignored -> new AssignmentDraftForm());
+        var draft = drafts.computeIfAbsent(key, this::openDraft);
         draft.action(action);
         return draft;
     }
 
     boolean hasLocalDraft(String link) {
-        var entry = drafts.get(CourseLinks.assignmentKey(link));
-        return entry != null && entry.dirty();
+        String key = CourseLinks.assignmentKey(link);
+        if (key == null) return false;
+        var entry = drafts.get(key);
+        return entry == null ? local.exists(key) : entry.dirty() || entry.loading();
+    }
+
+    private AssignmentDraftForm openDraft(String key) {
+        var draft = new AssignmentDraftForm();
+        draft.onChange(() -> {
+            queueDraft(key, new Write(draft.draft()));
+            if (!closing) autosave.restart();
+        });
+        if (!local.exists(key)) return draft;
+        draft.loading(true);
+        draftIo.execute(() -> {
+            try {
+                var recovered = local.read(key);
+                SwingUtilities.invokeLater(() -> {
+                    if (drafts.get(key) != draft) return;
+                    draft.restore(recovered);
+                    draft.loading(false);
+                });
+            } catch (IOException | InterruptedException unavailable) {
+                SwingUtilities.invokeLater(() -> {
+                    if (drafts.get(key) != draft) return;
+                    drafts.remove(key);
+                    message.accept("暂时无法读取本机草稿，可以重新打开这项作业。");
+                });
+            }
+        });
+        return draft;
+    }
+
+    private void queueDraft(String key, Write write) {
+        latestWrites.put(key, write);
+        pendingWrites.put(key, write);
+    }
+
+    private void flushDrafts(Consumer<Boolean> complete) {
+        autosave.stop();
+        if (pendingWrites.isEmpty() && complete == null) return;
+        var batch = new LinkedHashMap<>(pendingWrites);
+        pendingWrites.clear();
+        draftIo.execute(() -> {
+            var failed = new LinkedHashMap<String, Write>();
+            for (var entry : batch.entrySet()) {
+                try { local.save(entry.getKey(), entry.getValue().value()); }
+                catch (IOException | InterruptedException unavailable) { failed.put(entry.getKey(), entry.getValue()); }
+            }
+            SwingUtilities.invokeLater(() -> {
+                for (var entry : batch.entrySet()) if (!failed.containsKey(entry.getKey())) latestWrites.remove(entry.getKey(), entry.getValue());
+                failed.entrySet().removeIf(entry -> latestWrites.get(entry.getKey()) != entry.getValue());
+                pendingWrites.putAll(failed);
+                if (!failed.isEmpty()) message.accept("本机作答草稿暂时无法保存。");
+                if (complete != null) complete.accept(failed.isEmpty());
+            });
+        });
+    }
+
+    void discard(String link) {
+        String key = CourseLinks.assignmentKey(link);
+        if (key == null) return;
+        var form = drafts.remove(key);
+        var session = sessions.get(key);
+        if (session != null) remove(session);
+        if (form == null && !local.exists(key) && !pendingWrites.containsKey(key)) return;
+        queueDraft(key, new Write(new AssignmentDraftForm.Draft("", List.of())));
+        flushDrafts(null);
     }
 
     void showing(boolean visible) {
@@ -163,10 +247,20 @@ final class InlineAssignmentPane extends JPanel {
                 || confirm("返回这项作业后可以继续编辑当前草稿。", "离开作答页");
     }
 
-    boolean confirmExit(boolean separateWindowDirty) {
-        return !separateWindowDirty && sessions.values().stream().noneMatch(session -> session.dirty)
-                && drafts.values().stream().noneMatch(AssignmentDraftForm::dirty)
-                || confirm("退出 EasyDDL 会丢失尚未保存的答案和附件。", "退出 EasyDDL");
+    void requestExit(boolean separateWindowDirty, Runnable exit) {
+        if (closing) return;
+        if ((separateWindowDirty || sessions.values().stream().anyMatch(session -> session.dirty))
+                && !confirm("事项摘要里的草稿会保留。课程页里尚未保存的编辑会随窗口关闭而丢失。", "退出 EasyDDL")) return;
+        closing = true;
+        finishExit(exit);
+    }
+
+    private void finishExit(Runnable exit) {
+        flushDrafts(saved -> {
+            if (!saved) closing = false;
+            else if (!pendingWrites.isEmpty()) finishExit(exit);
+            else exit.run();
+        });
     }
 
     private boolean confirm(String explanation, String leave) {
@@ -188,22 +282,27 @@ final class InlineAssignmentPane extends JPanel {
             try {
                 ChaoxingConnect.readAssignmentOutput(link, zone, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
                     if (sessions.get(session.key) != session) return;
-                    switch (event) {
+                    int delimiter = event.indexOf('\t');
+                    String kind = delimiter < 0 ? event : event.substring(0, delimiter);
+                    String id = delimiter < 0 ? "" : event.substring(delimiter + 1);
+                    switch (kind) {
                         case "WORK_READY" -> { if (active == session) message.accept(""); }
                         case "WORK_LOGIN" -> { if (active == session) message.accept("请在作答区内完成课程平台登录。"); }
                         case "WORK_RETURN" -> pending.run();
                         case "WORK_DRAFT_DIRTY" -> session.dirty = true;
                         case "WORK_DRAFT_CLEAN" -> session.dirty = false;
                         case "WORK_NATIVE_DRAFT_READY" -> {
-                            var draft = drafts.get(session.key);
-                            if (draft != null && session.transfer != null) draft.transferred(session.transfer);
-                            session.transfer = null;
-                            if (active == session) message.accept("草稿已带入，请在作答页确认暂存或提交。");
+                            if (session.transfer != null && session.transfer.id().equals(id) && active == session) {
+                                message.accept("草稿已带入，请在作答页确认暂存或提交。");
+                            }
                         }
                         case "WORK_NATIVE_DRAFT_UNAVAILABLE" -> {
-                            session.transfer = null;
-                            if (active == session) message.accept("当前作答页需要先核对题目或已有答案。事项摘要里的草稿已保留。");
+                            if (session.transfer != null && session.transfer.id().equals(id)) {
+                                session.transfer = null;
+                                if (active == session) message.accept("当前作答页需要先核对题目或已有答案。事项摘要里的草稿已保留。");
+                            }
                         }
+                        case "WORK_NATIVE_DRAFT_CONFIRMED" -> confirmDraft(session, id);
                         case "WORK_STALE" -> {
                             if (active == session) message.accept("作业入口需要更新，可以同步课程后重试。");
                             remove(session);
@@ -216,6 +315,26 @@ final class InlineAssignmentPane extends JPanel {
                 }));
             } finally {
                 SwingUtilities.invokeLater(() -> failed(session));
+            }
+        });
+    }
+
+    private void confirmDraft(Session session, String id) {
+        var transfer = session.transfer;
+        if (transfer == null || !transfer.id().equals(id)) return;
+        session.transfer = null;
+        var draft = drafts.get(session.key);
+        if (draft == null || draft.revision() != transfer.revision()) return;
+        flushDrafts(null);
+        draftIo.execute(() -> {
+            try {
+                if (local.retire(session.key, transfer.value())) SwingUtilities.invokeLater(() -> {
+                    if (drafts.get(session.key) == draft && draft.revision() == transfer.revision()) {
+                        draft.restore(new AssignmentDraftForm.Draft("", List.of()));
+                    }
+                });
+            } catch (IOException | InterruptedException unavailable) {
+                SwingUtilities.invokeLater(() -> message.accept("已确认的本机草稿暂时无法清理。"));
             }
         });
     }
@@ -234,7 +353,11 @@ final class InlineAssignmentPane extends JPanel {
 
     private void failed(Session session) {
         if (sessions.get(session.key) != session) return;
-        if (active == session) message.accept(session.dirty ? "内嵌作答已中断，未保存的草稿已丢失。" : "内嵌作答已中断，可以在新窗口打开。");
+        if (active == session) {
+            var draft = drafts.get(session.key);
+            message.accept(draft != null && draft.dirty() ? "内嵌作答已中断。事项摘要保留了本机草稿。"
+                    : session.dirty ? "内嵌作答已中断，课程页里未保存的编辑已丢失。" : "内嵌作答已中断，可以在新窗口打开。");
+        }
         remove(session);
     }
 
@@ -252,6 +375,8 @@ final class InlineAssignmentPane extends JPanel {
         active = null;
         sessions.values().forEach(InlineAssignmentPane::closeInput);
         sessions.clear();
+        flushDrafts(null);
+        draftIo.shutdown();
         drafts.clear();
     }
 
@@ -264,11 +389,13 @@ final class InlineAssignmentPane extends JPanel {
         final String key;
         final Process process;
         boolean dirty;
-        AssignmentDraftForm.Draft transfer;
+        DraftTransfer transfer;
 
         Session(String key, Process process) {
             this.key = key;
             this.process = process;
         }
     }
+
+    private record DraftTransfer(String id, long revision, AssignmentDraftForm.Draft value) {}
 }

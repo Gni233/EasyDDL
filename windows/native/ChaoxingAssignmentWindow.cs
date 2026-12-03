@@ -210,6 +210,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         bool draftDirty = false;
         Uri draftPage = null;
         ulong? draftNavigation = null;
+        string transferredDraft = null;
         bool returning = false;
         bool openedAssignment = false;
         ulong? assignmentNavigation = null;
@@ -226,20 +227,30 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     || !assignmentCurrent(draftNavigation.Value, draftPage)) return;
                 string payload = pendingDraft;
                 pendingDraft = null;
+                var draft = ReadDraft(payload);
+                if (draft == null) return;
                 var page = draftPage;
                 ulong navigation = draftNavigation.Value;
-                bool accepted = await TransferDraft(view, "window.easyDdlNativeDraft_" + draftToken, payload,
+                transferredDraft = draft.id;
+                bool accepted = await TransferDraft(view, "window.easyDdlNativeDraft_" + draftToken, draft,
                     () => assignmentCurrent(navigation, page));
-                if (!IsDisposed) Console.WriteLine(accepted ? "WORK_NATIVE_DRAFT_READY" : "WORK_NATIVE_DRAFT_UNAVAILABLE");
+                if (!accepted && transferredDraft == draft.id) transferredDraft = null;
+                if (!IsDisposed) Console.WriteLine((accepted ? "WORK_NATIVE_DRAFT_READY" : "WORK_NATIVE_DRAFT_UNAVAILABLE") + "\t" + draft.id);
             };
         }
         view.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (IsDisposed || returning || draftPage == null || args.Source != draftPage.AbsoluteUri
-                || view.Source != draftPage.AbsoluteUri) return;
+                || !draftNavigation.HasValue || !assignmentCurrent(draftNavigation.Value, draftPage)) return;
             string status;
             try { status = args.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
+            if (transferredDraft != null && status == draftToken + ":confirmed:" + transferredDraft)
+            {
+                Console.WriteLine("WORK_NATIVE_DRAFT_CONFIRMED\t" + transferredDraft);
+                transferredDraft = null;
+                return;
+            }
             if (status != draftToken + ":dirty" && status != draftToken + ":clean") return;
             draftDirty = status.EndsWith(":dirty", StringComparison.Ordinal);
             Console.WriteLine(draftDirty ? "WORK_DRAFT_DIRTY" : "WORK_DRAFT_CLEAN");
@@ -257,6 +268,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
             }
             if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && ChaoxingWorkLinks.IsProvider(uri))
             {
+                if (assignmentNavigation != args.NavigationId)
+                {
+                    if (transferredDraft != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + transferredDraft);
+                    transferredDraft = null;
+                }
                 assignmentNavigation = args.NavigationId;
                 return;
             }
@@ -434,16 +450,29 @@ internal sealed class ChaoxingAssignmentWindow : Form
         Console.WriteLine("WORK_READY");
     }
 
-    private static async Task<bool> TransferDraft(CoreWebView2 view, string function, string encoded, Func<bool> current)
+    private static NativeDraft ReadDraft(string encoded)
     {
-        var json = new JavaScriptSerializer();
+        try
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var draft = json.Deserialize<NativeDraft>(Encoding.UTF8.GetString(Convert.FromBase64String(encoded)));
+            Guid id;
+            return draft != null && Guid.TryParseExact(draft.id, "D", out id) && draft.text != null && draft.files != null ? draft : null;
+        }
+        catch (ArgumentException) { return null; }
+        catch (FormatException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static async Task<bool> TransferDraft(CoreWebView2 view, string function, NativeDraft draft, Func<bool> current)
+    {
+        var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         string objectId = null;
         try
         {
-            var draft = json.Deserialize<NativeDraft>(Encoding.UTF8.GetString(Convert.FromBase64String(encoded)));
-            if (draft == null || draft.text == null || draft.files == null || Array.Exists(draft.files, path => !File.Exists(path))) return false;
+            if (Array.Exists(draft.files, path => !File.Exists(path))) return false;
             string text = json.Serialize(draft.text);
-            string apply = function + "('apply'," + text + "," + draft.files.Length + ")";
+            string apply = function + "('apply'," + text + "," + draft.files.Length + "," + json.Serialize(draft.id) + ")";
             for (int attempt = 0; attempt < 12 && current(); attempt++)
             {
                 if (draft.files.Length != 0)
@@ -482,6 +511,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private sealed class NativeDraft
     {
         public NativeDraft() { }
+        public string id { get; set; }
         public string text { get; set; }
         public string[] files { get; set; }
     }

@@ -17,6 +17,7 @@ internal static class LuohuiBridge
 {
     private const int NoPackage = 15700;
     private static readonly byte[] KeyEntropy = Encoding.UTF8.GetBytes("Luohui.Windows.Model.v1");
+    private static readonly byte[] DraftEntropy = Encoding.UTF8.GetBytes("EasyDDL.Windows.AssignmentDraft.v1");
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetCurrentPackageFullName(ref uint length, StringBuilder packageName);
@@ -41,9 +42,13 @@ internal static class LuohuiBridge
                 return 0;
             }
             if (args.Length == 2 && args[0] == "key-read")
-                return ReadKey(args[1]);
+                return ReadProtected(args[1], KeyEntropy, 16384);
             if (args.Length == 2 && args[0] == "key-write")
                 return WriteKey(args[1]);
+            if (args.Length == 2 && args[0] == "draft-read")
+                return ReadProtected(args[1], DraftEntropy, long.MaxValue);
+            if (args.Length == 2 && args[0] == "draft-write")
+                return WriteProtected(args[1], DraftEntropy, Console.In.ReadToEnd());
             if ((args.Length == 3 || args.Length == 4 && args[3] == "apps") && args[0] == "watch" &&
                 (args[2] == "ask" || args[2] == "quiet" || args[2] == "ask-live" || args[2] == "quiet-live"))
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2].StartsWith("ask", StringComparison.Ordinal),
@@ -103,14 +108,14 @@ internal static class LuohuiBridge
         }
     }
 
-    private static int ReadKey(string path)
+    private static int ReadProtected(string path, byte[] entropy, long maximum)
     {
         if (!File.Exists(path))
             return 0;
-        byte[] encoded = File.ReadAllBytes(path);
-        if (encoded.Length > 16384)
+        if (new FileInfo(path).Length > maximum)
             return 2;
-        byte[] clear = ProtectedData.Unprotect(encoded, KeyEntropy, DataProtectionScope.CurrentUser);
+        byte[] encoded = File.ReadAllBytes(path);
+        byte[] clear = ProtectedData.Unprotect(encoded, entropy, DataProtectionScope.CurrentUser);
         try
         {
             Console.Write(Encoding.UTF8.GetString(clear));
@@ -128,6 +133,11 @@ internal static class LuohuiBridge
         string secret = Console.In.ReadToEnd();
         if (secret.Length > 2048 || secret.IndexOf('\n') >= 0 || secret.IndexOf('\r') >= 0)
             return 2;
+        return WriteProtected(path, KeyEntropy, secret);
+    }
+
+    private static int WriteProtected(string path, byte[] entropy, string secret)
+    {
         byte[] clear = Encoding.UTF8.GetBytes(secret);
         try
         {
@@ -135,7 +145,7 @@ internal static class LuohuiBridge
             string temporary = path + "." + Guid.NewGuid().ToString("N");
             try
             {
-                File.WriteAllBytes(temporary, ProtectedData.Protect(clear, KeyEntropy, DataProtectionScope.CurrentUser));
+                File.WriteAllBytes(temporary, ProtectedData.Protect(clear, entropy, DataProtectionScope.CurrentUser));
                 if (File.Exists(path))
                     File.Replace(temporary, path, null);
                 else

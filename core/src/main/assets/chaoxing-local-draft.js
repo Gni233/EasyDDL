@@ -186,7 +186,7 @@
         return transfer.result;
     }});
     if (window.chrome && window.chrome.webview) {
-        Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count) => {
+        Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count, id) => {
             const connected = connectedDrafts();
             if (connected.length !== 1) return null;
             const draft = connected[0];
@@ -205,6 +205,7 @@
             const files = draft.bridgePicker ? draft.bridgePicker.files : [];
             if (action !== 'apply' || files.length !== count) return false;
             if (text) draft.input.value = text;
+            if (id) deliveredSummary = {id, draft};
             addFiles(draft, files);
             if (draft.bridgePicker) draft.bridgePicker.value = '';
             draft.input.scrollIntoView({block: 'nearest'});
@@ -517,7 +518,10 @@
         for (const value of current.sent) {
             const {draft, text, files, markup} = value;
             if (matched) {
-                if (deliveredSummary && deliveredSummary.draft === draft) confirmedSummary = deliveredSummary.id;
+                if (deliveredSummary && deliveredSummary.draft === draft && confirmedSummary !== deliveredSummary.id) {
+                    confirmedSummary = deliveredSummary.id;
+                    if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(token + ':confirmed:' + confirmedSummary);
+                }
                 draft.baseline = text;
                 draft.markup = markup;
                 draft.textSent = false;

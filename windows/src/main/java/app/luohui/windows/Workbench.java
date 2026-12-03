@@ -451,7 +451,7 @@ public final class Workbench {
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
-                if (inlineAssignment.confirmExit(chaoxing.hasUnsavedAssignment())) frame.dispose();
+                inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), frame::dispose);
             }
         });
         watchGitHubReturn(frame);
@@ -2065,6 +2065,7 @@ public final class Workbench {
         if (ask("删除这项信息？", "这项信息及其来源原文会从本机移除。", "删除")) {
             apply(() -> {
                 inbox.delete(item.id());
+                if (item.kind() == Kind.HOMEWORK) inlineAssignment.discard(item.link());
                 if (updateReview != null) returnToUpdates();
                 else render(-1);
             });

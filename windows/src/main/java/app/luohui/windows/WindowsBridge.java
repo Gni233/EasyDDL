@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 final class WindowsBridge {
@@ -88,6 +90,44 @@ final class WindowsBridge {
             result(process);
         } finally {
             Arrays.fill(content, (byte) 0);
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    static String readDraft(Path file) throws IOException, InterruptedException {
+        return draftCommand("draft-read", file, "");
+    }
+
+    static void writeDraft(Path file, String value) throws IOException, InterruptedException {
+        draftCommand("draft-write", file, value);
+    }
+
+    private static String draftCommand(String operation, Path file, String value) throws IOException, InterruptedException {
+        var process = start(operation, file.toString());
+        var written = new FutureTask<Void>(() -> {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            try (var input = process.getOutputStream()) { input.write(bytes); }
+            finally { Arrays.fill(bytes, (byte) 0); }
+            return null;
+        });
+        var received = new FutureTask<String>(() -> {
+            try (var output = process.getInputStream()) {
+                byte[] bytes = output.readAllBytes();
+                try { return new String(bytes, StandardCharsets.UTF_8); }
+                finally { Arrays.fill(bytes, (byte) 0); }
+            }
+        });
+        try {
+            Thread.startVirtualThread(written);
+            Thread.startVirtualThread(received);
+            if (!process.waitFor(8, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                throw new IOException("Windows 暂时无法访问本机作答草稿。");
+            }
+            written.get();
+            return received.get();
+        } catch (ExecutionException unavailable) {
+            throw new IOException("Windows 暂时无法访问本机作答草稿。", unavailable.getCause());
+        } finally {
             if (process.isAlive()) process.destroyForcibly();
         }
     }
