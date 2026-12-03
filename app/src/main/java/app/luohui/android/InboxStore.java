@@ -3390,7 +3390,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private static boolean compoundChat(Evidence original) {
-        return !original.web() && ChatGroups.supports(original.source()) && HomeworkNoticeParts.hasDistinctHeadings(original.body());
+        return !original.web() && ChatGroups.supports(original.source()) && HomeworkNoticeParts.isCombinedNotice(original.body());
     }
 
     private static boolean compoundOnlyAssignment(SQLiteDatabase database, Entry entry) {

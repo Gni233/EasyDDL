@@ -270,7 +270,7 @@ public final class HomeworkDates {
 
     private static boolean combinedChat(Evidence original) {
         return (original.source() == ItemRules.Source.QQ || original.source() == ItemRules.Source.WECHAT)
-                && HomeworkNoticeParts.hasDistinctHeadings(original.body());
+                && HomeworkNoticeParts.isCombinedNotice(original.body());
     }
 
     private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {

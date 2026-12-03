@@ -2,10 +2,15 @@ package app.luohui.core;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 public final class CourseLinks {
     public static final String CHAOXING = "https://i.chaoxing.com/";
@@ -160,6 +165,34 @@ public final class CourseLinks {
         boolean sameCourseRecord = sharedAssigned(left, right, "workrelationid") || sharedAssigned(left, right, "answerid")
                 || sharedAssigned(left, right, "workanswerid");
         return sameCourseRecord || stableWork ? 1 : 0;
+    }
+
+    static List<String> distinctAssignments(Collection<String> keys) {
+        if (keys.size() < 2) return List.copyOf(keys);
+        var constraints = new LinkedHashMap<String, Map<String, String>>();
+        for (String key : keys) {
+            var fields = assignmentFields(key.substring(key.indexOf('|') + 1));
+            fields.entrySet().removeIf(field -> (field.getKey().equals("answerid") || field.getKey().equals("workanswerid"))
+                    && unassigned(field.getValue()));
+            constraints.put(key, fields);
+        }
+        var specific = keys.stream().filter(key -> {
+            var fields = constraints.get(key);
+            return constraints.entrySet().stream().noneMatch(other -> other.getValue().size() > fields.size()
+                    && other.getValue().entrySet().containsAll(fields.entrySet()) && assignmentMatch(key, other.getKey()) > 0);
+        }).collect(Collectors.toList());
+
+        var distinct = new ArrayList<String>();
+        var neighborhoods = new HashSet<BitSet>();
+        for (String key : specific) {
+            var matches = new BitSet(specific.size());
+            for (int index = 0; index < specific.size(); index++) {
+                if (assignmentMatch(key, specific.get(index)) > 0) matches.set(index);
+            }
+            // Two variants with different matches must survive. A broad link cannot stand for conflicting answers.
+            if (neighborhoods.add(matches)) distinct.add(key);
+        }
+        return distinct;
     }
 
     public static boolean matchesAssignment(String key, Collection<String> references) {

@@ -72,7 +72,41 @@ public final class ChatHistoryIdentityCases {
         require(item.evidence().stream().anyMatch(evidence -> evidence.body().equals(earlier) && evidence.time() == stamp(lateTime)),
                 "use the original time for the delayed message");
         legacyMultipart(inbox.rule(), time);
+        separateAnswers(inbox.rule(), time);
         System.out.println("PASS chat original identity, legacy replay, delayed messages, group scope and formal receipt");
+    }
+
+    private static void separateAnswers(Intake.Rule rule, LocalDateTime time) throws Exception {
+        var file = Files.createTempDirectory("chat-answer-links-").resolve("inbox.properties");
+        var inbox = new DesktopInbox(file, ZONE);
+        inbox.saveRule(rule);
+        String broad = WORK + "&answerId=0";
+        String first = WORK + "&answerId=41";
+        String second = WORK + "&answerId=42";
+        long sent = stamp(time);
+        String unsplit = "第3次作业：截止明天 20:00\n" + broad + '\n' + first + '\n' + second;
+        long notice = inbox.capture(history(GROUP, unsplit, time, route(inbox))).id();
+        require(notice > 0 && inbox.item(notice).link() == null && inbox.item(notice).due() == null,
+                "the combined notice retains its original without a child cutoff or action");
+
+        String split = "作业安排如下：\n第3次作业：画剖面\n" + broad + '\n' + first
+                + "\n第4次作业：画平面\n" + broad + '\n' + second;
+        var children = inbox.capture(history(GROUP, split, time.plusMinutes(1), route(inbox))).refs();
+        require(children.size() == 2, "independently titled instructions create two answers");
+        long firstId = children.get(0).id();
+        long secondId = children.get(1).id();
+        require(first.equals(inbox.item(firstId).link()) && second.equals(inbox.item(secondId).link()), "each child opens its exact answer");
+        var formal = new DesktopInbox.CourseWork("chaoxing:work:" + first, "third", "第3次作业", "待提交", "", first);
+        var added = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.CHAOXING, "工程制图",
+                "【工程制图】第3次作业\n待提交\n" + first, sent + 120_000, Intake.Kind.HOMEWORK, false, "fixed-answer-41", formal));
+        require(added.id() == firstId && inbox.items().size() == 3, "the formal row merges only with the matching child");
+        var keys = Set.of(CourseLinks.assignmentKey(first));
+        var scan = new ChaoxingConnect.Scan(List.of(), new CourseSubmission(keys), List.of(), 1, 0, false,
+                keys, Set.of(), true, false, List.of(), null);
+        inbox.reconcileCourse(scan, CourseLinks.Provider.UCAS, Set.of(), false, sent + 180_000);
+        var reopened = new DesktopInbox(file, ZONE);
+        require(reopened.item(firstId).submitted() && !reopened.item(secondId).done() && !reopened.item(notice).done(),
+                "after restart only the exact receipt settles the corresponding answer");
     }
 
     private static void legacyMultipart(Intake.Rule rule, LocalDateTime time) throws Exception {

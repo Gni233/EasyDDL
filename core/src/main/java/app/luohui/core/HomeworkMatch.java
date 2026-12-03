@@ -46,17 +46,21 @@ public final class HomeworkMatch {
         boolean official = originals.stream().anyMatch(Original::course);
         boolean hasEnvelope = !official && originals.stream().anyMatch(HomeworkMatch::combinedNotice);
         String key = CourseLinks.assignmentKey(link);
-        boolean combined = hasEnvelope && (key == null || originals.stream().noneMatch(source -> independentLink(source, key)));
+        if (hasEnvelope && (key == null || originals.stream().noneMatch(source -> independentLink(source, key))
+                || originals.stream().filter(HomeworkMatch::combinedNotice)
+                        .anyMatch(source -> CourseLinks.ambiguousAssignment(key, Intake.assignmentAddresses(source.body()).keySet())))) {
+            return new Proof(updated, false, "", Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
+        }
         var courses = new LinkedHashSet<String>();
         var sections = new LinkedHashSet<String>();
         var links = new LinkedHashSet<String>();
         var learned = new LinkedHashSet<>(rules.keys(title));
         var assignments = new LinkedHashSet<String>();
         var publications = new LinkedHashSet<String>();
-        var titleSignatures = combined ? Set.<String>of() : signatures(title);
+        var titleSignatures = signatures(title);
         addLink(links, link);
         for (var source : originals) {
-            if (hasEnvelope && !combined && combinedNotice(source)) continue;
+            if (hasEnvelope && combinedNotice(source)) continue;
             String[] lines = source.body().split("[\\r\\n]+", 3);
             if (source.web() && !source.approximate() && lines.length >= 2) {
                 String address = SignupMatch.inspected(source.context()) ? lines[1] : source.link();
@@ -77,20 +81,16 @@ public final class HomeworkMatch {
             if (titleSignatures.isEmpty()) assignments.addAll(signatures(source.body()));
             if (!official && !source.approximate()) learned.addAll(rules.keys(source.body()));
             addLink(links, source.link());
-            for (var address : Intake.assignmentLinks(source.body())) addLink(links, address);
+            links.addAll(Intake.assignmentAddresses(source.body()).keySet());
         }
         if (!titleSignatures.isEmpty()) assignments.addAll(titleSignatures);
-        if (combined) {
-            links.clear();
-            publications.clear();
-        }
         String titleKey = compact(Intake.normalize(title).replaceAll("(?:已经|现已|已)?(?:发布|布置)$", ""));
         return new Proof(updated, official, titleKey, Set.copyOf(courses), Set.copyOf(sections), Set.copyOf(assignments),
-                Set.copyOf(links), Set.copyOf(learned), Set.copyOf(publications));
+                Set.copyOf(CourseLinks.distinctAssignments(links)), Set.copyOf(learned), Set.copyOf(publications));
     }
 
     private static boolean combinedNotice(Original source) {
-        return !source.web() && HomeworkNoticeParts.hasDistinctHeadings(source.body());
+        return !source.web() && HomeworkNoticeParts.isCombinedNotice(source.body());
     }
 
     private static boolean independentLink(Original source, String key) {
@@ -168,7 +168,7 @@ public final class HomeworkMatch {
 
     private static void addLink(Set<String> links, String address) {
         String key = CourseLinks.assignmentKey(address);
-        if (key != null && !CourseLinks.matchesAssignment(key, links)) links.add(key);
+        if (key != null) links.add(key);
     }
 
     private static void addCourse(Set<String> courses, String context, boolean official) {

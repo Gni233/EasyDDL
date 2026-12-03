@@ -813,7 +813,9 @@ public final class Intake {
         }
         boolean changed = kind != Kind.REFERENCE && CHANGE.matcher(text).find() || kind == Kind.EVENT && SIGNUP_CHANGE.matcher(text).find();
         Long due = null;
-        boolean combinedHomework = kind == Kind.HOMEWORK && ChatGroups.supports(source) && HomeworkNoticeParts.hasDistinctHeadings(body);
+        var assignments = kind == Kind.HOMEWORK ? assignmentLinks(body) : List.<String>of();
+        boolean combinedHomework = kind == Kind.HOMEWORK && ChatGroups.supports(source)
+                && (assignments.size() > 1 || HomeworkNoticeParts.hasDistinctHeadings(body));
         if (combinedHomework) {
             subject = "多项作业通知";
             changed = false;
@@ -827,7 +829,6 @@ public final class Intake {
             changed = revision != null;
             if (changed) due = revision.exactTime();
             else if (!HomeworkDates.revisionCue(text) && DEADLINE.matcher(text).find()) due = deadline(text, received, zone);
-            var assignments = assignmentLinks(body);
             if (assignments.size() > 1) link = null;
             else if (!assignments.isEmpty()) link = assignments.get(0);
         }
@@ -909,13 +910,17 @@ public final class Intake {
     }
 
     public static List<String> assignmentLinks(String body) {
-        var links = new ArrayList<String>();
+        var links = assignmentAddresses(body);
+        return CourseLinks.distinctAssignments(links.keySet()).stream().map(links::get).collect(Collectors.toList());
+    }
+
+    static Map<String, String> assignmentAddresses(String body) {
+        var links = new java.util.LinkedHashMap<String, String>();
         var matches = URL.matcher(body);
         while (matches.find()) {
             String address = matches.group().replaceFirst("[）)\\]】}>.,;!?]+$", "");
             String key = CourseLinks.assignmentKey(address);
-            if (key == null) continue;
-            if (links.stream().noneMatch(existing -> CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(existing)) > 0)) links.add(address);
+            if (key != null) links.putIfAbsent(key, address);
         }
         return links;
     }

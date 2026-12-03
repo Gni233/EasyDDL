@@ -74,6 +74,11 @@ public final class HomeworkNoticeParts {
         return true;
     }
 
+    /** An unsplit notice cannot establish the identity or deadline of an individual assignment. */
+    public static boolean isCombinedNotice(String body) {
+        return hasDistinctHeadings(body) || body != null && Intake.assignmentLinks(body).size() > 1;
+    }
+
     /** A legacy envelope may describe several tasks without enough detail to split them. */
     public static boolean hasDistinctHeadings(String body) {
         if (body == null || body.length() > IntakeProbe.MAX_BODY) return false;

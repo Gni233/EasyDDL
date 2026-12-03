@@ -153,7 +153,7 @@ final class HomeworkMerge {
     }
 
     static boolean noticeEnvelope(String body) {
-        return HomeworkNoticeParts.hasDistinctHeadings(body) || Intake.assignmentLinks(body).size() > 1;
+        return HomeworkNoticeParts.isCombinedNotice(body);
     }
 
     private static void attachLinkedParts(Item envelope, List<Work> assignments, Map<Long, Item> updates,

@@ -3,6 +3,7 @@ package app.luohui.core;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Set;
 
 public final class HomeworkNoticePartsCases {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -32,6 +33,7 @@ public final class HomeworkNoticePartsCases {
         require(split(FIRST + "\n" + firstLink + "\n" + SECOND + "\n" + firstLink).isEmpty(),
                 "two headings pointing to the same formal assignment stay together");
         linkedWithoutDates(firstLink, secondLink);
+        distinctAnswers(firstLink);
         keepAnIncompleteNotice(firstLink);
         require(split(FIRST + "\n1. 第五题：写出过程\n2. 第六题：检查结果").isEmpty(), "exercise list stays together");
         require(split(FIRST + "\n第六次作业：日期待定").isEmpty(), "a date must belong to each passage");
@@ -45,6 +47,46 @@ public final class HomeworkNoticePartsCases {
         require(split("请问两项怎么交？\n" + FIRST + "\n" + SECOND).isEmpty(), "question is not a publication");
         require(HomeworkNoticeParts.split(Intake.Source.IMPORT, "粘贴", NOTICE, SENT, ZONE).isEmpty(), "manual intake keeps its existing behavior");
         System.out.println("PASS separate group assignments, relative and date-only deadlines, and ambiguous notice guards");
+    }
+
+    private static void distinctAnswers(String work) {
+        String placeholder = work + "&answerId=0";
+        String first = work + "&answerId=41";
+        String second = work + "&answerId=42";
+        for (String loose : List.of(work, placeholder)) {
+            for (var order : List.of(List.of(loose, first, second), List.of(second, loose, first), List.of(first, second, loose))) {
+                String body = FIRST + "\n" + String.join("\n", order);
+                require(Set.copyOf(Intake.assignmentLinks(body)).equals(Set.of(first, second)),
+                        "a broad link cannot hide either of two conflicting answers in any order");
+                for (var source : List.of(Intake.Source.QQ, Intake.Source.WECHAT)) {
+                    var candidate = Intake.parse(source, "C语言", body, SENT, ZONE, null);
+                    require(candidate.title().equals("多项作业通知") && candidate.key() == null && candidate.link() == null && candidate.due() == null,
+                            "an unseparated notice gives neither answer ownership of the action or deadline");
+                    var evidence = new HomeworkDates.Evidence(body, SENT, ItemRules.Source.valueOf(source.name()));
+                    require(HomeworkDates.resolve(List.of(evidence), null, SENT, ZONE, List.of()) == null,
+                            "an unseparated notice cannot independently supply a deadline");
+                }
+                var legacy = HomeworkMatch.describe("第五次作业", loose, SENT,
+                        List.of(new HomeworkMatch.Original("C语言", body, loose, false, false)), HomeworkPatterns.Rules.empty());
+                var formal = HomeworkMatch.describe("第五次作业", first, SENT,
+                        List.of(new HomeworkMatch.Original("C语言", FIRST, first, true, false)), HomeworkPatterns.Rules.empty());
+                require(HomeworkMatch.score(legacy, formal) == 0, "a cached ambiguous action cannot match the only available formal row");
+            }
+            String alias = first.replace("clazzId", "classId").replace("/task", "/detail");
+            require(Intake.assignmentLinks(loose + "\n" + first + "\n" + alias).equals(List.of(first))
+                            && Intake.assignmentLinks(first + "\n" + loose).equals(List.of(first)),
+                    "a unique specific answer wins in either order and route aliases remain one answer");
+        }
+        var parts = split("第五次作业：链表\n" + placeholder + "\n" + first + "\n第六次作业：队列\n" + placeholder + "\n" + second);
+        require(parts.size() == 2 && Intake.assignmentLinks(parts.get(0)).equals(List.of(first))
+                && Intake.assignmentLinks(parts.get(1)).equals(List.of(second)), "independent passages keep their own specific action");
+        String relation = work + "&workRelationId=17";
+        require(Intake.assignmentLinks(first + "\n" + relation).equals(List.of(first)), "unambiguous complementary addresses still deduplicate");
+        var mixed = HomeworkMatch.describe("第五次作业", relation, SENT, List.of(
+                new HomeworkMatch.Original("C语言", FIRST + "\n" + relation + "\n" + first, relation, false, false),
+                new HomeworkMatch.Original("C语言", FIRST + "\n" + second, second, false, false)), HomeworkPatterns.Rules.empty());
+        require(mixed.links().containsAll(Set.of(CourseLinks.assignmentKey(first), CourseLinks.assignmentKey(second))),
+                "joining evidence cannot lose a specific answer behind a compatible reference from another original");
     }
 
     private static void keepAnIncompleteNotice(String firstLink) {
