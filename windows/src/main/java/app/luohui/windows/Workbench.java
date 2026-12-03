@@ -813,7 +813,6 @@ public final class Workbench {
                 detail();
                 dateStrip.repaint();
                 if (item != null && previous != selected) details.reveal();
-                activateInlineAssignment(item);
             }
         });
         list.addMouseListener(new MouseAdapter() {
@@ -823,7 +822,6 @@ public final class Workbench {
                         && list.getCellBounds(index, index).contains(event.getPoint())) {
                     Item item = rows.get(index);
                     rememberOpened(item.id());
-                    if (item.id() == selected) activateInlineAssignment(item);
                 }
             }
         });
@@ -1181,7 +1179,10 @@ public final class Workbench {
             status.setText(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
-        if (embeddedAssignment(item)) openDetails(item.id());
+        if (embeddedAssignment(item)) {
+            openDetails(item.id());
+            openItemLink(item);
+        }
         else {
             rememberOpened(item.id());
             openItemLink(item);
@@ -1559,7 +1560,6 @@ public final class Workbench {
         rememberOpened(id);
         render(id);
         if (selected == id && previous != selected) details.reveal();
-        if (selected == id) activateInlineAssignment(inbox.item(id));
     }
 
     private void showCompleted(LocalDate date, List<Item> items) {
@@ -1740,6 +1740,11 @@ public final class Workbench {
                     menu.add(correction);
                 }
                 var remove = new JMenuItem("删除事项");
+                if (courseAssignment && !item.sample()) {
+                    var independent = new JMenuItem("在独立作答窗口打开");
+                    independent.addActionListener(choice -> openWork(item.id(), item.link()));
+                    menu.add(independent);
+                }
                 remove.addActionListener(choice -> delete(item));
                 menu.add(remove);
                 menu.show(anchor, 0, anchor.getHeight());
@@ -1919,8 +1924,9 @@ public final class Workbench {
     }
 
     private void openItemLink(Item item) {
-        if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) openWork(item.id(), item.link());
-        else openLink(item.link());
+        if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
+            if (!openInlineAssignment(item)) openWork(item.id(), item.link());
+        } else openLink(item.link());
     }
 
     private static boolean embeddedAssignment(Item item) {
@@ -1928,13 +1934,13 @@ public final class Workbench {
                 && ChaoxingConnect.assignmentLink(item.link());
     }
 
-    private void activateInlineAssignment(Item item) {
-        if (!frame.isShowing() || inlineAssignment == null || !embeddedAssignment(item)) return;
+    private boolean openInlineAssignment(Item item) {
+        if (!frame.isShowing() || !workspace.is(WorkbenchPages.Page.AGENDA) || selected != item.id() || !embeddedAssignment(item)) return false;
         String link = item.link();
         var ref = inbox.itemRef(item.id());
         String key = CourseLinks.assignmentKey(link);
         var provider = Provider.forAssignment(link);
-        inlineAssignment.select(link, title(item), work -> rememberWorkDetails(ref, key, provider, work),
+        return inlineAssignment.select(link, title(item), work -> rememberWorkDetails(ref, key, provider, work),
                 receipt -> SwingUtilities.invokeLater(() -> apply(() -> saveWorkReceipt(ref, key, provider, receipt))),
                 () -> apply(() -> queueReturnReview(ref, key, provider)));
     }

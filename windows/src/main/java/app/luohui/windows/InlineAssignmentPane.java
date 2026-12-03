@@ -89,22 +89,22 @@ final class InlineAssignmentPane extends JPanel {
         }
     }
 
-    void select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
+    boolean select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
                 Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
         String key = CourseLinks.assignmentKey(link);
-        if (key == null) { summary(); return; }
-        if (active != null && active.key.equals(key)) return;
+        if (key == null) { summary(); return false; }
+        if (active != null && active.key.equals(key)) return true;
         transmit(active, "hide");
         active = null;
         var session = sessions.get(key);
-        if (session == null && sessions.size() >= MAX_SESSIONS) { summary(); return; }
+        if (session == null && sessions.size() >= MAX_SESSIONS) { summary(); return false; }
 
         caption.setText(title);
         caption.setToolTipText(title);
         cards.show(this, "assignment");
         if (session == null) {
             long window = AssignmentHost.window(form);
-            if (window == 0) { summary(); return; }
+            if (window == 0) { summary(); return false; }
             try {
                 var process = ChaoxingConnect.openInlineAssignment(directory, link, window);
                 session = new Session(key, process);
@@ -112,13 +112,13 @@ final class InlineAssignmentPane extends JPanel {
                 observe(session, link, detail, receipt, pending);
             } catch (IOException unavailable) {
                 summary();
-                message.accept("作答页暂时无法嵌入，可以在新窗口打开。");
-                return;
+                return false;
             }
         }
         active = session;
         send(session, "show");
         resize.restart();
+        return active == session;
     }
 
     void followSelection(String link) {
