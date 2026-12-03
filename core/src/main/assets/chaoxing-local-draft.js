@@ -5,7 +5,10 @@
 
     const actions = 'button, a, input[type=submit], input[type=button], [role=button], [onclick]';
     const saveLabels = new Set(['暂时保存', '临时保存', '暂存', '提交', '提交作业']);
-    const isSave = control => saveLabels.has((control.value || control.textContent || '').trim().replace(/\s+/g, ''));
+    const actionLabel = control => (control.value || control.textContent || '').trim().replace(/\s+/g, '');
+    const isSave = control => saveLabels.has(actionLabel(control));
+    const formalStatus = '.submit-status, .submitStatus, [data-submission-status]';
+    const feedbackFields = '[role=alert], [role=status], .layui-layer-content, .toast, .toast-message, .alert, .ui-dialog-content, ' + formalStatus;
     const attachmentButton = '.edui-for-attachment, .edui-for-insertfile';
     const question = '.questionLi, .question, [data-question-id]';
     const answers = 'textarea[name^=answer i], textarea[id^=answer i], textarea.answer, textarea[data-answer-editor]';
@@ -14,8 +17,11 @@
     let sending = false;
     let replay = null;
     let summaryTransfer = null;
+    let attempt = null;
+    const waiting = new Map();
 
-    const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0 || draft.uncommittedAttachments;
+    const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0
+        || draft.textSent || draft.uploaded.size !== 0 || draft.picker != null;
     const pending = () => [...drafts.values()].some(changed);
     const connectedDrafts = () => {
         install();
@@ -110,10 +116,22 @@
     }
 
     window.addEventListener('beforeunload', event => {
+        observeResult();
         if (!wasDirty) return;
+        if (replay || attempt && attempt.allowNavigation && Date.now() < attempt.until
+                && attempt.sent.every(value => stillMatches(value))) return;
         event.preventDefault();
         event.returnValue = '';
     });
+
+    const platformAlert = window.alert;
+    window.alert = function (message) {
+        if (attempt) {
+            const result = resultLabel(normalizeFeedback(message));
+            if (result === 'failed' || result === attempt.action) completeAttempt(attempt, result);
+        }
+        return platformAlert.apply(window, arguments);
+    };
 
     function addFiles(draft, files) {
         for (const file of files) {
@@ -181,7 +199,8 @@
         const section = shadow.querySelector('section');
         const input = shadow.querySelector('textarea');
         const picker = shadow.querySelector('input');
-        const draft = {original, editor, baseline, input, files: [], list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
+        const draft = {original, editor, baseline, markup: editor ? body.innerHTML : null, input, files: [],
+            uploaded: new Map(), list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
         input.value = baseline;
         input.addEventListener('input', report);
         shadow.querySelector('button').addEventListener('click', () => picker.click());
@@ -229,16 +248,20 @@
     new MutationObserver(() => {
         if (scheduled) return;
         scheduled = true;
-        requestAnimationFrame(() => { scheduled = false; install(); });
-    }).observe(document.body, {childList: true, subtree: true});
+        requestAnimationFrame(() => { scheduled = false; install(); observeResult(); });
+    }).observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['class', 'hidden', 'aria-hidden', 'style', 'data-submission-status']});
 
-    function attachFiles(picker, files) {
-        if (!picker.multiple && files.length !== 1) throw new Error('该作业一次只能添加一个附件。');
+    function attachFiles(picker, files, notify = true) {
+        if (!picker.multiple && files.length > 1) throw new Error('该作业一次只能添加一个附件。');
+        if (sameFiles([...picker.files], files)) return;
         const transfer = new DataTransfer();
         for (const file of files) transfer.items.add(file);
         picker.files = transfer.files;
-        picker.dispatchEvent(new Event('input', {bubbles: true}));
-        picker.dispatchEvent(new Event('change', {bubbles: true}));
+        if (notify) {
+            picker.dispatchEvent(new Event('input', {bubbles: true}));
+            picker.dispatchEvent(new Event('change', {bubbles: true}));
+        }
     }
 
     function formPicker(draft) {
@@ -271,7 +294,7 @@
             /^(https?:|\/)/i.test(link.getAttribute('href')) && !link.getAttribute('href').startsWith('//'))
         : [];
 
-    async function stageEditorFiles(draft) {
+    async function stageEditorFiles(draft, files) {
         const control = draft.original.querySelector(attachmentButton);
         if (!control) throw new Error('当前课程作业没有可用的附件入口。');
         const previous = new Set(editorFiles(draft).map(link => link.href));
@@ -279,7 +302,6 @@
         for (let attempt = 0; attempt < 30; attempt++) {
             const picker = editorPicker(draft);
             if (picker) {
-                const files = [...draft.files];
                 attachFiles(picker, files);
                 draft.note.textContent = '在课程平台的附件窗口完成上传和确认，然后再次保存或提交。';
                 draft.staged = {files, previous};
@@ -294,35 +316,133 @@
         if (!draft.staged) return;
         const {files, previous} = draft.staged;
         const added = editorFiles(draft).filter(link => !previous.has(link.href));
-        const recorded = new Set(files.filter(file => added.some(link =>
-            link.textContent.trim() === file.name || link.getAttribute('title') === file.name
-            || link.hasAttribute('download') && link.getAttribute('download') === file.name)));
-        draft.files = draft.files.filter(file => !recorded.has(file));
-        draft.uncommittedAttachments = draft.uncommittedAttachments || recorded.size > 0;
+        const remaining = new Set(added);
+        for (const file of files) {
+            const matches = [...remaining].filter(link => link.textContent.trim() === file.name || link.getAttribute('title') === file.name
+                || link.getAttribute('download') === file.name);
+            if (matches.length !== 1) continue;
+            const link = matches[0];
+            remaining.delete(link);
+            draft.uploaded.set(file, link.href);
+        }
         draft.staged = null;
-        showFiles(draft);
     }
 
     function sendText(draft) {
-        if (draft.input.value === draft.baseline) return;
+        const value = draft.input.value;
+        const writing = value !== draft.baseline || draft.textSent;
         if (draft.editor) {
-            const text = document.createElement('div');
-            text.textContent = draft.input.value;
-            const attachments = editorFiles(draft).map(link => link.outerHTML).join('<br>');
-            draft.editor.setContent(text.innerHTML.replace(/\n/g, '<br>') + (attachments ? '<br>' + attachments : ''));
-            draft.editor.sync();
-        } else {
-            draft.original.value = draft.input.value;
+            const removed = new Set([...draft.uploaded].filter(([file]) => !draft.files.includes(file)).map(([, href]) => href));
+            const kept = editorFiles(draft).filter(link => !removed.has(link.href));
+            if (writing) {
+                const text = document.createElement('div');
+                text.textContent = value;
+                if (value === draft.baseline) text.innerHTML = draft.markup;
+                const existing = new Set([...text.querySelectorAll('a[href]')].map(link => link.href));
+                const attachments = kept.filter(link => !existing.has(link.href)).map(link => link.outerHTML).join('<br>');
+                const markup = value === draft.baseline ? text.innerHTML : text.innerHTML.replace(/\n/g, '<br>');
+                draft.editor.setContent(markup + (attachments ? '<br>' + attachments : ''));
+                draft.editor.sync();
+            } else if (removed.size) {
+                for (const link of editorFiles(draft)) if (removed.has(link.href)) link.remove();
+                draft.editor.sync();
+            }
+        } else if (writing) {
+            draft.original.value = value;
             for (const type of ['input', 'change']) draft.original.dispatchEvent(new Event(type, {bubbles: true}));
         }
+        draft.textSent = writing;
     }
+
+    const sameFiles = (left, right) => left.length === right.length && left.every((file, index) => file === right[index]);
+    const stillMatches = ({draft, text, files}) => draft.input.value === text && sameFiles(draft.files, files);
+    const sameAttempt = (left, right) => left.length === right.length && left.every(({draft, text, files}, index) =>
+        draft === right[index].draft && text === right[index].text && sameFiles(files, right[index].files));
+
+    const normalizeFeedback = text => String(text || '').trim().replace(/[\s。！!]+/g, '');
+
+    function resultLabel(text, formal = false) {
+        if (/^(?:暂时保存|临时保存|暂存|保存)成功$/.test(text)) return 'save';
+        if (/^(?:作业)?提交(?:作业)?成功$/.test(text) || formal && /^(?:已提交|待批阅|已批阅|待互评)$/.test(text)) return 'submit';
+        if (/^(?:(?:暂存|保存|提交)(?:失败|未成功)|网络(?:错误|异常|连接失败))/.test(text)) return 'failed';
+        return '';
+    }
+
+    function signals() {
+        const results = new Map();
+        for (const node of document.querySelectorAll(feedbackFields)) {
+            if (!node.getClientRects().length || getComputedStyle(node).visibility !== 'visible' || node.closest('[aria-hidden=true]')) continue;
+            const text = normalizeFeedback(node.innerText);
+            const result = resultLabel(text, node.matches(formalStatus));
+            if (result) results.set(node, {result, text});
+        }
+        return results;
+    }
+
+    function completeAttempt(current, result) {
+        if (attempt !== current) return;
+        clearTimeout(current.timer);
+        attempt = null;
+        const previous = waiting.get(current.action);
+        const matched = result === current.action && (!previous || sameAttempt(previous, current.sent));
+        if (result === current.action) waiting.delete(current.action);
+        else if (result === 'unknown' && !previous) waiting.set(current.action, current.sent);
+        for (const value of current.sent) {
+            const {draft, text, files, markup} = value;
+            if (matched) {
+                draft.baseline = text;
+                draft.markup = markup;
+                draft.textSent = false;
+                draft.files = draft.files.filter(file => !files.includes(file));
+                draft.uploaded.clear();
+                if (draft.picker && sameFiles([...draft.picker.field.files], draft.picker.applied)) {
+                    attachFiles(draft.picker.field, draft.picker.original, false);
+                }
+                draft.picker = null;
+                draft.note.textContent = '';
+                showFiles(draft);
+            } else {
+                draft.note.textContent = result === 'failed' ? '课程平台未确认成功，草稿仍保留。'
+                    : '暂未确认结果，草稿仍保留。';
+            }
+        }
+    }
+
+    function expireAttempt(current) {
+        if (attempt !== current) return;
+        current.expired = true;
+        current.allowNavigation = false;
+        for (const value of current.sent) value.draft.note.textContent = '暂未确认结果，草稿仍保留。';
+    }
+
+    function observeResult() {
+        const current = attempt;
+        if (!current) return;
+        const fresh = [...signals()].filter(([node, outcome]) => {
+            const previous = current.before.get(node);
+            return !previous || previous.text !== outcome.text;
+        });
+        if (fresh.some(([, outcome]) => outcome.result === 'failed')) completeAttempt(current, 'failed');
+        else if (fresh.some(([, outcome]) => outcome.result === current.action)) completeAttempt(current, current.action);
+    }
+
+    document.addEventListener('invalid', event => {
+        if (attempt && (!attempt.form || attempt.form === event.target.form)) completeAttempt(attempt, 'failed');
+    }, true);
+    document.addEventListener('pointerdown', () => {
+        if (attempt) attempt.allowNavigation = false;
+    }, true);
+    document.addEventListener('keydown', () => {
+        if (attempt) attempt.allowNavigation = false;
+    }, true);
 
     document.addEventListener('click', async event => {
         const control = event.target.closest && event.target.closest(actions);
         if (!control || !isSave(control) || control === replay || !wasDirty) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (sending || !event.isTrusted) return;
+        if (sending || !event.isTrusted || attempt && !attempt.expired) return;
+        if (attempt) completeAttempt(attempt, 'unknown');
         sending = true;
         let current;
         try {
@@ -332,32 +452,48 @@
                 current = draft;
                 if (draft.staged && editorPicker(draft)) return;
                 reconcileAttachments(draft);
-                if (!draft.files.length) continue;
                 if (draft.editor && draft.editor.container.querySelector(attachmentButton)) {
-                    await stageEditorFiles(draft);
-                    return;
+                    const links = new Set(editorFiles(draft).map(link => link.href));
+                    const toUpload = draft.files.filter(file => !links.has(draft.uploaded.get(file)));
+                    if (toUpload.length) {
+                        await stageEditorFiles(draft, toUpload);
+                        return;
+                    }
+                    continue;
                 }
-                const picker = formPicker(draft);
+                if (!draft.files.length && !draft.picker) continue;
+                const picker = draft.picker ? draft.picker.field : formPicker(draft);
                 if (!picker) throw new Error('当前课程作业没有可用的附件入口。');
-                if (!picker.multiple && draft.files.length !== 1) throw new Error('该作业一次只能添加一个附件。');
+                if (!picker.multiple && draft.files.length > 1) throw new Error('该作业一次只能添加一个附件。');
                 if ([...pickers.values()].includes(picker)) throw new Error('课程平台共用同一个附件入口，暂时无法分别添加这些文件。');
                 pickers.set(draft, picker);
             }
+            const before = signals();
             for (const draft of draftsToSend) {
                 current = draft;
-                if (draft.files.length) attachFiles(pickers.get(draft), draft.files);
+                const field = pickers.get(draft);
+                if (field) {
+                    if (!draft.picker) draft.picker = {field, original: [...field.files]};
+                    attachFiles(field, draft.files.length ? draft.files : draft.picker.original);
+                    draft.picker.applied = [...field.files];
+                }
                 sendText(draft);
             }
-            for (const draft of draftsToSend) {
-                draft.baseline = draft.input.value;
-                draft.files = [];
-                draft.uncommittedAttachments = false;
-                draft.note.textContent = '';
-                showFiles(draft);
-            }
+            const sent = draftsToSend.map(draft => ({draft, text: draft.input.value, files: [...draft.files],
+                markup: draft.editor ? draft.editor.body.innerHTML : null}));
+            if (!sent.length) return;
+            const action = actionLabel(control).startsWith('提交') ? 'submit' : 'save';
+            const active = {action, before, sent, form: control.form || control.closest('form'), allowNavigation: true,
+                until: Date.now() + 7000};
+            attempt = active;
+            for (const value of sent) value.draft.note.textContent = '等待课程平台确认…';
+            active.timer = setTimeout(() => expireAttempt(active), 7000);
+            report();
             replay = control;
             control.click();
+            observeResult();
         } catch (error) {
+            if (attempt) completeAttempt(attempt, 'failed');
             if (current) current.note.textContent = error.message || '暂时无法将草稿交给课程平台。';
         } finally {
             replay = null;
