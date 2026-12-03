@@ -23,6 +23,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private Func<Task> flushDraft;
     private WindowsCourseEditor editor;
     private Action<string> confirmSubmitted;
+    private Action<string> continueSubmitted;
 
     internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner, string assignmentKey)
     {
@@ -107,8 +108,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     pendingDraft = line.Substring(6);
                     if (flushDraft != null) await flushDraft();
                 }
-                else if (line.StartsWith("confirm-submission ", StringComparison.Ordinal) && confirmSubmitted != null)
-                    confirmSubmitted(line.Substring(19));
+                else ReceiveSubmissionCommand(line);
             }
         }
         catch (IOException) { }
@@ -176,8 +176,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             {
                 string line = await Task.Run(() => Console.In.ReadLine());
                 if (line == null || IsDisposed) break;
-                if (line.StartsWith("confirm-submission ", StringComparison.Ordinal) && confirmSubmitted != null)
-                    confirmSubmitted(line.Substring(19));
+                ReceiveSubmissionCommand(line);
             }
         }
         catch (IOException) { }
@@ -186,6 +185,14 @@ internal sealed class ChaoxingAssignmentWindow : Form
             closeWithoutCheck = true;
             Close();
         }
+    }
+
+    private void ReceiveSubmissionCommand(string line)
+    {
+        if (line.StartsWith("confirm-submission ", StringComparison.Ordinal) && confirmSubmitted != null)
+            confirmSubmitted(line.Substring(19));
+        else if (line.StartsWith("continue-submission ", StringComparison.Ordinal) && continueSubmitted != null)
+            continueSubmitted(line.Substring(20));
     }
 
     private async Task LoadAssignment(string profile, string reference, string assignmentKey, CoreWebView2 view = null)
@@ -215,7 +222,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected && !list.empty) return null;
             list.rows = list.rows.map(({url, status, title}) => ({url, status, title}));
-            delete list.closedRows;
+            list.closedRows = list.closedRows.map(({url, status, title}) => ({url, status, title}));
             delete list.listUrl;
             return list;
         })()";
@@ -241,16 +248,48 @@ internal sealed class ChaoxingAssignmentWindow : Form
             returnedSubmission = null;
             if (previous == null) return;
             previous.Resolved.TrySetResult(false);
-            if (previous.SummaryId != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + previous.SummaryId);
+            if (!IsDisposed && previous.SummaryId != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + previous.SummaryId);
         };
-        Func<ulong, string, object, Task> offerReceipt = async (navigation, kind, proof) =>
+        Disposed += delegate { releaseSubmission(); };
+        Func<WindowsSubmission, string, object, Task<bool>> requestMore = async (submitted, kind, proof) =>
         {
-            var submitted = returnedSubmission;
-            if (submitted == null || submitted.Navigation != navigation || !submitted.AwaitingResult) return;
+            var continuation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            submitted.ContinueList = continuation;
             submitted.EvidenceSent = true;
             SendSubmissionEvidence(submitted, kind, proof);
-            await Task.WhenAny(submitted.Resolved.Task, Task.Delay(1500));
-            if (returnedSubmission == submitted) releaseSubmission();
+            var result = await Task.WhenAny(submitted.Resolved.Task, continuation.Task, Task.Delay(Math.Min(1500, submitted.Remaining)));
+            if (submitted.ContinueList == continuation) submitted.ContinueList = null;
+            return result == continuation.Task && continuation.Task.Result;
+        };
+        Func<ulong, Uri, string, Dictionary<string, object>, Task<bool>> offerReceipt = async (navigation, page, kind, proof) =>
+        {
+            var submitted = returnedSubmission;
+            if (submitted == null || submitted.Navigation != navigation || !submitted.AwaitingResult) return false;
+            Func<bool> current = () => returnedSubmission == submitted && assignmentCurrent(navigation, page) && submitted.AwaitingResult;
+            try
+            {
+                bool more = await requestMore(submitted, kind, proof);
+                if (more && kind == "list" && current() && ChaoxingWorkLinks.ReceiptListFor(reference, page))
+                {
+                    await WindowsSubmissionList.Scan(view.Environment, Handle, page, proof, statusScript, submitted, current,
+                        pages => requestMore(submitted, "pages", new { pages }));
+                }
+            }
+            catch (Exception unavailable)
+            {
+                if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
+            }
+            finally
+            {
+                if (returnedSubmission == submitted) releaseSubmission();
+            }
+            return submitted.Resolved.Task.IsCompleted && submitted.Resolved.Task.Result;
+        };
+        continueSubmitted = id =>
+        {
+            var submitted = returnedSubmission;
+            if (submitted != null && submitted.Id == id && submitted.ContinueList != null && submitted.AwaitingResult
+                && !returning && assignmentNavigation == submitted.Navigation) submitted.ContinueList.TrySetResult(true);
         };
         confirmSubmitted = id =>
         {
@@ -460,7 +499,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                             object receipt;
                             if (detail != null && detail.TryGetValue("receipt", out receipt))
                             {
-                                await offerReceipt(args.NavigationId, "detail", detail);
+                                await offerReceipt(args.NavigationId, uri, "detail", detail);
                                 break;
                             }
                             await Task.Delay(350);
@@ -500,13 +539,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         if (!workPage)
                         {
                             var page = ParseReceiptPage(detail);
-                            if (page != null) await offerReceipt(args.NavigationId, "list", page);
+                            bool submissionConfirmed = page != null && await offerReceipt(args.NavigationId, uri, "list", page);
                             if (!assignmentCurrent(args.NavigationId, uri)) return;
                             if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more"))
                             {
                                 SendReceipt(new[] { page });
                             }
-                            else if (inline != null && leftWork) Console.WriteLine("WORK_RETURN");
+                            else if (inline != null && leftWork && !submissionConfirmed) Console.WriteLine("WORK_RETURN");
                             if (assignmentCurrent(args.NavigationId, uri)) releaseSubmission();
                             return;
                         }

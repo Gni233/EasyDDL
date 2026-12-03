@@ -14,6 +14,7 @@ internal sealed class WindowsSubmission
     internal readonly TaskCompletionSource<bool> Resolved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     internal ulong Navigation;
     internal bool EvidenceSent;
+    internal TaskCompletionSource<bool> ContinueList;
 
     internal WindowsSubmission(string id, Dictionary<string, string> versions, string summarySlot, string summaryId,
         string document, Dictionary<string, object> priorStatus)
@@ -28,4 +29,5 @@ internal sealed class WindowsSubmission
 
     internal bool Departing { get { return elapsed.ElapsedMilliseconds < 7000; } }
     internal bool AwaitingResult { get { return elapsed.ElapsedMilliseconds < 20000; } }
+    internal int Remaining { get { return (int)Math.Max(0, 20000 - elapsed.ElapsedMilliseconds); } }
 }

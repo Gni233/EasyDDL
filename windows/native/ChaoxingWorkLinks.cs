@@ -158,6 +158,22 @@ internal sealed class ChaoxingWorkLinks
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
+    internal static bool ReceiptListFor(string reference, Uri page)
+    {
+        Uri work, list;
+        return TryWorkUrl(reference, out work) && page != null && TryListUrl(page.AbsoluteUri, out list)
+            && work.IdnHost == list.IdnHost
+            && SameClass(HttpUtility.ParseQueryString(work.Query), HttpUtility.ParseQueryString(list.Query));
+    }
+
+    internal static bool SameReceiptList(Uri first, Uri page)
+    {
+        Uri left, right;
+        return first != null && page != null && TryListUrl(first.AbsoluteUri, out left) && TryListUrl(page.AbsoluteUri, out right)
+            && left.IdnHost == right.IdnHost && left.AbsolutePath == right.AbsolutePath
+            && SameClass(HttpUtility.ParseQueryString(left.Query), HttpUtility.ParseQueryString(right.Query));
+    }
+
     private static async Task<string> SessionStamp(CoreWebView2 view, Uri list)
     {
         var cookies = await view.CookieManager.GetCookiesAsync(list.AbsoluteUri);

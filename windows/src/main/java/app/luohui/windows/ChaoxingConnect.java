@@ -195,12 +195,16 @@ final class ChaoxingConnect {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.startsWith(submissionEvidencePrefix) && line.length() < 500_000) {
                     var packet = new JSONObject(decode(line.substring(submissionEvidencePrefix.length())));
-                    var confirmed = confirmedRedirect(link, baseline, packet, System.currentTimeMillis());
+                    long now = System.currentTimeMillis();
+                    var confirmed = confirmedRedirect(link, baseline, packet, now);
                     if (confirmed != null) {
                         sendAssignmentCommand(workWindow, "confirm-submission " + confirmed.id());
                         needsReceipt = false;
                         baseline = confirmed.receipt();
                         receipt.accept(baseline);
+                    } else {
+                        String next = submissionContinuation(link, baseline, packet, now);
+                        if (next != null) sendAssignmentCommand(workWindow, "continue-submission " + next);
                     }
                 } else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
                     var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
@@ -243,13 +247,68 @@ final class ChaoxingConnect {
         String id = attempt.optString("id");
         if (!id.matches("[0-9a-f]{32}")) return null;
         var provider = Provider.forAssignment(link);
+        if (provider == null) return null;
         String kind = attempt.optString("kind");
-        if (provider == null || !kind.equals("detail") && !kind.equals("list")) return null;
-        var started = new CourseChecks.SubmissionStart(attempt.optLong("sentAt"), attempt.optString("document"),
-                attempt.optJSONObject("before"));
-        var returned = CourseChecks.submittedAfterNavigation(provider.core(), CourseLinks.assignmentKey(link), prior,
-                attempt.optJSONObject("proof"), kind.equals("detail"), started, now);
+        String assignment = CourseLinks.assignmentKey(link);
+        var started = submissionStart(attempt);
+        var proof = attempt.optJSONObject("proof");
+        var returned = switch (kind) {
+            case "detail", "list" -> CourseChecks.submittedAfterNavigation(provider.core(), assignment, prior, proof,
+                    kind.equals("detail"), started, now);
+            case "pages" -> CourseChecks.submittedAfterPagination(provider.core(), assignment, prior,
+                    submissionPages(proof), started, now);
+            default -> null;
+        };
         return returned == null ? null : new RedirectedReceipt(id, returned);
+    }
+
+    static String submissionContinuation(String link, CourseChecks.Receipt prior, JSONObject attempt, long now) {
+        String id = attempt.optString("id");
+        if (!id.matches("[0-9a-f]{32}")) return null;
+        var provider = Provider.forAssignment(link);
+        String assignment = CourseLinks.assignmentKey(link);
+        var started = submissionStart(attempt);
+        if (provider == null || !CourseChecks.canReviewReturnedList(provider.core(), assignment, prior, started, now)) return null;
+        var proof = attempt.optJSONObject("proof");
+        return switch (attempt.optString("kind")) {
+            case "list" -> {
+                if (!currentSubmissionPage(assignment, proof, started.sentAt(), now)) yield null;
+                String page = proof.optString("page");
+                String next = proof.optString("next");
+                String previous = proof.optBoolean("earlier") ? proof.optString("previous") : "";
+                boolean scoped = CourseLinks.sameAssignmentList(page, next) && CourseLinks.assignmentListFor(assignment, next)
+                        || CourseLinks.sameAssignmentList(page, previous) && CourseLinks.assignmentListFor(assignment, previous);
+                yield scoped ? id : null;
+            }
+            case "pages" -> {
+                var pages = submissionPages(proof);
+                yield !pages.isEmpty() && pages.size() < 10 && pages.stream().allMatch(page -> currentSubmissionPage(assignment, page,
+                        started.sentAt(), now)) ? id : null;
+            }
+            default -> null;
+        };
+    }
+
+    private static boolean currentSubmissionPage(String assignment, JSONObject proof, long sentAt, long now) {
+        if (proof == null || proof.optBoolean("unresolvedPending")) return false;
+        long captured = proof.optLong("capturedAt");
+        return captured >= sentAt && captured <= now && CourseLinks.assignmentListFor(assignment, proof.optString("page"));
+    }
+
+    private static CourseChecks.SubmissionStart submissionStart(JSONObject attempt) {
+        return new CourseChecks.SubmissionStart(attempt.optLong("sentAt"), attempt.optString("document"), attempt.optJSONObject("before"));
+    }
+
+    private static List<JSONObject> submissionPages(JSONObject proof) {
+        var pages = proof == null ? null : proof.optJSONArray("pages");
+        if (pages == null || pages.length() < 2 || pages.length() > 10) return List.of();
+        var result = new ArrayList<JSONObject>();
+        for (int index = 0; index < pages.length(); index++) {
+            var page = pages.optJSONObject(index);
+            if (page == null) return List.of();
+            result.add(page);
+        }
+        return result;
     }
 
     static CourseChecks.Receipt assignmentReceipt(String link, JSONObject page, long now) {
