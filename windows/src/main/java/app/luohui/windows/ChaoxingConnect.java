@@ -77,7 +77,7 @@ final class ChaoxingConnect {
         void report(Report report);
         default void catalog(String term, List<CourseRoster.Card> cards) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
-        default void preview(List<CoursePreviews.Candidate> candidates, Consumer<List<String>> reply) { reply.accept(List.of()); }
+        default void preview(List<CoursePreviews.Candidate> candidates, int remaining, Consumer<List<String>> reply) { reply.accept(List.of()); }
         default void previewResult(String reference, CoursePreviews.Detail work) {}
         void state(State state);
         void closed();
@@ -456,9 +456,12 @@ final class ChaoxingConnect {
     }
 
     private static void previewOffer(Process current, Observer observer, String line) {
-        var fields = line.split("\t", 3);
-        if (fields.length != 3 || !fields[1].matches("[0-9]{1,9}")) return;
-        var offered = new org.json.JSONArray(decode(fields[2]));
+        var fields = line.split("\t", 4);
+        if (fields.length < 3 || !fields[1].matches("[0-9]{1,9}")) return;
+        // An older bridge only makes an offer when it has at least one slot.
+        int remaining = fields.length == 3 ? 1 : Integer.parseInt(fields[2]);
+        if (remaining < 1 || remaining > CoursePreviews.LIMIT) return;
+        var offered = new org.json.JSONArray(decode(fields[fields.length - 1]));
         if (offered.length() > 300) return;
         var candidates = new ArrayList<CoursePreviews.Candidate>();
         for (int i = 0; i < offered.length(); i++) {
@@ -467,7 +470,7 @@ final class ChaoxingConnect {
             var checked = CoursePreviews.candidate(row.optString("reference"), row.optString("url"));
             if (checked != null) candidates.add(checked);
         }
-        observer.preview(candidates, allowed -> {
+        observer.preview(candidates, remaining, allowed -> {
             var selected = new org.json.JSONArray(allowed);
             String encoded = Base64.getEncoder().encodeToString(selected.toString().getBytes(StandardCharsets.UTF_8));
             try {

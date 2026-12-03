@@ -7,7 +7,11 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.json.JSONObject;
@@ -27,6 +31,10 @@ public final class CoursePreviews {
     }
 
     public record Detail(WorkBrief work, Long deadline) {}
+
+    public enum Priority { DEADLINE, DETAILS }
+
+    public record Request(long id, Candidate candidate, Priority priority) {}
 
     public static Candidate candidate(String reference, String url) {
         var key = CourseLinks.assignmentKey(reference);
@@ -97,14 +105,34 @@ public final class CoursePreviews {
     public static final class Attempts {
         private final LinkedHashMap<String, Long> checked = new LinkedHashMap<>();
 
-        public synchronized boolean reserve(Candidate candidate, long now) {
-            String key = CourseLinks.assignmentKey(candidate.reference);
-            Long previous = checked.get(key);
-            if (previous != null && now >= previous && now - previous < RETRY) return false;
-            checked.remove(key);
-            checked.put(key, now);
-            if (checked.size() > 256) checked.remove(checked.keySet().iterator().next());
-            return true;
+        public synchronized List<Request> select(List<Request> offered, int remaining, long now) {
+            int limit = Math.min(remaining, LIMIT);
+            if (limit <= 0 || offered.isEmpty()) return List.of();
+            record Ready(Request request, String key, long lastAttempt) {}
+            var ordered = new ArrayList<Ready>();
+            for (var request : offered) {
+                String key = CourseLinks.assignmentKey(request.candidate.reference);
+                if (key == null) continue;
+                Long previous = checked.get(key);
+                if (previous != null && now >= previous && now - previous < RETRY) continue;
+                ordered.add(new Ready(request, key, previous == null ? Long.MIN_VALUE : previous));
+            }
+            ordered.sort(Comparator.comparing((Ready ready) -> ready.request.priority).thenComparingLong(Ready::lastAttempt));
+            var selected = new ArrayList<Request>(limit);
+            var items = new HashSet<Long>();
+            var keys = new HashSet<String>();
+            for (var ready : ordered) {
+                if (selected.size() >= limit) break;
+                var request = ready.request;
+                String key = ready.key;
+                if (items.contains(request.id) || !keys.add(key)) continue;
+                items.add(request.id);
+                selected.add(request);
+                checked.remove(key);
+                checked.put(key, now);
+                if (checked.size() > 256) checked.remove(checked.keySet().iterator().next());
+            }
+            return List.copyOf(selected);
         }
     }
 }

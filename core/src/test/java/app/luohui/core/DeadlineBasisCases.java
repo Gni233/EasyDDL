@@ -1,5 +1,6 @@
 package app.luohui.core;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -17,6 +18,7 @@ public final class DeadlineBasisCases {
     private static final String TITLE = "第八次作业";
 
     public static void main(String[] args) throws Exception {
+        prioritizeDeadlinePreviews();
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
         var group = original(TITLE + "\n截止时间：12月1日 20:00", NEXT, QQ, "group-clock");
         var merged = explain(course, group);
@@ -107,6 +109,33 @@ public final class DeadlineBasisCases {
         signupLearning(verifiedGroup, rule);
         questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void prioritizeDeadlinePreviews() {
+        var attempts = new CoursePreviews.Attempts();
+        var details = preview(41, CoursePreviews.Priority.DETAILS);
+        var missing = preview(42, CoursePreviews.Priority.DEADLINE);
+        var next = preview(43, CoursePreviews.Priority.DEADLINE);
+        var later = preview(44, CoursePreviews.Priority.DEADLINE);
+        var offered = List.of(details, missing, missing, next);
+        check(attempts.select(offered, 0, FIRST).isEmpty()
+                && attempts.select(offered, 1, FIRST).equals(List.of(missing)), "a later deadline gap needs the last preview slot");
+        check(attempts.select(offered, 2, FIRST + 1).equals(List.of(next, details)),
+                "a candidate beyond the real budget is still eligible on the next offer");
+        long afterCooldown = FIRST + Duration.ofHours(3).toMillis() + 1;
+        check(attempts.select(List.of(missing, later), 1, afterCooldown).equals(List.of(later)),
+                "an untried date gap gets a slot before an older failed attempt");
+        var duplicates = new CoursePreviews.Attempts();
+        var alias = new CoursePreviews.Request(missing.id(),
+                CoursePreviews.candidate(missing.candidate().reference().replace("clazzId", "classId"),
+                        missing.candidate().url().replace("clazzId", "classId")), CoursePreviews.Priority.DEADLINE);
+        check(duplicates.select(List.of(missing, alias, next, later, details), 5, FIRST).equals(List.of(missing, next, later)),
+                "one assignment consumes one slot and the maximum stays three");
+    }
+
+    private static CoursePreviews.Request preview(int id, CoursePreviews.Priority priority) {
+        String reference = "https://mooc.mooc.ucas.edu.cn/work/task?courseId=17&clazzId=21&workId=" + id;
+        return new CoursePreviews.Request(id, CoursePreviews.candidate(reference, reference.replace("/task", "/detail")), priority);
     }
 
     private static void structuredCourseDetail(HomeworkDates.Evidence dateOnly, HomeworkDates.Evidence countdown,

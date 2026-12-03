@@ -410,10 +410,9 @@ final class CourseSync {
                 && (page.optInt("inspected") > 0 || page.optBoolean("empty"));
     }
 
-    record Preview(long id, CoursePreviews.Candidate candidate) {}
     record Imported(int added, boolean partial, boolean unresolved, Set<String> completed, Set<String> explicit,
                     Set<String> pending, Set<String> reopened,
-                    List<Preview> previews, Map<Long, String> verified, List<CourseBackfill.Work> backfill, List<AgendaSelection.Ref> refs) {}
+                    List<CoursePreviews.Request> previews, Map<Long, String> verified, List<CourseBackfill.Work> backfill, List<AgendaSelection.Ref> refs) {}
 
     static void readAssignments(Context context, Provider provider, JSONObject page, String courseName,
                                 boolean includeOpen, boolean respectRule, boolean reconcile, Consumer<Imported> done) {
@@ -602,7 +601,7 @@ final class CourseSync {
         });
     }
 
-    static void savePreviews(Context context, Provider provider, String scope, List<Preview> approved, JSONObject result) {
+    static void savePreviews(Context context, Provider provider, String scope, List<CoursePreviews.Request> approved, JSONObject result) {
         var responses = result.optJSONArray("results");
         if (scope == null || responses == null || responses.length() > CoursePreviews.LIMIT) return;
         var application = context.getApplicationContext();
@@ -659,7 +658,7 @@ final class CourseSync {
         final var explicit = new HashSet<String>();
         final var pending = new HashSet<String>();
         final var reopened = new HashSet<String>();
-        final var previews = new ArrayList<Preview>();
+        final var previews = new ArrayList<CoursePreviews.Request>();
         final var verified = new LinkedHashMap<Long, String>();
         boolean intact = readAssignmentKeys(page, provider, "completed", completed);
         intact &= readAssignmentKeys(page, provider, "explicitCompleted", explicit);
@@ -687,7 +686,10 @@ final class CourseSync {
             }
         }
         try (var inbox = new InboxStore(context)) {
-            var rule = new Preferences(context).rule();
+            var preferences = new Preferences(context);
+            var rule = preferences.rule();
+            var itemRules = preferences.itemRules();
+            var roster = !includeOpen || itemRules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
             for (int i = 0; i < Math.min(300, rows.length()); i++) {
                 var row = rows.optJSONObject(i);
                 if (row == null) { unresolved = true; continue; }
@@ -720,8 +722,9 @@ final class CourseSync {
                 refs.addAll(captured.refs());
                 if (key != null && captured.id() > 0) verified.put(captured.id(), key);
                 var preview = CoursePreviews.candidate(address, row.optString("previewUrl"));
-                if (preview != null && captured.id() >= 0 && inbox.needsWorkPreview(captured.id(), key)) {
-                    previews.add(new Preview(captured.id(), preview));
+                if (preview != null && captured.id() > 0) {
+                    var priority = inbox.workPreviewPriority(captured.id(), key, itemRules, roster);
+                    if (priority != null) previews.add(new CoursePreviews.Request(captured.id(), preview, priority));
                 }
             }
             partial |= unresolved;

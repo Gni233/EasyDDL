@@ -3153,12 +3153,17 @@ final class InboxStore extends SQLiteOpenHelper {
         saveWorkDetail(key, brief, deadline, null);
     }
 
-    boolean needsWorkPreview(long id, String key) {
+    CoursePreviews.Priority workPreviewPriority(long id, String key, ItemRules rules, CourseRoster roster) {
         var entry = find(id);
         if (entry == null || entry.done() || entry.demo() || entry.submitted() || entry.kind() != Intake.Kind.HOMEWORK
-                || entry.general().status().sourceClosed() || !key.equals(CourseLinks.assignmentKey(entry.link()))) return false;
+                || entry.general().status().sourceClosed() || key == null || !key.equals(CourseLinks.assignmentKey(entry.link()))) return null;
         var current = workDetail(entry);
-        return current == null || !CoursePreviews.available(current.brief(), entry.title()) || entry.due() == null && current.deadline() == null;
+        boolean canFillDeadline = (current == null || current.deadline() == null) && entry.due() == null
+                && entry.correctedDeadline() == null && !entry.general().status().awaitingDeadline();
+        if (canFillDeadline && CourseDeadlineReview.reason(sourceDeadline(entry, rules, roster), entry.attention()) != null) {
+            return CoursePreviews.Priority.DEADLINE;
+        }
+        return canFillDeadline || current == null || !CoursePreviews.available(current.brief(), entry.title()) ? CoursePreviews.Priority.DETAILS : null;
     }
 
     void saveWorkPreview(long id, String key, WorkBrief brief, Long deadline) {

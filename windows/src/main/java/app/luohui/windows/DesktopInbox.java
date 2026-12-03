@@ -2233,17 +2233,21 @@ final class DesktopInbox {
         return true;
     }
 
-    boolean needsWorkPreview(long id, String key) {
+    CoursePreviews.Priority workPreviewPriority(long id, String key, CourseRoster roster) {
         var item = item(id);
         if (item == null || item.done || item.submitted || item.sample || item.kind != Kind.HOMEWORK
-                || item.general.status().sourceClosed() || key == null || !key.equals(CourseLinks.assignmentKey(item.link))) return false;
+                || item.general.status().sourceClosed() || key == null || !key.equals(CourseLinks.assignmentKey(item.link))) return null;
         var work = item.workDetail;
-        return work == null || !CoursePreviews.available(work.brief(), item.title)
-                || work.deadline == null && item.due == null && item.correctedDeadline() == null && !item.general.status().awaitingDeadline();
+        boolean canFillDeadline = (work == null || work.deadline == null) && item.due == null
+                && item.correctedDeadline() == null && !item.general.status().awaitingDeadline();
+        if (canFillDeadline && CourseDeadlineReview.reason(sourceDeadline(item, roster), item.attention) != null) {
+            return CoursePreviews.Priority.DEADLINE;
+        }
+        return canFillDeadline || work == null || !CoursePreviews.available(work.brief(), item.title) ? CoursePreviews.Priority.DETAILS : null;
     }
 
     boolean saveWorkPreview(long id, String key, CoursePreviews.Detail detail) throws IOException {
-        if (!needsWorkPreview(id, key)) return false;
+        if (workPreviewPriority(id, key, null) == null) return false;
         var item = item(id);
         Long deadline = item.workDetail != null && item.workDetail.deadline != null ? null : detail.deadline();
         if (!CoursePreviews.available(detail.work(), item.title) && deadline == null) return false;

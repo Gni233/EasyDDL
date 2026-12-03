@@ -666,29 +666,22 @@ final class CourseDiscovery {
         return false;
     }
 
-    private void collectPreviews(List<CourseSync.Preview> candidates, Runnable next) {
-        var approved = new ArrayList<CourseSync.Preview>();
-        var requests = new org.json.JSONArray();
-        long now = System.currentTimeMillis();
-        try {
-            if (currentScope()) {
-                for (var preview : candidates) {
-                    if (remainingPreviews == 0) break;
-                    if (!CourseSync.PREVIEW_ATTEMPTS.reserve(preview.candidate(), now)) continue;
-                    approved.add(preview);
-                    requests.put(preview.candidate().json());
-                    remainingPreviews--;
-                }
-            }
-        } catch (org.json.JSONException invalid) { next.run(); return; }
+    private void collectPreviews(List<CoursePreviews.Request> candidates, Runnable next) {
+        if (!currentScope()) { next.run(); return; }
+        var approved = CourseSync.PREVIEW_ATTEMPTS.select(candidates, remainingPreviews, System.currentTimeMillis());
         if (approved.isEmpty()) { next.run(); return; }
+        var requests = new org.json.JSONArray();
+        try {
+            for (var preview : approved) requests.put(preview.candidate().json());
+        } catch (org.json.JSONException invalid) { next.run(); return; }
+        remainingPreviews -= approved.size();
         var script = frames(previewScript.replace("__LUOHUI_PREVIEW_REQUESTS__", requests.toString()), false);
         int page = navigation;
         main.postDelayed(() -> { if (!closed && navigation == page) next.run(); }, 8_000);
         pollPreviews(script, approved, page, SystemClock.elapsedRealtime() + 8_000, next);
     }
 
-    private void pollPreviews(String script, List<CourseSync.Preview> approved, int page, long until, Runnable next) {
+    private void pollPreviews(String script, List<CoursePreviews.Request> approved, int page, long until, Runnable next) {
         if (closed || navigation != page) return;
         if (SystemClock.elapsedRealtime() >= until) { next.run(); return; }
         view.evaluateJavascript(script, raw -> {

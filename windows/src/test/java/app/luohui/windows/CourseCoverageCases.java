@@ -98,15 +98,24 @@ public final class CourseCoverageCases {
         require(store.item(exact).due() != null && store.item(submitted).submitted()
                 && store.courseDeadlineGaps(CourseLinks.Provider.CHAOXING, now + 2).getFirst().ref().id() == other,
                 "confirmed deadlines and submitted assignments stay quiet; each course source has its own list");
+        require(priority(store, missing) == CoursePreviews.Priority.DEADLINE && priority(store, dateOnly) == CoursePreviews.Priority.DEADLINE
+                && priority(store, estimated) == CoursePreviews.Priority.DEADLINE && priority(store, exact) == CoursePreviews.Priority.DETAILS
+                && priority(store, submitted) == null && priority(store, done) == null,
+                "preview ordering uses the same deadline evidence as source health and excludes handled work");
         var target = store.deadlineTarget(missing);
         long corrected = day.atTime(18, 0).atZone(zone).toInstant().toEpochMilli();
         require(store.applyDeadline(target, new DeadlineEdit(day, corrected)), "save the user's exact deadline");
         require(store.courseDeadlineGaps(provider, now + 2).size() == 2, "the gap clears when the item has a confirmed local time");
+        require(priority(store, missing) == CoursePreviews.Priority.DETAILS, "a user-confirmed deadline does not compete for a date slot");
         String key = CourseLinks.assignmentKey(store.item(dateOnly).link());
         require(store.saveWorkPreview(dateOnly, key, new CoursePreviews.Detail(new WorkBrief("", "", ""), corrected))
                 && store.courseDeadlineGaps(provider, now + 2).getFirst().ref().id() == estimated
                 && store.courseDeadlineGaps(provider, now + 2).size() == 1,
                 "the next exact preview also clears the appropriate gap without a manual edit");
+    }
+
+    private static CoursePreviews.Priority priority(DesktopInbox store, long id) {
+        return store.workPreviewPriority(id, CourseLinks.assignmentKey(store.item(id).link()), null);
     }
 
     private static long homework(DesktopInbox store, CourseLinks.Provider provider, int number, String deadline, long at) throws Exception {

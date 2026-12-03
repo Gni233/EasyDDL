@@ -6277,20 +6277,24 @@ public final class Workbench {
                     });
                 }
 
-                @Override public void preview(List<CoursePreviews.Candidate> candidates, java.util.function.Consumer<List<String>> reply) {
+                @Override public void preview(List<CoursePreviews.Candidate> candidates, int remaining,
+                                              java.util.function.Consumer<List<String>> reply) {
                     SwingUtilities.invokeLater(() -> {
                         if (courseRun != run || run.cancelled || !frame.isDisplayable()
                                 || catalogOnly || !reviewed.isEmpty() || !run.scope.equals(courseScope(provider))) { reply.accept(List.of()); return; }
-                        var approved = new LinkedHashMap<String, Long>();
+                        var offered = new ArrayList<CoursePreviews.Request>();
                         long now = System.currentTimeMillis();
+                        var roster = inbox.itemRules().rules().isEmpty() ? null : CourseRoster.read(inbox.directory(), now);
                         for (var candidate : candidates) {
-                            if (approved.size() >= CoursePreviews.LIMIT) break;
                             String key = CourseLinks.assignmentKey(candidate.reference());
                             Long id = run.batchItems.get(key);
-                            if (id != null && inbox.needsWorkPreview(id, key)
-                                    && previewAttempts.reserve(candidate, now)) {
-                                approved.put(candidate.reference(), id);
-                            }
+                            if (id == null) continue;
+                            var priority = inbox.workPreviewPriority(id, key, roster);
+                            if (priority != null) offered.add(new CoursePreviews.Request(id, candidate, priority));
+                        }
+                        var approved = new LinkedHashMap<String, Long>();
+                        for (var request : previewAttempts.select(offered, remaining, now)) {
+                            approved.put(request.candidate().reference(), request.id());
                         }
                         run.approvedPreviews = approved;
                         reply.accept(List.copyOf(approved.keySet()));

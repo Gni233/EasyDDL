@@ -733,7 +733,7 @@ internal sealed class ChaoxingWindow : Form
             var offered = batch.Previews.Take(300).Select(pair => new { reference = pair.Key, url = pair.Value }).ToArray();
             var reply = new TaskCompletionSource<string[]>();
             previewReply = reply;
-            Console.WriteLine("CHAO_PREVIEW_SELECT\t{0}\t{1}", ++previewRequest, Encode(json.Serialize(offered)));
+            Console.WriteLine("CHAO_PREVIEW_SELECT\t{0}\t{1}\t{2}", ++previewRequest, previewBudget, Encode(json.Serialize(offered)));
             var ready = await Task.WhenAny(reply.Task, Task.Delay(2200)) == reply.Task ? await reply.Task : null;
             if (ready == null || ready.Length == 0 || ending || IsDisposed) return;
             var requests = ready.Distinct().Where(reference => batch.Previews.ContainsKey(reference)).Take(previewBudget)
