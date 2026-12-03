@@ -173,7 +173,7 @@ public final class NotificationReplay {
     private static void write(Path destination, String contents) throws IOException {
         var temporary = Files.createTempFile(destination.getParent(), "notification-replay-", ".tmp");
         try {
-            Files.writeString(temporary, contents);
+            try (var output = Files.newBufferedWriter(temporary)) { output.write(contents); }
             try { Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING); }
         } finally { Files.deleteIfExists(temporary); }

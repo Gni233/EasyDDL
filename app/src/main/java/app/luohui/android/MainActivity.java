@@ -1126,7 +1126,7 @@ public final class MainActivity extends Activity {
         branches.values().forEach(items -> items.sort(itemOrder));
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
         visibleDeadlines = filtered.stream().filter(item -> !item.done() && !item.submitted()).map(this::displayedDeadline)
-                .filter(java.util.Objects::nonNull).toList();
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toList());
         refreshNearestDeadline(now);
         filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
