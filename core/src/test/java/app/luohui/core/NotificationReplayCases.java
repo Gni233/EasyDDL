@@ -51,6 +51,37 @@ public final class NotificationReplayCases {
         NotificationReplay.rememberApplication(path, second, check);
         require(NotificationReplay.checkedApplication(path, second) == null, "a different application's check cannot enter this record");
         System.out.println("PASS application notification coverage survives restart and keeps exact scope, attempts, and body evidence");
+
+        var source = Intake.Source.WECHAT;
+        var scope = NotificationReplay.scope(rule, source);
+        var legacy = path.resolve("notification-replay-wechat.txt");
+        Files.writeString(legacy, scope + "\t100\tCHECKED\t1\t0");
+        require(NotificationReplay.checkedCoverage(path, rule, source).lastBodyReadAt() == 100,
+                "older coverage records retain positive body evidence");
+        NotificationReplay.remember(path, source, new NotificationReplay.Check(scope, 120,
+                NotificationReplay.Outcome.CHECKED, NotificationReplay.Count.NONE));
+        var noBody = NotificationReplay.checkedCoverage(path, rule, source);
+        require(noBody.latest().at() == 120 && noBody.lastBodyReadAt() == 100,
+                "a newer empty check keeps the previous real body time");
+        NotificationReplay.remember(path, source, new NotificationReplay.Check(scope, 110,
+                NotificationReplay.Outcome.PARTIAL, new NotificationReplay.Count(1, 0)));
+        var late = NotificationReplay.checkedCoverage(path, rule, source);
+        require(late.latest().at() == 120 && late.lastBodyReadAt() == 110, "late evidence does not replace the newer check");
+        NotificationReplay.rememberBody(path, source, scope, 130);
+        NotificationReplay.rememberBody(path, source, scope, 125);
+        var live = NotificationReplay.checkedCoverage(path, rule, source);
+        require(live.latest().at() == 120 && live.lastBodyReadAt() == 130,
+                "a newer live body is an independent record and survives later reads");
+        require(NotificationReplay.checkedCoverage(path, rule.withFilterWords(List.of("排除"), List.of()), source) == null,
+                "a change to the filter clears coverage for that scope");
+
+        var qq = Intake.Source.QQ;
+        var qqScope = NotificationReplay.scope(rule, qq);
+        NotificationReplay.rememberBody(path, qq, qqScope, 123);
+        require(NotificationReplay.checked(path, rule, qq) == null
+                && NotificationReplay.checkedCoverage(path, rule, qq).lastBodyReadAt() == 123,
+                "a live body with no replay remains distinct from a replay result");
+        System.out.println("PASS QQ and WeChat preserve actual scoped body reads independently of retained-notification checks");
     }
 
     private static void require(boolean condition, String what) {

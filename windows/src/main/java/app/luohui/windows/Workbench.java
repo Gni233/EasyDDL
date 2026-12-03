@@ -190,7 +190,6 @@ public final class Workbench {
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
     private final JTextArea notificationReplayState = wrapped("", SURFACE);
-    private final Set<Source> notificationBodies = java.util.EnumSet.noneOf(Source.class);
     private record NotificationRead(String scope, long at) {}
     private final Map<Source, NotificationRead> notificationReadAt = new EnumMap<>(Source.class);
     private final Map<String, NotificationRead> applicationReadAt = new HashMap<>();
@@ -2732,13 +2731,14 @@ public final class Workbench {
             offerSettings = false;
             var attempt = request;
             int connection = notificationAttempt;
+            String toastRange = named.chatPlatform() ? NotificationReplay.scope(inbox.rule(), named.source()) : "";
             view.accept("正在补查系统留存通知…", null);
             read = new SwingWorker<>() {
                 @Override protected java.util.concurrent.Callable<NotificationReplay.Check> doInBackground() throws Exception {
                     if (named.chatPlatform()) {
                         var source = named.source();
                         var snapshot = WindowsNotifications.snapshot(Set.of(source));
-                        return () -> settleNotificationReplay(Map.of(source, NotificationReplay.scope(inbox.rule(), source)), snapshot).get(source);
+                        return () -> settleNotificationReplay(Map.of(source, toastRange), snapshot).get(source);
                     }
                     var snapshot = WindowsNotifications.snapshotApplication(named.identity());
                     return () -> settleApplicationReplay(attempt, snapshot);
@@ -2959,22 +2959,31 @@ public final class Workbench {
         var settings = chatSettings.get(chat);
         boolean fromNotifications = toastScope(rule, source) && routes.contains(base);
         var history = routes.stream().filter(route -> !fromNotifications || !route.equals(base)).toList();
-        var replay = fromNotifications ? NotificationReplay.checked(inbox.directory(), rule, source) : null;
-        var live = notificationReadAt.get(source);
-        long read = fromNotifications && live != null && live.scope().equals(NotificationReplay.scope(rule, source)) ? live.at() : 0;
+        var savedNotice = fromNotifications ? NotificationReplay.checkedCoverage(inbox.directory(), rule, source) : null;
+        var replay = savedNotice == null ? null : savedNotice.latest();
+        long read = fromNotifications ? lastNotificationBody(rule, source, savedNotice) : 0;
         long attempt = replay == null ? read : Math.max(read, replay.at());
-        if (replay != null && replay.outcome() == NotificationReplay.Outcome.CHECKED) read = Math.max(read, replay.at());
         boolean connected = fromNotifications && notificationReady();
         boolean automatic = fromNotifications || settings.automatic();
         var health = fromNotifications ? notificationHealth(read > 0) : SourceStatisticsWindow.Health.HEALTHY;
-        if (fromNotifications && notificationReady() && replay != null && replay.outcome() != NotificationReplay.Outcome.CHECKED
-                && replay.at() > read) health = SourceStatisticsWindow.Health.ATTENTION;
-        if (fromNotifications && notificationReady() && runningNotificationReplay.containsKey(source)) {
+        String status = fromNotifications ? notificationStatusLine() : settings.automatic()
+                ? "在电脑空闲时检查已启用的群聊范围。" : "群聊历史按需检查。";
+        if (connected && replay != null && replay.at() >= read) {
+            if (replay.outcome() != NotificationReplay.Outcome.CHECKED) {
+                health = SourceStatisticsWindow.Health.ATTENTION;
+                status = replay.outcome() == NotificationReplay.Outcome.PARTIAL ? "部分已读" : "暂未能读取通知";
+            } else if (replay.count().readable() == 0) {
+                health = SourceStatisticsWindow.Health.WAITING;
+                status = "暂无留存正文";
+            }
+        }
+        if (connected && NotificationReplay.scope(rule, source).equals(runningNotificationReplay.get(source))) {
             health = SourceStatisticsWindow.Health.CHECKING;
+            status = "正在补查系统保留的通知";
         }
         var ranges = new ArrayList<String>();
         var actual = new ArrayList<String>();
-        if (fromNotifications) actual.add(replay != null ? replay.describe(this::date)
+        if (fromNotifications) actual.add(replay != null && replay.at() >= read ? replay.describe(this::date)
                 : read > 0 ? SourceCoverage.READABLE_NOTICE : "等待系统提供" + chat.label + "通知正文");
         long next = 0;
         for (var route : routes) ranges.add(SourceCoverage.chatRange(route, source));
@@ -3001,7 +3010,7 @@ public final class Workbench {
         }
         var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
         return sourceRow("notification:" + source.name(), chat.label, chat == Channel.QQ ? "Q" : "微", "群聊", connected, automatic,
-                health, fromNotifications ? notificationStatusLine() : settings.automatic() ? "在电脑空闲时检查已启用的群聊范围。" : "群聊历史按需检查。",
+                health, status,
                 read, Math.max(read, attempt), next, health == SourceStatisticsWindow.Health.HEALTHY,
                 String.join("\n", actual), String.join("\n", ranges), "查看群聊连接",
                 () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
@@ -4735,7 +4744,6 @@ public final class Workbench {
         if (notifications.running()) return;
         int attempt = ++notificationAttempt;
         notificationAllowed = false;
-        notificationBodies.clear();
         notificationReadAt.clear();
         applicationReadAt.clear();
         setNotificationStatus("正在检查 Windows 通知权限…", false);
@@ -5016,12 +5024,17 @@ public final class Workbench {
     }
 
     private void receiveNotification(DesktopInbox.Input message) {
-        if (!frame.isDisplayable() || !notificationAllowed || !toastScope(inbox.rule(), message.channel().source)) return;
+        var source = message.channel().source;
+        var rule = inbox.rule();
+        if (!frame.isDisplayable() || !notificationAllowed || !toastScope(rule, source)) return;
         if (!message.body().isBlank()) {
-            var source = message.channel().source;
-            notificationReadAt.put(source, new NotificationRead(NotificationReplay.scope(inbox.rule(), source), System.currentTimeMillis()));
+            long now = System.currentTimeMillis();
+            String scope = NotificationReplay.scope(rule, source);
+            notificationReadAt.put(source, new NotificationRead(scope, now));
+            try { NotificationReplay.rememberBody(inbox.directory(), source, scope, now); }
+            catch (IOException unavailable) { System.err.println("Could not save notification body coverage."); }
+            updateNotificationReplayStatus();
         }
-        if (notificationBodies.add(message.channel().source)) updateNotificationReplayStatus();
         if (!passesToastContext(message)) return;
         apply(() -> {
             var result = inbox.capture(message);
@@ -5646,12 +5659,19 @@ public final class Workbench {
         if (notificationAllowed && (scope.equals(waitingNotificationReplay.get(source)) || scope.equals(runningNotificationReplay.get(source)))) {
             return "正在补查系统保留的通知";
         }
-        var previous = NotificationReplay.checked(inbox.directory(), rule, source);
+        var saved = NotificationReplay.checkedCoverage(inbox.directory(), rule, source);
+        var previous = saved == null ? null : saved.latest();
         String result = previous == null ? "" : previous.describe(this::date);
-        if (notificationAllowed && toastScope(rule, source) && notificationBodies.contains(source)) {
-            return result.isEmpty() ? SourceCoverage.READABLE_NOTICE : SourceCoverage.READABLE_NOTICE + "\n" + result;
-        }
-        return result;
+        long read = toastScope(rule, source) ? lastNotificationBody(rule, source, saved) : 0;
+        if (read == 0) return result;
+        String body = "最近读到正文 · " + date(read);
+        return result.isEmpty() ? body : body + "\n" + result;
+    }
+
+    private long lastNotificationBody(Rule rule, Source source, NotificationReplay.Coverage saved) {
+        var live = notificationReadAt.get(source);
+        long current = live != null && live.scope().equals(NotificationReplay.scope(rule, source)) ? live.at() : 0;
+        return saved == null ? current : Math.max(current, saved.lastBodyReadAt());
     }
 
     private String notificationReplayDetails(Rule rule) {

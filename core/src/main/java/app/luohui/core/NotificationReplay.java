@@ -37,6 +37,7 @@ public final class NotificationReplay {
     }
 
     public record ApplicationCoverage(Check latest, long lastBodyReadAt) {}
+    public record Coverage(Check latest, long lastBodyReadAt) {}
 
     public record NamedRequest(SourceCoverage.Named named, String scope, long startedAt) {
         public static NamedRequest begin(SourceCoverage.Named named, Intake.Rule rule, Map<String, AppNotice.Binding> apps, long now) {
@@ -118,14 +119,38 @@ public final class NotificationReplay {
     }
 
     public static Check checked(Path directory, Intake.Rule rule, Intake.Source source) {
-        String current = scope(rule, source);
-        if (current.isEmpty()) return null;
-        try (var input = Files.newBufferedReader(file(directory, source))) {
+        var coverage = checkedCoverage(directory, rule, source);
+        return coverage == null ? null : coverage.latest;
+    }
+
+    public static Coverage checkedCoverage(Path directory, Intake.Rule rule, Intake.Source source) {
+        return readCoverage(file(directory, source), scope(rule, source));
+    }
+
+    private static Coverage readCoverage(Path path, String scope) {
+        if (scope.isEmpty()) return null;
+        try (var input = Files.newBufferedReader(path)) {
             String line = input.readLine();
             if (line == null) return null;
             var parts = line.split("\t", -1);
-            return parts.length == 5 ? parseCheck(parts, current) : null;
+            if (parts.length == 2 && scope.equals(parts[0])) {
+                long body = bodyTime(parts[1]);
+                return body == 0 ? null : new Coverage(null, body);
+            }
+            if (parts.length != 5) return null;
+            var check = parseCheck(parts, scope);
+            return check == null ? null : new Coverage(check, Math.max(readTime(check), bodyTime(input.readLine())));
         } catch (IOException | IllegalArgumentException invalid) { return null; }
+    }
+
+    private static long bodyTime(String value) {
+        if (value == null) return 0;
+        try { return Math.max(0, Long.parseLong(value)); }
+        catch (NumberFormatException invalid) { return 0; }
+    }
+
+    private static long readTime(Check check) {
+        return check == null || check.outcome == Outcome.UNAVAILABLE || check.count.readable == 0 ? 0 : check.at;
     }
 
     public static ApplicationCoverage checkedApplication(Path directory, NamedRequest request) {
@@ -162,8 +187,27 @@ public final class NotificationReplay {
                 new Count(Integer.parseInt(parts[3]), Integer.parseInt(parts[4])));
     }
 
-    public static void remember(Path directory, Intake.Source source, Check check) throws IOException {
-        write(file(directory, source), wire(check.scope, check));
+    public static synchronized void remember(Path directory, Intake.Source source, Check check) throws IOException {
+        var path = file(directory, source);
+        if (check.scope.isEmpty() || check.at <= 0) return;
+        var previous = readCoverage(path, check.scope);
+        var latest = previous == null ? null : previous.latest;
+        long body = Math.max(readTime(check), previous == null ? 0 : previous.lastBodyReadAt);
+        if (latest == null || latest.at <= check.at) writeCoverage(path, check.scope, check, body);
+        else if (body > previous.lastBodyReadAt) writeCoverage(path, check.scope, latest, body);
+    }
+
+    public static synchronized void rememberBody(Path directory, Intake.Source source, String scope, long at) throws IOException {
+        if (scope.isEmpty() || at <= 0) return;
+        var path = file(directory, source);
+        var previous = readCoverage(path, scope);
+        if (previous == null || at > previous.lastBodyReadAt) {
+            writeCoverage(path, scope, previous == null ? null : previous.latest, at);
+        }
+    }
+
+    private static void writeCoverage(Path path, String scope, Check latest, long body) throws IOException {
+        write(path, latest == null ? scope + "\t" + body : wire(scope, latest) + "\n" + body);
     }
 
     private static String wire(String scope, Check check) {
