@@ -142,6 +142,15 @@ public final class CourseLinks {
         return host + '|' + String.join("&", values);
     }
 
+    static String assignmentFingerprint(String address) {
+        String key = assignmentKey(address);
+        if (key == null) return null;
+        int separator = key.indexOf('|');
+        String fields = assignmentFields(key.substring(separator + 1)).entrySet().stream()
+                .map(field -> field.getKey() + '=' + field.getValue()).sorted().collect(Collectors.joining("&"));
+        return CourseProgress.hash(key.substring(0, separator + 1) + fields);
+    }
+
     /** Returns a higher score for identical identifiers than for a verified variant of the same assignment. */
     public static int assignmentMatch(String leftKey, String rightKey) {
         if (leftKey == null || rightKey == null) return 0;

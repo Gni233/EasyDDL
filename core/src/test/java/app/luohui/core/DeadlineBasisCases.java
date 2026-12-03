@@ -1,5 +1,7 @@
 package app.luohui.core;
 
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -20,6 +22,7 @@ public final class DeadlineBasisCases {
     public static void main(String[] args) throws Exception {
         prioritizeDeadlinePreviews();
         rotateCoursesWithUnresolvedDeadlines();
+        persistDispatchedCoursePreviews();
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
         var group = original(TITLE + "\n截止时间：12月1日 20:00", NEXT, QQ, "group-clock");
         var merged = explain(course, group);
@@ -121,8 +124,10 @@ public final class DeadlineBasisCases {
         var offered = List.of(details, missing, missing, next);
         check(attempts.select(offered, 0, FIRST).isEmpty()
                 && attempts.select(offered, 1, FIRST).equals(List.of(missing)), "a later deadline gap needs the last preview slot");
+        attempts.dispatched(List.of(missing.candidate().reference()), FIRST);
         check(attempts.select(offered, 2, FIRST + 1).equals(List.of(next, details)),
                 "a candidate beyond the real budget is still eligible on the next offer");
+        attempts.dispatched(List.of(next.candidate().reference(), details.candidate().reference()), FIRST + 1);
         long afterCooldown = FIRST + Duration.ofHours(3).toMillis() + 1;
         check(attempts.select(List.of(missing, later), 1, afterCooldown).equals(List.of(later)),
                 "an untried date gap gets a slot before an older failed attempt");
@@ -151,10 +156,39 @@ public final class DeadlineBasisCases {
         check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST, gap -> true).equals(List.of("17/21", "18/21")),
                 "catalog ordering uses only exact targets on the selected platform");
         attempts.select(List.of(first), 1, FIRST);
+        attempts.dispatched(List.of(first.candidate().reference()), FIRST);
         check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST + 1, gap -> true).equals(List.of("18/21", "17/21")),
                 "the course without a prior attempt goes ahead even if the first course has another untried gap");
         check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST + 1, gap -> !again.equals(gap.assignment())).equals(List.of("18/21")),
                 "a course whose only eligible assignment is cooling down waits for another run");
+    }
+
+    private static void persistDispatchedCoursePreviews() throws Exception {
+        var directory = Files.createTempDirectory("course-preview-journal-");
+        var current = CoursePreviews.Attempts.forDirectory(directory);
+        check(current == CoursePreviews.Attempts.forDirectory(directory.resolve(".")), "course runners share one journal per workspace");
+        var first = preview(61, CoursePreviews.Priority.DEADLINE);
+        var unissued = preview(62, CoursePreviews.Priority.DEADLINE);
+        var requested = List.of(first, unissued);
+        check(current.select(requested, 2, FIRST).equals(requested), "two provisional reservations");
+        check(current.select(requested, 2, FIRST + 1).isEmpty(), "parallel offers do not duplicate reserved requests");
+        var file = directory.resolve("course-preview-attempts.tsv");
+        check(!Files.exists(file), "reserving does not create an attempt record");
+        String issued = first.candidate().reference();
+        current.dispatched(List.of(issued, preview(99, CoursePreviews.Priority.DEADLINE).candidate().reference()), FIRST + 2);
+        String row = Files.readString(file);
+        check(row.matches("[0-9a-f]{64}\\t[0-9]+\\t[0-9a-f]{64}\\R"), "one dispatched row without a URL or course identifier");
+        Files.writeString(file, "invalid\trow\n", StandardOpenOption.APPEND);
+        var reopened = new CoursePreviews.Attempts(directory);
+        String alias = issued.replace("/task", "/detail").replace("clazzId", "classId");
+        check(!reopened.ready(alias, FIRST + 3) && reopened.ready(unissued.candidate().reference(), FIRST + 3),
+                "restart respects the issued alias and drops an unsent reservation");
+        String sibling = issued.replace("courseId=17", "courseId=18");
+        check(CourseDeadlineReview.previewCourses(CourseLinks.Provider.UCAS, List.of(gap(unissued.candidate().reference()), gap(sibling)),
+                        reopened, FIRST + 3, gap -> true).equals(List.of("18/21", "17/21")), "restart keeps the per-course rotation");
+        check(current.ready(unissued.candidate().reference(), FIRST + Duration.ofSeconds(31).toMillis()), "an undispatched reservation expires promptly");
+        check(reopened.ready(alias, FIRST + Duration.ofDays(8).toMillis()) && Files.size(file) == 0,
+                "old rows are physically pruned when the journal is next used");
     }
 
     private static CourseDeadlineReview.Gap gap(String address) {

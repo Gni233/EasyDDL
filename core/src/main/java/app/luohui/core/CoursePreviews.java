@@ -1,6 +1,12 @@
 package app.luohui.core;
 
 import java.net.URI;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -105,20 +111,40 @@ public final class CoursePreviews {
     }
 
     public static final class Attempts {
+        private static final int MAX_ATTEMPTS = 256;
+        private static final long RECENT = Duration.ofDays(7).toMillis();
+        private static final long RESERVATION = Duration.ofSeconds(30).toMillis();
+        private static final String FILE = "course-preview-attempts.tsv";
+        private static final HashMap<Path, Attempts> OPEN = new HashMap<>();
+
         private record Attempt(long at, String course) {}
 
         private final LinkedHashMap<String, Attempt> checked = new LinkedHashMap<>();
+        private final LinkedHashMap<String, Attempt> reservations = new LinkedHashMap<>();
+        private final Path file;
+        private boolean loaded;
 
-        public synchronized boolean ready(String reference, long now) {
-            String key = CourseLinks.assignmentKey(reference);
-            return key != null && !coolingDown(checked.get(key), now);
+        public Attempts() { file = null; }
+
+        Attempts(Path directory) { file = directory.resolve(FILE); }
+
+        public static synchronized Attempts forDirectory(Path directory) {
+            return OPEN.computeIfAbsent(directory.toAbsolutePath().normalize(), Attempts::new);
         }
 
-        private static boolean coolingDown(Attempt previous, long now) {
-            return previous != null && now >= previous.at && now - previous.at < RETRY;
+        public synchronized boolean ready(String reference, long now) {
+            refresh(now);
+            String key = CourseLinks.assignmentFingerprint(reference);
+            return key != null && eligible(key, now);
+        }
+
+        private boolean eligible(String key, long now) {
+            var previous = checked.get(key);
+            return !reservations.containsKey(key) && (previous == null || now < previous.at || now - previous.at >= RETRY);
         }
 
         synchronized List<String> orderCourses(CourseLinks.Provider provider, Set<String> courses, long now) {
+            refresh(now);
             var recent = new HashMap<String, Long>();
             for (var attempt : checked.values()) {
                 if (attempt.course != null && attempt.at <= now) recent.merge(attempt.course, attempt.at, Math::max);
@@ -127,7 +153,9 @@ public final class CoursePreviews {
                     .thenComparing(Comparator.naturalOrder())).collect(Collectors.toList());
         }
 
-        private static String courseKey(CourseLinks.Provider provider, String course) { return provider.name() + ':' + course; }
+        private static String courseKey(CourseLinks.Provider provider, String course) {
+            return CourseProgress.hash(provider.name() + ':' + course);
+        }
 
         private static String courseKey(String reference) {
             String target = CourseLinks.assignmentCourseTarget(reference);
@@ -137,15 +165,15 @@ public final class CoursePreviews {
         }
 
         public synchronized List<Request> select(List<Request> offered, int remaining, long now) {
+            refresh(now);
             int limit = Math.min(remaining, LIMIT);
             if (limit <= 0 || offered.isEmpty()) return List.of();
             record Ready(Request request, String key, long lastAttempt) {}
             var ordered = new ArrayList<Ready>();
             for (var request : offered) {
-                String key = CourseLinks.assignmentKey(request.candidate.reference);
-                if (key == null) continue;
+                String key = CourseLinks.assignmentFingerprint(request.candidate.reference);
+                if (key == null || !eligible(key, now)) continue;
                 var previous = checked.get(key);
-                if (coolingDown(previous, now)) continue;
                 ordered.add(new Ready(request, key, previous == null ? Long.MIN_VALUE : previous.at));
             }
             ordered.sort(Comparator.comparing((Ready ready) -> ready.request.priority).thenComparingLong(Ready::lastAttempt));
@@ -159,11 +187,68 @@ public final class CoursePreviews {
                 if (items.contains(request.id) || !keys.add(key)) continue;
                 items.add(request.id);
                 selected.add(request);
-                checked.remove(key);
-                checked.put(key, new Attempt(now, courseKey(request.candidate.reference)));
-                if (checked.size() > 256) checked.remove(checked.keySet().iterator().next());
+                reservations.put(key, new Attempt(now, courseKey(request.candidate.reference)));
             }
+            while (reservations.size() > MAX_ATTEMPTS) reservations.remove(reservations.keySet().iterator().next());
             return List.copyOf(selected);
+        }
+
+        public synchronized void dispatched(List<String> references, long now) {
+            refresh(now);
+            boolean changed = false;
+            for (String reference : references) {
+                String key = CourseLinks.assignmentFingerprint(reference);
+                var reserved = reservations.remove(key);
+                if (reserved == null) continue;
+                checked.remove(key);
+                checked.put(key, new Attempt(now, reserved.course));
+                changed = true;
+            }
+            while (checked.size() > MAX_ATTEMPTS) checked.remove(checked.keySet().iterator().next());
+            if (changed) save();
+        }
+
+        private void refresh(long now) {
+            if (!loaded) {
+                loaded = true;
+                load(now);
+            }
+            reservations.values().removeIf(attempt -> now - attempt.at >= RESERVATION);
+            if (checked.values().removeIf(attempt -> now - attempt.at >= RECENT)) save();
+        }
+
+        private void load(long now) {
+            if (file == null) return;
+            try {
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 65_536) return;
+                try (var input = Files.newBufferedReader(file)) {
+                    for (String line; checked.size() < MAX_ATTEMPTS && (line = input.readLine()) != null;) {
+                        var fields = line.split("\t", -1);
+                        if (fields.length != 3 || !CourseProgress.validKey(fields[0]) || !fields[1].matches("[0-9]{1,17}")
+                                || !fields[2].isEmpty() && !CourseProgress.validKey(fields[2])) continue;
+                        long at = Long.parseLong(fields[1]);
+                        if (at > 0 && at <= now) checked.put(fields[0], new Attempt(at, fields[2].isEmpty() ? null : fields[2]));
+                    }
+                }
+            } catch (IOException unavailable) { }
+        }
+
+        private void save() {
+            if (file == null) return;
+            try {
+                Path temporary = Files.createTempFile(file.getParent(), "course-preview-attempts-", ".tmp");
+                try {
+                    try (var output = Files.newBufferedWriter(temporary)) {
+                        for (var row : checked.entrySet()) {
+                            var attempt = row.getValue();
+                            output.write(row.getKey() + "\t" + attempt.at + "\t" + (attempt.course == null ? "" : attempt.course));
+                            output.newLine();
+                        }
+                    }
+                    try { Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+                    catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING); }
+                } finally { Files.deleteIfExists(temporary); }
+            } catch (IOException unavailable) { }
         }
     }
 }

@@ -758,6 +758,8 @@ internal sealed class ChaoxingWindow : Form
             for (int poll = 0; poll < 24 && !ending && !IsDisposed; poll++)
             {
                 var evaluation = Evaluate(script, true);
+                if (poll == 0)
+                    Console.WriteLine("CHAO_PREVIEW_STARTED\t" + Encode(json.Serialize(requests.Select(request => request.reference).ToArray())));
                 if (await Task.WhenAny(evaluation, Task.Delay(1000)) != evaluation) return;
                 var answers = await evaluation;
                 if (answers.Count == 0) return;

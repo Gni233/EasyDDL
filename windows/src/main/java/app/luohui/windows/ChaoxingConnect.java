@@ -79,6 +79,7 @@ final class ChaoxingConnect {
         default void catalog(String term, List<CourseRoster.Card> cards) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
         default void preview(List<CoursePreviews.Candidate> candidates, int remaining, Consumer<List<String>> reply) { reply.accept(List.of()); }
+        default void previewStarted(List<String> references) {}
         default void previewResult(String reference, CoursePreviews.Detail work) {}
         void state(State state);
         void closed();
@@ -425,6 +426,16 @@ final class ChaoxingConnect {
                 } else if (line.startsWith("CHAO_PREVIEW_SELECT\t") && line.length() < 410_000) {
                     try { previewOffer(current, observer, line); }
                     catch (IllegalArgumentException | org.json.JSONException ignored) { }
+                } else if (line.startsWith("CHAO_PREVIEW_STARTED\t") && line.length() < 18_000) {
+                    try {
+                        var values = new org.json.JSONArray(decode(line.substring("CHAO_PREVIEW_STARTED\t".length())));
+                        var references = new ArrayList<String>();
+                        if (values.length() <= CoursePreviews.LIMIT) for (int i = 0; i < values.length(); i++) {
+                            String reference = values.optString(i);
+                            if (provider.core().accepts(reference) && CourseLinks.assignmentKey(reference) != null) references.add(reference);
+                        }
+                        if (!references.isEmpty()) observer.previewStarted(references);
+                    } catch (IllegalArgumentException | org.json.JSONException ignored) { }
                 } else if (line.startsWith("CHAO_PREVIEW_RESULT\t") && line.length() < 350_000) {
                     try {
                         var values = new org.json.JSONArray(decode(line.substring("CHAO_PREVIEW_RESULT\t".length())));

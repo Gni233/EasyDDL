@@ -687,7 +687,7 @@ final class CourseDiscovery {
 
     private void collectPreviews(List<CoursePreviews.Request> candidates, Runnable next) {
         if (!currentScope()) { next.run(); return; }
-        var approved = CourseSync.PREVIEW_ATTEMPTS.select(candidates, remainingPreviews, System.currentTimeMillis());
+        var approved = sync.selectPreviews(candidates, remainingPreviews);
         if (approved.isEmpty()) { next.run(); return; }
         var requests = new org.json.JSONArray();
         try {
@@ -698,6 +698,7 @@ final class CourseDiscovery {
         int page = navigation;
         main.postDelayed(() -> { if (!closed && navigation == page) next.run(); }, 8_000);
         pollPreviews(script, approved, page, SystemClock.elapsedRealtime() + 8_000, next);
+        sync.previewsDispatched(approved);
     }
 
     private void pollPreviews(String script, List<CoursePreviews.Request> approved, int page, long until, Runnable next) {

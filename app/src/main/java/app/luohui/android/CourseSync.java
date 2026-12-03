@@ -55,13 +55,14 @@ final class CourseSync {
     private static final long INTERVAL = 15 * 60_000L;
     private static final long RETRY = 5 * 60_000L;
     private static final java.util.concurrent.Executor WRITER = Executors.newSingleThreadExecutor();
-    static final CoursePreviews.Attempts PREVIEW_ATTEMPTS = new CoursePreviews.Attempts();
     private final SharedPreferences values;
     private final Context context;
+    private final CoursePreviews.Attempts previewAttempts;
 
     CourseSync(Context context) {
         this.context = context.getApplicationContext();
         values = context.getSharedPreferences("course-sync", Context.MODE_PRIVATE);
+        previewAttempts = CoursePreviews.Attempts.forDirectory(this.context.getFilesDir().toPath());
     }
 
     void observe(SharedPreferences.OnSharedPreferenceChangeListener listener) {
@@ -366,11 +367,20 @@ final class CourseSync {
         WRITER.execute(() -> {
             List<String> priority;
             try (var inbox = new InboxStore(context)) {
-                priority = inbox.deadlinePreviewCourses(provider, System.currentTimeMillis(), PREVIEW_ATTEMPTS);
+                priority = inbox.deadlinePreviewCourses(provider, System.currentTimeMillis(), previewAttempts);
             } catch (RuntimeException unavailable) { priority = List.of(); }
             var result = priority;
             main.post(() -> done.accept(result));
         });
+    }
+
+    List<CoursePreviews.Request> selectPreviews(List<CoursePreviews.Request> offered, int remaining) {
+        return previewAttempts.select(offered, remaining, System.currentTimeMillis());
+    }
+
+    void previewsDispatched(List<CoursePreviews.Request> requests) {
+        var references = requests.stream().map(request -> request.candidate().reference()).collect(java.util.stream.Collectors.toList());
+        WRITER.execute(() -> previewAttempts.dispatched(references, System.currentTimeMillis()));
     }
 
     boolean tracksAssignments(Intake.Rule rule, Provider provider) {

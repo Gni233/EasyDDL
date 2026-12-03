@@ -299,7 +299,7 @@ public final class Workbench {
     private JDialog connectionsWindow;
     private CourseRun courseRun;
     private final Map<CourseBackfill.Target, Boolean> queuedNoticeReviews = new LinkedHashMap<>();
-    private final CoursePreviews.Attempts previewAttempts = new CoursePreviews.Attempts();
+    private final CoursePreviews.Attempts previewAttempts;
     private enum CourseRecovery { NONE, SOURCE, DETAIL }
     private record CourseWindow(Provider provider, CourseRecovery recovery) {}
     private CourseWindow queuedCourseWindow;
@@ -316,6 +316,7 @@ public final class Workbench {
         this.model = new DesktopModel(inbox.directory());
         this.applicationNotices = new WindowsApplicationNotices(inbox);
         this.courseSync = new CourseSync(inbox.directory());
+        this.previewAttempts = CoursePreviews.Attempts.forDirectory(inbox.directory());
         this.courseNoticeChecks = new CourseNoticeChecks(inbox.directory(), zone);
         this.pendingCourseReceipts = new PendingCourseReceipts(inbox.directory());
         this.deviceSync = new DesktopSync(inbox, this::synced, () -> sourceRecoveryTargets().size(), this::openSourceRecovery);
@@ -6301,6 +6302,11 @@ public final class Workbench {
                         run.approvedPreviews = approved;
                         reply.accept(List.copyOf(approved.keySet()));
                     });
+                }
+
+                @Override public void previewStarted(List<String> references) {
+                    onCourseEvent(run, () -> previewAttempts.dispatched(references.stream().filter(run.approvedPreviews::containsKey).toList(),
+                            System.currentTimeMillis()));
                 }
 
                 @Override public void previewResult(String reference, CoursePreviews.Detail work) {
