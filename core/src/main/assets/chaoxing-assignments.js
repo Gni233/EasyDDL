@@ -42,15 +42,15 @@
         let hour = h === undefined ? null : Number(h), minute = Number(min);
         const second = s === undefined ? null : Number(s);
         const millis = fraction ? Number(fraction.padEnd(3, '0')) : 0;
-        const validationYear = year ?? 2000;
-        const utc = new Date(Date.UTC(validationYear, month - 1, day, hour ?? 0, minute || 0, second || 0, millis));
+        const validationYear = year === null ? 2000 : year;
+        const utc = new Date(Date.UTC(validationYear, month - 1, day, hour || 0, minute || 0, second || 0, millis));
         if (utc.getUTCFullYear() !== validationYear || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day ||
             hour > 23 || minute > 59 || second > 59 || absolute && (year === null || hour === null)) return null;
         if (offset && offset.toUpperCase() !== 'Z') {
             const offsetHours = Number(offset.slice(1, 3)), offsetMinutes = Number(offset.slice(4));
             if (!year || offsetHours > 23 || offsetMinutes > 59) return null;
             const minutes = (offsetHours * 60 + offsetMinutes) * (offset[0] === '-' ? -1 : 1);
-            utc.setTime(utc.getTime() - minutes * 60_000);
+            utc.setTime(utc.getTime() - minutes * 60000);
         }
         if (offset) {
             if (!year) return null;
@@ -61,13 +61,23 @@
             // The native deadline field stores local wall time to the minute.
             const local = new Date(year, month - 1, day, hour, minute);
             if (local.getHours() !== hour || local.getMinutes() !== minute ||
-                offset && local.getTime() !== Math.floor(utc.getTime() / 60_000) * 60_000) return null;
+                offset && local.getTime() !== Math.floor(utc.getTime() / 60000) * 60000) return null;
         }
         const clock = hour === null ? '' : pad(hour) + ':' + pad(minute);
         const date = {year, month, day, clock, second};
-        return {...date, formatted: absolute || offset || second !== null ? formatStamp(date) : clean(value)};
+        date.formatted = absolute || offset || second !== null ? formatStamp(date) : clean(value);
+        return date;
     };
-    const matches = (pattern, text) => [...text.matchAll(pattern)].map(match => parseStamp(match[1])).filter(Boolean);
+    const matches = (pattern, text) => {
+        const scan = new RegExp(pattern);
+        const dates = [];
+        let match;
+        while ((match = scan.exec(text)) !== null) {
+            const date = parseStamp(match[1]);
+            if (date) dates.push(date);
+        }
+        return dates;
+    };
     const combine = (values, initial = null) => {
         let date = initial;
         for (const value of values) {
@@ -75,10 +85,10 @@
                 date.year !== null && value.year !== null && date.year !== value.year ||
                 date.clock && value.clock && (date.clock !== value.clock ||
                     date.second !== null && value.second !== null && date.second !== value.second))) return {conflict: true};
-            const year = date?.year ?? value.year;
+            const year = date && date.year !== null ? date.year : value.year;
             if (!date || !date.clock && value.clock || date.year === null && value.year !== null && date.clock === value.clock) date = value;
             if (date.year === null && year !== null) {
-                date = {...date, year};
+                date = Object.assign({}, date, {year});
                 date.formatted = formatStamp(date);
             }
         }
@@ -92,7 +102,7 @@
         }
         for (let part = node; part && part !== row; part = part.parentElement) {
             const previous = part.previousSibling;
-            if (previous?.nodeType === 3 && clean(previous.textContent)) labels.push(clean(previous.textContent));
+            if (previous && previous.nodeType === 3 && clean(previous.textContent)) labels.push(clean(previous.textContent));
             else if (part.previousElementSibling && visible(part.previousElementSibling)) {
                 labels.push(clean(part.previousElementSibling.innerText));
             }
@@ -126,12 +136,13 @@
         const text = clean(row.innerText);
         const labeled = combine(matches(deadline, text));
         if (labeled.conflict) return '';
-        if (labeled.date?.clock) return labeled.date.formatted;
+        if (labeled.date && labeled.date.clock) return labeled.date.formatted;
         const range = combine(matches(scheduled, text), labeled.date);
-        if (range.conflict) return labeled.date?.formatted || '';
-        if (range.date?.clock || !singleIdentity) return range.date?.formatted || '';
+        if (range.conflict) return labeled.date ? labeled.date.formatted : '';
+        if (!singleIdentity || range.date && range.date.clock) return range.date ? range.date.formatted : '';
         const structured = combine(structuredDeadlines(row), range.date);
-        return (structured.conflict ? range.date : structured.date)?.formatted || '';
+        const date = structured.conflict ? range.date : structured.date;
+        return date ? date.formatted : '';
     };
     const leaves = [...document.querySelectorAll('body *')].filter(node =>
         node.childElementCount === 0 && node.textContent.length < 120 && visible(node));
@@ -143,14 +154,14 @@
 
     const courseLabel = [...document.querySelectorAll('[data-course-name], .course-name, .courseName, .course-title, .courseTitle')]
         .find(visible);
-    const course = clean(courseLabel?.getAttribute('data-course-name') || courseLabel?.innerText).slice(0, 160);
+    const course = clean(courseLabel && (courseLabel.getAttribute('data-course-name') || courseLabel.innerText)).slice(0, 160);
     const ids = ['courseId', 'clazzId', 'classId', 'cpi', 'workId', 'answerId', 'workAnswerId', 'workRelationId', 'homeworkId'];
     const workIds = ids.slice(4);
     const route = url => {
         const result = new URL(url.origin + url.pathname);
         for (const key of ids) {
-            const value = [...url.searchParams].find(([name]) => name.toLowerCase() === key.toLowerCase())?.[1];
-            if (value && /^[a-z0-9_-]{1,100}$/i.test(value)) result.searchParams.set(key, value);
+            const field = [...url.searchParams].find(([name]) => name.toLowerCase() === key.toLowerCase());
+            if (field && /^[a-z0-9_-]{1,100}$/i.test(field[1])) result.searchParams.set(key, field[1]);
         }
         return result;
     };
@@ -188,12 +199,12 @@
         if (!primary) return {url: ''};
         if (identities.size === 1 && new URL(primary.url).origin === here.origin) primary.singleIdentity = true;
         const matching = previews.get(assignmentIdentity(primary.url));
-        if (matching?.size === 1 && new URL(primary.url).origin === here.origin) primary.previewUrl = [...matching][0];
+        if (matching && matching.size === 1 && new URL(primary.url).origin === here.origin) primary.previewUrl = [...matching][0];
         return primary;
     };
     const rowOf = node => {
         for (let row = node.parentElement, level = 0; row && level < 6 && row !== document.body; row = row.parentElement, level++) {
-            const lines = row.innerText?.split(/\n+/).map(clean).filter(Boolean) || [];
+            const lines = (row.innerText || '').split(/\n+/).map(clean).filter(Boolean);
             if (lines.length > 10 || row.querySelectorAll('li, tr').length > 1) break;
             const states = lines.filter(isStatus);
             if (!states.length || lines.some(line => /^(全部|筛选)$/.test(line))) continue;
@@ -252,7 +263,8 @@
             }
             continue;
         }
-        const timeText = [clean(time?.innerText), ...lines].find(value => /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(value))?.slice(0, 80) || '';
+        const countdown = [clean(time && time.innerText), ...lines].find(value => /^剩余\s*(?:时间)?\s*[:：]?\s*\d/.test(value));
+        const timeText = (countdown || '').slice(0, 80);
         if (rows.length >= 300) { skipped++; unresolvedPending = true; continue; }
         const {url, launchUrl, previewUrl, singleIdentity} = assignmentLink(parsed.row);
         if (!url || !singleIdentity) unresolvedPending = true;

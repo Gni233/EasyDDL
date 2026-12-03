@@ -12,7 +12,8 @@
         if (element.closest(hidden)) return false;
         if (!preview) return element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
         for (let node = element; node; node = node.parentElement) {
-            if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return false;
+            const style = node.style;
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
         }
         return true;
     };
@@ -80,7 +81,7 @@
             if (!visible(element) || element.closest(excluded)) return false;
             for (let node = element; node; node = node.parentElement) {
                 const style = preview ? node.style : getComputedStyle(node);
-                if (style?.opacity === '0' || style?.visibility === 'collapse') return false;
+                if (style && (style.opacity === '0' || style.visibility === 'collapse')) return false;
             }
             return true;
         };
@@ -113,9 +114,9 @@
             const times = [...(element.matches('time') ? [element] : element.querySelectorAll('time'))].filter(metadataVisible);
             if (times.length > 1) { ambiguous = true; return; }
             const display = fullMoment(value);
-            const machineText = normalize(times[0]?.getAttribute('datetime') || '');
-            const machineDate = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?$/i.exec(machineText)?.[1];
-            const machine = machineDate ? fullMoment(machineDate) : null;
+            const machineText = normalize(times[0] && times[0].getAttribute('datetime') || '');
+            const machineDate = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?$/i.exec(machineText);
+            const machine = machineDate ? fullMoment(machineDate[1]) : null;
             if (display) {
                 if (machine && (machine.day !== display.day || display.clock && machine.clock !== display.clock)) ambiguous = true;
                 days.add(display.day);
@@ -135,21 +136,22 @@
         for (const field of candidates) {
             if (!metadataVisible(field) || field.querySelector(containers)) continue;
             const previous = field.previousElementSibling;
-            if (qualified.test(normalize(field.previousSibling?.nodeType === 3 ? field.previousSibling.textContent : ''))
+            const sibling = field.previousSibling;
+            if (qualified.test(normalize(sibling && sibling.nodeType === 3 ? sibling.textContent : ''))
                     || previous && metadataVisible(previous) && qualified.test(normalize(fieldText(previous)))) continue;
             const labelText = normalize(fieldText(field));
-            const inline = withValue.exec(labelText)?.[1];
+            const inline = withValue.exec(labelText);
             if (inline && !Array.from(field.children).some(child =>
-                    metadataVisible(child) && nonDeadline.test(normalize(fieldText(child))))) collect(inline, field);
+                    metadataVisible(child) && nonDeadline.test(normalize(fieldText(child))))) collect(inline[1], field);
             if (!named.test(labelText)) continue;
             const next = field.nextElementSibling;
             const adjacent = field.matches('dt') ? 'dd' : field.matches('td, th, [role="rowheader"]')
                 ? 'td, th, [role="cell"]' : 'time, output, span, strong, b, em, div';
-            if (next?.matches(adjacent) && metadataVisible(next)) collect(normalize(fieldText(next)), next);
+            if (next && next.matches(adjacent) && metadataVisible(next)) collect(normalize(fieldText(next)), next);
         }
         return !ambiguous && days.size === 1 && clocks.size === 1 ? `${[...days][0]} ${[...clocks][0]}` : '';
     };
-    const overview = [...(shell?.querySelectorAll('.infoHead, .work-description, .work-requirements') || [])]
+    const overview = Array.from(shell ? shell.querySelectorAll('.infoHead, .work-description, .work-requirements') : [])
         .filter(visible).map(text).filter(Boolean).join('\n').slice(0, 3000);
     const sections = prompts.filter(visible).slice(0, 60).map(element => {
         const words = text(element);
@@ -172,7 +174,7 @@
     }
     if (preview || !/\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(path)) return work;
 
-    const header = shell?.querySelector(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status');
+    const header = shell && shell.querySelector(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status');
     if (!header || !visible(header)) return work;
     const labels = new Map([
         ['已提交', '已提交'], ['已交', '已提交'], ['提交成功', '已提交'], ['待批阅', '已提交'], ['已批阅', '已提交'], ['待互评', '已提交'],
@@ -182,9 +184,9 @@
     for (const field of [header, ...header.querySelectorAll('p, li, td, .submit-status, .submitStatus, [data-submission-status]')].slice(0, 30)) {
         if (!visible(field)) continue;
         const value = text(field).replace(/\s+/g, ' ').trim();
-        const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value)?.[1];
+        const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value);
         const submissionField = field.matches('.submit-status, .submitStatus, [data-submission-status]');
-        const status = labels.get(label || (submissionField ? value : ''));
+        const status = labels.get(label ? label[1] : submissionField ? value : '');
         if (status) statuses.add(status);
     }
     if (statuses.size !== 1) return work;

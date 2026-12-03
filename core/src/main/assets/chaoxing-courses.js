@@ -79,7 +79,8 @@
     if (campusCatalog) {
         const bodyText = clean(document.body.innerText);
         allTerms = /当前展示的是\s*全部课程/.test(bodyText);
-        term = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText)?.[1] || '';
+        const displayed = /当前展示的是\s*(20\d{2}\s*[-–—]\s*20\d{2}\s*[秋春夏冬]季学期)\s*的课程/.exec(bodyText);
+        term = displayed ? displayed[1] : '';
         if (term) {
             const dropdown = document.querySelectorAll('#selectddxs .zse_ul a, select option');
             const available = [...dropdown].filter(option => !option.disabled && semesterPattern.test(clean(option.textContent)));
@@ -89,8 +90,8 @@
         if (action === 'review-all' && !allTerms) {
             const all = element => /^(全部|全部课程)$/.test(clean(element.textContent));
             const menu = document.querySelector('#selectddxs');
-            const trigger = menu?.querySelector('.zse_p');
-            const allOption = [...(menu?.querySelectorAll('.zse_ul a') || [])].find(all);
+            const trigger = menu && menu.querySelector('.zse_p');
+            const allOption = menu && Array.from(menu.querySelectorAll('.zse_ul a')).find(all);
             if (trigger && allOption && visible(trigger)) {
                 if (visible(allOption)) allOption.click();
                 else if (!all(trigger)) trigger.click();
@@ -108,7 +109,7 @@
         }
         if (action !== 'review-all' && !term && allTerms) {
             const campusSelect = document.querySelector('#selectddxs');
-            const campusTrigger = campusSelect?.querySelector('.zse_p');
+            const campusTrigger = campusSelect && campusSelect.querySelector('.zse_p');
             if (campusTrigger && visible(campusTrigger)) {
                 const terms = [...campusSelect.querySelectorAll('.zse_ul a')].filter(element =>
                     semesterPattern.test(clean(element.textContent)));
@@ -157,16 +158,18 @@
             if (!url || !(coursePage.test(url.pathname) || campusCourseCard(url)) || !hasCourseId(url) || !visible(link)) continue;
             url.hash = '';
             const card = link.closest('li, .course-card, .courseCard');
-            const title = clean(link.getAttribute('title') || card?.querySelector('dt')?.innerText || link.innerText ||
-                link.querySelector('img[alt]')?.alt).slice(0, 120);
-            const ids = ['courseId', 'clazzId', 'classId'].flatMap(name => {
-                const value = [...url.searchParams].find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
-                return value && courseIdentifier.test(value) ? [name + '=' + value] : [];
-            });
+            const label = card && card.querySelector('dt');
+            const image = link.querySelector('img[alt]');
+            const title = clean(link.getAttribute('title') || label && label.innerText || link.innerText || image && image.alt).slice(0, 120);
+            const ids = [];
+            for (const name of ['courseId', 'clazzId', 'classId']) {
+                const pair = [...url.searchParams].find(([key]) => key.toLowerCase() === name.toLowerCase());
+                if (pair && courseIdentifier.test(pair[1])) ids.push(name + '=' + pair[1]);
+            }
             if (!ids.some(id => id.startsWith('courseId='))) continue;
             const key = url.hostname + '|' + ids.join('&');
             const previous = courseLinks.get(key);
-            courseLinks.set(key, {url: url.href, title: title || previous?.title || '', key, scope: courseScope(url)});
+            courseLinks.set(key, {url: url.href, title: title || (previous ? previous.title : ''), key, scope: courseScope(url)});
         }
     }
     const courses = [...courseLinks.values()];
