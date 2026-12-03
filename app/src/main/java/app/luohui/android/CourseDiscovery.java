@@ -17,6 +17,7 @@ import app.luohui.android.CourseSync.State;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -32,6 +33,7 @@ import android.widget.FrameLayout;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -43,6 +45,7 @@ import java.util.Collections;
 import java.util.function.Consumer;
 
 final class CourseDiscovery {
+    private static final int SUBMISSION_PAGE_LIMIT = 10;
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
     private record Course(String url, String title, String key, String target) {}
     private record SubmittedList(String address, CourseChecks.Receipt prior, CourseChecks.SubmissionStart started) {}
@@ -74,6 +77,8 @@ final class CourseDiscovery {
     private final HashSet<String> catalogPages = new HashSet<>();
     private final HashSet<String> assignmentPages = new HashSet<>();
     private final List<JSONObject> receiptPages = new ArrayList<>();
+    private final ArrayDeque<String> pendingSubmissionPages = new ArrayDeque<>();
+    private final Set<String> inspectedSubmissionPages = new HashSet<>();
     private final HashSet<String> alreadyChecked = new HashSet<>();
     private final HashSet<String> submitted = new HashSet<>();
     private final HashSet<String> explicitSubmitted = new HashSet<>();
@@ -103,6 +108,7 @@ final class CourseDiscovery {
     private int checked;
     private int added;
     private int navigation;
+    private int remainingSubmissionRequests = SUBMISSION_PAGE_LIMIT - 1;
     private int remainingPreviews = CoursePreviews.LIMIT;
     private boolean loading;
     private boolean pageFailed;
@@ -228,20 +234,20 @@ final class CourseDiscovery {
     boolean continueSubmittedList(String reference, String address, JSONObject visible, CourseChecks.Receipt prior,
                                   CourseChecks.SubmissionStart submission) {
         String key = CourseLinks.assignmentKey(reference);
-        String previous = visible.optBoolean("earlier") ? visible.optString("previous") : "";
-        String next = previous.isEmpty() ? visible.optString("next") : previous;
+        String observed = visible.optString("page");
         if (!provider.accepts(address) || !CourseLinks.assignmentListFor(key, address)
-                || !CourseLinks.sameAssignmentList(address, visible.optString("page"))
-                || !provider.accepts(next) || !CourseLinks.sameAssignmentList(address, next) || address.equals(next)
-                || !CourseLinks.assignmentListFor(key, next)
+                || !CourseLinks.sameAssignmentList(address, observed) || !CourseLinks.assignmentListFor(key, observed)
+                || visible.optBoolean("unresolvedPending")
                 || !CourseChecks.canReviewReturnedList(provider, key, prior, submission, System.currentTimeMillis())) return false;
         assignmentKey = key;
         submittedList = new SubmittedList(address, prior, submission);
-        receiptFromFirstPage = previous.isEmpty();
-        assignmentPages.add(address);
+        String visibleAddress = submissionPageAddress(address);
+        assignmentPages.add(visibleAddress);
+        inspectedSubmissionPages.add(visibleAddress);
         receiptPages.add(visible);
+        queueSubmissionPages(visible);
         view.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
-        return receiptPage(address, next);
+        return nextSubmissionPage();
     }
 
     CourseChecks.Receipt submittedListReceipt() { return submittedListReceipt; }
@@ -498,6 +504,10 @@ final class CourseDiscovery {
             finish(State.UNAVAILABLE);
             return;
         }
+        if (submittedList != null) {
+            readSubmissionPage(data);
+            return;
+        }
         if (!targeted) {
             String list = data.optString("page");
             courseLists.add(list);
@@ -513,14 +523,6 @@ final class CourseDiscovery {
             receiptFromFirstPage = true;
             assignmentPages.clear();
             assignmentPages.add(view.getUrl());
-        }
-        if (submittedList != null) {
-            receiptPages.add(data);
-            submittedListReceipt = CourseChecks.submittedAfterPagination(provider, assignmentKey, submittedList.prior(),
-                    receiptPages, submittedList.started(), System.currentTimeMillis());
-            if (submittedListReceipt != null) finish(State.READY);
-            else if (receiptPages.size() >= 10 || !receiptPage(view.getUrl(), data.optString("next"))) finish(State.UNAVAILABLE);
-            return;
         }
         boolean includeOpen = !targeted && !courseStatusOnly();
         CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
@@ -599,6 +601,45 @@ final class CourseDiscovery {
                 || !provider.accepts(address) || !assignmentPages.add(address)) return false;
         navigate(address, Step.ASSIGNMENTS);
         return true;
+    }
+
+    private void readSubmissionPage(JSONObject page) {
+        if (!withinSubmittedList(page.optString("page")) || page.optBoolean("unresolvedPending")) { finish(State.UNAVAILABLE); return; }
+        // The proof's course URL omits pagination parameters. Track each actual page separately.
+        String address = submissionPageAddress(view.getUrl());
+        assignmentPages.add(address);
+        if (inspectedSubmissionPages.add(address)) {
+            receiptPages.add(page);
+            submittedListReceipt = CourseChecks.submittedAfterPagination(provider, assignmentKey, submittedList.prior(),
+                    receiptPages, submittedList.started(), System.currentTimeMillis());
+            if (submittedListReceipt != null) { finish(State.READY); return; }
+            queueSubmissionPages(page);
+        }
+        if (!nextSubmissionPage()) finish(State.UNAVAILABLE);
+    }
+
+    private void queueSubmissionPages(JSONObject page) {
+        for (String direction : List.of("previous", "next")) {
+            String address = page.optString(direction);
+            if (!provider.accepts(address) || !withinSubmittedList(address)) continue;
+            String target = submissionPageAddress(address);
+            if (assignmentPages.add(target)) pendingSubmissionPages.addLast(target);
+        }
+    }
+
+    private static String submissionPageAddress(String address) {
+        return Uri.parse(address).buildUpon().fragment(null).build().toString();
+    }
+
+    private boolean nextSubmissionPage() {
+        while (!pendingSubmissionPages.isEmpty() && remainingSubmissionRequests > 0) {
+            String address = pendingSubmissionPages.removeFirst();
+            if (inspectedSubmissionPages.contains(address)) continue;
+            remainingSubmissionRequests--;
+            navigate(address, Step.ASSIGNMENTS);
+            return true;
+        }
+        return false;
     }
 
     private void collectPreviews(List<CourseSync.Preview> candidates, Runnable next) {

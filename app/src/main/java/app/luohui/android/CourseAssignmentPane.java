@@ -469,7 +469,7 @@ final class CourseAssignmentPane {
 
     private boolean continueSubmissionList(WebView view, String url, int generation, ReturnedSubmission returned, JSONObject proof) {
         if (submissionDiscovery != null || !returned.submitted().awaiting() || !CourseSync.recognizable(proof)
-                || proof.optString("next").isEmpty() && (!proof.optBoolean("earlier") || proof.optString("previous").isEmpty())
+                || proof.optString("next").isEmpty() && proof.optString("previous").isEmpty()
                 || !CourseChecks.canReviewReturnedList(provider, assignment, returned.prior(), returned.submitted().source(),
                 System.currentTimeMillis())) return false;
         try {

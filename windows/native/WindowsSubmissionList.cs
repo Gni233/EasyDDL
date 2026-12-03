@@ -36,11 +36,11 @@ internal static class WindowsSubmissionList
     {
         var pages = new List<Dictionary<string, object>> { visible };
         var seen = new HashSet<Uri> { initial };
-        var pending = new Stack<Uri>();
+        var pending = new Queue<Uri>();
         QueueLinks(initial, visible, seen, pending);
         while (pending.Count > 0 && pages.Count < MaxPages && current())
         {
-            var page = await load(pending.Pop());
+            var page = await load(pending.Dequeue());
             if (page == null || !current()) return;
             pages.Add(page);
             if (!await more(pages)) return;
@@ -48,13 +48,12 @@ internal static class WindowsSubmissionList
         }
     }
 
-    private static void QueueLinks(Uri initial, Dictionary<string, object> page, HashSet<Uri> seen, Stack<Uri> pending)
+    private static void QueueLinks(Uri initial, Dictionary<string, object> page, HashSet<Uri> seen, Queue<Uri> pending)
     {
-        // The previous link is used first when the course sends the user to a later page.
-        foreach (string direction in new[] { "next", "previous" })
+        foreach (string direction in new[] { "previous", "next" })
         {
             var link = PageLink(initial, page, direction);
-            if (link != null && seen.Add(link)) pending.Push(link);
+            if (link != null && seen.Add(link)) pending.Enqueue(link);
         }
     }
 
