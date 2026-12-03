@@ -36,6 +36,8 @@ public final class NotificationReplay {
         }
     }
 
+    public record ApplicationCoverage(Check latest, long lastBodyReadAt) {}
+
     public record NamedRequest(SourceCoverage.Named named, String scope, long startedAt) {
         public static NamedRequest begin(SourceCoverage.Named named, Intake.Rule rule, Map<String, AppNotice.Binding> apps, long now) {
             String current = namedScope(named, rule, apps);
@@ -122,20 +124,56 @@ public final class NotificationReplay {
             String line = input.readLine();
             if (line == null) return null;
             var parts = line.split("\t", -1);
-            if (parts.length != 5 || !current.equals(parts[0])) return null;
-            long at = Long.parseLong(parts[1]);
-            return at <= 0 ? null : new Check(current, at, Outcome.valueOf(parts[2]),
-                    new Count(Integer.parseInt(parts[3]), Integer.parseInt(parts[4])));
+            return parts.length == 5 ? parseCheck(parts, current) : null;
         } catch (IOException | IllegalArgumentException invalid) { return null; }
     }
 
+    public static ApplicationCoverage checkedApplication(Path directory, NamedRequest request) {
+        if (!wholeApplication(request)) return null;
+        try (var input = Files.newBufferedReader(applicationFile(directory, request))) {
+            String line = input.readLine();
+            if (line == null) return null;
+            var parts = line.split("\t", -1);
+            if (parts.length != 6) return null;
+            var check = parseCheck(parts, request.scope);
+            long bodyRead = Long.parseLong(parts[5]);
+            return check == null || bodyRead < 0 || bodyRead > check.at ? null : new ApplicationCoverage(check, bodyRead);
+        } catch (IOException | IllegalArgumentException invalid) { return null; }
+    }
+
+    public static void rememberApplication(Path directory, NamedRequest request, Check check) throws IOException {
+        if (!wholeApplication(request) || !request.named.key().equals(check.scope) || check.at <= 0) return;
+        var previous = checkedApplication(directory, request);
+        if (previous != null && previous.latest.at > check.at) return;
+        long bodyRead = check.outcome == Outcome.CHECKED && check.count.readable > 0 ? check.at
+                : previous == null ? 0 : previous.lastBodyReadAt;
+        write(applicationFile(directory, request), wire(request.scope, check) + "\t" + bodyRead);
+    }
+
+    private static boolean wholeApplication(NamedRequest request) {
+        return request != null && request.named.source() == Intake.Source.APP && request.named.kind() == null
+                && AppNotice.validIdentity(request.named.identity()) && !request.scope.isEmpty();
+    }
+
+    private static Check parseCheck(String[] parts, String scope) {
+        if (!scope.equals(parts[0])) return null;
+        long at = Long.parseLong(parts[1]);
+        return at <= 0 ? null : new Check(scope, at, Outcome.valueOf(parts[2]),
+                new Count(Integer.parseInt(parts[3]), Integer.parseInt(parts[4])));
+    }
+
     public static void remember(Path directory, Intake.Source source, Check check) throws IOException {
-        var temporary = Files.createTempFile(directory, "notification-replay-", ".tmp");
+        write(file(directory, source), wire(check.scope, check));
+    }
+
+    private static String wire(String scope, Check check) {
+        return scope + "\t" + check.at + "\t" + check.outcome.name() + "\t" + check.count.readable + "\t" + check.count.added;
+    }
+
+    private static void write(Path destination, String contents) throws IOException {
+        var temporary = Files.createTempFile(destination.getParent(), "notification-replay-", ".tmp");
         try {
-            try (var output = Files.newBufferedWriter(temporary)) {
-                output.write(check.scope + "\t" + check.at + "\t" + check.outcome.name() + "\t" + check.count.readable + "\t" + check.count.added);
-            }
-            var destination = file(directory, source);
+            Files.writeString(temporary, contents);
             try { Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException unavailable) { Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING); }
         } finally { Files.deleteIfExists(temporary); }
@@ -143,5 +181,9 @@ public final class NotificationReplay {
 
     private static Path file(Path directory, Intake.Source source) {
         return directory.resolve("notification-replay-" + source.name().toLowerCase(java.util.Locale.ROOT) + ".txt");
+    }
+
+    private static Path applicationFile(Path directory, NamedRequest request) {
+        return directory.resolve("application-notification-replay-" + request.named.key() + ".txt");
     }
 }

@@ -195,9 +195,7 @@ public final class Workbench {
     private final Set<Source> notificationBodies = java.util.EnumSet.noneOf(Source.class);
     private record NotificationRead(String scope, long at) {}
     private final Map<Source, NotificationRead> notificationReadAt = new EnumMap<>(Source.class);
-    private final Map<String, Long> applicationReadAt = new HashMap<>();
-    private record ApplicationCheck(String scope, NotificationReplay.Check result) {}
-    private final Map<String, ApplicationCheck> applicationChecks = new HashMap<>();
+    private final Map<String, NotificationRead> applicationReadAt = new HashMap<>();
     private final JTextArea courseState = wrapped("", SURFACE);
     private final JTextArea webState = wrapped("", SURFACE);
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
@@ -2731,7 +2729,7 @@ public final class Workbench {
                         return () -> settleNotificationReplay(Map.of(source, NotificationReplay.scope(inbox.rule(), source)), snapshot).get(source);
                     }
                     var snapshot = WindowsNotifications.snapshotApplication(named.identity());
-                    return () -> snapshot.available() ? inbox.replayApplication(applicationNotices.bindings().get(named.identity()), snapshot, named) : null;
+                    return () -> settleApplicationReplay(attempt, snapshot);
                 }
 
                 @Override protected void done() {
@@ -2742,18 +2740,10 @@ public final class Workbench {
                     List<AgendaSelection.Ref> refs = List.of();
                     try {
                         var save = get();
-                        var selectedBefore = named.chatPlatform() ? null : inbox.itemRef(selected);
-                        var applicationItems = named.chatPlatform() ? null : inbox.items();
                         var check = connection == notificationAttempt && notificationReady() ? save.call() : null;
                         if (check != null) {
-                            if (named.source() == Source.APP && named.kind() == null) {
-                                applicationChecks.put(named.key(), new ApplicationCheck(attempt.scope(), check));
-                            }
                             result = check.describe(Workbench.this::date);
                             refs = check.refs();
-                            boolean added = check.count().added() > 0;
-                            if (added || applicationItems != null && !applicationItems.equals(inbox.items())) renderAfterNotification(selectedBefore);
-                            if (added) reminders();
                         }
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
@@ -2844,20 +2834,26 @@ public final class Workbench {
         var apps = applicationNotices.bindings();
         for (var app : apps.values().stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label)).toList()) {
             var named = new SourceCoverage.Named(Source.APP, app.identity(), app.label());
-            long read = applicationReadAt.getOrDefault(app.identity(), 0L);
-            var recent = applicationChecks.get(named.key());
             var requested = NotificationReplay.NamedRequest.begin(named, rule, apps, now);
-            var check = recent == null || requested == null || !requested.scope().equals(recent.scope()) ? null : recent.result();
+            var live = applicationReadAt.get(app.identity());
+            long read = live != null && requested != null && requested.scope().equals(live.scope()) ? live.at() : 0;
+            var saved = NotificationReplay.checkedApplication(inbox.directory(), requested);
+            var check = saved == null ? null : saved.latest();
             long attempt = check == null ? read : Math.max(read, check.at());
-            if (check != null && check.outcome() == NotificationReplay.Outcome.CHECKED) read = Math.max(read, check.at());
-            var health = notificationHealth(read > 0);
-            if (notificationReady() && check != null && check.outcome() == NotificationReplay.Outcome.PARTIAL && check.at() > read) {
-                health = SourceStatisticsWindow.Health.ATTENTION;
+            long success = saved == null ? read : Math.max(read, saved.lastBodyReadAt());
+            var health = notificationHealth(success > 0 && success >= attempt);
+            String status = notificationStatusLine();
+            if (notificationReady() && check != null && check.at() >= read) {
+                if (check.outcome() != NotificationReplay.Outcome.CHECKED) health = SourceStatisticsWindow.Health.ATTENTION;
+                else if (check.count().readable() == 0) {
+                    health = SourceStatisticsWindow.Health.WAITING;
+                    status = "暂无留存正文";
+                }
             }
-            String coverage = check != null ? check.describe(this::date)
-                    : read > 0 ? "已核对该应用的通知正文" : "等待系统提供该应用的通知正文";
+            String coverage = check != null && check.at() >= read ? check.describe(this::date)
+                    : read > 0 ? "已读到该应用的通知正文" : "等待系统提供该应用的通知正文";
             sources.add(sourceRow(named.key(), app.label(), "应", "应用通知", notificationReady(), true, health,
-                    notificationStatusLine(), read, attempt, 0, health == SourceStatisticsWindow.Health.HEALTHY, coverage, app.scope().summary(),
+                    status, success, attempt, 0, health == SourceStatisticsWindow.Health.HEALTHY, coverage, app.scope().summary(),
                     "查看通知接入", () -> showNamedSourceCoverage(named)));
         }
         sources.addAll(webStatistics(rule));
@@ -4730,7 +4726,6 @@ public final class Workbench {
         notificationBodies.clear();
         notificationReadAt.clear();
         applicationReadAt.clear();
-        applicationChecks.clear();
         setNotificationStatus("正在检查 Windows 通知权限…", false);
         notificationButton.setText("取消连接");
         try {
@@ -4979,11 +4974,17 @@ public final class Workbench {
 
     private void receiveApplicationNotice(WindowsNotifications.AppToast message) {
         if (!frame.isDisplayable() || !notificationAllowed) return;
-        var binding = applicationNotices.bindings().get(WindowsApplicationNotices.key(message.identity()));
+        var bindings = applicationNotices.bindings();
+        var binding = bindings.get(WindowsApplicationNotices.key(message.identity()));
         if (binding == null) return;
         if (!message.body().isBlank()) {
-            applicationReadAt.put(binding.identity(), System.currentTimeMillis());
-            refreshSourceStatistics();
+            long now = System.currentTimeMillis();
+            var named = new SourceCoverage.Named(Source.APP, binding.identity(), binding.label());
+            var request = NotificationReplay.NamedRequest.begin(named, inbox.rule(), bindings, now);
+            if (request != null) {
+                applicationReadAt.put(binding.identity(), new NotificationRead(request.scope(), now));
+                refreshSourceStatistics();
+            }
         }
         apply(() -> {
             var selectedBefore = inbox.itemRef(selected);
@@ -5127,6 +5128,25 @@ public final class Workbench {
         }
         refreshSourceStatistics();
         return checks;
+    }
+
+    NotificationReplay.Check settleApplicationReplay(NotificationReplay.NamedRequest request,
+                                                       WindowsNotifications.AppSnapshot snapshot) throws IOException {
+        var bindings = applicationNotices.bindings();
+        var named = request.named();
+        if (named.source() != Source.APP || !request.matches(inbox.rule(), bindings)) return null;
+        var opened = inbox.itemRef(selected);
+        var before = inbox.items();
+        var check = snapshot.available() ? inbox.replayApplication(bindings.get(named.identity()), snapshot, named)
+                : new NotificationReplay.Check(named.key(), System.currentTimeMillis(), NotificationReplay.Outcome.UNAVAILABLE,
+                        NotificationReplay.Count.NONE);
+        try { NotificationReplay.rememberApplication(inbox.directory(), request, check); }
+        finally {
+            if (!before.equals(inbox.items())) renderAfterNotification(opened);
+            if (check.count().added() > 0) reminders();
+            refreshSourceStatistics();
+        }
+        return check;
     }
 
     private void learnHomework() {
@@ -6836,15 +6856,8 @@ public final class Workbench {
                                 if (!canReadNotifications()) result = SourceCheck.CONNECT;
                                 else if (!request.matches(inbox.rule(), applicationNotices.bindings())) result = SourceCheck.CHANGED;
                                 else {
-                                    var snapshot = get();
-                                    if (snapshot.available()) {
-                                        var before = inbox.items();
-                                        var opened = inbox.itemRef(selected);
-                                        var check = inbox.replayApplication(binding, snapshot, named);
-                                        if (!before.equals(inbox.items())) renderAfterNotification(opened);
-                                        if (check.count().added() > 0) reminders();
-                                        result = notificationResult(check);
-                                    }
+                                    var check = settleApplicationReplay(request, get());
+                                    result = check == null ? SourceCheck.CHANGED : notificationResult(check);
                                 }
                             } catch (InterruptedException interrupted) {
                                 Thread.currentThread().interrupt();
