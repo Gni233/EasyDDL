@@ -167,6 +167,14 @@ public final class CourseChecks {
         return new Detail(provider, exact, condition, false, null, unconfirmedAt);
     }
 
+    public static Receipt exactReceipt(Path directory, CourseLinks.Provider provider, String key, long now, ZoneId zone) {
+        var saved = read(file(directory, provider));
+        var receipt = saved.receipts.get(key);
+        if (receipt == null || !recent(receipt, now, zone)) return null;
+        long ambiguousAt = saved.unconfirmed.getOrDefault(key, 0L);
+        return ambiguousAt > receipt.checkedAt() && recent(ambiguousAt, now, zone) ? null : receipt;
+    }
+
     public static Map<String, String> openActions(Path directory, long now, ZoneId zone) {
         var actions = new HashMap<String, String>();
         for (var provider : CourseLinks.Provider.values()) {
@@ -271,7 +279,19 @@ public final class CourseChecks {
     /** Additional pages can confirm an exact answer while retaining conflicting states seen earlier in the same list. */
     public static Receipt submittedAfterPagination(CourseLinks.Provider provider, String assignment, Receipt prior,
                                                    List<JSONObject> pages, SubmissionStart started, long now) {
-        if (pages.isEmpty() || pages.size() > 10 || !canReviewReturnedList(provider, assignment, prior, started, now)) return null;
+        if (!canReviewReturnedList(provider, assignment, prior, started, now)) return null;
+        return submittedFromListPages(provider, assignment, pages, started.sentAt(), now, false);
+    }
+
+    public static Receipt submittedAfterReview(CourseLinks.Provider provider, String assignment,
+                                                List<JSONObject> pages, long earliest, long now) {
+        if (provider == null || !CourseLinks.fullAssignmentIdentity(assignment) || earliest <= 0 || earliest > now) return null;
+        return submittedFromListPages(provider, assignment, pages, earliest, now, true);
+    }
+
+    private static Receipt submittedFromListPages(CourseLinks.Provider provider, String assignment, List<JSONObject> pages,
+                                                   long earliest, long now, boolean exactOnly) {
+        if (pages.isEmpty() || pages.size() > 10) return null;
         var firstPage = pages.get(0);
         String first = firstPage.optString("page");
         var rows = new ArrayList<CourseBackfill.Work>();
@@ -282,7 +302,7 @@ public final class CourseChecks {
         for (var page : pages) {
             String list = page.optString("page");
             long capturedAt = page.optLong("capturedAt");
-            if (capturedAt < started.sentAt() || capturedAt > now || !provider.accepts(list)
+            if (capturedAt < earliest || capturedAt > now || !provider.accepts(list)
                     || !CourseLinks.assignmentListFor(assignment, list) || !CourseLinks.sameAssignmentList(first, list)
                     || page.optBoolean("unresolvedPending")) return null;
             var work = CourseBackfill.page(provider, page, page.optString("course"), capturedAt);
@@ -298,6 +318,11 @@ public final class CourseChecks {
             rows.addAll(work);
         }
         explicit.retainAll(submitted);
+        if (exactOnly) {
+            explicit.removeIf(key -> CourseLinks.assignmentMatch(assignment, key) != 2 && !CourseLinks.issuedAnswerOf(assignment, key));
+            var observed = CourseSubmission.from(completed, explicit, pending, true, true, rows);
+            return observed.matches(assignment) ? submittedRowReceipt(provider, assignment, rows) : null;
+        }
         boolean complete = pages.size() == 1 && firstPage.optInt("inspected") > 0 && !firstPage.optBoolean("more")
                 && !firstPage.optBoolean("earlier") && firstPage.optInt("skipped") == 0 && firstPage.optString("next").isEmpty();
         // An incomplete list can only prove a visible, exact answer identity.

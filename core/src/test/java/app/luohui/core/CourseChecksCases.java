@@ -67,6 +67,7 @@ public final class CourseChecksCases {
         noticeCoverage(data, later);
         pendingReturns(data, later);
         pendingSubmissions(data, later);
+        resumedListEvidence(later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
     }
 
@@ -113,6 +114,11 @@ public final class CourseChecksCases {
                 "the resuming scanner requires exact, unopposed evidence");
         var receipt = CourseChecks.submittedRowReceipt(PROVIDER, key, List.of(row(exact, "已提交", now + 1)));
         require(first.accepts(receipt), "the same explicit answer settles remote submission status");
+        var oldDirectory = Files.createDirectory(directory.resolve("unassigned-receipt"));
+        require(CourseChecks.recordReceipt(oldDirectory, PROVIDER, CourseLinks.assignmentKey(WORK), receipt, now + 1, ZONE)
+                        && CourseChecks.detail(oldDirectory, PROVIDER, exact, now + 1, ZONE, null).receipt() != null
+                        && CourseChecks.exactReceipt(oldDirectory, PROVIDER, key, now + 1, ZONE) == null,
+                "a resumed request cannot be settled from a previously saved, compatible placeholder");
         queue.add(ref, key, now + 2, false);
         require(queue.current(first), "an ordinary return notification cannot replace the stronger request");
         queue.finish(first, false, now + 3);
@@ -121,8 +127,37 @@ public final class CourseChecksCases {
         queue.addSubmission(ref, key, now + 4);
         queue.finish(retry, true, now + 5);
         require(queue.ordered().getFirst().work().at() == now + 4, "an earlier read cannot remove a newer submission");
-        queue.finish(queue.ordered().getFirst(), false, now + 31 * 60_000);
+        var neverRun = queue.ordered().getFirst();
+        long late = now + 31 * 60_000;
+        require(!neverRun.expired(late) && retry.expired(late), "a delayed initial check can run once after system suspension");
+        queue.finish(neverRun, false, late);
         require(new PendingCourseReceipts(directory).ordered().isEmpty(), "an unconfirmed click does not cause permanent retry");
+        String provisional = CourseLinks.assignmentKey(WORK + "&answerId=0");
+        queue.add(ref, provisional, late, true);
+        queue.addSubmission(ref, key, late + 1);
+        queue.add(ref, provisional, late + 2, true);
+        require(queue.ordered().size() == 1 && queue.ordered().getFirst().key().equals(key),
+                "an exact issued answer replaces and protects its earlier placeholder review");
+    }
+
+    private static void resumedListEvidence(long now) {
+        String submitted = WORK + "&answerId=41";
+        String key = CourseLinks.assignmentKey(submitted);
+        String list = WORK.replace("/task?", "/worklist?").replace("&workId=102", "");
+        var row = statusRow(submitted, "已提交").put("title", "作业");
+        var page = new JSONObject().put("page", list).put("course", "课程").put("capturedAt", now)
+                .put("inspected", 1).put("rows", new JSONArray()).put("closedRows", new JSONArray().put(row))
+                .put("completed", new JSONArray().put(submitted)).put("explicitCompleted", new JSONArray().put(submitted))
+                .put("pendingConflicts", new JSONArray());
+        require(CourseChecks.submittedAfterReview(PROVIDER, key, List.of(page), now - 60_000, now) != null,
+                "a later exact course row can settle a queued submission after reopening");
+        require(CourseChecks.submittedAfterReview(PROVIDER, key, List.of(page), now + 1, now + 2) == null
+                        && CourseChecks.submittedAfterReview(PROVIDER, CourseLinks.assignmentKey(WORK), List.of(page), now - 60_000, now) == null,
+                "a stale page or a loosely compatible link cannot settle a queued submission");
+        var conflict = new JSONObject(page.toString()).put("closedRows", new JSONArray()).put("completed", new JSONArray())
+                .put("explicitCompleted", new JSONArray()).put("rows", new JSONArray().put(statusRow(submitted, "待提交").put("title", "作业")));
+        require(CourseChecks.submittedAfterReview(PROVIDER, key, List.of(conflict, page), now - 60_000, now) == null,
+                "a pending row on another observed page prevents a completion");
     }
 
     private static void newlyObservedAnswers(java.nio.file.Path directory, long now) throws Exception {

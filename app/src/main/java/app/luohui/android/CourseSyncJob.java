@@ -205,7 +205,7 @@ public final class CourseSyncJob extends JobService {
                 else CourseReturnReviews.finish(this, work, report.verified(), started, System.currentTimeMillis());
                 finish();
             });
-            discovery.reviewReturnedAssignment(work.address(), list);
+            discovery.reviewReturnedAssignment(work, list);
         } catch (IOException | RuntimeException unavailable) {
             CourseReturnReviews.finish(this, work, false, started, System.currentTimeMillis());
             finish();

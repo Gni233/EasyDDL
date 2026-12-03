@@ -448,6 +448,15 @@ final class CourseSync {
         });
     }
 
+    static void saveReturnedSubmission(Context context, CourseReturnReviews.Work work, CourseChecks.Receipt receipt, Consumer<Boolean> done) {
+        var app = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            boolean saved = CourseReturnReviews.saveSubmissionReceipt(app, work, receipt);
+            main.post(() -> done.accept(saved));
+        });
+    }
+
     static void reconcile(Context context, CourseSubmission completed, Set<String> reportedCompleted, Provider provider,
                           String scope, Set<String> reviewed, boolean reviewOnly, List<CourseBackfill.Work> rows, Consumer<Boolean> done) {
         var application = context.getApplicationContext();

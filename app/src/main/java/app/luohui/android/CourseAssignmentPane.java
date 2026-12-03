@@ -108,7 +108,7 @@ final class CourseAssignmentPane {
         feedback = ui.column();
         feedback.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
         message = ui.text("", 13, ui.colors.muted(), false);
-        inline = new CourseInlineDraftEditor(host, drafts, itemId, assignment, main, text -> show(text, false));
+        inline = new CourseInlineDraftEditor(host, drafts, itemId, address, main, text -> show(text, false));
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
         feedbackActions = ui.row();

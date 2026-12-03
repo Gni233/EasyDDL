@@ -14,6 +14,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 
 import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseLinks;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -39,6 +40,7 @@ final class CourseInlineDraftEditor {
     private final Activity host;
     private final CourseSummaryDrafts store;
     private final long entry;
+    private final String reference;
     private final String key;
     private final Handler main;
     private final Consumer<String> message;
@@ -66,13 +68,14 @@ final class CourseInlineDraftEditor {
         boolean awaiting() { return SystemClock.elapsedRealtime() - started < 20_000; }
     }
 
-    CourseInlineDraftEditor(Activity host, CourseSummaryDrafts store, long entry, String assignment, Handler main, Consumer<String> message) {
+    CourseInlineDraftEditor(Activity host, CourseSummaryDrafts store, long entry, String reference, Handler main, Consumer<String> message) {
         this.host = host;
         this.store = store;
         this.entry = entry;
+        this.reference = reference;
         this.main = main;
         this.message = message;
-        var saved = store.findEditor(entry, assignment);
+        var saved = store.findEditor(entry, CourseLinks.assignmentKey(reference));
         key = saved.key();
         origin = saved.origin();
         for (var edit : saved.edits()) edits.put(edit.slot(), edit);
@@ -195,8 +198,29 @@ final class CourseInlineDraftEditor {
             }
         }
         checkpointed.clear();
-        var prepared = new JSONObject().put("id", id).put("ready", submission != null);
-        port.postMessage(new WebMessage(new JSONObject().put("submitPrepared", prepared).toString()));
+        var prepared = submission;
+        var target = port;
+        if (prepared == null) {
+            replyPrepared(target, id, false);
+            return;
+        }
+        var app = host.getApplicationContext();
+        filesWorker.execute(() -> {
+            var source = prepared.source();
+            CourseReturnReviews.rememberSubmission(app, entry, reference, source.document(), source.sentAt());
+            main.post(() -> {
+                if (current(target)) replyPrepared(target, id, submission == prepared);
+            });
+        });
+    }
+
+    private static void replyPrepared(WebMessagePort target, String id, boolean ready) {
+        try {
+            var prepared = new JSONObject().put("id", id).put("ready", ready);
+            target.postMessage(new WebMessage(new JSONObject().put("submitPrepared", prepared).toString()));
+        } catch (JSONException | IllegalStateException unavailable) {
+            // The page has its own timeout if its reply port is no longer available.
+        }
     }
 
     Submission takeSubmission() {

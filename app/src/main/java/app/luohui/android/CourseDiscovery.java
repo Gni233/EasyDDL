@@ -48,7 +48,7 @@ final class CourseDiscovery {
     private static final int SUBMISSION_PAGE_LIMIT = 10;
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
     private record Course(String url, String title, String key, String target) {}
-    private record SubmittedList(String address, CourseChecks.Receipt prior, CourseChecks.SubmissionStart started) {}
+    private record SubmittedList(CourseChecks.Receipt prior, CourseChecks.SubmissionStart started) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
@@ -100,6 +100,8 @@ final class CourseDiscovery {
     private String assignmentKey;
     private String entryCourse;
     private SubmittedList submittedList;
+    private CourseReturnReviews.Work resumedSubmission;
+    private String submissionListOrigin;
     private CourseChecks.Receipt submittedListReceipt;
     private boolean refreshingEntry;
     private final Set<String> entryMatches = new HashSet<>();
@@ -227,8 +229,9 @@ final class CourseDiscovery {
         startTargetedCourse(reference, list);
     }
 
-    void reviewReturnedAssignment(String reference, String list) {
-        startTargetedCourse(reference, list);
+    void reviewReturnedAssignment(CourseReturnReviews.Work work, String list) {
+        if (work.request().submittedOnly()) resumedSubmission = work;
+        startTargetedCourse(work.address(), list);
     }
 
     boolean continueSubmittedList(String reference, String address, JSONObject visible, CourseChecks.Receipt prior,
@@ -240,7 +243,8 @@ final class CourseDiscovery {
                 || visible.optBoolean("unresolvedPending")
                 || !CourseChecks.canReviewReturnedList(provider, key, prior, submission, System.currentTimeMillis())) return false;
         assignmentKey = key;
-        submittedList = new SubmittedList(address, prior, submission);
+        submittedList = new SubmittedList(prior, submission);
+        submissionListOrigin = address;
         String visibleAddress = submissionPageAddress(address);
         assignmentPages.add(visibleAddress);
         inspectedSubmissionPages.add(visibleAddress);
@@ -253,13 +257,14 @@ final class CourseDiscovery {
     CourseChecks.Receipt submittedListReceipt() { return submittedListReceipt; }
 
     private boolean withinSubmittedList(String address) {
-        return submittedList == null || CourseLinks.sameAssignmentList(submittedList.address(), address)
+        return submissionListOrigin == null || CourseLinks.sameAssignmentList(submissionListOrigin, address)
                 && CourseLinks.assignmentListFor(assignmentKey, address);
     }
 
     private void startTargetedCourse(String reference, String list) {
-        String key = CourseLinks.assignmentKey(reference);
+        String key = resumedSubmission == null ? CourseLinks.assignmentKey(reference) : resumedSubmission.request().key();
         if (CourseLinks.assignmentListFor(key, list)) {
+            if (resumedSubmission != null) submissionListOrigin = list;
             startAssignmentList(list, key);
             return;
         }
@@ -504,7 +509,7 @@ final class CourseDiscovery {
             finish(State.UNAVAILABLE);
             return;
         }
-        if (submittedList != null) {
+        if (submittedList != null || resumedSubmission != null) {
             readSubmissionPage(data);
             return;
         }
@@ -604,15 +609,34 @@ final class CourseDiscovery {
     }
 
     private void readSubmissionPage(JSONObject page) {
-        if (!withinSubmittedList(page.optString("page")) || page.optBoolean("unresolvedPending")) { finish(State.UNAVAILABLE); return; }
+        String observed = page.optString("page");
+        if (!CourseLinks.assignmentListFor(assignmentKey, observed) || !withinSubmittedList(observed)
+                || page.optBoolean("unresolvedPending")) { finish(State.UNAVAILABLE); return; }
         // The proof's course URL omits pagination parameters. Track each actual page separately.
         String address = submissionPageAddress(view.getUrl());
+        if (!CourseLinks.sameAssignmentList(observed, address) || !CourseLinks.assignmentListFor(assignmentKey, address)) {
+            finish(State.UNAVAILABLE);
+            return;
+        }
+        if (submissionListOrigin == null) submissionListOrigin = address;
         assignmentPages.add(address);
         if (inspectedSubmissionPages.add(address)) {
             receiptPages.add(page);
-            submittedListReceipt = CourseChecks.submittedAfterPagination(provider, assignmentKey, submittedList.prior(),
-                    receiptPages, submittedList.started(), System.currentTimeMillis());
-            if (submittedListReceipt != null) { finish(State.READY); return; }
+            long now = System.currentTimeMillis();
+            if (resumedSubmission == null) {
+                submittedListReceipt = CourseChecks.submittedAfterPagination(provider, assignmentKey, submittedList.prior(),
+                        receiptPages, submittedList.started(), now);
+                if (submittedListReceipt != null) { finish(State.READY); return; }
+            } else {
+                var receipt = CourseChecks.submittedAfterReview(provider, assignmentKey, receiptPages,
+                        resumedSubmission.request().work().at(), now);
+                if (receipt != null) {
+                    CourseSync.saveReturnedSubmission(context, resumedSubmission, receipt, saved -> {
+                        if (!closed) finish(saved ? State.READY : State.UNAVAILABLE);
+                    });
+                    return;
+                }
+            }
             queueSubmissionPages(page);
         }
         if (!nextSubmissionPage()) finish(State.UNAVAILABLE);

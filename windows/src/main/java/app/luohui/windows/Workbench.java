@@ -5972,7 +5972,8 @@ public final class Workbench {
                 pendingCourseReceipts.finish(request, true, now);
                 continue;
             }
-            var prior = CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, null).receipt();
+            var prior = request.submittedOnly() ? CourseChecks.exactReceipt(inbox.directory(), provider.core(), request.key(), now, zone)
+                    : CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, null).receipt();
             if (request.accepts(prior)
                     && (prior.status() != CourseChecks.Status.SUBMITTED || item.submitted())
                     && (!prior.reopens() || !item.submitted())) {

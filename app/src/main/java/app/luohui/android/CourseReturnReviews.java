@@ -22,17 +22,21 @@ final class CourseReturnReviews {
     private CourseReturnReviews() {}
 
     static synchronized boolean remember(Context context, long id, String original, String visited) {
-        return remember(context, id, original, visited, false);
+        return remember(context, id, original, visited, false, 0);
     }
 
     static synchronized void ensurePending(Context context, long id, String original) {
-        remember(context, id, original, original, true);
+        remember(context, id, original, original, true, 0);
     }
 
-    private static boolean remember(Context context, long id, String original, String visited, boolean onlyIfMissing) {
+    static synchronized boolean rememberSubmission(Context context, long id, String original, String visited, long sentAt) {
+        return sentAt > 0 && remember(context, id, original, visited, false, sentAt);
+    }
+
+    private static boolean remember(Context context, long id, String original, String visited, boolean onlyIfMissing, long sentAt) {
         long now = System.currentTimeMillis();
         var provider = CourseSync.provider(original);
-        if (provider == null || !provider.accepts(visited)) return false;
+        if (provider == null || !provider.accepts(visited) || sentAt > now) return false;
         String key = CourseLinks.assignmentKey(original);
         String actual = CourseLinks.assignmentKey(visited);
         if (CourseLinks.assignmentMatch(key, actual) != 2 && !CourseLinks.issuedAnswerOf(key, actual)) return false;
@@ -44,7 +48,8 @@ final class CourseReturnReviews {
                     .anyMatch(request -> CourseLinks.assignmentMatch(key, request.key()) > 0))) return false;
             var ref = inbox.itemRef(item.id());
             if (ref == null) return false;
-            queue.add(ref, CourseLinks.assignmentKey(item.link()), now, true);
+            if (sentAt > 0) queue.addSubmission(ref, actual, sentAt);
+            else queue.add(ref, key, now, true);
         } catch (IOException | RuntimeException unavailable) {
             Log.w("Luohui", "Could not remember course receipt review", unavailable);
             return false;
@@ -72,7 +77,7 @@ final class CourseReturnReviews {
     }
 
     static synchronized boolean current(Context context, Work work, long now) {
-        if (!queue(context).ordered().contains(work.request())) return false;
+        if (!queue(context).current(work.request())) return false;
         try (var inbox = new InboxStore(context)) {
             return work.equals(resolve(inbox, work.request(), now));
         } catch (RuntimeException unavailable) {
@@ -88,12 +93,31 @@ final class CourseReturnReviews {
         }
     }
 
+    static synchronized boolean saveSubmissionReceipt(Context context, Work work, CourseChecks.Receipt receipt) {
+        var request = work.request();
+        var queue = queue(context);
+        if (!request.submittedOnly() || !request.accepts(receipt) || !queue.current(request)) return false;
+        try (var inbox = new InboxStore(context)) {
+            long now = System.currentTimeMillis();
+            if (!work.equals(resolve(inbox, request, now))) return false;
+            var item = inbox.rememberedEntry(request.work().ref());
+            if (item == null || !inbox.saveAssignmentReceipt(work.provider(), request.key(), receipt, item.id())) return false;
+            queue.finish(request, true, now);
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            Log.w("Luohui", "Could not save a resumed course receipt", unavailable);
+            return false;
+        }
+    }
+
     private static Work resolve(InboxStore inbox, PendingCourseReceipts.Request request, long now) {
         var item = inbox.rememberedEntry(request.work().ref());
         var provider = item == null ? null : CourseSync.provider(item.link());
-        if (provider == null || request.work().at() < CourseReview.cutoff(now, ZoneId.systemDefault()) || !eligible(item, provider, now)) return null;
+        if (provider == null || request.expired(now) || request.work().at() < CourseReview.cutoff(now, ZoneId.systemDefault())
+                || !eligible(item, provider, now)) return null;
         String key = CourseLinks.assignmentKey(item.link());
-        if (CourseLinks.assignmentMatch(request.key(), key) != 2 && !CourseLinks.issuedAnswerOf(request.key(), key)) return null;
+        if (CourseLinks.assignmentMatch(request.key(), key) != 2 && !CourseLinks.issuedAnswerOf(request.key(), key)
+                && !(request.submittedOnly() && CourseLinks.issuedAnswerOf(key, request.key()))) return null;
         return new Work(request, provider, item.link());
     }
 
@@ -104,10 +128,14 @@ final class CourseReturnReviews {
     }
 
     private static boolean settled(Context context, InboxStore inbox, Work work, long since, long now, boolean submittedOnly) {
-        var item = inbox.rememberedEntry(work.request().work().ref());
+        var request = work.request();
+        var item = inbox.rememberedEntry(request.work().ref());
         if (item == null) return false;
-        var prior = CourseChecks.detail(context.getFilesDir().toPath(), work.provider(), work.address(), now, ZoneId.systemDefault(), null).receipt();
-        return prior != null && prior.checkedAt() >= since && (!submittedOnly || prior.status() == CourseChecks.Status.SUBMITTED)
+        var directory = context.getFilesDir().toPath();
+        var zone = ZoneId.systemDefault();
+        var prior = request.submittedOnly() ? CourseChecks.exactReceipt(directory, work.provider(), request.key(), now, zone)
+                : CourseChecks.detail(directory, work.provider(), work.address(), now, zone, null).receipt();
+        return request.accepts(prior) && prior.checkedAt() >= since && (!submittedOnly || prior.status() == CourseChecks.Status.SUBMITTED)
                 && (prior.status() != CourseChecks.Status.SUBMITTED || item.submitted())
                 && (!prior.reopens() || !item.submitted());
     }

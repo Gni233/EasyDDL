@@ -3245,16 +3245,22 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     boolean saveAssignmentReceipt(CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt) throws IOException {
+        return saveAssignmentReceipt(provider, key, receipt, 0);
+    }
+
+    boolean saveAssignmentReceipt(CourseLinks.Provider provider, String key, CourseChecks.Receipt receipt, long itemId) throws IOException {
         long now = System.currentTimeMillis();
+        var entries = receiptEntries(provider, key, receipt.reopens(), now);
+        if (itemId > 0) entries = entries.stream().filter(entry -> entry.id() == itemId).collect(Collectors.toList());
         var dismissed = new ArrayList<Long>();
         var database = getWritableDatabase();
         boolean saved = false;
         boolean detached = false;
-        retainPriorCourseSubmissions(provider, receiptEntries(provider, key, receipt.reopens(), now).stream()
+        retainPriorCourseSubmissions(provider, entries.stream()
                 .filter(entry -> entry.submitted() && !compoundOnlyAssignment(database, entry)).collect(Collectors.toList()), now);
         database.beginTransaction();
         try {
-            for (var entry : receiptEntries(provider, key, receipt.reopens(), now)) {
+            for (var entry : entries) {
                 if (detachCompoundAssignment(database, entry)) {
                     if (entry.correctedDeadline() == null) dismissed.add(entry.id());
                     detached = true;

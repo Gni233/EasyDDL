@@ -24,7 +24,9 @@ public final class PendingCourseReceipts {
                     && (!submittedOnly || receipt.status() == CourseChecks.Status.SUBMITTED);
         }
 
-        public boolean expired(long now) { return submittedOnly && now - work.at() >= SUBMISSION_EXPIRY; }
+        public boolean expired(long now) { return pastRetryWindow(now) && earliest > work.at() + SUBMISSION_GRACE; }
+
+        private boolean pastRetryWindow(long now) { return submittedOnly && now - work.at() >= SUBMISSION_EXPIRY; }
     }
 
     private final Path file;
@@ -60,6 +62,8 @@ public final class PendingCourseReceipts {
     public synchronized void add(AgendaSelection.Ref ref, String key, long now, boolean retry) throws IOException {
         var current = entries.get(key);
         if (current != null && current.submittedOnly() && !current.expired(now)) return;
+        if (entries.values().stream().anyMatch(request -> request.submittedOnly() && !request.expired(now)
+                && request.work().ref().equals(ref) && CourseLinks.issuedAnswerOf(key, request.key()))) return;
         boolean keepRetry = retry || entries.values().stream().anyMatch(request -> request.retry()
                 && CourseLinks.assignmentMatch(key, request.key()) != 0);
         var updated = new LinkedHashMap<>(entries);
@@ -73,6 +77,8 @@ public final class PendingCourseReceipts {
         var current = entries.get(key);
         if (current != null && current.submittedOnly() && current.work().at() >= sentAt) return;
         var updated = new LinkedHashMap<>(entries);
+        updated.values().removeIf(request -> !request.submittedOnly() && request.work().ref().equals(ref)
+                && CourseLinks.issuedAnswerOf(request.key(), key));
         updated.put(key, new Request(new AgendaSelection.Opened(ref, sentAt), key, sentAt + SUBMISSION_GRACE, true, true));
         save(updated);
     }
@@ -80,7 +86,7 @@ public final class PendingCourseReceipts {
     public synchronized void finish(Request request, boolean received, long now) throws IOException {
         if (!current(request)) return;
         var updated = new LinkedHashMap<>(entries);
-        if (received || !request.retry() || request.expired(now)) updated.remove(request.key());
+        if (received || !request.retry() || request.pastRetryWindow(now)) updated.remove(request.key());
         else updated.put(request.key(), new Request(request.work(), request.key(), now + RETRY, true, request.submittedOnly()));
         save(updated);
     }
