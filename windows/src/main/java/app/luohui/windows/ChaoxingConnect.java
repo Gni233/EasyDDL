@@ -427,7 +427,7 @@ final class ChaoxingConnect {
             }
         }
         partial |= pagesMissing || skipped > 0;
-        var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing);
+        var submitted = CourseSubmission.from(completed, explicit, pending, !partial, !pagesMissing, backfill);
         var verified = backfillCovered && !partial ? CourseBackfill.confirmed(backfill, submitted, pending) : null;
         var classRead = selected == null ? null : CourseBackfill.classRead(selected.core(), catalogClass,
                 pages.stream().map(page -> page.optString("page")).toList(), verified == null ? backfill : verified, verified != null);

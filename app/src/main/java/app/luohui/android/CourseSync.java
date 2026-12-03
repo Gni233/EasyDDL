@@ -705,7 +705,8 @@ final class CourseSync {
             if (reconcile) {
                 boolean completePage = !partial && !page.optBoolean("more") && !page.optBoolean("earlier")
                         && page.optString("next").isEmpty();
-                var proof = CourseSubmission.from(completed, explicit, pending, !partial, !unresolved && !page.optBoolean("more"));
+                var proof = CourseSubmission.from(completed, explicit, pending, !partial, !unresolved && !page.optBoolean("more"),
+                        backfill == null ? List.of() : backfill);
                 var verifiedRows = completePage && backfill != null
                         && backfill.stream().allMatch(work -> CourseLinks.assignmentListFor(work.key(), page.optString("page")))
                         ? CourseBackfill.confirmed(backfill, proof, pending) : List.<CourseBackfill.Work>of();

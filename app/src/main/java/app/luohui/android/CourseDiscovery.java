@@ -563,7 +563,7 @@ final class CourseDiscovery {
     private void finishCourse(boolean complete, boolean covered) {
         main.removeCallbacks(check);
         navigation++;
-        var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered);
+        var confirmed = CourseSubmission.from(submitted, explicitSubmitted, pending, complete, covered, courseRows);
         boolean completeClass = complete && covered && !courseBackfillIncomplete;
         var verifiedRows = completeClass ? CourseBackfill.confirmed(courseRows, confirmed, pending) : List.<CourseBackfill.Work>of();
         var classRead = CourseBackfill.classRead(provider, courses.get(courseIndex).target(), courseLists,

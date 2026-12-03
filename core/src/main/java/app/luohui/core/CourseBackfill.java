@@ -134,9 +134,26 @@ public final class CourseBackfill {
     }
 
     public static List<Work> confirmed(List<Work> rows, CourseSubmission completion, Set<String> pending) {
-        return rows.stream().map(work -> closedStatus(work.status) && (CourseLinks.matchesAssignment(work.key(), pending)
-                || work.submitted() && !completion.matches(work.key())) ? work.unconfirmed() : work)
+        var known = new HashSet<>(completion.observed());
+        known.addAll(assignmentKeys(rows));
+        known.addAll(pending);
+        return rows.stream().map(work -> {
+            String key = work.key();
+            boolean unconfirmed = CourseLinks.ambiguousAssignment(key, known)
+                    || closedStatus(work.status) && CourseLinks.matchesUnambiguousAssignment(key, pending, known)
+                    || work.submitted() && !completion.matches(key);
+            return unconfirmed ? work.unconfirmed() : work;
+        })
                 .collect(java.util.stream.Collectors.toList());
+    }
+
+    static Set<String> assignmentKeys(List<Work> rows) {
+        var keys = new HashSet<String>();
+        for (Work row : rows) {
+            String key = row.key();
+            if (key != null) keys.add(key);
+        }
+        return keys;
     }
 
     /** A partial provider run can only bind a class whose selected class and every list page agree. */

@@ -9,7 +9,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -153,12 +152,12 @@ public final class CourseChecks {
         String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
         var saved = read(file(directory, provider));
         var known = saved.recentKeys(now, zone);
-        if (key != null && ambiguousAlias(key, known)) return new Detail(provider, null, condition);
+        if (CourseLinks.ambiguousAssignment(key, known)) return new Detail(provider, null, condition);
         var exact = saved.receipts.get(key);
         if (exact != null && !recent(exact, now, zone)) exact = null;
         if (exact == null && key != null) {
             for (var record : saved.receipts.entrySet()) {
-                if (!recent(record.getValue(), now, zone) || !sameReceipt(key, record.getKey(), known)) continue;
+                if (!recent(record.getValue(), now, zone) || !CourseLinks.unambiguousVariant(key, record.getKey(), known)) continue;
                 if (exact != null && exact.status != record.getValue().status) return new Detail(provider, null, condition);
                 if (exact == null || exact.checkedAt < record.getValue().checkedAt) exact = record.getValue();
             }
@@ -176,7 +175,7 @@ public final class CourseChecks {
             for (var entry : saved.receipts.entrySet()) {
                 var key = entry.getKey();
                 String action = openAction(key, entry.getValue(), saved.unconfirmed.getOrDefault(key, 0L), now, zone);
-                if (!action.isEmpty() && !ambiguousAlias(key, known)) actions.put(key, action);
+                if (!action.isEmpty() && !CourseLinks.ambiguousAssignment(key, known)) actions.put(key, action);
             }
         }
         return Map.copyOf(actions);
@@ -210,7 +209,9 @@ public final class CourseChecks {
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
                                           List<JSONObject> pages, long now) {
         if (key == null || pages.isEmpty() || verified == CourseSubmission.Status.UNKNOWN) return null;
-        if (verified == CourseSubmission.Status.SUBMITTED) return targetedSubmission(provider, key, pages, now);
+        var known = targetedAssignments(provider, pages);
+        if (CourseLinks.ambiguousAssignment(key, known)) return null;
+        if (verified == CourseSubmission.Status.SUBMITTED) return targetedSubmission(provider, key, pages, known, now);
         boolean reopening = verified == CourseSubmission.Status.REOPENED;
         long checkedAt = reopening ? 0 : pages.stream()
                 .mapToLong(page -> HomeworkDates.observedAt(page.optLong("capturedAt"), now)).max().orElse(now);
@@ -225,12 +226,12 @@ public final class CourseChecks {
                 if (row == null) continue;
                 var address = row.optString("url");
                 if (!provider.accepts(address)) continue;
-                int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address));
-                if (match == 0) continue;
+                String reference = CourseLinks.assignmentKey(address);
+                if (!CourseLinks.unambiguousVariant(key, reference, known)) continue;
                 var observed = Status.open(row.optString("status").strip());
                 if (observed == null || status != null && status != observed) return null;
                 status = observed;
-                if (reopening && match == 2) {
+                if (reopening && CourseLinks.assignmentMatch(key, reference) == 2) {
                     checkedAt = Math.max(checkedAt, HomeworkDates.observedAt(page.optLong("capturedAt"), now));
                 }
             }
@@ -240,7 +241,25 @@ public final class CourseChecks {
         return receipt.reopens() == reopening ? receipt : null;
     }
 
-    private static Receipt targetedSubmission(CourseLinks.Provider provider, String key, List<JSONObject> pages, long now) {
+    private static Set<String> targetedAssignments(CourseLinks.Provider provider, List<JSONObject> pages) {
+        var keys = new HashSet<String>();
+        for (var page : pages) {
+            for (String field : List.of("rows", "closedRows", "completed", "explicitCompleted", "pendingConflicts")) {
+                var values = page.optJSONArray(field);
+                if (values == null || values.length() > 300) continue;
+                for (int index = 0; index < values.length(); index++) {
+                    var row = values.optJSONObject(index);
+                    String address = row == null ? values.optString(index) : row.optString("url");
+                    String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
+                    if (key != null) keys.add(key);
+                }
+            }
+        }
+        return keys;
+    }
+
+    private static Receipt targetedSubmission(CourseLinks.Provider provider, String key, List<JSONObject> pages,
+                                              Set<String> known, long now) {
         long exactAt = 0;
         long compatibleAt = 0;
         for (var page : pages) {
@@ -250,9 +269,10 @@ public final class CourseChecks {
             for (int index = 0; index < explicit.length(); index++) {
                 String address = explicit.optString(index);
                 if (!provider.accepts(address)) continue;
-                int match = CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(address));
+                String reference = CourseLinks.assignmentKey(address);
+                int match = CourseLinks.assignmentMatch(key, reference);
                 if (match == 2) exactAt = Math.max(exactAt, observed);
-                else if (match == 1) compatibleAt = Math.max(compatibleAt, observed);
+                else if (match == 1 && CourseLinks.unambiguousVariant(key, reference, known)) compatibleAt = Math.max(compatibleAt, observed);
             }
         }
         // A partial scan can only have confirmed the exact match.
@@ -268,34 +288,16 @@ public final class CourseChecks {
         saved.prune(now, zone);
         var known = new HashSet<>(saved.receipts.keySet());
         known.add(assignment);
-        if (ambiguousAlias(assignment, known)) return false;
+        if (CourseLinks.ambiguousAssignment(assignment, known)) return false;
         for (var entry : saved.receipts.entrySet()) {
-            if (!sameReceipt(assignment, entry.getKey(), known)) continue;
+            if (!CourseLinks.unambiguousVariant(assignment, entry.getKey(), known)) continue;
             var prior = entry.getValue();
             if (prior.checkedAt > receipt.checkedAt || prior.checkedAt == receipt.checkedAt && prior.status != receipt.status) return false;
         }
-        saved.receipts.replaceAll((key, prior) -> sameReceipt(assignment, key, known) ? receipt : prior);
+        saved.receipts.replaceAll((key, prior) -> CourseLinks.unambiguousVariant(assignment, key, known) ? receipt : prior);
         saved.receipts.put(assignment, receipt);
         write(file, saved);
         return true;
-    }
-
-    private static boolean sameReceipt(String assignment, String key, Collection<String> known) {
-        int match = CourseLinks.assignmentMatch(assignment, key);
-        return match == 2 || match == 1 && !ambiguousAlias(key, known);
-    }
-
-    private static boolean ambiguousAlias(String assignment, Collection<String> known) {
-        // A placeholder can match two issued answer IDs that never match each other.
-        var matching = new ArrayList<String>();
-        for (String key : known) {
-            if (CourseLinks.assignmentMatch(assignment, key) == 0) continue;
-            for (String previous : matching) {
-                if (CourseLinks.assignmentMatch(previous, key) == 0) return true;
-            }
-            matching.add(key);
-        }
-        return false;
     }
 
     public static synchronized boolean recordUnconfirmed(Path directory, CourseLinks.Provider provider, String assignment,
@@ -346,11 +348,11 @@ public final class CourseChecks {
         boolean changed = saved.prune(now, zone);
         var known = new HashSet<>(saved.receipts.keySet());
         known.addAll(assignments);
+        known.addAll(CourseBackfill.assignmentKeys(rows));
         boolean actionsChanged = false;
         for (String assignment : assignments) {
-            if (ambiguousAlias(assignment, known)) continue;
-            var proof = rowReceipt(provider, assignment, rows);
-            if (proof != null && proof.reopens()) proof = reopenReceipt(provider, assignment, rows);
+            var proof = rowReceipt(provider, assignment, rows, known);
+            if (proof != null && proof.reopens()) proof = exactReopenReceipt(provider, assignment, rows, proof);
             if (proof == null) continue;
             var prior = saved.receipts.get(assignment);
             if (!recent(proof, now, zone) || prior != null && prior.checkedAt >= proof.checkedAt) continue;
@@ -366,10 +368,15 @@ public final class CourseChecks {
 
     /** Reads an assignment from rows of a verified class. */
     public static Receipt rowReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
+        return rowReceipt(provider, assignment, rows, CourseBackfill.assignmentKeys(rows));
+    }
+
+    private static Receipt rowReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows, Set<String> known) {
+        if (CourseLinks.ambiguousAssignment(assignment, known)) return null;
         Status status = null;
         long latest = 0;
         for (var row : rows) {
-            if (!provider.accepts(row.address()) || CourseLinks.assignmentMatch(assignment, row.key()) == 0) continue;
+            if (!provider.accepts(row.address()) || !CourseLinks.unambiguousVariant(assignment, row.key(), known)) continue;
             Status observed = Status.of(row);
             if (observed == null || status != null && observed != status) return null;
             status = observed;
@@ -380,9 +387,13 @@ public final class CourseChecks {
 
     /** A complete class can reopen an assignment only with an unopposed, exact rework row. */
     public static Receipt reopenReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
-        if (!CourseLinks.fullAssignmentIdentity(assignment)) return null;
-        var proof = rowReceipt(provider, assignment, rows);
+        return exactReopenReceipt(provider, assignment, rows, rowReceipt(provider, assignment, rows));
+    }
+
+    private static Receipt exactReopenReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows,
+                                              Receipt proof) {
         if (proof == null || !proof.reopens()) return null;
+        if (!CourseLinks.fullAssignmentIdentity(assignment)) return null;
         long exactAt = rows.stream()
                 .filter(row -> provider.accepts(row.address()) && CourseLinks.assignmentMatch(assignment, row.key()) == 2)
                 .mapToLong(CourseBackfill.Work::observedAt).max().orElse(0);

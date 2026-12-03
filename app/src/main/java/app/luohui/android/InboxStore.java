@@ -3305,7 +3305,7 @@ final class InboxStore extends SQLiteOpenHelper {
         try {
             for (var entry : courseEntries(provider, now, reviewedCourses)) {
                 String key = CourseLinks.assignmentKey(entry.link());
-                if (entry.submitted() && !CourseLinks.matchesAssignment(key, reportedCompleted)) {
+                if (entry.submitted() && !completed.reportsCompletion(key, reportedCompleted)) {
                     var receipt = CourseChecks.reopenReceipt(provider, key, rows);
                     if (receipt == null) continue;
                     if (detachCompoundAssignment(database, entry)) {

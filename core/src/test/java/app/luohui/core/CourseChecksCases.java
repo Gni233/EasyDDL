@@ -61,10 +61,36 @@ public final class CourseChecksCases {
         targetedSubmissionTime(later);
         exactDetail(data, later);
         conflictingIssuedAnswers(Files.createDirectory(data.resolve("issued-answers")), later);
+        newlyObservedAnswers(Files.createDirectory(data.resolve("observed-answers")), later);
         unconfirmed(data, later);
         openActions(Files.createDirectory(data.resolve("open-actions")), later);
         noticeCoverage(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void newlyObservedAnswers(java.nio.file.Path directory, long now) throws Exception {
+        String placeholder = WORK + "&answerId=0";
+        String firstAnswer = WORK + "&answerId=41";
+        String secondAnswer = WORK + "&answerId=42";
+        String key = CourseLinks.assignmentKey(placeholder);
+        String firstKey = CourseLinks.assignmentKey(firstAnswer);
+        String secondKey = CourseLinks.assignmentKey(secondAnswer);
+        var first = row(firstAnswer, "已提交", now);
+        var second = row(secondAnswer, "已提交", now);
+        require(CourseChecks.rowReceipt(PROVIDER, key, List.of(first)) != null,
+                "one newly issued formal answer still confirms its matching old link");
+        require(CourseChecks.rowReceipt(PROVIDER, key, List.of(first, second)) == null,
+                "two newly observed formal answers cannot confirm one placeholder even with the same status");
+        var unresolved = row(placeholder, "待提交", now);
+        var rework = row(secondAnswer, "待重做", now);
+        var rows = List.of(unresolved, first, rework);
+        require(new CourseChecks.Receipt(CourseChecks.Status.RETRY, now).equals(CourseChecks.reopenReceipt(PROVIDER, secondKey, rows))
+                        && new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, now).equals(CourseChecks.rowReceipt(PROVIDER, firstKey, rows)),
+                "an ambiguous placeholder row cannot overrule an independent exact answer");
+        CourseChecks.record(directory, PROVIDER, Set.of(key, firstKey, secondKey), rows, now, ZONE);
+        require(CourseChecks.detail(directory, PROVIDER, placeholder, now, ZONE, null).receipt() == null
+                        && CourseChecks.openActions(directory, now, ZONE).equals(java.util.Map.of(secondKey, "待重做")),
+                "the first bulk check keeps the placeholder unresolved and publishes only the exact rework");
     }
 
     private static void conflictingIssuedAnswers(java.nio.file.Path directory, long first) throws Exception {
@@ -279,6 +305,9 @@ public final class CourseChecksCases {
         require(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(another, generic), now) == null
                 && CourseChecks.targetedReceipt(CourseLinks.Provider.CHAOXING, key, submitted, List.of(exact), now) == null,
                 "no receipt without explicit matching evidence from the accepted provider");
+        var closedSibling = new JSONObject().put("closedRows", new JSONArray().put(statusRow(WORK + "&answerId=20", "已截止")));
+        require(CourseChecks.targetedReceipt(PROVIDER, key, submitted, List.of(variant, closedSibling), now) == null,
+                "an archived formal sibling makes the old link ambiguous during a targeted read");
     }
 
     private static CourseBackfill.Work row(String address, String status, long time) {

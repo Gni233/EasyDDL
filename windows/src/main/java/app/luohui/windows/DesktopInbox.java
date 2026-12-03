@@ -2128,7 +2128,7 @@ final class DesktopInbox {
             }
             String key = CourseLinks.assignmentKey(item.link);
             if (key == null) continue;
-            if (item.submitted && !CourseLinks.matchesAssignment(key, scan.reportedCompleted())) {
+            if (item.submitted && !completed.reportsCompletion(key, scan.reportedCompleted())) {
                 var rework = CourseChecks.reopenReceipt(provider, key, rows);
                 if (rework != null) {
                     var settled = applyCourseReceipt(item, provider, key, rework, now, events);

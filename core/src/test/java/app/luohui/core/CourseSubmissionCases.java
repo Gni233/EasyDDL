@@ -2,6 +2,7 @@ package app.luohui.core;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Set;
 
 public final class CourseSubmissionCases {
@@ -84,6 +85,22 @@ public final class CourseSubmissionCases {
                 && !differentAttempts.canReopen(before, Set.of(otherAnswer))
                 && differentAttempts.canReopen(otherAnswer, Set.of(otherAnswer)),
                 "an old link with no issued answer waits when two issued answers disagree");
+        var both = Set.of(after, otherAnswer);
+        var sameStatus = CourseSubmission.from(both, both, Set.of(), true, true);
+        require(sameStatus.matches(after) && sameStatus.matches(otherAnswer) && !sameStatus.matches(before)
+                && sameStatus.status(before, both, Set.of(), Set.of(), true, true) == CourseSubmission.Status.UNKNOWN,
+                "identical results for two formal answers do not identify the old link");
+        var genericSibling = CourseSubmission.from(both, submitted, Set.of(), true, true);
+        require(genericSibling.matches(after) && !genericSibling.matches(otherAnswer) && !genericSibling.matches(before),
+                "an observed sibling still makes the placeholder ambiguous when its status is unconfirmed");
+        var mixed = CourseSubmission.from(both, both, Set.of(before), true, true);
+        require(mixed.matches(after) && mixed.matches(otherAnswer) && !mixed.matches(before),
+                "a pending row with no exact answer does not veto two independent explicit receipts");
+        var closedSibling = new CourseBackfill.Work("工程制图", "第二份答卷",
+                LIST + "task?courseId=543&classId=7&workId=102&answerId=102", "已截止", "", 1);
+        var withArchive = CourseSubmission.from(submitted, submitted, Set.of(), true, true, List.of(closedSibling));
+        require(withArchive.matches(after) && !withArchive.matches(before),
+                "the archive supplies identity even when it provides no submission evidence");
     }
 
     private static void verifyReviewTargets() {

@@ -166,6 +166,35 @@ public final class CourseLinks {
         return key != null && (references.contains(key) || references.stream().anyMatch(reference -> assignmentMatch(key, reference) > 0));
     }
 
+    static boolean matchesUnambiguousAssignment(String key, Collection<String> references, Collection<String> known) {
+        return !references.isEmpty() && !ambiguousAssignment(key, known)
+                && references.stream().anyMatch(reference -> unambiguousVariant(key, reference, known));
+    }
+
+    static boolean unambiguousVariant(String key, String reference, Collection<String> known) {
+        int match = assignmentMatch(key, reference);
+        return match == 2 || match == 1 && !ambiguousAssignment(reference, known, key);
+    }
+
+    static boolean ambiguousAssignment(String reference, Collection<String> known) {
+        return ambiguousAssignment(reference, known, null);
+    }
+
+    private static boolean ambiguousAssignment(String reference, Collection<String> known, String additional) {
+        if (reference == null) return false;
+        // An unassigned answer can match two formal answers that do not match each other.
+        var matches = new ArrayList<String>();
+        if (additional != null) matches.add(additional);
+        for (String key : known) {
+            if (assignmentMatch(reference, key) == 0) continue;
+            for (String previous : matches) {
+                if (assignmentMatch(previous, key) == 0) return true;
+            }
+            matches.add(key);
+        }
+        return false;
+    }
+
     public static boolean issuedAnswerOf(String reference, String candidate) {
         if (assignmentMatch(reference, candidate) != 1) return false;
         var before = assignmentFields(reference.substring(reference.indexOf('|') + 1));
