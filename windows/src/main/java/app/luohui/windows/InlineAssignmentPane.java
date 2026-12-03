@@ -250,7 +250,7 @@ final class InlineAssignmentPane extends JPanel {
     void requestExit(boolean separateWindowDirty, Runnable exit) {
         if (closing) return;
         if ((separateWindowDirty || sessions.values().stream().anyMatch(session -> session.dirty))
-                && !confirm("事项摘要里的草稿会保留。课程页里尚未保存的编辑会随窗口关闭而丢失。", "退出 EasyDDL")) return;
+                && !confirm("课程平台尚未确认暂存或提交。已保存在本机的草稿下次可以继续编辑。", "退出 EasyDDL")) return;
         closing = true;
         finishExit(exit);
     }
@@ -291,6 +291,17 @@ final class InlineAssignmentPane extends JPanel {
                         case "WORK_RETURN" -> pending.run();
                         case "WORK_DRAFT_DIRTY" -> session.dirty = true;
                         case "WORK_DRAFT_CLEAN" -> session.dirty = false;
+                        case "WORK_EDITOR_BACKED_UP" -> session.backedUp = true;
+                        case "WORK_EDITOR_UNSAVED" -> session.backedUp = false;
+                        case "WORK_EDITOR_SAVE_FAILED" -> {
+                            if (active == session) message.accept("本机作答草稿暂时无法保存。");
+                        }
+                        case "WORK_EDITOR_UNMATCHED" -> {
+                            if (active == session) message.accept("本机草稿仍保留，当前课程页面暂时无法对应答题区。");
+                        }
+                        case "WORK_EDITOR_ATTACHMENT_UNAVAILABLE" -> {
+                            if (active == session) message.accept("这个附件暂时无法保留到下次打开。");
+                        }
                         case "WORK_NATIVE_DRAFT_READY" -> {
                             if (session.transfer != null && session.transfer.id().equals(id) && active == session) {
                                 message.accept("草稿已带入，请在作答页确认暂存或提交。");
@@ -355,8 +366,9 @@ final class InlineAssignmentPane extends JPanel {
         if (sessions.get(session.key) != session) return;
         if (active == session) {
             var draft = drafts.get(session.key);
-            message.accept(draft != null && draft.dirty() ? "内嵌作答已中断。事项摘要保留了本机草稿。"
-                    : session.dirty ? "内嵌作答已中断，课程页里未保存的编辑已丢失。" : "内嵌作答已中断，可以在新窗口打开。");
+            if (session.backedUp) message.accept("内嵌作答已中断，重新打开可恢复本机草稿。");
+            else if (draft != null && draft.dirty()) message.accept("内嵌作答已中断。事项摘要保留了本机草稿。");
+            else message.accept("内嵌作答已中断，可以重新打开。");
         }
         remove(session);
     }
@@ -389,6 +401,7 @@ final class InlineAssignmentPane extends JPanel {
         final String key;
         final Process process;
         boolean dirty;
+        boolean backedUp;
         DraftTransfer transfer;
 
         Session(String key, Process process) {

@@ -70,11 +70,11 @@ internal static class LuohuiBridge
                 return ChaoxingWindow.Open(int.Parse(args[1], CultureInfo.InvariantCulture), args[2], args[3], args[4] == "background",
                     args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog",
                     args.Length == 8 && args[6] == "review", args.Length == 8 ? args[7].Split(',') : new string[0]);
-            if (args.Length == 3 && args[0] == "assignment")
-                return ChaoxingAssignmentWindow.Open(args[1], args[2]);
-            if (args.Length == 5 && args[0] == "assignment-inline")
+            if (args.Length == 4 && args[0] == "assignment")
+                return ChaoxingAssignmentWindow.Open(args[1], args[2], args[3]);
+            if (args.Length == 6 && args[0] == "assignment-inline")
                 return ChaoxingAssignmentWindow.OpenEmbedded(args[1], args[2], new IntPtr(long.Parse(args[3], CultureInfo.InvariantCulture)),
-                    uint.Parse(args[4], CultureInfo.InvariantCulture));
+                    uint.Parse(args[4], CultureInfo.InvariantCulture), args[5]);
             bool qq = args.Length > 0 && args[0] == "qq-history";
             int depth = 3;
             bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);
@@ -114,13 +114,17 @@ internal static class LuohuiBridge
             return 0;
         if (new FileInfo(path).Length > maximum)
             return 2;
-        byte[] encoded = File.ReadAllBytes(path);
-        byte[] clear = ProtectedData.Unprotect(encoded, entropy, DataProtectionScope.CurrentUser);
+        Console.Write(ReadProtectedText(path, entropy));
+        Console.Out.Flush();
+        return 0;
+    }
+
+    internal static string ReadProtectedText(string path, byte[] entropy)
+    {
+        byte[] clear = ProtectedData.Unprotect(File.ReadAllBytes(path), entropy, DataProtectionScope.CurrentUser);
         try
         {
-            Console.Write(Encoding.UTF8.GetString(clear));
-            Console.Out.Flush();
-            return 0;
+            return Encoding.UTF8.GetString(clear);
         }
         finally
         {
@@ -136,7 +140,7 @@ internal static class LuohuiBridge
         return WriteProtected(path, KeyEntropy, secret);
     }
 
-    private static int WriteProtected(string path, byte[] entropy, string secret)
+    internal static int WriteProtected(string path, byte[] entropy, string secret)
     {
         byte[] clear = Encoding.UTF8.GetBytes(secret);
         try

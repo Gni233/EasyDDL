@@ -21,8 +21,9 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private bool inlineVisible;
     private string pendingDraft;
     private Func<Task> flushDraft;
+    private WindowsCourseEditor editor;
 
-    internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner)
+    internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner, string assignmentKey)
     {
         uint actual;
         if (parent == IntPtr.Zero || GetWindowThreadProcessId(parent, out actual) == 0 || actual != owner)
@@ -63,7 +64,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         args.Handled = true;
                         Console.WriteLine(args.Reason == CoreWebView2MoveFocusReason.Previous ? "WORK_FOCUS_PREVIOUS" : "WORK_FOCUS_NEXT");
                     };
-                    await window.LoadAssignment(profile, reference, controller.CoreWebView2);
+                    await window.LoadAssignment(profile, reference, assignmentKey, controller.CoreWebView2);
                     if (!window.IsDisposed) controller.IsVisible = window.inlineVisible;
                 }
                 catch (Exception)
@@ -79,7 +80,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         return 0;
     }
 
-    private ChaoxingAssignmentWindow() {}
+    private ChaoxingAssignmentWindow() { Disposed += delegate { if (editor != null) editor.Dispose(); }; }
 
     private async void ReadInlineCommands(IntPtr parent)
     {
@@ -128,14 +129,14 @@ internal sealed class ChaoxingAssignmentWindow : Form
     [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
-    internal static int Open(string profile, string reference)
+    internal static int Open(string profile, string reference, string assignmentKey)
     {
         Application.EnableVisualStyles();
-        using (var window = new ChaoxingAssignmentWindow(profile, reference)) Application.Run(window);
+        using (var window = new ChaoxingAssignmentWindow(profile, reference, assignmentKey)) Application.Run(window);
         return 0;
     }
 
-    private ChaoxingAssignmentWindow(string profile, string reference)
+    private ChaoxingAssignmentWindow(string profile, string reference, string assignmentKey) : this()
     {
         Text = "EasyDDL · 作业详情";
         StartPosition = FormStartPosition.CenterScreen;
@@ -154,7 +155,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         Shown += async delegate
         {
             CloseOnPipeEnd();
-            try { await LoadAssignment(profile, reference); }
+            try { await LoadAssignment(profile, reference, assignmentKey); }
             catch (Exception)
             {
                 if (IsDisposed) return;
@@ -175,7 +176,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         }
     }
 
-    private async Task LoadAssignment(string profile, string reference, CoreWebView2 view = null)
+    private async Task LoadAssignment(string profile, string reference, string assignmentKey, CoreWebView2 view = null)
     {
         var workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
         if (view == null)
@@ -194,9 +195,9 @@ internal sealed class ChaoxingAssignmentWindow : Form
         }
         string detailScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8);
         string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
-        string draftToken = Guid.NewGuid().ToString("N");
-        string draftScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-local-draft.js"), Encoding.UTF8)
-            .Replace("__EASYDDL_DRAFT_TOKEN__", draftToken);
+        string draftToken = "";
+        string draftScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-local-draft.js"), Encoding.UTF8);
+        var draftStore = string.IsNullOrEmpty(assignmentKey) ? null : new WindowsEditorDraftStore(Path.GetDirectoryName(profile), assignmentKey);
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected && !list.empty) return null;
             list.rows = list.rows.map(({url, status, title}) => ({url, status, title}));
@@ -231,6 +232,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (draft == null) return;
                 var page = draftPage;
                 ulong navigation = draftNavigation.Value;
+                if (editor != null)
+                {
+                    editor.BindSummary(draft.id, draft.text, draft.files);
+                    if (editor.HasSavedEdits) return;
+                }
                 transferredDraft = draft.id;
                 bool accepted = await TransferDraft(view, "window.easyDdlNativeDraft_" + draftToken, draft,
                     () => assignmentCurrent(navigation, page));
@@ -238,13 +244,24 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (!IsDisposed) Console.WriteLine((accepted ? "WORK_NATIVE_DRAFT_READY" : "WORK_NATIVE_DRAFT_UNAVAILABLE") + "\t" + draft.id);
             };
         }
-        view.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        view.WebMessageReceived += async delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (IsDisposed || returning || draftPage == null || args.Source != draftPage.AbsoluteUri
                 || !draftNavigation.HasValue || !assignmentCurrent(draftNavigation.Value, draftPage)) return;
             string status;
             try { status = args.TryGetWebMessageAsString(); }
             catch (ArgumentException) { return; }
+            string editorPrefix = draftToken + ":editor:";
+            if (editor != null && status.StartsWith(editorPrefix, StringComparison.Ordinal))
+            {
+                try { await editor.Receive(status.Substring(editorPrefix.Length), args); }
+                catch (Exception unavailable)
+                {
+                    if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
+                    ReportEditor("WORK_EDITOR_SAVE_FAILED");
+                }
+                return;
+            }
             if (transferredDraft != null && status == draftToken + ":confirmed:" + transferredDraft)
             {
                 Console.WriteLine("WORK_NATIVE_DRAFT_CONFIRMED\t" + transferredDraft);
@@ -270,6 +287,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
             {
                 if (assignmentNavigation != args.NavigationId)
                 {
+                    if (editor != null) { editor.Dispose(); editor = null; }
+                    draftNavigation = null;
                     if (transferredDraft != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + transferredDraft);
                     transferredDraft = null;
                 }
@@ -359,9 +378,25 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 {
                     draftPage = uri;
                     draftNavigation = null;
-                    await view.ExecuteScriptAsync(draftScript);
+                    draftToken = Guid.NewGuid().ToString("N");
+                    await view.ExecuteScriptAsync(draftScript.Replace("__EASYDDL_DRAFT_TOKEN__", draftToken));
                     if (!assignmentCurrent(args.NavigationId, uri)) return;
                     draftNavigation = args.NavigationId;
+                    if (draftStore != null)
+                    {
+                        try
+                        {
+                            ulong navigation = args.NavigationId;
+                            editor = new WindowsCourseEditor(draftStore, view, draftToken,
+                                () => assignmentCurrent(navigation, uri), ReportEditor);
+                            await editor.Offer();
+                        }
+                        catch (Exception unavailable)
+                        {
+                            if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
+                            ReportEditor("WORK_EDITOR_SAVE_FAILED");
+                        }
+                    }
                     if (flushDraft != null) await flushDraft();
                 }
                 for (int attempt = 0; attempt < 6 && assignmentCurrent(args.NavigationId, uri); attempt++)
@@ -426,7 +461,10 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (closeWithoutCheck || !openedAssignment || args.CloseReason != CloseReason.UserClosing) return;
             args.Cancel = true;
             if (returning) return;
-            if (draftDirty && MessageBox.Show(this, "关闭后，未保存的答案和附件会丢失。确定关闭吗？",
+            if (editor != null) editor.Flush();
+            string exitText = editor != null && editor.HasBackup ? "已保存本机草稿，下次打开这项作业可以继续编辑。"
+                : "关闭后，尚未保存在本机的编辑会丢失。确定关闭吗？";
+            if (draftDirty && MessageBox.Show(this, exitText,
                 "作答未保存", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             returning = true;
             Console.WriteLine("WORK_RETURN");
@@ -448,6 +486,15 @@ internal sealed class ChaoxingAssignmentWindow : Form
         };
         view.Navigate(target.Address);
         Console.WriteLine("WORK_READY");
+    }
+
+    private void ReportEditor(string status)
+    {
+        Console.WriteLine(status);
+        if (inline != null || IsDisposed) return;
+        if (status == "WORK_EDITOR_SAVE_FAILED") state.Text = "本机作答草稿暂时无法保存。";
+        else if (status == "WORK_EDITOR_UNMATCHED") state.Text = "本机草稿仍保留，当前课程页面暂时无法对应答题区。";
+        else if (status == "WORK_EDITOR_ATTACHMENT_UNAVAILABLE") state.Text = "这个附件暂时无法保留到下次打开。";
     }
 
     private static NativeDraft ReadDraft(string encoded)

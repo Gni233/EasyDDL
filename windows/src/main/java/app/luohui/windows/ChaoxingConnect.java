@@ -137,7 +137,8 @@ final class ChaoxingConnect {
         if (route == null) throw new IOException("作业入口无法识别。");
         Process existing = workWindows.get(route.href);
         if (existing != null && existing.isAlive()) return false;
-        Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href);
+        Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href,
+                java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
         workWindows.put(route.href, workWindow);
         Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, receipt, status, pending));
         return true;
@@ -177,7 +178,8 @@ final class ChaoxingConnect {
         Route route = route(link, true);
         if (route == null || window == 0) throw new IOException("无法嵌入作答页。");
         return WindowsBridge.start("assignment-inline", directory.resolve("chaoxing-webview").toString(), route.href,
-                Long.toString(window), Long.toString(ProcessHandle.current().pid()));
+                Long.toString(window), Long.toString(ProcessHandle.current().pid()),
+                java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
     }
 
     static boolean readAssignmentOutput(String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,

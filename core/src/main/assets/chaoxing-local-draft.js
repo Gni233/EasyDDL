@@ -20,6 +20,7 @@
     let deliveredSummary = null;
     let confirmedSummary = '';
     let localPort = null;
+    let desktopEditor = false;
     let localQueue = Promise.resolve();
     let lastFocused = null;
     const localRefs = new WeakMap();
@@ -55,13 +56,53 @@
     }
 
     function backup(draft, acknowledged = false) {
-        if (!localPort || draft.loadingFiles) return;
+        if ((!localPort && !desktopEditor) || draft.loadingFiles) return;
         const slot = slotFor(draft);
         if (!slot) return;
+        if (desktopEditor) {
+            const summary = deliveredSummary && deliveredSummary.draft === draft ? deliveredSummary.id : '';
+            desktopMessage({edit: slot, baseline: draft.baseline, text: draft.input.value,
+                refs: [...draft.missing.keys()], count: draft.files.length, acknowledged, summary}, draft.files);
+            return;
+        }
         const refs = draft.files.map(file => localRefs.get(file)).filter(Boolean);
         const complete = refs.length === draft.files.length;
         refs.push(...draft.missing.keys());
         localMessage({edit: slot, baseline: draft.baseline, text: draft.input.value, refs, complete, acknowledged});
+    }
+
+    function desktopMessage(value, files = []) {
+        const host = window.chrome.webview;
+        const message = token + ':editor:' + JSON.stringify(value);
+        if (!files.length) host.postMessage(message);
+        else {
+            try { host.postMessageWithAdditionalObjects(message, files); }
+            catch { host.postMessage(token + ':editor:' + JSON.stringify({unavailable: value.edit})); }
+        }
+    }
+
+    async function offerDesktopDraft(edit) {
+        let draft;
+        for (let attempt = 0; attempt < 12 && !draft; attempt++) {
+            install();
+            draft = editorFor(edit.slot);
+            if (!draft) await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (!draft) {
+            desktopMessage({unmatched: true});
+            return;
+        }
+        const restore = () => {
+            if (draft.loadingFiles || slotFor(draft) !== edit.slot) return;
+            draft.desktopRestore = edit.id;
+            draft.loadingFiles = true;
+            draft.input.readOnly = true;
+            desktopMessage({restore: edit.id});
+        };
+        if (changed(draft) || draft.baseline !== edit.baseline && draft.baseline !== edit.text) {
+            draft.restore.hidden = false;
+            draft.restore.onclick = restore;
+        } else restore();
     }
 
     async function localFile(url, name, signal) {
@@ -186,6 +227,44 @@
         return transfer.result;
     }});
     if (window.chrome && window.chrome.webview) {
+        Object.defineProperty(window, 'easyDdlDesktopEditor_' + token, {value: (action, value) => {
+            if (action === 'offer') {
+                desktopEditor = true;
+                for (const edit of value) offerDesktopDraft(edit);
+                return true;
+            }
+            const draft = editorFor(value.slot);
+            if (!draft || draft.desktopRestore !== value.id) return false;
+            if (action === 'picker') {
+                if (!draft.bridgePicker) {
+                    draft.bridgePicker = document.createElement('input');
+                    draft.bridgePicker.type = 'file';
+                    draft.bridgePicker.multiple = true;
+                    draft.bridgePicker.hidden = true;
+                    draft.input.parentNode.append(draft.bridgePicker);
+                }
+                draft.bridgePicker.value = '';
+                return draft.bridgePicker;
+            }
+            if (action !== 'apply' && action !== 'failed') return false;
+            const files = draft.bridgePicker ? [...draft.bridgePicker.files] : [];
+            if (draft.bridgePicker) draft.bridgePicker.value = '';
+            draft.loadingFiles = false;
+            draft.input.readOnly = false;
+            draft.desktopRestore = null;
+            if (action === 'failed' || files.length !== value.count) {
+                draft.note.textContent = '本机草稿仍保留，可以重新打开这项作业。';
+                return false;
+            }
+            draft.input.value = value.text;
+            draft.restored = true;
+            draft.restore.hidden = true;
+            draft.files = files;
+            draft.missing = new Map(value.missing);
+            draft.note.textContent = draft.missing.size ? '移除无法读取的附件后可重新选择。' : '';
+            showFiles(draft);
+            return true;
+        }});
         Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count, id) => {
             const connected = connectedDrafts();
             if (connected.length !== 1) return null;
