@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.SourceStatistics;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.AgendaUpdate;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -83,19 +84,28 @@ final class SourceStatisticsWindow {
         }
     }
 
+    record DeadlineReview(int count, Runnable open) {}
+
     record Source(SourceStatistics.Connection connection, String name, String marker, String kind, Health health, String status,
-                  long next, String coverage, String scope, List<SourceStatistics.Day> recent, String action, Runnable inspect) {
+                  long next, String coverage, String scope, List<SourceStatistics.Day> recent, String action, Runnable inspect,
+                  DeadlineReview deadlines) {
         Source { recent = List.copyOf(recent); }
 
         Source withRecent(List<SourceStatistics.Day> days) {
-            return new Source(connection, name, marker, kind, health, status, next, coverage, scope, days, action, inspect);
+            return new Source(connection, name, marker, kind, health, status, next, coverage, scope, days, action, inspect, deadlines);
+        }
+
+        Source withDeadlineReview(int count, Runnable open) {
+            return count == 0 ? this : new Source(connection, name, marker, kind, health, status, next, coverage,
+                    scope, recent, action, inspect, new DeadlineReview(count, open));
         }
 
         boolean samePresentation(Source other) {
             return other != null && connection.equals(other.connection) && name.equals(other.name) && marker.equals(other.marker)
                     && kind.equals(other.kind) && health == other.health && status.equals(other.status) && next == other.next
                     && coverage.equals(other.coverage) && scope.equals(other.scope) && recent.equals(other.recent)
-                    && Objects.equals(action, other.action) && (inspect == null) == (other.inspect == null);
+                    && Objects.equals(action, other.action) && (inspect == null) == (other.inspect == null)
+                    && (deadlines == null ? other.deadlines == null : other.deadlines != null && deadlines.count == other.deadlines.count);
         }
 
         @Override public String toString() { return name + " · " + health.label; }
@@ -334,6 +344,7 @@ final class SourceStatisticsWindow {
         add(captions, label(status, 12, MUTED, false), 2);
         String coverage = source.coverage.lines().findFirst().orElse("");
         if (!coverage.isBlank()) add(captions, label(coverage, 11, MUTED, false), 0);
+        if (source.deadlines != null) add(captions, label(CourseDeadlineReview.caption(source.deadlines.count), 11, MUTED, false), 2);
         row.add(captions, BorderLayout.CENTER);
         var side = column(background);
         add(side, label(source.health.label, 12, source.health.color(), true), 4);
@@ -367,6 +378,14 @@ final class SourceStatisticsWindow {
                 add(details, action, 10);
             }
             section("实际覆盖", source.coverage);
+            if (source.deadlines != null) {
+                var action = row(SURFACE, FlowLayout.LEFT);
+                action.add(button(CourseDeadlineReview.caption(source.deadlines.count), false, event -> {
+                    var active = current.get(source.connection.key());
+                    if (active != null && active.deadlines != null) open(active.deadlines.open);
+                }));
+                add(details, action, 10);
+            }
             section("汇入范围", source.scope);
             var count = source.recent.stream().mapToInt(SourceStatistics.Day::originals).sum();
             boolean complete = !source.recent.isEmpty() && source.recent.stream().allMatch(SourceStatistics.Day::coverageComplete);

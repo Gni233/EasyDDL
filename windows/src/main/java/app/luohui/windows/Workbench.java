@@ -43,6 +43,7 @@ import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WidgetAgenda;
 import app.luohui.core.WorkBrief;
 import app.luohui.core.CoursePreviews;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -2960,11 +2961,24 @@ public final class Workbench {
         long success = completion == null ? 0 : completion.at();
         long next = courseSync.nextCheck(provider, now, scope);
         var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+        int gaps = inbox.courseDeadlineGaps(provider.core(), now).size();
         return sourceRow("course:" + provider.name(), provider.label, provider == Provider.UCAS ? "国" : "学", "课程平台",
                 connected, automatic, health, courseStatus(provider).lines().findFirst().orElse(""), success, saved == null ? 0 : saved.lastAttemptAt(),
                 next > now && next < Long.MAX_VALUE ? next : 0, confirmed, coverage,
                 tracksCourseAssignments(provider) ? "课程作业与提交状态" : "匹配本学期课程群所用的课程目录",
-                "查看课程连接", () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
+                "查看课程连接", () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)))
+                .withDeadlineReview(gaps, () -> showCourseDeadlineReview(provider));
+    }
+
+    private void showCourseDeadlineReview(Provider provider) {
+        var gaps = inbox.courseDeadlineGaps(provider.core(), System.currentTimeMillis());
+        if (gaps.isEmpty()) {
+            refreshSourceStatistics();
+            JOptionPane.showMessageDialog(frame, CourseDeadlineReview.CLEAR, CourseDeadlineReview.HEADING, JOptionPane.PLAIN_MESSAGE);
+            return;
+        }
+        chooseItem(CourseDeadlineReview.choices(gaps), provider.label + " · " + CourseDeadlineReview.HEADING,
+                gap -> " · " + gap.reason().label, gap -> openAnswerDetails(gap.ref(), null));
     }
 
     private SourceStatisticsWindow.Source chatStatistics(Channel chat, Rule rule, long now) {
@@ -3054,7 +3068,7 @@ public final class Workbench {
             boolean automatic, SourceStatisticsWindow.Health health, String status, long success, long attempt, long next,
             boolean currentCoverage, String coverage, String scope, String action, Runnable open) {
         var connection = new SourceStatistics.Connection(key, true, connected, automatic, health.shared(), attempt, success, currentCoverage);
-        return new SourceStatisticsWindow.Source(connection, name, marker, kind, health, status, next, coverage, scope, List.of(), action, open);
+        return new SourceStatisticsWindow.Source(connection, name, marker, kind, health, status, next, coverage, scope, List.of(), action, open, null);
     }
 
     private void showSourceCoverage(SourceCoverage.Query query) { showSourceCoverage(query, false); }

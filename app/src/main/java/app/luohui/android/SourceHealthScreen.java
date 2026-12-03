@@ -5,6 +5,7 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import app.luohui.core.AgendaSource;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedRefresh;
@@ -17,15 +18,18 @@ import app.luohui.core.SourceStatistics.Health;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 final class SourceHealthScreen {
-    record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings, java.util.function.Consumer<Row> onRecover) {}
+    record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings, java.util.function.Consumer<Row> onRecover,
+                   java.util.function.Consumer<Provider> onDeadlineReview) {}
     enum RecoveryKind { COURSE, CHAT, APP, NOTIFICATIONS, WEB, PENDING_WEB, CALENDAR_ADDRESS }
     record Recovery(RecoveryKind kind, String key, String caption) {}
     record Row(String label, String type, String status, String coverage, Connection connection, Recovery recovery) {}
-    record Snapshot(List<Row> rows, SourceStatistics.Snapshot statistics) {
-        Snapshot { rows = List.copyOf(rows); }
+    record Snapshot(List<Row> rows, SourceStatistics.Snapshot statistics, Map<String, Integer> deadlineGaps) {
+        Snapshot { rows = List.copyOf(rows); deadlineGaps = Map.copyOf(deadlineGaps); }
     }
 
     private SourceHealthScreen() {}
@@ -44,13 +48,20 @@ final class SourceHealthScreen {
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();
         var history = new SourceIntakeHistory.Input(0, List.of(), List.of());
+        var deadlineGaps = new HashMap<String, Integer>();
         try (var inbox = new InboxStore(app)) {
             history = inbox.sourceIntakeHistory(now, zone);
+            for (var provider : Provider.values()) {
+                String key = "course:" + provider.name();
+                if (rows.stream().anyMatch(row -> row.connection().key().equals(key))) {
+                    deadlineGaps.put(key, inbox.courseDeadlineGaps(provider, now).size());
+                }
+            }
         } catch (android.database.sqlite.SQLiteException unavailable) {
             android.util.Log.w("Luohui", "Could not read local intake statistics.");
         }
         var statistics = SourceStatistics.compute(now, zone, history.startedAt(), connections, history.originals(), history.items());
-        return new Snapshot(rows, statistics);
+        return new Snapshot(rows, statistics, deadlineGaps);
     }
 
     private static void readCourses(Context app, Intake.Rule rule, boolean implicit, List<Row> rows) {
@@ -244,7 +255,7 @@ final class SourceHealthScreen {
             return;
         }
         for (var row : view.rows()) addSource(ui, body, row, statistics.sources().get(row.connection().key()),
-                statistics.trackingStartedAt() > 0, actions.onRecover());
+                statistics.trackingStartedAt() > 0, view.deadlineGaps().getOrDefault(row.connection().key(), 0), actions);
     }
 
     private static void statPair(Paper ui, LinearLayout overview, String first, String firstLabel,
@@ -271,7 +282,7 @@ final class SourceHealthScreen {
     }
 
     private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked,
-                                  java.util.function.Consumer<Row> recover) {
+                                  int deadlineGaps, Actions actions) {
         var card = ui.panel(ui.colors.surface());
         var title = ui.row();
         var name = ui.text(row.label(), 16, ui.colors.ink(), true);
@@ -305,8 +316,15 @@ final class SourceHealthScreen {
             ui.add(card, ui.text("近 7 天已记录 " + statistics.totalOriginals() + " 条", 12, ui.colors.muted(), false), 3);
         }
         if (row.recovery() != null) {
-            var button = ui.button(row.recovery().caption(), false, () -> recover.accept(row));
+            var button = ui.button(row.recovery().caption(), false, () -> actions.onRecover().accept(row));
             button.setContentDescription(row.recovery().caption() + " · " + row.label());
+            ui.add(card, button, 7);
+        }
+        if (deadlineGaps > 0) {
+            var provider = Provider.valueOf(row.connection().key().substring("course:".length()));
+            String caption = CourseDeadlineReview.caption(deadlineGaps);
+            var button = ui.button(caption, false, () -> actions.onDeadlineReview().accept(provider));
+            button.setContentDescription(caption + " · " + row.label());
             ui.add(card, button, 7);
         }
         ui.add(body, card, 8);

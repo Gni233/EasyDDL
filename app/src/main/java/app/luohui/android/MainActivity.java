@@ -30,6 +30,7 @@ import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.ItemActions;
@@ -990,7 +991,23 @@ public final class MainActivity extends Activity {
                 new SourceHealthScreen.Actions(this::checkAllSources, () -> {
                     if (store.updateCount() == 0) toast("暂无更新");
                     else showUpdates();
-                }, this::openSettingsPage, this::recoverSource));
+                }, this::openSettingsPage, this::recoverSource, this::showCourseDeadlineReview));
+    }
+
+    private void showCourseDeadlineReview(Provider provider) {
+        List<CourseDeadlineReview.Gap> gaps;
+        try { gaps = store.courseDeadlineGaps(provider, System.currentTimeMillis()); }
+        catch (android.database.sqlite.SQLiteException unavailable) {
+            toast("暂时无法读取作业截止时间。");
+            return;
+        }
+        if (gaps.isEmpty()) {
+            render(true);
+            toast(CourseDeadlineReview.CLEAR);
+            return;
+        }
+        chooseItem(CourseDeadlineReview.choices(gaps), provider.label + " · " + CourseDeadlineReview.HEADING,
+                gap -> "\n" + gap.reason().label, gap -> openAnswerDetails(gap.ref(), null));
     }
 
     private void recoverSource(SourceHealthScreen.Row row) {

@@ -1,13 +1,25 @@
 package app.luohui.windows;
 
 import app.luohui.core.CourseProgress;
+import app.luohui.core.CourseDeadlineReview;
+import app.luohui.core.CourseLinks;
+import app.luohui.core.CoursePreviews;
+import app.luohui.core.CourseReview;
+import app.luohui.core.CourseSubmission;
+import app.luohui.core.DeadlineEdit;
+import app.luohui.core.Intake;
+import app.luohui.core.WorkBrief;
 import app.luohui.windows.ChaoxingConnect.Provider;
 import app.luohui.windows.ChaoxingConnect.Report;
 import app.luohui.windows.ChaoxingConnect.State;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public final class CourseCoverageCases {
     private static final Provider PROVIDER = Provider.UCAS;
@@ -56,7 +68,57 @@ public final class CourseCoverageCases {
                 "reconnecting preserves recorded coverage and does not complete a check");
 
         verifyLegacy(directory, full, partial, start + 7);
+        deadlineGaps(directory, start);
         System.out.println("PASS Windows retains complete scoped coverage across partial, failed, legacy and reconnected course checks");
+    }
+
+    private static void deadlineGaps(Path directory, long now) throws Exception {
+        var zone = ZoneId.systemDefault();
+        var store = new DesktopInbox(directory.resolve("test-inbox.properties"), zone);
+        var day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(6);
+        var provider = CourseLinks.Provider.UCAS;
+        long missing = homework(store, provider, 41, "", now);
+        long dateOnly = homework(store, provider, 42, "截止时间 " + day, now);
+        long estimated = homework(store, provider, 43, "剩余 2小时20分钟(抓取时)", now);
+        long exact = homework(store, provider, 44, "截止时间 " + day + " 20:00", now);
+        long other = homework(store, CourseLinks.Provider.CHAOXING, 45, "", now);
+        long done = homework(store, provider, 46, "", now);
+        store.setDone(done, true);
+        long submitted = homework(store, provider, 47, "", now);
+        var keys = Set.of(CourseLinks.assignmentKey(store.item(submitted).link()));
+        var scan = new ChaoxingConnect.Scan(List.of(), new CourseSubmission(keys), List.of(), 1, 0, false,
+                keys, Set.of(), true, false, List.of(), null);
+        store.reconcileCourse(scan, provider, Set.of(), false, now + 1);
+        homework(store, provider, 48, "", CourseReview.cutoff(now, zone) - 1);
+
+        var gaps = store.courseDeadlineGaps(provider, now + 2);
+        var reasons = gaps.stream().collect(Collectors.toMap(gap -> gap.ref().id(), CourseDeadlineReview.Gap::reason));
+        require(reasons.equals(java.util.Map.of(missing, CourseDeadlineReview.Reason.MISSING, dateOnly, CourseDeadlineReview.Reason.DATE_ONLY,
+                estimated, CourseDeadlineReview.Reason.ESTIMATED)), "deadline health is scoped to uncertain, recent, open assignments: " + reasons);
+        require(store.item(exact).due() != null && store.item(submitted).submitted()
+                && store.courseDeadlineGaps(CourseLinks.Provider.CHAOXING, now + 2).getFirst().ref().id() == other,
+                "confirmed deadlines and submitted assignments stay quiet; each course source has its own list");
+        var target = store.deadlineTarget(missing);
+        long corrected = day.atTime(18, 0).atZone(zone).toInstant().toEpochMilli();
+        require(store.applyDeadline(target, new DeadlineEdit(day, corrected)), "save the user's exact deadline");
+        require(store.courseDeadlineGaps(provider, now + 2).size() == 2, "the gap clears when the item has a confirmed local time");
+        String key = CourseLinks.assignmentKey(store.item(dateOnly).link());
+        require(store.saveWorkPreview(dateOnly, key, new CoursePreviews.Detail(new WorkBrief("", "", ""), corrected))
+                && store.courseDeadlineGaps(provider, now + 2).getFirst().ref().id() == estimated
+                && store.courseDeadlineGaps(provider, now + 2).size() == 1,
+                "the next exact preview also clears the appropriate gap without a manual edit");
+    }
+
+    private static long homework(DesktopInbox store, CourseLinks.Provider provider, int number, String deadline, long at) throws Exception {
+        String host = provider == CourseLinks.Provider.UCAS ? "mooc.mooc.ucas.edu.cn" : "mooc1.chaoxing.com";
+        String address = "https://" + host + "/work/task?courseId=876&clazzId=541&workId=" + number;
+        String title = "第" + number + "次作业";
+        String schedule = deadline.startsWith("截止时间 ") ? deadline.substring("截止时间 ".length()) : "";
+        var work = new DesktopInbox.CourseWork("chaoxing:work:" + address, title, title, "待提交", schedule, address);
+        long id = store.capture(new DesktopInbox.Input(DesktopInbox.Channel.CHAOXING, "合成课程", title + "\n待提交\n" + address + '\n' + deadline,
+                at, Intake.Kind.HOMEWORK, false, "coverage-test-" + number, work)).id();
+        require(id > 0, "capture the official fixture row " + number);
+        return id;
     }
 
     private static void verifyLegacy(Path directory, Report full, Report partial, long now) throws Exception {

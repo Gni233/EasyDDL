@@ -49,6 +49,7 @@ import app.luohui.core.ScheduleMatch;
 import app.luohui.core.NoticeCopies;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseChecks;
@@ -209,6 +210,21 @@ final class DesktopInbox {
     private SourceIntakeHistory sourceIntakeHistory = SourceIntakeHistory.empty();
 
     SourceIntakeHistory.Input sourceIntakeHistory() { return sourceIntakeHistory.snapshot(); }
+
+    List<CourseDeadlineReview.Gap> courseDeadlineGaps(CourseLinks.Provider provider, long now) {
+        long cutoff = CourseReview.cutoff(now, zone);
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        var gaps = new ArrayList<CourseDeadlineReview.Gap>();
+        for (var item : items) {
+            if (item.done || item.submitted || item.sample || item.kind != Kind.HOMEWORK || item.general.status().sourceClosed()
+                    || !CourseDeadlineReview.covers(provider, item.link, item.updated, item.due, cutoff)) continue;
+            var reason = CourseDeadlineReview.reason(effectiveDeadline(item, roster), item.attention && item.correctedDeadline() == null);
+            if (reason == null || HomeworkMerge.noticeEnvelope(item)) continue;
+            var ref = itemRef(item);
+            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, item.title, reason));
+        }
+        return gaps;
+    }
     private Rule rule = Rule.defaults();
     private List<String> feeds = List.of();
     private List<PendingWebsites.Pending> pendingWebsites = List.of();

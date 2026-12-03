@@ -51,6 +51,7 @@ import app.luohui.core.AgendaStatus;
 import app.luohui.core.CalendarCoverage;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseReview;
+import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
@@ -224,6 +225,25 @@ final class InboxStore extends SQLiteOpenHelper {
 
     SourceIntakeHistory.Input sourceIntakeHistory(long now, ZoneId zone) {
         return SourceIntakeHistory.read(getReadableDatabase(), now, zone);
+    }
+
+    List<CourseDeadlineReview.Gap> courseDeadlineGaps(CourseLinks.Provider provider, long now) {
+        long cutoff = CourseReview.cutoff(now, ZoneId.systemDefault());
+        String recent = Long.toString(cutoff);
+        var rules = preferences.itemRules();
+        var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
+        var database = getReadableDatabase();
+        var gaps = new ArrayList<CourseDeadlineReview.Gap>();
+        for (var entry : query("kind = 'HOMEWORK' AND demo = 0 AND done = 0 AND submitted = 0 AND link IS NOT NULL AND (updated >= ? OR due >= ?)",
+                new String[]{recent, recent}, "updated DESC, id DESC")) {
+            if (entry.general().status().sourceClosed()
+                    || !CourseDeadlineReview.covers(provider, entry.link(), entry.updated(), entry.due(), cutoff)) continue;
+            var reason = CourseDeadlineReview.reason(effectiveDeadline(entry, rules, roster), entry.attention() && entry.correctedDeadline() == null);
+            if (reason == null || compoundOnlyAssignment(database, entry)) continue;
+            var ref = itemRef(entry.id());
+            if (ref != null) gaps.add(new CourseDeadlineReview.Gap(ref, entry.title(), reason));
+        }
+        return gaps;
     }
 
     @Override public void onOpen(SQLiteDatabase database) {
