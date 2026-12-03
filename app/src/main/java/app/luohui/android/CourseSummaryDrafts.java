@@ -69,27 +69,36 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
 
     synchronized Saved find(long entry, String assignment) {
         var database = getReadableDatabase();
-        String key = null;
-        String text = "";
-        try (var rows = database.rawQuery("SELECT assignment,answer FROM drafts WHERE assignment = ? OR entry = ?",
+        String key = draftKey(database, "drafts", entry, assignment);
+        if (key != null) {
+            try (var rows = database.rawQuery("SELECT answer FROM drafts WHERE assignment = ?", new String[]{key})) {
+                if (rows.moveToFirst()) return new Saved(key, answer(database, key, rows.getString(0)));
+            }
+        }
+        return new Saved(assignment, new Answer("", List.of()));
+    }
+
+    synchronized boolean hasArchive(long entry, String assignment) {
+        if (!new File(getDatabaseName()).isFile()) return false;
+        var database = getReadableDatabase();
+        return draftKey(database, "drafts", entry, assignment) != null
+                || draftKey(database, "editor_drafts", entry, assignment) != null;
+    }
+
+    private static String draftKey(SQLiteDatabase database, String table, long entry, String assignment) {
+        try (var rows = database.rawQuery("SELECT DISTINCT assignment FROM " + table + " WHERE assignment = ? OR entry = ?",
                 new String[]{assignment, Long.toString(entry)})) {
+            String key = null;
             boolean ambiguous = false;
             while (rows.moveToNext()) {
                 String candidate = rows.getString(0);
-                if (assignment.equals(candidate)) {
-                    key = candidate;
-                    text = rows.getString(1);
-                    ambiguous = false;
-                    break;
-                }
+                if (assignment.equals(candidate)) return candidate;
                 if (!CourseLinks.issuedAnswerOf(candidate, assignment) && !CourseLinks.issuedAnswerOf(assignment, candidate)) continue;
                 if (key != null) ambiguous = true;
                 key = candidate;
-                text = rows.getString(1);
             }
-            if (key == null || ambiguous) return new Saved(assignment, new Answer("", List.of()));
+            return ambiguous ? null : key;
         }
-        return new Saved(key, answer(database, key, text));
     }
 
     private static Answer answer(SQLiteDatabase database, String key, String text) {
@@ -149,24 +158,8 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
 
     synchronized PageDraft findEditor(long entry, String assignment) {
         var database = getReadableDatabase();
-        String key = assignment;
-        try (var rows = database.rawQuery("SELECT DISTINCT assignment FROM editor_drafts WHERE assignment = ? OR entry = ?",
-                new String[]{assignment, Long.toString(entry)})) {
-            String alternate = null;
-            boolean ambiguous = false;
-            while (rows.moveToNext()) {
-                String candidate = rows.getString(0);
-                if (candidate.equals(assignment)) {
-                    alternate = null;
-                    break;
-                }
-                if (!CourseLinks.issuedAnswerOf(candidate, assignment) && !CourseLinks.issuedAnswerOf(assignment, candidate)) continue;
-                if (alternate != null) ambiguous = true;
-                alternate = candidate;
-            }
-            if (alternate != null && !ambiguous) key = alternate;
-        }
-        return readEditor(database, key);
+        String key = draftKey(database, "editor_drafts", entry, assignment);
+        return readEditor(database, key == null ? assignment : key);
     }
 
     private static PageDraft readEditor(SQLiteDatabase database, String key) {

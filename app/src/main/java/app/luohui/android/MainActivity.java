@@ -130,6 +130,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_SUMMARY_FILES = 26;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService draftReader = Executors.newSingleThreadExecutor();
     private Paper ui;
     private Preferences preferences;
     private InboxStore store;
@@ -140,6 +141,7 @@ public final class MainActivity extends Activity {
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
     private SummaryAnswer summaryAnswer;
+    private long expandedDraftArchive = -1;
     private SummaryFilePicker summaryFilePicker;
     private AlertDialog summaryLeavePrompt;
     private boolean assignmentInformation;
@@ -650,6 +652,7 @@ public final class MainActivity extends Activity {
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
+        draftReader.shutdownNow();
         courseDrafts.close();
         store.close();
         super.onDestroy();
@@ -831,6 +834,7 @@ public final class MainActivity extends Activity {
         todayAxisX = -1;
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
+        if (!reading || entry.id() != expandedDraftArchive || !entry.done() && !entry.submitted()) expandedDraftArchive = -1;
         if (summaryAnswer != null && !summaryAnswer.owns(reading ? entry : null)) {
             summaryAnswer.persist(List.of());
             summaryAnswer.release();
@@ -2155,7 +2159,105 @@ public final class MainActivity extends Activity {
         var lastActions = ui.column();
         ui.add(lastActions, actions, 0);
         ui.add(body, lastActions, 14);
+        if (CourseAssignmentPane.supports(entry) && (entry.done() || entry.submitted())) addDraftArchive(body, entry);
         return new DetailActions(primaryRow, primary, lastActions, actions, completionAction, more, addOriginals(body, entry));
+    }
+
+    private void addDraftArchive(LinearLayout body, InboxStore.Entry entry) {
+        String key = CourseLinks.assignmentKey(entry.link());
+        var current = summaryAnswer != null && summaryAnswer.owns(entry) ? summaryAnswer.snapshot() : null;
+        try {
+            if ((current == null || current.empty()) && !courseDrafts.hasArchive(entry.id(), key)) return;
+        } catch (RuntimeException unavailable) {
+            return;
+        }
+        var contents = ui.column();
+        boolean open = expandedDraftArchive == entry.id();
+        contents.setVisibility(open ? View.VISIBLE : View.GONE);
+        var toggle = ui.button(open ? "收起本机草稿" : "本机草稿", false, view -> {
+            boolean expand = contents.getVisibility() != View.VISIBLE;
+            expandedDraftArchive = expand ? entry.id() : -1;
+            contents.removeAllViews();
+            contents.setVisibility(expand ? View.VISIBLE : View.GONE);
+            var control = (Button) view;
+            control.setText(expand ? "收起本机草稿" : "本机草稿");
+            ui.disclosure(control, expand);
+            if (expand) {
+                readDraftArchive(contents, entry.id(), key, current);
+                ui.reveal(contents, 3);
+            } else ui.settle(contents);
+        });
+        ui.disclosure(toggle, open);
+        toggle.setTextColor(ui.colors.muted());
+        toggle.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, 8));
+        var toggleLayout = new LinearLayout.LayoutParams(-2, -2);
+        toggleLayout.topMargin = ui.dp(4);
+        body.addView(toggle, toggleLayout);
+        ui.add(body, contents, 0);
+        if (open) readDraftArchive(contents, entry.id(), key, current);
+    }
+
+    private void readDraftArchive(LinearLayout contents, long entry, String key, CourseSummaryDrafts.Answer current) {
+        var loading = ui.text("正在读取本机草稿…", 12, ui.colors.muted(), false);
+        ui.add(contents, loading, 0);
+        var app = getApplicationContext();
+        draftReader.execute(() -> {
+            var summary = current;
+            List<CourseSummaryDrafts.Answer> editors = List.of();
+            boolean incomplete = false;
+            try (var local = new CourseSummaryDrafts(app)) {
+                if (summary == null) summary = local.find(entry, key).answer();
+            } catch (RuntimeException unavailable) {
+                incomplete = true;
+            }
+            try (var local = new CourseSummaryDrafts(app)) {
+                editors = local.findEditor(entry, key).edits().stream().map(CourseSummaryDrafts.Edit::answer)
+                        .filter(answer -> !answer.empty()).collect(java.util.stream.Collectors.toList());
+            } catch (RuntimeException unavailable) {
+                incomplete = true;
+            }
+            var retainedSummary = summary != null && !summary.empty() && !editors.contains(summary) ? summary : null;
+            var retainedEditors = editors;
+            boolean failed = incomplete;
+            main.post(() -> {
+                if (isDestroyed() || expandedDraftArchive != entry || !contents.isAttachedToWindow()
+                        || loading.getParent() != contents) return;
+                contents.removeAllViews();
+                if (retainedSummary != null) {
+                    ui.add(contents, ui.text("事项摘要草稿", 12, ui.colors.muted(), true), 7);
+                    addArchivedAnswer(contents, retainedSummary);
+                }
+                if (!retainedEditors.isEmpty()) {
+                    ui.add(contents, ui.text("答题区草稿", 12, ui.colors.muted(), true), 7);
+                    for (var draft : retainedEditors) addArchivedAnswer(contents, draft);
+                }
+                if (failed || retainedSummary == null && retainedEditors.isEmpty()) {
+                    ui.add(contents, ui.text(failed ? "有本机草稿暂时无法读取，收起后可重试。" : "没有保留的本机草稿。",
+                            12, ui.colors.muted(), false), 8);
+                }
+            });
+        });
+    }
+
+    private void addArchivedAnswer(LinearLayout contents, CourseSummaryDrafts.Answer draft) {
+        if (!draft.text().isEmpty()) {
+            var text = ui.text(draft.text(), 14, ui.colors.ink(), false);
+            text.setTextIsSelectable(true);
+            text.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+            text.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 10));
+            ui.add(contents, text, 6);
+        }
+        for (var file : draft.files()) {
+            var row = ui.row();
+            var name = ui.text(file.name(), 13, ui.colors.ink(), false);
+            ui.weight(row, name);
+            var open = ui.button("打开", false, () -> {
+                if (!CourseDraftAttachments.open(this, file)) toast("暂时无法打开这个附件。");
+            });
+            open.setContentDescription("打开附件 " + file.name());
+            ui.marginButton(row, open);
+            ui.add(contents, row, 5);
+        }
     }
 
     private final class DetailActions {

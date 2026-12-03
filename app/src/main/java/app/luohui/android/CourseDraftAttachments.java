@@ -1,7 +1,10 @@
 package app.luohui.android;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.webkit.WebResourceRequest;
@@ -39,6 +42,17 @@ final class CourseDraftAttachments {
 
     private static boolean document(Uri address) {
         return address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme()) && address.getAuthority() != null;
+    }
+
+    static boolean open(Context context, File file) {
+        if (!document(file.address())) return false;
+        var intent = new Intent(Intent.ACTION_VIEW, file.address()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            context.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | IllegalArgumentException | SecurityException unavailable) {
+            return false;
+        }
     }
 
     static List<File> describe(ContentResolver resolver, List<Uri> selected) {
