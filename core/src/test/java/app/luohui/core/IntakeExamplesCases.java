@@ -40,6 +40,14 @@ public final class IntakeExamplesCases {
                         && text.contains("缺少关键词「竞赛」") && text.contains("命中排除词「广告」") && text.contains("校内工作坊"), text);
         require(!text.contains("https://") && !text.contains("其他应用原文") && !text.contains("未核实群名") && !text.contains("过期样例")
                         && text.contains("待观察应用\n暂无可核对的近期原文，待观察。"), text);
+        var rows = preview.inspectRows(items, HomeworkPatterns.Rules.empty(), now, zone).rows();
+        require(rows.stream().anyMatch(row -> row.included() && row.source().contains("QQ"))
+                && rows.stream().anyMatch(row -> !row.included() && row.explanation().contains("广告"))
+                && rows.stream().noneMatch(row -> row.excerpt().contains("https://")), "structured filters use the actual local verdicts");
+        var changes = preview.chatChanges();
+        require(changes.stream().anyMatch(change -> change.source().equals("QQ群「活动组」") && !change.before().equals(change.after()))
+                && changes.stream().anyMatch(change -> change.source().equals("微信群「活动组」") && change.after().contains("广告")),
+                "named sources retain separate before and after scopes");
         var reminders = base.editCommon(base.sources(), base.kinds(), 8, base.notifyChanges(), base.keywords());
         require(!new IntakeExamples(base, List.of(), reminders, List.of(), List.of()).available(), "reminder changes do not add samples");
 

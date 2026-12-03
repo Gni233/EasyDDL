@@ -3,6 +3,7 @@ package app.luohui.windows;
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.IntakeFeedback;
+import app.luohui.core.InstructionPlan;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -57,7 +58,7 @@ final class IntakePage extends JPanel {
             g.setFont(getFont());
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             String placeholder = context != null && context.target() != null ? "写下新的截止时间"
-                    : context != null && context.scope() != null ? "继续问这项事项" : app.luohui.core.InstructionPlan.INTAKE_EXAMPLE;
+                    : context != null && context.scope() != null ? "继续问这项事项" : "写下你的汇入要求";
             var insets = getInsets();
             int width = getWidth() - insets.left - insets.right;
             if (width > 0) {
@@ -86,6 +87,7 @@ final class IntakePage extends JPanel {
     private final JButton local = button("本地处理", false, event -> submit(false));
     private final WidthPanel composer = new WidthPanel();
     private final WidthPanel review = new WidthPanel();
+    private final JPanel examples = new JPanel(new BorderLayout());
     private final Desk desk = new Desk();
     private final JScrollPane scroll = new JScrollPane(desk);
     private final LinkedHashMap<DraftKey, String> drafts = new LinkedHashMap<>();
@@ -144,6 +146,9 @@ final class IntakePage extends JPanel {
         setup.add(button("配置模型", false, event -> configure.run()));
         Theme.add(composer, setup, 0);
         Theme.add(composer, suggestion, 0);
+        examples.setOpaque(false);
+        examples.setVisible(false);
+        Theme.add(composer, examples, 0);
         feedback.setVisible(false);
         setup.setVisible(false);
         suggestion.setVisible(false);
@@ -172,7 +177,7 @@ final class IntakePage extends JPanel {
         boolean replace = !same || explicit && !initial.equals(text());
         if (replace) {
             remember();
-            var value = explicit ? initial : drafts.getOrDefault(next.key(), "");
+            var value = explicit ? initial : drafts.getOrDefault(next.key(), next.general() ? InstructionPlan.INTAKE_EXAMPLE : "");
             changing = true;
             editor.setText(value);
             editor.setCaretPosition(editor.getDocument().getLength());
@@ -185,7 +190,6 @@ final class IntakePage extends JPanel {
             feedback("", false);
         }
         context = next;
-        editor.getAccessibleContext().setAccessibleDescription(next.general() ? app.luohui.core.InstructionPlan.INTAKE_EXAMPLE : null);
         title.setText(display);
         title.setToolTipText(next.general() ? null : display);
         editor.repaint();
@@ -193,7 +197,7 @@ final class IntakePage extends JPanel {
     }
 
     private void remember() {
-        if (context == null || text().isBlank()) return;
+        if (context == null) return;
         drafts.remove(context.key());
         drafts.put(context.key(), text());
         if (drafts.size() > 8) drafts.pollFirstEntry();
@@ -214,7 +218,7 @@ final class IntakePage extends JPanel {
 
     void suggestion(String message, Runnable inspect, Runnable keep) {
         suggestion.removeAll();
-        suggestion.setVisible(message != null && text().isBlank());
+        suggestion.setVisible(message != null && InstructionPlan.readyForSuggestions(text()));
         if (message == null) return;
         var summary = note();
         summary.setText(message);
@@ -275,18 +279,27 @@ final class IntakePage extends JPanel {
         return expected != null && expected.revision() == revision && Objects.equals(expected.context(), context);
     }
 
-    void review(Submission expected, String heading, Component evidence, Runnable apply) {
+    void review(Submission expected, String heading, Component evidence, Component recent, Runnable apply) {
         if (!current(expected)) return;
         review.removeAll();
         var card = new Card();
-        card.add(label(heading, 16, INK, true), BorderLayout.NORTH);
+        var header = new JPanel(new BorderLayout(8, 0));
+        header.setOpaque(false);
+        var caption = label("规则预览", 17, INK, true);
+        caption.setToolTipText(heading);
+        header.add(caption, BorderLayout.CENTER);
+        header.add(label("待确认", 11, ACCENT_TEXT, true), BorderLayout.EAST);
+        card.add(header, BorderLayout.NORTH);
         card.add(evidence, BorderLayout.CENTER);
         var actions = row(SURFACE, FlowLayout.RIGHT);
-        actions.add(button("继续编辑", false, event -> { clearReview(); focusEditor(); }));
-        actions.add(button("应用", true, event -> { if (current(expected)) apply.run(); }));
+        actions.add(button("继续调整", false, event -> { clearReview(); focusEditor(); }));
+        actions.add(button("应用规则", true, event -> { if (current(expected)) apply.run(); }));
         card.add(actions, BorderLayout.SOUTH);
         Theme.add(review, card, 0);
         review.setVisible(true);
+        examples.removeAll();
+        if (recent != null) examples.add(recent, BorderLayout.CENTER);
+        examples.setVisible(recent != null);
         feedback("", false);
         arrange();
         review.revalidate();
@@ -348,6 +361,8 @@ final class IntakePage extends JPanel {
         if (!review.isVisible()) return;
         review.removeAll();
         review.setVisible(false);
+        examples.removeAll();
+        examples.setVisible(false);
         arrange();
     }
 

@@ -17,6 +17,33 @@
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0 || draft.uncommittedAttachments;
     const pending = () => [...drafts.values()].some(changed);
     Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
+    if (window.chrome && window.chrome.webview) {
+        Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count) => {
+            install();
+            const connected = [...drafts.values()].filter(draft => draft.original.isConnected);
+            if (connected.length !== 1) return null;
+            const draft = connected[0];
+            if (changed(draft) || text && draft.baseline.trim() && draft.baseline !== text) return false;
+            if (action === 'picker') {
+                if (!draft.bridgePicker) {
+                    draft.bridgePicker = document.createElement('input');
+                    draft.bridgePicker.type = 'file';
+                    draft.bridgePicker.multiple = true;
+                    draft.bridgePicker.hidden = true;
+                    draft.input.parentNode.append(draft.bridgePicker);
+                }
+                draft.bridgePicker.value = '';
+                return draft.bridgePicker;
+            }
+            const files = draft.bridgePicker ? draft.bridgePicker.files : [];
+            if (action !== 'apply' || files.length !== count) return false;
+            if (text) draft.input.value = text;
+            addFiles(draft, files);
+            if (draft.bridgePicker) draft.bridgePicker.value = '';
+            draft.input.scrollIntoView({block: 'nearest'});
+            return true;
+        }});
+    }
     function report() {
         const dirty = pending();
         if (dirty === wasDirty) return;
@@ -89,7 +116,7 @@
               }
             </style>
             <section>
-              <textarea aria-label="作答" placeholder="输入答案，也可以将文件拖到这里" spellcheck="false"></textarea>
+              <textarea aria-label="作答" placeholder="输入答案或拖入附件" spellcheck="false"></textarea>
               <button type="button">附件</button><input type="file" multiple hidden>
               <ul aria-label="待添加附件"></ul><small role="status"></small>
             </section>`;

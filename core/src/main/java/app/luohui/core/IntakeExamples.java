@@ -19,7 +19,25 @@ public final class IntakeExamples {
     public record Original(Intake.Source source, String context, String body, long time, Set<String> receipts) {}
 
     private record Target(Intake.Source source, String address, String label, String receipt, AppNotice.Change app) {}
-    private record Example(boolean changed, boolean included, String text) {}
+    public record Example(String source, String title, String excerpt, boolean beforeIncluded, boolean included, String explanation) {
+        boolean changed() { return beforeIncluded != included; }
+        public String outcome() {
+            return (beforeIncluded ? "目前可汇入" : "目前跳过") + " → "
+                    + (included ? "将汇入" : "会跳过 · " + explanation);
+        }
+        private String text() {
+            return title + "\n" + (beforeIncluded ? "目前可汇入" : "目前跳过") + " → "
+                    + (included ? "应用后可汇入" : "应用后跳过 · " + explanation) + "\n" + excerpt;
+        }
+    }
+
+    public record Group(String source, List<Example> rows) {}
+    public record Inspection(List<Group> groups, boolean limited) {
+        public List<Example> rows() {
+            return groups.stream().flatMap(group -> group.rows().stream()).collect(java.util.stream.Collectors.toList());
+        }
+    }
+    public record Change(String source, String before, String after) {}
 
     private final Intake.Rule before;
     private final Intake.Rule after;
@@ -65,6 +83,30 @@ public final class IntakeExamples {
 
     public boolean available() { return !targets.isEmpty() || !broadChats.isEmpty(); }
 
+    public List<Change> chatChanges() {
+        var changes = new ArrayList<Change>();
+        for (var source : broadChats) {
+            changes.add(new Change(source.label + " · 默认范围", describe(before.forSource(source), source), describe(after.forSource(source), source)));
+        }
+        for (var target : targets) if (ChatGroups.supports(target.source)) {
+            changes.add(new Change(target.label, describe(before.chatRoutes(target.source, target.address), target.source),
+                    describe(after.chatRoutes(target.source, target.address), target.source)));
+        }
+        return List.copyOf(changes);
+    }
+
+    private static String describe(List<Intake.Rule> routes, Intake.Source source) {
+        var lines = routes.stream().filter(rule -> !rule.kinds().isEmpty()).map(rule -> describe(rule, source)).distinct()
+                .collect(java.util.stream.Collectors.toList());
+        return lines.isEmpty() ? "未汇入" : String.join("\n", lines);
+    }
+
+    private static String describe(Intake.Rule rule, Intake.Source source) {
+        if (rule.kinds().isEmpty()) return "未汇入";
+        String groups = rule.groups(source).isEmpty() ? "" : "群聊「" + String.join("」「", rule.groups(source)) + "」 · ";
+        return groups + rule.filterScope().summary() + (rule.currentQqCourses() ? " · 按本学期课程匹配" : "");
+    }
+
     public Set<String> appIdentities() {
         return Set.copyOf(targets.stream().filter(target -> target.app != null).map(target -> target.app.identity())
                 .collect(java.util.stream.Collectors.toSet()));
@@ -75,6 +117,18 @@ public final class IntakeExamples {
     }
 
     public String inspect(List<Original> originals, HomeworkPatterns.Rules patterns, long now, ZoneId zone) {
+        var inspected = inspectRows(originals, patterns, now, zone);
+        var sections = new ArrayList<String>();
+        for (var group : inspected.groups()) {
+            sections.add(group.source() + "\n" + (group.rows().isEmpty() ? "暂无可核对的近期原文，待观察。"
+                    : group.rows().stream().map(Example::text).collect(java.util.stream.Collectors.joining("\n\n"))));
+        }
+        if (sections.isEmpty()) return "暂无可核对的近期原文，待观察。";
+        if (inspected.limited()) sections.add("已展示前 " + DISPLAY_LIMIT + " 个来源的样例。");
+        return String.join("\n\n", sections);
+    }
+
+    public Inspection inspectRows(List<Original> originals, HomeworkPatterns.Rules patterns, long now, ZoneId zone) {
         var examples = new LinkedHashMap<Target, List<Example>>();
         targets.stream().limit(DISPLAY_LIMIT).forEach(target -> examples.put(target, new ArrayList<>()));
         long since = since(now, zone);
@@ -95,26 +149,21 @@ public final class IntakeExamples {
             String title = candidate.title();
             String snippet = original.body.replaceAll("https?://\\S+", "链接").replaceAll("\\s+", " ").strip();
             if (snippet.codePointCount(0, snippet.length()) > 96) snippet = snippet.substring(0, snippet.offsetByCodePoints(0, 96)) + "…";
-            String outcome = (old.included() ? "目前可汇入" : "目前跳过") + " → "
-                    + (next.included() ? "应用后可汇入" : "应用后跳过 · " + next.explanation());
-            var row = new Example(changed, next.included(), title + "\n" + outcome + "\n" + snippet);
+            var row = new Example(target.label, title, snippet, old.included(), next.included(), next.explanation());
             int prior = changed ? changedIndex : unchanged;
             if (prior < 0) rows.add(row);
             else if (!changed && !rows.get(prior).included && row.included) rows.set(prior, row);
         }
-        var sections = new ArrayList<String>();
+        var groups = new ArrayList<Group>();
         examples.forEach((target, rows) -> {
             rows.sort(java.util.Comparator.comparing(Example::changed).reversed());
-            sections.add(target.label + "\n" + (rows.isEmpty() ? "暂无可核对的近期原文，待观察。"
-                    : rows.stream().map(Example::text).collect(java.util.stream.Collectors.joining("\n\n"))));
+            groups.add(new Group(target.label, List.copyOf(rows)));
         });
-        if (sections.isEmpty()) return "暂无可核对的近期原文，待观察。";
-        if (targets.size() > DISPLAY_LIMIT) sections.add("已展示前 " + DISPLAY_LIMIT + " 个来源的样例。");
-        return String.join("\n\n", sections);
+        return new Inspection(List.copyOf(groups), targets.size() > DISPLAY_LIMIT);
     }
 
     private static int firstChanged(List<Example> rows, boolean changed) {
-        for (int index = 0; index < rows.size(); index++) if (rows.get(index).changed == changed) return index;
+        for (int index = 0; index < rows.size(); index++) if (rows.get(index).changed() == changed) return index;
         return -1;
     }
 

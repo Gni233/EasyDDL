@@ -408,6 +408,10 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return PREFIX.matcher(input).find() ? input : ITEMS_PREFIX + input;
     }
 
+    public static boolean readyForSuggestions(String input) {
+        return input.isBlank() || input.equals(INTAKE_EXAMPLE);
+    }
+
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {
         return new InstructionPlan(before, draft, instruction, null, instruction, null, null, null, null);
     }

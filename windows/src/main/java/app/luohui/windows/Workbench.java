@@ -1716,9 +1716,10 @@ public final class Workbench {
             JPanel actions = detailActions();
             boolean courseAssignment = !item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK
                     && ChaoxingConnect.assignmentLink(item.link());
-            if (courseAssignment) {
+            boolean localAssignment = embeddedAssignment(item) && !item.done() && !item.submitted();
+            if (courseAssignment && !localAssignment) {
                 actions.add(button(ItemActions.label(item.kind(), item.link(), item.submitted()), true, event -> openItemLink(item)));
-            } else if (!item.general().status().sourceClosed() && item.link() != null) {
+            } else if (!localAssignment && !item.general().status().sourceClosed() && item.link() != null) {
                 var entry = item.kind() == Kind.EVENT ? itemEntry(item) : null;
                 String action = entry == null ? ItemActions.label(item.kind(), item.link()) : entry.label();
                 actions.add(button(action + "  ↗", true, event -> openItemLink(item)));
@@ -1758,6 +1759,7 @@ public final class Workbench {
             actions.add(more);
             for (Component button : actions.getComponents()) button.setFont(font(13, false));
             add(pane, actions, 12);
+            if (localAssignment) add(pane, inlineAssignment.localDraft(item.link(), () -> openItemLink(item)), 12);
             if (courseAssignment) addWorkDetail(pane, item.workDetail());
             else if (item.kind() == Kind.HOMEWORK && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
@@ -1930,7 +1932,10 @@ public final class Workbench {
 
     private void openItemLink(Item item) {
         if (item.kind() == Kind.HOMEWORK && ChaoxingConnect.assignmentLink(item.link())) {
-            if (!openInlineAssignment(item)) openWork(item.id(), item.link());
+            if (!openInlineAssignment(item)) {
+                if (inlineAssignment.hasLocalDraft(item.link())) status.setText("内嵌作答暂不可用，草稿仍在事项摘要。可以重新打开作答区。");
+                else openWork(item.id(), item.link());
+            }
         } else openLink(item.link());
     }
 
@@ -2170,7 +2175,8 @@ public final class Workbench {
         boolean example = intakePage.text().equals(InstructionPlan.INTAKE_EXAMPLE);
         var tools = new ArrayList<IntakePage.Shortcut>();
         tools.add(new IntakePage.Shortcut("事项规则", () -> {
-            String text = InstructionPlan.withItemsPrefix(intakePage.text());
+            String current = intakePage.text();
+            String text = InstructionPlan.withItemsPrefix(current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
             if (text.length() > 1000) {
                 intakePage.feedback("这段要求已达到长度上限。", false);
                 return;
@@ -2190,10 +2196,13 @@ public final class Workbench {
             if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
                 refreshIntakeGuidance(context);
                 intakePage.feedback(AgendaItemQuery.UNAVAILABLE, false);
-            } else composeDraft(null, previous.ref(), intakePage.text());
+            } else {
+                String current = intakePage.text();
+                composeDraft(null, previous.ref(), current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
+            }
         }));
         intakePage.guidance(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, tools);
-        var feedback = intakePage.text().isBlank()
+        var feedback = InstructionPlan.readyForSuggestions(intakePage.text())
                 ? IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis()) : null;
         if (feedback == null) intakePage.suggestion(null, null, null);
         else intakePage.suggestion(feedback.message(), () -> reviewIntakeFeedback(feedback), () -> {
@@ -4426,13 +4435,15 @@ public final class Workbench {
         if (plan.adjustment() == null) {
             var examples = new IntakeExamples(plan.before().intake(), plan.before().feeds(),
                     setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
-            var evidence = stopping ? scroll(summary) : intakeReview(summary, examples);
             var submitted = pageSubmission;
             if (submitted != null && intakePage.current(submitted)) {
                 var platform = course;
-                intakePage.review(submitted, heading, evidence, () -> applyIntakePlan(plan, setup, platform, apps, submitted));
+                var evidence = intakeRuleCards(sections, stopping ? null : examples);
+                intakePage.review(submitted, heading, evidence, stopping ? null : intakeSamples(examples),
+                        () -> applyIntakePlan(plan, setup, platform, apps, submitted));
                 return;
             }
+            var evidence = stopping ? scroll(summary) : intakeReview(summary, examples);
             if (!ask(heading, evidence, "应用")) return;
         } else {
             var buttons = new String[]{"应用", "继续修改", "取消"};
@@ -4970,6 +4981,123 @@ public final class Workbench {
             else panel.revalidate();
         });
         return panel;
+    }
+
+    private JPanel intakeRuleCards(List<String> sections, IntakeExamples examples) {
+        var block = column(SURFACE);
+        var changes = examples == null ? List.<IntakeExamples.Change>of() : examples.chatChanges();
+        for (var change : changes) {
+            var card = column(PANEL);
+            card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE), BorderFactory.createEmptyBorder(9, 11, 9, 11)));
+            add(card, label(change.source(), 13, INK, true), 5);
+            add(card, reviewText("目前 · " + change.before(), PANEL, INK), 4);
+            add(card, reviewText("应用后 · " + change.after(), PANEL, ACCENT_TEXT), 0);
+            add(block, card, 7);
+        }
+        for (var section : sections) {
+            if (section.isBlank()) continue;
+            add(block, reviewText(section, SURFACE, changes.isEmpty() ? INK : MUTED), 9);
+        }
+        return block;
+    }
+
+    private static JTextArea reviewText(String value, java.awt.Color background, java.awt.Color foreground) {
+        var text = new JTextArea(value) {
+            @Override public Dimension getPreferredSize() {
+                int width = getWidth() > 0 ? getWidth() : 260;
+                var root = getUI().getRootView(this);
+                root.setSize(width, Integer.MAX_VALUE);
+                return new Dimension(width, (int) Math.ceil(root.getPreferredSpan(javax.swing.text.View.Y_AXIS)) + 2);
+            }
+        };
+        text.setFont(font(12, false));
+        text.setBackground(background);
+        text.setForeground(foreground);
+        text.setLineWrap(true);
+        text.setWrapStyleWord(true);
+        text.setEditable(false);
+        text.setFocusable(false);
+        text.setBorder(null);
+        text.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override public void componentResized(java.awt.event.ComponentEvent event) { text.revalidate(); }
+        });
+        return text;
+    }
+
+    private JPanel intakeSamples(IntakeExamples examples) {
+        if (!examples.available()) return null;
+        var panel = column(SURFACE);
+        panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE), BorderFactory.createEmptyBorder(12, 13, 12, 13)));
+        add(panel, label("近期原文样例", 14, INK, true), 6);
+        var preview = column(SURFACE);
+        preview.setVisible(false);
+        var toggle = button(IntakeExamples.SHOW, false, event -> {
+            var trigger = (JButton) event.getSource();
+            if (!preview.isVisible() && preview.getComponentCount() == 0) {
+                long now = System.currentTimeMillis();
+                var checked = examples.inspectRows(inbox.intakeOriginals(IntakeExamples.since(now, zone), examples.appIdentities()),
+                        inbox.homeworkPatterns(), now, zone);
+                renderIntakeSamples(preview, checked);
+            }
+            preview.setVisible(!preview.isVisible());
+            trigger.setText(preview.isVisible() ? IntakeExamples.HIDE : IntakeExamples.SHOW);
+            panel.revalidate();
+        });
+        add(panel, toggle, 5);
+        add(panel, preview, 0);
+        return panel;
+    }
+
+    private void renderIntakeSamples(JPanel target, IntakeExamples.Inspection inspection) {
+        var rows = inspection.rows();
+        if (rows.isEmpty()) {
+            add(target, label("暂无可核对的近期原文。", 12, MUTED, false), 0);
+            return;
+        }
+        var filters = row(SURFACE, FlowLayout.LEFT);
+        var results = column(SURFACE);
+        var choices = new ArrayList<JButton>();
+        long included = rows.stream().filter(IntakeExamples.Example::included).count();
+        for (int index = 0; index < 3; index++) {
+            int filter = index;
+            String caption = switch (index) {
+                case 1 -> "将汇入 " + included;
+                case 2 -> "会跳过 " + (rows.size() - included);
+                default -> "全部 " + rows.size();
+            };
+            var choice = button(caption, false, event -> {
+                for (var option : choices) {
+                    boolean active = option == event.getSource();
+                    option.setSelected(active);
+                    option.setBackground(active ? SELECTED : SURFACE);
+                    option.setForeground(active ? ACCENT_TEXT : INK);
+                }
+                showIntakeSampleRows(results, rows, filter);
+            });
+            choice.setFont(font(12, true));
+            choice.setBorder(BorderFactory.createEmptyBorder(5, 9, 5, 9));
+            choices.add(choice);
+            filters.add(choice);
+        }
+        add(target, filters, 4);
+        add(target, results, 0);
+        choices.getFirst().doClick(0);
+    }
+
+    private void showIntakeSampleRows(JPanel target, List<IntakeExamples.Example> rows, int filter) {
+        target.removeAll();
+        for (var item : rows) {
+            if (filter != 0 && item.included() != (filter == 1)) continue;
+            var card = column(item.included() ? SURFACE : PANEL);
+            card.setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 8));
+            add(card, label(item.source(), 12, MUTED, true), 3);
+            add(card, reviewText(item.excerpt(), card.getBackground(), INK), 3);
+            add(card, reviewText(item.outcome(), card.getBackground(), item.included() ? GREEN : MUTED), 0);
+            add(target, card, 3);
+        }
+        if (target.getComponentCount() == 0) add(target, label("此分类暂无样例。", 12, MUTED, false), 0);
+        target.revalidate();
+        target.repaint();
     }
 
     private void restartApplicationNotifications() {

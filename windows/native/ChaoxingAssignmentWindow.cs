@@ -19,6 +19,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private bool closeWithoutCheck;
     private CoreWebView2Controller inline;
     private bool inlineVisible;
+    private string pendingDraft;
+    private Func<Task> flushDraft;
 
     internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner)
     {
@@ -98,6 +100,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 }
                 else if (inline != null && inlineVisible && line == "resize") SetInlineBounds(parent);
                 else if (inline != null && inlineVisible && line == "focus") inline.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+                else if (line.StartsWith("draft ", StringComparison.Ordinal))
+                {
+                    pendingDraft = line.Substring(6);
+                    if (flushDraft != null) await flushDraft();
+                }
             }
         }
         catch (IOException) { }
@@ -202,6 +209,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         view.Settings.IsWebMessageEnabled = true;
         bool draftDirty = false;
         Uri draftPage = null;
+        ulong? draftNavigation = null;
         bool returning = false;
         bool openedAssignment = false;
         ulong? assignmentNavigation = null;
@@ -210,6 +218,21 @@ internal sealed class ChaoxingAssignmentWindow : Form
         TaskCompletionSource<bool> receiptLoaded = null;
         Func<ulong, Uri, bool> assignmentCurrent = (navigation, page) =>
             !IsDisposed && !returning && assignmentNavigation == navigation && view.Source == page.AbsoluteUri;
+        if (inline != null)
+        {
+            flushDraft = async delegate
+            {
+                if (pendingDraft == null || draftPage == null || !draftNavigation.HasValue
+                    || !assignmentCurrent(draftNavigation.Value, draftPage)) return;
+                string payload = pendingDraft;
+                pendingDraft = null;
+                var page = draftPage;
+                ulong navigation = draftNavigation.Value;
+                bool accepted = await TransferDraft(view, "window.easyDdlNativeDraft_" + draftToken, payload,
+                    () => assignmentCurrent(navigation, page));
+                if (!IsDisposed) Console.WriteLine(accepted ? "WORK_NATIVE_DRAFT_READY" : "WORK_NATIVE_DRAFT_UNAVAILABLE");
+            };
+        }
         view.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             if (IsDisposed || returning || draftPage == null || args.Source != draftPage.AbsoluteUri
@@ -319,8 +342,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (workPage)
                 {
                     draftPage = uri;
+                    draftNavigation = null;
                     await view.ExecuteScriptAsync(draftScript);
                     if (!assignmentCurrent(args.NavigationId, uri)) return;
+                    draftNavigation = args.NavigationId;
+                    if (flushDraft != null) await flushDraft();
                 }
                 for (int attempt = 0; attempt < 6 && assignmentCurrent(args.NavigationId, uri); attempt++)
                 {
@@ -406,6 +432,58 @@ internal sealed class ChaoxingAssignmentWindow : Form
         };
         view.Navigate(target.Address);
         Console.WriteLine("WORK_READY");
+    }
+
+    private static async Task<bool> TransferDraft(CoreWebView2 view, string function, string encoded, Func<bool> current)
+    {
+        var json = new JavaScriptSerializer();
+        string objectId = null;
+        try
+        {
+            var draft = json.Deserialize<NativeDraft>(Encoding.UTF8.GetString(Convert.FromBase64String(encoded)));
+            if (draft == null || draft.text == null || draft.files == null || Array.Exists(draft.files, path => !File.Exists(path))) return false;
+            string text = json.Serialize(draft.text);
+            string apply = function + "('apply'," + text + "," + draft.files.Length + ")";
+            for (int attempt = 0; attempt < 12 && current(); attempt++)
+            {
+                if (draft.files.Length != 0)
+                {
+                    var payload = json.Serialize(new { expression = function + "('picker'," + text + ",0)" });
+                    var response = json.Deserialize<Dictionary<string, object>>(await view.CallDevToolsProtocolMethodAsync("Runtime.evaluate", payload));
+                    if (!current()) return false;
+                    object result;
+                    var picker = response.TryGetValue("result", out result) ? result as Dictionary<string, object> : null;
+                    object handle;
+                    if (picker != null && picker.TryGetValue("objectId", out handle)) objectId = handle as string;
+                    if (objectId == null)
+                    {
+                        object denied;
+                        if (picker != null && picker.TryGetValue("value", out denied) && denied is bool && !(bool)denied) return false;
+                        await Task.Delay(250);
+                        continue;
+                    }
+                    await view.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles", json.Serialize(new { files = draft.files, objectId }));
+                    if (current()) await view.CallDevToolsProtocolMethodAsync("Runtime.releaseObject", json.Serialize(new { objectId }));
+                }
+                if (!current()) return false;
+                string accepted = await view.ExecuteScriptAsync(apply);
+                if (accepted == "true") return current();
+                if (accepted == "false" || objectId != null) return false;
+                await Task.Delay(250);
+            }
+        }
+        catch (ArgumentException) { }
+        catch (FormatException) { }
+        catch (InvalidOperationException) { }
+        catch (COMException) { }
+        return false;
+    }
+
+    private sealed class NativeDraft
+    {
+        public NativeDraft() { }
+        public string text { get; set; }
+        public string[] files { get; set; }
     }
 
     private void PublishDetail(string detail)

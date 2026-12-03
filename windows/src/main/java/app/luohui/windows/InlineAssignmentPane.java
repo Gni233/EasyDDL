@@ -33,10 +33,12 @@ final class InlineAssignmentPane extends JPanel {
     private final ZoneId zone;
     private final Consumer<String> message;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
+    private final Map<String, AssignmentDraftForm> drafts = new LinkedHashMap<>();
     private final CardLayout cards = new CardLayout();
     private final Canvas form = new Canvas();
     private final JLabel caption = Theme.label("", 14, Theme.INK, true);
     private Session active;
+    private String selectedKey;
     private final Timer resize = new Timer(35, event -> transmit(active, "resize"));
 
     InlineAssignmentPane(Component details, Path directory, ZoneId zone, Consumer<String> message) {
@@ -120,12 +122,33 @@ final class InlineAssignmentPane extends JPanel {
         }
         active = session;
         send(session, "show");
+        var form = drafts.get(key);
+        if (active == session && form != null && form.dirty() && session.transfer == null) {
+            var draft = form.draft();
+            session.transfer = draft;
+            String json = new org.json.JSONObject().put("text", draft.text()).put("files", new org.json.JSONArray(draft.files())).toString();
+            send(session, "draft " + java.util.Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8)));
+        }
         resize.restart();
         return active == session;
     }
 
     void followSelection(String link) {
-        if (active != null && !active.key.equals(CourseLinks.assignmentKey(link))) summary();
+        selectedKey = CourseLinks.assignmentKey(link);
+        if (active != null && !active.key.equals(selectedKey)) summary();
+        drafts.entrySet().removeIf(entry -> !entry.getKey().equals(selectedKey) && !entry.getValue().dirty());
+    }
+
+    AssignmentDraftForm localDraft(String link, Runnable action) {
+        String key = CourseLinks.assignmentKey(link);
+        var draft = drafts.computeIfAbsent(key, ignored -> new AssignmentDraftForm());
+        draft.action(action);
+        return draft;
+    }
+
+    boolean hasLocalDraft(String link) {
+        var entry = drafts.get(CourseLinks.assignmentKey(link));
+        return entry != null && entry.dirty();
     }
 
     void showing(boolean visible) {
@@ -135,11 +158,14 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     boolean confirmLeave() {
-        return active == null || !active.dirty || confirm("返回这项作业后可以继续编辑当前草稿。", "离开作答页");
+        var draft = drafts.get(selectedKey);
+        return (active == null || !active.dirty) && (draft == null || !draft.dirty())
+                || confirm("返回这项作业后可以继续编辑当前草稿。", "离开作答页");
     }
 
     boolean confirmExit(boolean separateWindowDirty) {
         return !separateWindowDirty && sessions.values().stream().noneMatch(session -> session.dirty)
+                && drafts.values().stream().noneMatch(AssignmentDraftForm::dirty)
                 || confirm("退出 EasyDDL 会丢失尚未保存的答案和附件。", "退出 EasyDDL");
     }
 
@@ -168,6 +194,16 @@ final class InlineAssignmentPane extends JPanel {
                         case "WORK_RETURN" -> pending.run();
                         case "WORK_DRAFT_DIRTY" -> session.dirty = true;
                         case "WORK_DRAFT_CLEAN" -> session.dirty = false;
+                        case "WORK_NATIVE_DRAFT_READY" -> {
+                            var draft = drafts.get(session.key);
+                            if (draft != null && session.transfer != null) draft.transferred(session.transfer);
+                            session.transfer = null;
+                            if (active == session) message.accept("草稿已带入，请在作答页确认暂存或提交。");
+                        }
+                        case "WORK_NATIVE_DRAFT_UNAVAILABLE" -> {
+                            session.transfer = null;
+                            if (active == session) message.accept("当前作答页需要先核对题目或已有答案。事项摘要里的草稿已保留。");
+                        }
                         case "WORK_STALE" -> {
                             if (active == session) message.accept("作业入口需要更新，可以同步课程后重试。");
                             remove(session);
@@ -216,6 +252,7 @@ final class InlineAssignmentPane extends JPanel {
         active = null;
         sessions.values().forEach(InlineAssignmentPane::closeInput);
         sessions.clear();
+        drafts.clear();
     }
 
     private static void closeInput(Session session) {
@@ -227,6 +264,7 @@ final class InlineAssignmentPane extends JPanel {
         final String key;
         final Process process;
         boolean dirty;
+        AssignmentDraftForm.Draft transfer;
 
         Session(String key, Process process) {
             this.key = key;
