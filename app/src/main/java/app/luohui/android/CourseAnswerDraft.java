@@ -9,6 +9,8 @@ import android.webkit.WebView;
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import org.json.JSONObject;
+import org.json.JSONArray;
+import org.json.JSONException;
 
 import java.io.IOException;
 import java.util.UUID;
@@ -17,6 +19,7 @@ import java.util.function.Consumer;
 /** Installs the local editor only in a verified document for the selected assignment. */
 final class CourseAnswerDraft {
     private final Activity host;
+    private final String token;
     private final Provider provider;
     private final String assignment;
     private final String script;
@@ -33,7 +36,7 @@ final class CourseAnswerDraft {
         this.host = host;
         this.provider = provider;
         this.assignment = assignment;
-        String token = UUID.randomUUID().toString().replace("-", "");
+        token = UUID.randomUUID().toString().replace("-", "");
         String asset;
         try { asset = CourseSync.asset(host, "chaoxing-local-draft.js").replace("__EASYDDL_DRAFT_TOKEN__", token); }
         catch (IOException unavailable) { asset = null; }
@@ -60,9 +63,36 @@ final class CourseAnswerDraft {
     }
 
     void install(WebView page, String address) {
+        install(page, address, null);
+    }
+
+    void install(WebView page, String address, Runnable ready) {
         if (script == null || !address.equals(page.getUrl()) || !accepted(address)) return;
         document = page;
-        page.evaluateJavascript(script, null);
+        int requested = generation;
+        page.evaluateJavascript(script, ignored -> {
+            if (ready != null && requested == generation && installedIn(page, address)) ready.run();
+        });
+    }
+
+    String token() { return token; }
+
+    void dropSlot(WebView page, float x, float y, Consumer<String> result) {
+        String address = page.getUrl();
+        if (address == null || !installedIn(page, address)) {
+            result.accept("");
+            return;
+        }
+        String drop = "window.easyDdlDropSlot_" + token;
+        int requested = generation;
+        page.evaluateJavascript("typeof " + drop + " === 'function' ? " + drop + "(" + x + "," + y + ") : ''", raw -> {
+            String slot = "";
+            if (requested == generation && installedIn(page, address) && raw != null) {
+                try { slot = new JSONArray("[" + raw + "]").optString(0); }
+                catch (JSONException ignored) { }
+            }
+            result.accept(slot);
+        });
     }
 
     boolean installedIn(WebView page, String address) {
@@ -121,6 +151,10 @@ final class CourseAnswerDraft {
     }
 
     void confirmLeave(Runnable leave, boolean summaryBackedUp) {
+        confirmLeave(leave, summaryBackedUp, false);
+    }
+
+    void confirmLeave(Runnable leave, boolean summaryBackedUp, boolean inlineBackedUp) {
         if (reading || prompt != null) return;
         var page = document;
         if (page == null || !accepted(page.getUrl())) {
@@ -133,7 +167,7 @@ final class CourseAnswerDraft {
             if (requested != generation || host.isFinishing() || host.isDestroyed()) return;
             reading = false;
             if ("false".equals(value)) leave.run();
-            else confirm(leave, () -> {}, summaryBackedUp);
+            else confirm(leave, () -> {}, summaryBackedUp, inlineBackedUp);
         });
     }
 
@@ -142,19 +176,24 @@ final class CourseAnswerDraft {
     }
 
     boolean beforeUnload(WebView page, String address, JsResult result, boolean summaryBackedUp) {
+        return beforeUnload(page, address, result, summaryBackedUp, false);
+    }
+
+    boolean beforeUnload(WebView page, String address, JsResult result, boolean summaryBackedUp, boolean inlineBackedUp) {
         if (page != document || !accepted(address)) return false;
-        confirm(result::confirm, result::cancel, summaryBackedUp);
+        confirm(result::confirm, result::cancel, summaryBackedUp, inlineBackedUp);
         return true;
     }
 
-    private void confirm(Runnable leave, Runnable stay, boolean summaryBackedUp) {
+    private void confirm(Runnable leave, Runnable stay, boolean summaryBackedUp, boolean inlineBackedUp) {
         if (host.isFinishing() || host.isDestroyed() || prompt != null) {
             stay.run();
             return;
         }
         var dialog = new AlertDialog.Builder(host)
                 .setTitle("作答未保存")
-                .setMessage(summaryBackedUp ? "这台设备保留了事项摘要草稿。此作答页后来新增的内容会丢失。"
+                .setMessage(inlineBackedUp ? "作答草稿保存在本机，可以返回这项作业继续编辑。"
+                        : summaryBackedUp ? "这台设备保留了事项摘要草稿。此作答页后来新增的内容会丢失。"
                         : "离开后，未保存的答案和附件会丢失。")
                 .setNegativeButton("继续作答", (source, which) -> { prompt = null; stay.run(); })
                 .setPositiveButton("离开", (source, which) -> { prompt = null; leave.run(); })

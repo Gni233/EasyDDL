@@ -19,11 +19,16 @@
     let summaryTransfer = null;
     let deliveredSummary = null;
     let confirmedSummary = '';
+    let localPort = null;
+    let localQueue = Promise.resolve();
+    let lastFocused = null;
+    const localRefs = new WeakMap();
     let attempt = null;
     const waiting = new Map();
 
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0
         || draft.textSent || draft.uploaded.size !== 0 || draft.picker != null
+        || draft.missing.size !== 0 || draft.restored || draft.loadingFiles
         || deliveredSummary != null && deliveredSummary.draft === draft && confirmedSummary !== deliveredSummary.id;
     const pending = () => [...drafts.values()].some(changed);
     const connectedDrafts = () => {
@@ -31,6 +36,102 @@
         return [...drafts.values()].filter(draft => draft.original.isConnected);
     };
     const canApply = (draft, text) => !changed(draft) && (!text || !draft.baseline.trim() || draft.baseline === text);
+    const localMessage = value => { if (localPort) localPort.postMessage(JSON.stringify(value)); };
+
+    function editorIdentity(draft) {
+        const form = draft.original;
+        const question = form.closest('[data-question-id]');
+        const field = form.getAttribute('name') || draft.editor && draft.editor.key || (form.id && !/^edui\d+$/i.test(form.id) ? form.id : '');
+        return question ? 'question:' + question.getAttribute('data-question-id') + '/' + (field || '')
+            : field ? 'field:' + field : '';
+    }
+
+    function slotFor(draft) {
+        const editors = [...drafts.values()].filter(value => value.original.isConnected);
+        if (!editors.includes(draft)) return '';
+        const key = editorIdentity(draft);
+        if (key && editors.filter(value => editorIdentity(value) === key).length === 1) return key;
+        return editors.length === 1 ? 'single' : '';
+    }
+
+    function backup(draft, acknowledged = false) {
+        if (!localPort || draft.loadingFiles) return;
+        const slot = slotFor(draft);
+        if (!slot) return;
+        const refs = draft.files.map(file => localRefs.get(file)).filter(Boolean);
+        const complete = refs.length === draft.files.length;
+        refs.push(...draft.missing.keys());
+        localMessage({edit: slot, baseline: draft.baseline, text: draft.input.value, refs, complete, acknowledged});
+    }
+
+    async function localFile(url, name, signal) {
+        const response = await fetch(url, {credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal});
+        if (!response.ok) throw new Error('attachment');
+        const content = await response.blob();
+        const file = new File([content], name, {type: content.type});
+        localRefs.set(file, url);
+        return file;
+    }
+
+    function editorFor(slot) {
+        if (slot) return [...drafts.values()].find(draft => slotFor(draft) === slot);
+        return lastFocused && slotFor(lastFocused) ? lastFocused : connectedDrafts().length === 1 ? connectedDrafts()[0] : null;
+    }
+
+    async function receiveLocal(event) {
+        let payload;
+        try { payload = JSON.parse(event.data); } catch { return; }
+        const saved = payload.restore === true;
+        for (const edit of payload.edits || []) {
+            install();
+            let draft = editorFor(edit.slot);
+            if (saved) for (let attempt = 0; !draft && attempt < 6; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 400));
+                install();
+                draft = editorFor(edit.slot);
+            }
+            if (!draft) {
+                localMessage({unmatched: true});
+                continue;
+            }
+            const apply = async () => {
+                if (draft.loadingFiles) return;
+                draft.loadingFiles = Boolean(edit.files && edit.files.length);
+                if (saved) {
+                    draft.input.value = edit.text;
+                    draft.restored = true;
+                    draft.restore.hidden = true;
+                }
+                for (const [url, name] of edit.files || []) {
+                    try { draft.files.push(await localFile(url, name)); }
+                    catch { draft.missing.set(url, name); }
+                }
+                draft.loadingFiles = false;
+                draft.note.textContent = draft.missing.size ? '移除无法读取的附件后可重新选择。' : '';
+                showFiles(draft);
+                backup(draft);
+            };
+            if (saved && (changed(draft) || draft.baseline !== edit.baseline && draft.baseline !== edit.text)) {
+                draft.restore.hidden = false;
+                draft.restore.onclick = apply;
+            } else await apply();
+        }
+    }
+
+    window.addEventListener('message', event => {
+        if (event.data !== 'EasyDDL local editor ' + token + ' ' + location.href || event.ports.length !== 1 || localPort) return;
+        localPort = event.ports[0];
+        localPort.onmessage = event => {
+            localQueue = localQueue.then(() => receiveLocal(event)).catch(() => localMessage({unmatched: true}));
+        };
+        localMessage({ready: true});
+    });
+    Object.defineProperty(window, 'easyDdlDropSlot_' + token, {value: (x, y) => {
+        if (!localPort) return '';
+        const target = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio);
+        const draft = [...drafts.values()].find(value => value.container === target || value.container.contains(target));
+        return draft ? slotFor(draft) : '';
+    }});
     Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
     Object.defineProperty(window, 'easyDdlConfirmedSummary_' + token, {value: () => confirmedSummary});
     Object.defineProperty(window, 'easyDdlCancelSummary_' + token, {value: id => {
@@ -52,6 +153,7 @@
             draft.files.push(...selected);
             if (id) deliveredSummary = {id, draft};
             showFiles(draft);
+            backup(draft);
             draft.input.scrollIntoView({block: 'nearest'});
         };
         if (!files.length) {
@@ -67,11 +169,7 @@
             try {
                 const selected = [];
                 for (const [url, name] of files) {
-                    const response = await fetch(url, {credentials: 'omit', cache: 'no-store', redirect: 'error',
-                        referrerPolicy: 'no-referrer', signal: controller ? controller.signal : undefined});
-                    if (!response.ok) throw new Error('attachment');
-                    const content = await response.blob();
-                    selected.push(new File([content], name, {type: content.type}));
+                    selected.push(await localFile(url, name, controller ? controller.signal : undefined));
                 }
                 if (summaryTransfer !== transfer || location.href !== address) return;
                 const current = connectedDrafts();
@@ -145,6 +243,7 @@
         }
         draft.note.textContent = '';
         showFiles(draft);
+        backup(draft);
     }
 
     function showFiles(draft) {
@@ -160,8 +259,24 @@
             remove.addEventListener('click', () => {
                 draft.files = draft.files.filter(value => value !== file);
                 showFiles(draft);
+                backup(draft);
             });
             row.append(name, remove);
+            draft.list.append(row);
+        }
+        for (const [ref, name] of draft.missing) {
+            const row = document.createElement('li');
+            const label = document.createElement('span');
+            label.textContent = name + ' · 需重新选择';
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.textContent = '移除';
+            remove.addEventListener('click', () => {
+                draft.missing.delete(ref);
+                showFiles(draft);
+                backup(draft);
+            });
+            row.append(label, remove);
             draft.list.append(row);
         }
         report();
@@ -198,17 +313,24 @@
             </style>
             <section>
               <textarea aria-label="作答" placeholder="输入答案或拖入附件" spellcheck="false"></textarea>
-              <button type="button">附件</button><input type="file" multiple hidden>
+              <button type="button">附件</button><button type="button" hidden data-restore>恢复本机草稿</button><input type="file" multiple hidden>
               <ul aria-label="待添加附件"></ul><small role="status"></small>
             </section>`;
         const section = shadow.querySelector('section');
         const input = shadow.querySelector('textarea');
         const picker = shadow.querySelector('input');
-        const draft = {original, editor, baseline, markup: editor ? body.innerHTML : null, input, files: [],
-            uploaded: new Map(), list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
+        const draft = {original, editor, container, baseline, markup: editor ? body.innerHTML : null, input, files: [],
+            restore: shadow.querySelector('[data-restore]'), missing: new Map(), uploaded: new Map(),
+            list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
         input.value = baseline;
-        input.addEventListener('input', report);
-        shadow.querySelector('button').addEventListener('click', () => picker.click());
+        input.addEventListener('focus', () => { lastFocused = draft; });
+        input.addEventListener('input', () => { report(); backup(draft); });
+        shadow.querySelector('button').addEventListener('click', event => {
+            const slot = slotFor(draft);
+            if (localPort && slot) {
+                if (event.isTrusted) localMessage({pick: slot});
+            } else picker.click();
+        });
         picker.addEventListener('change', () => {
             addFiles(draft, picker.files);
             picker.value = '';
@@ -399,6 +521,7 @@
                 draft.baseline = text;
                 draft.markup = markup;
                 draft.textSent = false;
+                draft.restored = false;
                 draft.files = draft.files.filter(file => !files.includes(file));
                 draft.uploaded.clear();
                 if (draft.picker && sameFiles([...draft.picker.field.files], draft.picker.applied)) {
@@ -407,6 +530,7 @@
                 draft.picker = null;
                 draft.note.textContent = '';
                 showFiles(draft);
+                backup(draft, true);
             } else {
                 draft.note.textContent = result === 'failed' ? '课程平台未确认成功，草稿仍保留。'
                     : '暂未确认结果，草稿仍保留。';
@@ -456,6 +580,8 @@
             const pickers = new Map();
             for (const draft of draftsToSend) {
                 current = draft;
+                if (draft.loadingFiles) throw new Error('附件仍在准备中。');
+                if (draft.missing.size) throw new Error('请移除或重新选择无法读取的附件。');
                 if (draft.staged && editorPicker(draft)) return;
                 reconcileAttachments(draft);
                 if (draft.editor && draft.editor.container.querySelector(attachmentButton)) {

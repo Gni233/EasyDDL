@@ -22,11 +22,13 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
     }
 
     record Saved(String key, Answer answer) {}
+    record Edit(String slot, String baseline, Answer answer) {}
+    record PageDraft(String key, String origin, List<Edit> edits) {}
 
     private final ContentResolver resolver;
 
     CourseSummaryDrafts(Context context) {
-        super(context, new File(context.getNoBackupFilesDir(), "course-summary-drafts.db").getAbsolutePath(), null, 1);
+        super(context, new File(context.getNoBackupFilesDir(), "course-summary-drafts.db").getAbsolutePath(), null, 2);
         resolver = context.getContentResolver();
     }
 
@@ -41,10 +43,25 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
                 + " position INTEGER NOT NULL, uri TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(assignment, position))");
         database.execSQL("CREATE INDEX draft_attachment_uris ON attachments(uri)");
         database.execSQL("CREATE TABLE grants (uri TEXT PRIMARY KEY NOT NULL)");
+        createEdits(database);
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
+        if (oldVersion == 1 && newVersion == 2) {
+            createEdits(database);
+            return;
+        }
         throw new IllegalStateException("Unsupported course draft database version.");
+    }
+
+    private static void createEdits(SQLiteDatabase database) {
+        database.execSQL("CREATE TABLE editor_drafts (assignment TEXT NOT NULL, entry INTEGER NOT NULL, slot TEXT NOT NULL,"
+                + " baseline TEXT NOT NULL, answer TEXT NOT NULL, origin TEXT NOT NULL, PRIMARY KEY(assignment,slot))");
+        database.execSQL("CREATE INDEX editor_draft_entries ON editor_drafts(entry)");
+        database.execSQL("CREATE TABLE editor_attachments (assignment TEXT NOT NULL, slot TEXT NOT NULL, position INTEGER NOT NULL,"
+                + " uri TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(assignment,slot,position),"
+                + " FOREIGN KEY(assignment,slot) REFERENCES editor_drafts(assignment,slot) ON DELETE CASCADE)");
+        database.execSQL("CREATE INDEX editor_attachment_uris ON editor_attachments(uri)");
     }
 
     synchronized Saved find(long entry, String assignment) {
@@ -127,6 +144,84 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
         return removed;
     }
 
+    synchronized PageDraft findEditor(long entry, String assignment) {
+        var database = getReadableDatabase();
+        String key = assignment;
+        try (var rows = database.rawQuery("SELECT DISTINCT assignment FROM editor_drafts WHERE assignment = ? OR entry = ?",
+                new String[]{assignment, Long.toString(entry)})) {
+            String alternate = null;
+            boolean ambiguous = false;
+            while (rows.moveToNext()) {
+                String candidate = rows.getString(0);
+                if (candidate.equals(assignment)) {
+                    alternate = null;
+                    break;
+                }
+                if (!CourseLinks.issuedAnswerOf(candidate, assignment) && !CourseLinks.issuedAnswerOf(assignment, candidate)) continue;
+                if (alternate != null) ambiguous = true;
+                alternate = candidate;
+            }
+            if (alternate != null && !ambiguous) key = alternate;
+        }
+        var edits = new ArrayList<Edit>();
+        String origin = "";
+        try (var rows = database.rawQuery("SELECT slot,baseline,answer,origin FROM editor_drafts WHERE assignment = ? ORDER BY slot",
+                new String[]{key})) {
+            while (rows.moveToNext()) {
+                String slot = rows.getString(0);
+                var files = new ArrayList<CourseDraftAttachments.File>();
+                try (var attachments = database.rawQuery("SELECT uri,name FROM editor_attachments"
+                        + " WHERE assignment = ? AND slot = ? ORDER BY position", new String[]{key,slot})) {
+                    while (attachments.moveToNext()) files.add(new CourseDraftAttachments.File(Uri.parse(attachments.getString(0)), attachments.getString(1)));
+                }
+                origin = rows.getString(3);
+                edits.add(new Edit(slot, rows.getString(1), new Answer(rows.getString(2), files)));
+            }
+        }
+        return new PageDraft(key, origin, List.copyOf(edits));
+    }
+
+    synchronized void saveEditor(long entry, String key, String origin, List<Edit> changes, List<Uri> mayPersist) {
+        var database = getWritableDatabase();
+        database.beginTransaction();
+        try {
+            for (var edit : changes) {
+                database.delete("editor_drafts", "assignment = ? AND slot = ?", new String[]{key,edit.slot()});
+                var answer = edit.answer();
+                if (answer.files().isEmpty() && edit.baseline().equals(answer.text())) continue;
+                var row = new ContentValues();
+                row.put("assignment", key);
+                row.put("entry", entry);
+                row.put("slot", edit.slot());
+                row.put("baseline", edit.baseline());
+                row.put("answer", answer.text());
+                row.put("origin", origin);
+                database.insertOrThrow("editor_drafts", null, row);
+                int index = 0;
+                for (var file : answer.files()) {
+                    var attachment = new ContentValues();
+                    attachment.put("assignment", key);
+                    attachment.put("slot", edit.slot());
+                    attachment.put("position", index++);
+                    attachment.put("uri", file.address().toString());
+                    attachment.put("name", file.name());
+                    database.insertOrThrow("editor_attachments", null, attachment);
+                }
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        for (var uri : mayPersist) retain(database, uri);
+        releaseUnused(database);
+    }
+
+    synchronized void removeEditor(String key) {
+        var database = getWritableDatabase();
+        database.delete("editor_drafts", "assignment = ?", new String[]{key});
+        releaseUnused(database);
+    }
+
     private void retain(SQLiteDatabase database, Uri uri) {
         try {
             if (resolver.getPersistedUriPermissions().stream().anyMatch(grant -> grant.isReadPermission() && uri.equals(grant.getUri()))) return;
@@ -142,7 +237,8 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
     private void releaseUnused(SQLiteDatabase database) {
         var unused = new ArrayList<String>();
         try (var rows = database.rawQuery("SELECT uri FROM grants WHERE NOT EXISTS"
-                + " (SELECT 1 FROM attachments WHERE attachments.uri = grants.uri)", null)) {
+                + " (SELECT 1 FROM attachments WHERE attachments.uri = grants.uri) AND NOT EXISTS"
+                + " (SELECT 1 FROM editor_attachments WHERE editor_attachments.uri = grants.uri)", null)) {
             while (rows.moveToNext()) unused.add(rows.getString(0));
         }
         for (var uri : unused) {

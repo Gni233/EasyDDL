@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.DragEvent;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
@@ -43,6 +44,7 @@ final class CourseAssignmentPane {
     private final String assignment;
     private final Provider provider;
     private final CourseAnswerDraft draft;
+    private final CourseInlineDraftEditor inline;
     private final String detailScript;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout surface;
@@ -80,7 +82,7 @@ final class CourseAssignmentPane {
                 && CourseLinks.assignmentKey(item.link()) != null && CourseSync.provider(item.link()) != null;
     }
 
-    CourseAssignmentPane(Activity host, Paper ui, InboxStore.Entry item) {
+    CourseAssignmentPane(Activity host, Paper ui, InboxStore.Entry item, CourseSummaryDrafts drafts) {
         this.host = host;
         itemId = item.id();
         address = item.link();
@@ -96,6 +98,7 @@ final class CourseAssignmentPane {
         feedback = ui.column();
         feedback.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
         message = ui.text("", 13, ui.colors.muted(), false);
+        inline = new CourseInlineDraftEditor(host, drafts, itemId, assignment, main, text -> show(text, false));
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
         feedbackActions = ui.row();
@@ -114,19 +117,22 @@ final class CourseAssignmentPane {
 
     View view() { return surface; }
     void confirmLeave(Runnable leave) {
-        reviewSummary(() -> draft.confirmLeave(leave, hasSummaryBackup()));
+        inline.flush();
+        reviewSummary(() -> draft.confirmLeave(leave, hasSummaryBackup(), inline.hasBackup()));
     }
 
-    boolean hasDeliveredSummary() { return deliveredSummary != null; }
+    boolean hasDeliveredSummary() { return deliveredSummary != null || inline.hasEdits(); }
 
     private boolean hasSummaryBackup() { return deliveredSummary != null && deliveredSummary.backedUp(); }
 
     void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {
         if (summaryTransfer != null || deliveredSummary != null) return;
+        inline.associateSummary(text, files, confirmed);
+        if (inline.hasEdits()) return;
         summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, backedUp, confirmed);
         if (page == null || !seenAssignment) return;
         String current = page.getUrl();
-        if (current != null && current(page, current, navigation) && draft.installedIn(page, current)) {
+        if (current != null && current(page, current, navigation) && inline.attachedTo(page)) {
             transferSummary(page, current, navigation, summaryTransfer, 0);
         }
     }
@@ -151,6 +157,7 @@ final class CourseAssignmentPane {
             if (page != null) page.onResume();
             scheduleSummaryReview();
         } else {
+            inline.flush();
             main.removeCallbacks(summaryReview);
             if (page != null) page.onPause();
             CourseSyncJob.endInteractive(host, this);
@@ -250,6 +257,7 @@ final class CourseAssignmentPane {
 
     private void createPage() {
         page = new WebView(host);
+        page.setOnDragListener((view, event) -> dropAttachment((WebView) view, event));
         page.setBackgroundColor(android.graphics.Color.WHITE);
         surface.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         CourseDiscovery.configure(page);
@@ -275,7 +283,8 @@ final class CourseAssignmentPane {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (CourseDraftAttachments.HOST.equals(request.getUrl().getHost())) {
                     var files = summaryFiles;
-                    return files == null ? CourseDraftAttachments.unavailable() : files.respond(request);
+                    return files != null && files.references().containsKey(request.getUrl().toString())
+                            ? files.respond(request) : inline.respond(request);
                 }
                 var source = portal;
                 if (source == null || request.isForMainFrame() || !"GET".equals(request.getMethod())
@@ -288,6 +297,7 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                inline.detach();
                 clearDeliveredSummary();
                 releaseSummaryFiles();
                 draft.clearDocument();
@@ -344,7 +354,8 @@ final class CourseAssignmentPane {
         });
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
-                return draft.beforeUnload(view, url, result, hasSummaryBackup());
+                inline.flush();
+                return draft.beforeUnload(view, url, result, hasSummaryBackup(), inline.hasBackup());
             }
 
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams options) {
@@ -363,6 +374,24 @@ final class CourseAssignmentPane {
 
     void fileResult(int result, Intent data) {
         finishFile(CourseAnswerDraft.selectedFiles(WebChromeClient.FileChooserParams.parseResult(result, data)));
+    }
+
+    void inlineFileResult(int result, Intent data) { inline.fileResult(result, data); }
+
+    private boolean dropAttachment(WebView view, DragEvent event) {
+        if (event.getAction() == DragEvent.ACTION_DRAG_STARTED) return inline.attachedTo(view) && event.getClipDescription() != null;
+        if (event.getAction() != DragEvent.ACTION_DROP) return true;
+        var files = CourseDraftAttachments.selected(event.getClipData(), null);
+        if (files.isEmpty() || !inline.attachedTo(view)) return false;
+        var grant = host.requestDragAndDropPermissions(event);
+        draft.dropSlot(view, event.getX(), event.getY(), slot -> {
+            if (!inline.attachedTo(view)) {
+                if (grant != null) grant.release();
+                return;
+            }
+            inline.add(slot, files, grant, true);
+        });
+        return true;
     }
 
     private void finishFile(Uri[] files) {
@@ -389,8 +418,11 @@ final class CourseAssignmentPane {
             seenAssignment = true;
             signingIn = false;
             feedback.setVisibility(View.GONE);
-            draft.install(view, url);
-            if (summaryTransfer != null) transferSummary(view, url, generation, summaryTransfer, 0);
+            draft.install(view, url, () -> {
+                if (!current(view, url, generation)) return;
+                inline.attach(view, url, draft.token());
+                if (summaryTransfer != null) transferSummary(view, url, generation, summaryTransfer, 0);
+            });
             if (detailScript != null) readDetail(view, url, generation, 0);
         });
     }
@@ -399,6 +431,7 @@ final class CourseAssignmentPane {
         if (!current(view, url, generation) || summaryTransfer != transfer) return;
         if (!transfer.files().isEmpty() && summaryFiles == null && draft.installedIn(view, url)) {
             summaryFiles = new CourseDraftAttachments.Transfer(host.getContentResolver(), url, transfer.files());
+            inline.remember(summaryFiles);
         }
         var files = summaryFiles;
         draft.transferSummary(view, url, transfer.text(), files == null ? "[]" : files.manifest(), transfer.id(), raw -> {
@@ -529,6 +562,7 @@ final class CourseAssignmentPane {
     }
 
     private void releasePage() {
+        inline.detach();
         clearDeliveredSummary();
         releaseSummaryFiles();
         draft.clearDocument();
@@ -550,5 +584,6 @@ final class CourseAssignmentPane {
         entryDiscovery = null;
         main.removeCallbacksAndMessages(null);
         releasePage();
+        inline.close();
     }
 }

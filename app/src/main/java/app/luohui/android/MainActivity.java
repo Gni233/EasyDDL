@@ -585,6 +585,10 @@ public final class MainActivity extends Activity {
             if (assignmentPane != null) assignmentPane.fileResult(result, data);
             return;
         }
+        if (request == CourseInlineDraftEditor.PICK_FILE) {
+            if (assignmentPane != null) assignmentPane.inlineFileResult(result, data);
+            return;
+        }
         if (request == NAMED_NOTIFICATION_PERMISSION) {
             if (namedNotificationCheck != null) namedNotificationCheck.permissionReturned();
             return;
@@ -1055,7 +1059,7 @@ public final class MainActivity extends Activity {
 
     private void openAssignment(InboxStore.Entry entry) {
         if (!CourseAssignmentPane.supports(entry)) return;
-        if (assignmentPane == null) assignmentPane = new CourseAssignmentPane(this, ui, entry);
+        if (assignmentPane == null) assignmentPane = new CourseAssignmentPane(this, ui, entry, courseDrafts);
         assignmentInformation = false;
         render(true);
     }
@@ -2125,6 +2129,14 @@ public final class MainActivity extends Activity {
                         .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
                         .setPositiveButton("删除", (dialog, which) -> confirmAssignmentLeave(() -> {
                             if (summaryAnswer != null && summaryAnswer.owns(entry)) summaryAnswer.discard();
+                            String assignment = CourseLinks.assignmentKey(entry.link());
+                            if (assignment != null) {
+                                if (assignmentPane != null && assignmentPane.owns(entry)) {
+                                    assignmentPane.close();
+                                    assignmentPane = null;
+                                }
+                                courseDrafts.removeEditor(courseDrafts.findEditor(entry.id(), assignment).key());
+                            }
                             store.delete(entry.id());
                             if (updatePosition != null) onBackPressed();
                             else {

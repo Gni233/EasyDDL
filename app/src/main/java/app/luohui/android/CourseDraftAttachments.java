@@ -82,6 +82,8 @@ final class CourseDraftAttachments {
 
         String manifest() { return manifest; }
 
+        Map<String, File> references() { return routes; }
+
         void revoke() { revoked = true; }
 
         WebResourceResponse respond(WebResourceRequest request) {
