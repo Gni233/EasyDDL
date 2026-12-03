@@ -206,6 +206,64 @@ public final class CourseChecks {
         return status == null ? null : new Receipt(status, now);
     }
 
+    /** Checks the first course document reached by an explicit submission. */
+    public static Receipt submittedAfterNavigation(CourseLinks.Provider provider, String assignment, Receipt prior,
+                                                   JSONObject proof, boolean detail, long sentAt, long now) {
+        if (provider == null || assignment == null || proof == null || sentAt <= 0 || sentAt > now || now - sentAt >= 20_000) return null;
+        boolean freshOpen = prior != null && prior.checkedAt() <= sentAt && sentAt - prior.checkedAt() <= 300_000
+                && (prior.status() == Status.PENDING || prior.reopens());
+        Receipt returned;
+        if (detail) {
+            var status = proof.optJSONObject("receipt");
+            boolean explicit = status != null && status.optBoolean("explicitSubmit")
+                    && (prior == null || prior.status() != Status.SUBMITTED);
+            if (!freshOpen && !explicit) return null;
+            returned = detailReceipt(provider, assignment, proof, now);
+        } else {
+            long capturedAt = proof.optLong("capturedAt");
+            if (!freshOpen || capturedAt < sentAt || capturedAt > now) return null;
+            returned = submittedOnReturnedList(provider, assignment, proof, capturedAt, now);
+        }
+        return returned != null && returned.status() == Status.SUBMITTED && returned.checkedAt() >= sentAt ? returned : null;
+    }
+
+    private static Receipt submittedOnReturnedList(CourseLinks.Provider provider, String assignment, JSONObject page, long capturedAt, long now) {
+        String list = page.optString("page");
+        if (!provider.accepts(list) || !CourseLinks.assignmentListFor(assignment, list) || page.optBoolean("unresolvedPending")) return null;
+        var rows = CourseBackfill.page(provider, page, page.optString("course"), capturedAt);
+        if (rows == null || rows.isEmpty() || page.optInt("inspected") <= 0) return null;
+        var completed = submissionKeys(provider, page, "completed");
+        var explicit = submissionKeys(provider, page, "explicitCompleted");
+        var pending = submissionKeys(provider, page, "pendingConflicts");
+        if (completed == null || explicit == null || pending == null) return null;
+        var submitted = new HashSet<String>();
+        for (var row : rows) {
+            if (!CourseLinks.assignmentListFor(row.key(), list)) return null;
+            if (row.submitted()) submitted.add(row.key());
+            if (CourseBackfill.openStatus(row.status())) pending.add(row.key());
+        }
+        explicit.retainAll(submitted);
+        boolean complete = !page.optBoolean("more") && !page.optBoolean("earlier")
+                && page.optInt("skipped") == 0 && page.optString("next").isEmpty();
+        // An incomplete list can only prove a visible, exact answer identity.
+        var observed = CourseSubmission.from(completed, explicit, pending, complete, true, rows);
+        if (!observed.matches(assignment)) return null;
+        return targetedReceipt(provider, assignment, CourseSubmission.Status.SUBMITTED, List.of(page), now);
+    }
+
+    private static Set<String> submissionKeys(CourseLinks.Provider provider, JSONObject page, String field) {
+        var values = page.optJSONArray(field);
+        if (values == null || values.length() > 300) return null;
+        var keys = new HashSet<String>();
+        for (int index = 0; index < values.length(); index++) {
+            String address = values.optString(index);
+            String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
+            if (key == null) return null;
+            keys.add(key);
+        }
+        return keys;
+    }
+
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
                                           List<JSONObject> pages, long now) {
         if (key == null || pages.isEmpty() || verified == CourseSubmission.Status.UNKNOWN) return null;

@@ -195,14 +195,19 @@ final class ChaoxingConnect {
             for (String line; (line = reader.readLine()) != null; ) {
                 if (line.startsWith(submissionEvidencePrefix) && line.length() < 500_000) {
                     var packet = new JSONObject(decode(line.substring(submissionEvidencePrefix.length())));
-                    String confirmed = confirmedRedirect(link, baseline, packet, System.currentTimeMillis());
-                    if (!confirmed.isEmpty()) sendAssignmentCommand(workWindow, "confirm-submission " + confirmed);
+                    var confirmed = confirmedRedirect(link, baseline, packet, System.currentTimeMillis());
+                    if (confirmed != null) {
+                        sendAssignmentCommand(workWindow, "confirm-submission " + confirmed.id());
+                        needsReceipt = false;
+                        baseline = confirmed.receipt();
+                        receipt.accept(baseline);
+                    }
                 } else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
                     var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
                     if (result != null) {
                         needsReceipt = false;
+                        if (!result.equals(baseline)) receipt.accept(result);
                         baseline = result;
-                        receipt.accept(result);
                     }
                 }
                 else if (line.startsWith("WORK_DETAIL\t") && line.length() < 150_000) {
@@ -232,29 +237,17 @@ final class ChaoxingConnect {
         }
     }
 
-    static String confirmedRedirect(String link, CourseChecks.Receipt prior, JSONObject attempt, long now) {
+    record RedirectedReceipt(String id, CourseChecks.Receipt receipt) {}
+
+    static RedirectedReceipt confirmedRedirect(String link, CourseChecks.Receipt prior, JSONObject attempt, long now) {
         String id = attempt.optString("id");
-        long sentAt = attempt.optLong("sentAt");
-        if (!id.matches("[0-9a-f]{32}") || sentAt <= 0 || sentAt > now || now - sentAt >= 20_000) return "";
-        var proof = attempt.optJSONObject("proof");
+        if (!id.matches("[0-9a-f]{32}")) return null;
         var provider = Provider.forAssignment(link);
-        if (provider == null || proof == null) return "";
-        boolean sameDetail = "detail".equals(attempt.optString("kind"));
-        boolean freshOpen = prior != null && prior.checkedAt() <= sentAt && sentAt - prior.checkedAt() <= 300_000
-                && (prior.status() == CourseChecks.Status.PENDING || prior.reopens());
-        CourseChecks.Receipt returned;
-        if (sameDetail) {
-            var result = proof.optJSONObject("receipt");
-            boolean explicit = result != null && result.optBoolean("explicitSubmit")
-                    && (prior == null || prior.status() != CourseChecks.Status.SUBMITTED);
-            if (!freshOpen && !explicit) return "";
-            returned = CourseChecks.detailReceipt(provider.core(), CourseLinks.assignmentKey(link), proof, now);
-        } else if ("list".equals(attempt.optString("kind"))) {
-            long capturedAt = proof.optLong("capturedAt");
-            if (!freshOpen || capturedAt < sentAt || capturedAt > now) return "";
-            returned = assignmentReceipt(link, proof, now);
-        } else return "";
-        return returned != null && returned.status() == CourseChecks.Status.SUBMITTED && returned.checkedAt() >= sentAt ? id : "";
+        String kind = attempt.optString("kind");
+        if (provider == null || !kind.equals("detail") && !kind.equals("list")) return null;
+        var returned = CourseChecks.submittedAfterNavigation(provider.core(), CourseLinks.assignmentKey(link), prior,
+                attempt.optJSONObject("proof"), kind.equals("detail"), attempt.optLong("sentAt"), now);
+        return returned == null ? null : new RedirectedReceipt(id, returned);
     }
 
     static CourseChecks.Receipt assignmentReceipt(String link, JSONObject page, long now) {

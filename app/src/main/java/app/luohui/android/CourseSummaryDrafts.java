@@ -13,6 +13,8 @@ import app.luohui.core.CourseLinks;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /** Device-only drafts. Attachments are references to user-selected documents. */
 final class CourseSummaryDrafts extends SQLiteOpenHelper {
@@ -22,13 +24,16 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
     }
 
     record Saved(String key, Answer answer) {}
-    record Edit(String slot, String baseline, Answer answer) {}
+    record Edit(String slot, String baseline, Answer answer, String revision) {
+        Edit(String slot, String baseline, Answer answer) { this(slot, baseline, answer, UUID.randomUUID().toString()); }
+    }
     record PageDraft(String key, String origin, List<Edit> edits) {}
+    record EditorRetirement(PageDraft remaining, int removed) {}
 
     private final ContentResolver resolver;
 
     CourseSummaryDrafts(Context context) {
-        super(context, new File(context.getNoBackupFilesDir(), "course-summary-drafts.db").getAbsolutePath(), null, 2);
+        super(context, new File(context.getNoBackupFilesDir(), "course-summary-drafts.db").getAbsolutePath(), null, 3);
         resolver = context.getContentResolver();
     }
 
@@ -47,16 +52,14 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
-        if (oldVersion == 1 && newVersion == 2) {
-            createEdits(database);
-            return;
-        }
-        throw new IllegalStateException("Unsupported course draft database version.");
+        if (newVersion != 3 || oldVersion < 1 || oldVersion > 2) throw new IllegalStateException("Unsupported course draft database version.");
+        if (oldVersion == 1) createEdits(database);
+        else database.execSQL("ALTER TABLE editor_drafts ADD COLUMN revision TEXT NOT NULL DEFAULT ''");
     }
 
     private static void createEdits(SQLiteDatabase database) {
         database.execSQL("CREATE TABLE editor_drafts (assignment TEXT NOT NULL, entry INTEGER NOT NULL, slot TEXT NOT NULL,"
-                + " baseline TEXT NOT NULL, answer TEXT NOT NULL, origin TEXT NOT NULL, PRIMARY KEY(assignment,slot))");
+                + " baseline TEXT NOT NULL, answer TEXT NOT NULL, origin TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(assignment,slot))");
         database.execSQL("CREATE INDEX editor_draft_entries ON editor_drafts(entry)");
         database.execSQL("CREATE TABLE editor_attachments (assignment TEXT NOT NULL, slot TEXT NOT NULL, position INTEGER NOT NULL,"
                 + " uri TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(assignment,slot,position),"
@@ -163,9 +166,13 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
             }
             if (alternate != null && !ambiguous) key = alternate;
         }
+        return readEditor(database, key);
+    }
+
+    private static PageDraft readEditor(SQLiteDatabase database, String key) {
         var edits = new ArrayList<Edit>();
         String origin = "";
-        try (var rows = database.rawQuery("SELECT slot,baseline,answer,origin FROM editor_drafts WHERE assignment = ? ORDER BY slot",
+        try (var rows = database.rawQuery("SELECT slot,baseline,answer,origin,revision FROM editor_drafts WHERE assignment = ? ORDER BY slot",
                 new String[]{key})) {
             while (rows.moveToNext()) {
                 String slot = rows.getString(0);
@@ -175,7 +182,7 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
                     while (attachments.moveToNext()) files.add(new CourseDraftAttachments.File(Uri.parse(attachments.getString(0)), attachments.getString(1)));
                 }
                 origin = rows.getString(3);
-                edits.add(new Edit(slot, rows.getString(1), new Answer(rows.getString(2), files)));
+                edits.add(new Edit(slot, rows.getString(1), new Answer(rows.getString(2), files), rows.getString(4)));
             }
         }
         return new PageDraft(key, origin, List.copyOf(edits));
@@ -196,6 +203,7 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
                 row.put("baseline", edit.baseline());
                 row.put("answer", answer.text());
                 row.put("origin", origin);
+                row.put("revision", edit.revision());
                 database.insertOrThrow("editor_drafts", null, row);
                 int index = 0;
                 for (var file : answer.files()) {
@@ -214,6 +222,25 @@ final class CourseSummaryDrafts extends SQLiteOpenHelper {
         }
         for (var uri : mayPersist) retain(database, uri);
         releaseUnused(database);
+    }
+
+    synchronized EditorRetirement retireEditor(String key, Map<String, String> versions) {
+        var database = getWritableDatabase();
+        int removed = 0;
+        PageDraft remaining;
+        database.beginTransaction();
+        try {
+            for (var version : versions.entrySet()) {
+                removed += database.delete("editor_drafts", "assignment = ? AND slot = ? AND revision = ?",
+                        new String[]{key, version.getKey(), version.getValue()});
+            }
+            remaining = readEditor(database, key);
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+        if (removed > 0) releaseUnused(database);
+        return new EditorRetirement(remaining, removed);
     }
 
     synchronized void removeEditor(String key) {

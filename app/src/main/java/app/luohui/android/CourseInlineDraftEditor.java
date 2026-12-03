@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.view.DragAndDropPermissions;
 import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
@@ -48,6 +49,7 @@ final class CourseInlineDraftEditor {
     private final List<DragAndDropPermissions> drops = new ArrayList<>();
     private final Runnable save = this::flush;
     private final Map<String, Boolean> completeness = new LinkedHashMap<>();
+    private final Map<String, String> checkpointed = new LinkedHashMap<>();
     private volatile List<CourseDraftAttachments.Transfer> resources = List.of();
     private String origin;
     private String address;
@@ -56,6 +58,12 @@ final class CourseInlineDraftEditor {
     private record Pick(WebMessagePort port, String slot) {}
     private Pick pick;
     private Runnable confirmedSummary;
+    private Submission submission;
+
+    record Submission(String id, long sentAt, long started, Map<String, String> versions, Runnable summary) {
+        boolean departing() { return SystemClock.elapsedRealtime() - started < 7_000; }
+        boolean awaiting() { return SystemClock.elapsedRealtime() - started < 20_000; }
+    }
 
     CourseInlineDraftEditor(Activity host, CourseSummaryDrafts store, long entry, String assignment, Handler main, Consumer<String> message) {
         this.host = host;
@@ -117,7 +125,11 @@ final class CourseInlineDraftEditor {
         if (value == null) return;
         try {
             var data = new JSONObject(value);
-            if (data.optBoolean("ready")) {
+            if (data.has("prepareSubmit")) {
+                prepareSubmit(data);
+            } else if (data.has("cancelSubmit")) {
+                if (submission != null && submission.id().equals(data.optString("cancelSubmit"))) submission = null;
+            } else if (data.optBoolean("ready")) {
                 if (hasEdits()) sendEdits(List.copyOf(edits.values()), true);
             } else if (data.has("edit")) {
                 receiveEdit(data);
@@ -134,6 +146,8 @@ final class CourseInlineDraftEditor {
     private void receiveEdit(JSONObject state) throws JSONException {
         String slot = state.getString("edit");
         if (slot.isBlank()) return;
+        checkpointed.remove(slot);
+        if (submission != null && submission.versions().containsKey(slot)) submission = null;
         String text = state.getString("text"), baseline = state.getString("baseline");
         var selected = new ArrayList<CourseDraftAttachments.File>();
         var refs = state.getJSONArray("refs");
@@ -145,7 +159,10 @@ final class CourseInlineDraftEditor {
         completeness.put(slot, state.optBoolean("complete"));
         var edit = new CourseSummaryDrafts.Edit(slot, baseline, new CourseSummaryDrafts.Answer(text, selected));
         if (selected.isEmpty() && baseline.equals(text)) edits.remove(slot);
-        else edits.put(slot, edit);
+        else {
+            edits.put(slot, edit);
+            if (state.optBoolean("complete") && !state.isNull("checkpoint")) checkpointed.put(slot, state.optString("checkpoint"));
+        }
         pending.put(slot, edit);
         main.removeCallbacks(save);
         if (state.optBoolean("acknowledged")) {
@@ -155,6 +172,52 @@ final class CourseInlineDraftEditor {
                 confirmed.run();
             }
         } else main.postDelayed(save, SAVE_DELAY);
+    }
+
+    private void prepareSubmit(JSONObject request) throws JSONException {
+        String id = request.optString("prepareSubmit");
+        if (!id.matches("[0-9a-f]{32}")) return;
+        submission = null;
+        var slots = request.optJSONArray("slots");
+        var versions = new LinkedHashMap<String, String>();
+        if (slots != null && slots.length() > 0 && flush()) {
+            for (int index = 0; index < slots.length(); index++) {
+                String slot = slots.getString(index);
+                var edit = edits.get(slot);
+                if (edit == null || !id.equals(checkpointed.get(slot)) || versions.containsKey(slot)) break;
+                versions.put(slot, edit.revision());
+            }
+            if (slots.length() == versions.size()) {
+                var summary = versions.keySet().equals(edits.keySet()) ? confirmedSummary : null;
+                submission = new Submission(id, System.currentTimeMillis(), SystemClock.elapsedRealtime(), Map.copyOf(versions), summary);
+            }
+        }
+        checkpointed.clear();
+        var prepared = new JSONObject().put("id", id).put("ready", submission != null);
+        port.postMessage(new WebMessage(new JSONObject().put("submitPrepared", prepared).toString()));
+    }
+
+    Submission takeSubmission() {
+        var departing = submission;
+        submission = null;
+        return departing != null && departing.departing() ? departing : null;
+    }
+
+    void confirmReturned(Submission submitted) {
+        if (!submitted.awaiting() || !flush()) return;
+        try {
+            var result = store.retireEditor(key, submitted.versions());
+            edits.clear();
+            for (var edit : result.remaining().edits()) edits.put(edit.slot(), edit);
+            origin = result.remaining().origin();
+            if (result.removed() == submitted.versions().size() && !hasEdits()
+                    && submitted.summary() != null && confirmedSummary == submitted.summary()) {
+                confirmedSummary = null;
+                submitted.summary().run();
+            }
+        } catch (RuntimeException unavailable) {
+            message.accept("本机作答草稿暂时无法清理。");
+        }
     }
 
     private void choose(String slot) {
@@ -238,6 +301,8 @@ final class CourseInlineDraftEditor {
 
     void detach() {
         flush();
+        submission = null;
+        checkpointed.clear();
         if (port != null) port.close();
         port = null;
         page = null;

@@ -498,10 +498,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         if (!workPage)
                         {
                             var page = ParseReceiptPage(detail);
+                            if (page != null) await offerReceipt(args.NavigationId, "list", page);
+                            if (!assignmentCurrent(args.NavigationId, uri)) return;
                             if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more"))
                             {
-                                await offerReceipt(args.NavigationId, "list", page);
-                                if (assignmentCurrent(args.NavigationId, uri)) SendReceipt(new[] { page });
+                                SendReceipt(new[] { page });
                             }
                             else if (inline != null && leftWork) Console.WriteLine("WORK_RETURN");
                             if (assignmentCurrent(args.NavigationId, uri)) releaseSubmission();

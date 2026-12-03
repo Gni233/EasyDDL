@@ -23,10 +23,12 @@ import android.widget.TextView;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseChecks;
 import app.luohui.core.Intake;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 
@@ -46,6 +48,7 @@ final class CourseAssignmentPane {
     private final CourseAnswerDraft draft;
     private final CourseInlineDraftEditor inline;
     private final String detailScript;
+    private final String receiptListScript;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout surface;
     private final LinearLayout feedback;
@@ -73,8 +76,12 @@ final class CourseAssignmentPane {
     private boolean seenAssignment;
     private boolean interactive;
     private boolean closed;
+    private CourseChecks.Receipt lastReceipt;
+    private ReturnedSubmission returnedSubmission;
+    private String redirectedTo;
 
     private record CampusPortal(String address) {}
+    private record ReturnedSubmission(CourseInlineDraftEditor.Submission submitted, CourseChecks.Receipt prior) {}
 
     static boolean supports(InboxStore.Entry item) {
         return item != null && item.kind() == Intake.Kind.HOMEWORK && !item.demo()
@@ -88,11 +95,12 @@ final class CourseAssignmentPane {
         address = item.link();
         assignment = CourseLinks.assignmentKey(address);
         provider = CourseSync.provider(address);
+        var prior = CourseChecks.detail(host.getFilesDir().toPath(), provider, address, System.currentTimeMillis(),
+                ZoneId.systemDefault(), CourseChecks.Condition.WAITING);
+        if (prior.unconfirmedAt() == 0) lastReceipt = prior.receipt();
         draft = new CourseAnswerDraft(host, provider, assignment);
-        String script;
-        try { script = CourseSync.asset(host, "chaoxing-work-detail.js"); }
-        catch (IOException unavailable) { script = null; }
-        detailScript = script;
+        detailScript = readAsset("chaoxing-work-detail.js");
+        receiptListScript = readAsset("chaoxing-assignments.js");
 
         surface = ui.column();
         feedback = ui.column();
@@ -107,6 +115,11 @@ final class CourseAssignmentPane {
         ui.add(feedback, feedbackActions, 2);
         ui.add(surface, feedback, 0);
         open();
+    }
+
+    private String readAsset(String file) {
+        try { return CourseSync.asset(host, file); }
+        catch (IOException unavailable) { return null; }
     }
 
     boolean owns(InboxStore.Entry item) {
@@ -167,6 +180,7 @@ final class CourseAssignmentPane {
     private void open() {
         if (closed) return;
         if (page == null) createPage();
+        resetSubmissionReview();
         if (entryDiscovery != null) entryDiscovery.close();
         entryDiscovery = null;
         WebView current = page;
@@ -243,6 +257,7 @@ final class CourseAssignmentPane {
 
     private void login() {
         if (page == null || closed) return;
+        resetSubmissionReview();
         if (entryDiscovery != null) entryDiscovery.close();
         entryDiscovery = null;
         ++load;
@@ -271,6 +286,7 @@ final class CourseAssignmentPane {
                 }
                 String secure = CourseLinks.secureCourseTarget(link);
                 if (provider.accepts(secure) || CourseLinks.authenticationPage(secure)) {
+                    if (request.isRedirect() && provider.accepts(secure)) redirectedTo = secure;
                     if (link.equals(secure)) return false;
                     int started = navigation;
                     main.post(() -> { if (owns(view) && navigation == started) view.loadUrl(secure); });
@@ -297,6 +313,7 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                followSubmission(url);
                 inline.detach();
                 clearDeliveredSummary();
                 releaseSummaryFiles();
@@ -316,6 +333,10 @@ final class CourseAssignmentPane {
                 if (!current(view, url, navigation)) return;
                 if (!signingIn) feedback.setVisibility(View.GONE);
                 if (portal != null) readPortal(view, url, navigation, 0);
+                if (returnedSubmission != null) {
+                    reviewSubmission(view, url, navigation, returnedSubmission, 0);
+                    return;
+                }
                 if (assignmentPage(url)) {
                     checkAccess(view, url, navigation);
                 } else if (signingIn && !url.equals(provider.login) && provider.accepts(url) && CourseLinks.studyPage(url)) {
@@ -403,6 +424,52 @@ final class CourseAssignmentPane {
     private boolean assignmentPage(String url) {
         return provider.accepts(url) && CourseLinks.studyPage(url)
                 && CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(url)) > 0;
+    }
+
+    private void resetSubmissionReview() {
+        inline.takeSubmission();
+        returnedSubmission = null;
+        redirectedTo = null;
+    }
+
+    private void followSubmission(String url) {
+        var prepared = inline.takeSubmission();
+        boolean course = provider.accepts(url) && CourseLinks.studyPage(url) && !CourseLinks.authenticationPage(url);
+        if (prepared != null && course) returnedSubmission = new ReturnedSubmission(prepared, lastReceipt);
+        else if (!course || !url.equals(redirectedTo)) returnedSubmission = null;
+        redirectedTo = null;
+    }
+
+    private void reviewSubmission(WebView view, String url, int generation, ReturnedSubmission returned, int attempt) {
+        if (!current(view, url, generation) || returnedSubmission != returned) return;
+        boolean detail = assignmentPage(url);
+        boolean list = !detail && CourseLinks.assignmentListFor(assignment, url);
+        String script = detail ? detailScript : list ? receiptListScript : null;
+        if (script == null || !returned.submitted().awaiting()) {
+            finishSubmissionReview(view, url, generation, returned, null);
+            return;
+        }
+        view.evaluateJavascript(script, raw -> {
+            if (!current(view, url, generation) || returnedSubmission != returned) return;
+            var proof = CourseDiscovery.object(raw);
+            var receipt = CourseChecks.submittedAfterNavigation(provider, assignment, returned.prior(), proof, detail,
+                    returned.submitted().sentAt(), System.currentTimeMillis());
+            if (receipt == null && attempt < 4 && returned.submitted().awaiting()) {
+                main.postDelayed(() -> reviewSubmission(view, url, generation, returned, attempt + 1), 350);
+                return;
+            }
+            finishSubmissionReview(view, url, generation, returned, receipt);
+        });
+    }
+
+    private void finishSubmissionReview(WebView view, String url, int generation, ReturnedSubmission returned, CourseChecks.Receipt receipt) {
+        returnedSubmission = null;
+        if (receipt != null) {
+            inline.confirmReturned(returned.submitted());
+            lastReceipt = receipt;
+            CourseSync.saveAssignmentCheck(host, provider, assignment, receipt, 0, saved -> {});
+        }
+        if (current(view, url, generation) && assignmentPage(url)) checkAccess(view, url, generation);
     }
 
     private void checkAccess(WebView view, String url, int generation) {
@@ -510,6 +577,7 @@ final class CourseAssignmentPane {
 
     private void fail(WebView view, String url, String summary) {
         if (!owns(view) || url == null || !url.equals(view.getUrl()) && !url.equals(loadingAddress)) return;
+        resetSubmissionReview();
         failed = url;
         portal = null;
         show(summary, true);
@@ -555,6 +623,9 @@ final class CourseAssignmentPane {
             if (!current(view, url, generation)) return;
             if (raw != null && !raw.equals(lastDetail)) {
                 lastDetail = raw;
+                var detail = CourseDiscovery.object(raw);
+                var observed = detail == null ? null : CourseChecks.detailReceipt(provider, assignment, detail, System.currentTimeMillis());
+                if (observed != null) lastReceipt = observed;
                 CourseSync.saveWorkDetail(host, provider, assignment, url, raw);
             }
             if (attempt < 3) main.postDelayed(() -> readDetail(view, url, generation, attempt + 1), 600);
@@ -562,6 +633,7 @@ final class CourseAssignmentPane {
     }
 
     private void releasePage() {
+        resetSubmissionReview();
         inline.detach();
         clearDeliveredSummary();
         releaseSummaryFiles();
