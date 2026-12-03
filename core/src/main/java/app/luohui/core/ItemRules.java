@@ -24,7 +24,6 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public static final String REMOVE_ACTION = "移除一条";
     private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "reminderOffsets", "application", "originalText");
     private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind|chapter|content)\\}");
-    private static final Pattern CHAPTER = Pattern.compile("第\\s*(?:\\d+|[〇零一二两三四五六七八九十百]+)\\s*(?:章(?:\\s*第\\s*\\d+\\s*节)?|节|单元)");
     private static final String CHAPTER_TITLE = "{course}:{chapter}\\{content}";
     private static final int LIMIT = 12;
     private static final String GUIDANCE = """
@@ -83,9 +82,14 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     public record Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date,
-                        Map<String, List<String>> applicationTexts) {
+                        Map<String, List<String>> applicationTexts, String chapter) {
         public Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date) {
             this(kind, title, course, sources, date, Map.of());
+        }
+
+        public Facts(Intake.Kind kind, String title, String course, Set<Source> sources, LocalDate date,
+                     Map<String, List<String>> applicationTexts) {
+            this(kind, title, course, sources, date, applicationTexts, "");
         }
 
         public Facts {
@@ -564,6 +568,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     private static String format(Facts item, String template) {
+        if (item.kind == Intake.Kind.HOMEWORK && template.contains("{course}") && HomeworkTitle.metadataTitle(item.title)) return null;
         String title = item.title;
         if (template.contains("{course}") && !item.course.isEmpty() && title.startsWith(item.course)) {
             var uncoupled = title.substring(item.course.length()).replaceFirst("^[\\s:：·\\-]+", "").trim();
@@ -572,14 +577,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         String chapter = "";
         String content = title;
         if (template.contains("{chapter}") || template.contains("{content}")) {
-            var match = CHAPTER.matcher(title);
+            var match = HomeworkTitle.CHAPTER.matcher(title);
             if (match.find()) {
-                chapter = match.group();
+                String inline = match.group();
                 String rest = (title.substring(0, match.start()) + title.substring(match.end()))
                         .replaceAll("^[\\s:：·\\\\()（）\\-]+|[\\s:：·\\\\()（）\\-]+$", "");
-                if (!rest.isBlank()) content = rest;
-                else template = template.replace("{chapter}\\", "");
-            } else template = template.replace("{chapter}\\", "");
+                if (!match.find()) {
+                    chapter = inline;
+                    if (rest.isBlank()) template = template.replace("{chapter}\\", "");
+                    else content = rest;
+                }
+            } else chapter = item.chapter;
+            if (chapter.isEmpty()) template = template.replace("{chapter}\\", "");
         }
         var slots = SLOT.matcher(template);
         var result = new StringBuffer();

@@ -35,6 +35,7 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.ChatNoticeParts;
 import app.luohui.core.HomeworkTiming;
+import app.luohui.core.HomeworkTitle;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateReview;
@@ -687,6 +688,7 @@ final class DesktopInbox {
     ItemRules.Facts itemFacts(Item item, CourseRoster roster, LocalDate date) {
         var sources = EnumSet.noneOf(ItemRules.Source.class);
         var applications = new LinkedHashMap<String, List<String>>();
+        var homework = item.kind() == Kind.HOMEWORK ? new ArrayList<HomeworkTitle.Original>() : null;
         var settings = applicationSettings.decoded();
         var boundApps = settings == null ? Set.<String>of() : settings.bindings().keySet();
         String course = "";
@@ -699,11 +701,19 @@ final class DesktopInbox {
                     applications.computeIfAbsent(key, ignored -> new ArrayList<>()).add(source.body());
                 }
             }
+            if (homework != null) {
+                homework.add(new HomeworkTitle.Original(source.channel().source, source.origin(), source.body()));
+                continue;
+            }
             if (source.channel() == Channel.CHAOXING && course.isEmpty()) course = ItemRules.course(source.origin());
             if (roster != null && source.channel() == Channel.QQ && rosterCourse.isEmpty()) {
                 String match = roster.courseForGroup(source.origin());
                 if (match != null) rosterCourse = match;
             }
+        }
+        if (homework != null) {
+            var facts = HomeworkTitle.resolve(item.title(), roster, homework);
+            return new ItemRules.Facts(item.kind(), facts.title(), facts.course(), sources, date, applications, facts.chapter());
         }
         return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date, applications);
     }

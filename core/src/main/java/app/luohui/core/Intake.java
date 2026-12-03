@@ -819,6 +819,10 @@ public final class Intake {
             changed = false;
             link = null;
         } else if (kind == Kind.HOMEWORK) {
+            if (ChatGroups.supports(source)) {
+                String explicit = HomeworkTitle.explicitTitle(body);
+                if (!explicit.isEmpty()) subject = explicit;
+            }
             var revision = HomeworkDates.revision(body, received, zone);
             changed = revision != null;
             if (changed) due = revision.exactTime();

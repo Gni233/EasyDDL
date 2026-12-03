@@ -25,6 +25,7 @@ public final class HomeworkIntakeExampleCases {
         var noChapter = homework("关系与函数");
         require(items.apply(chapter).title().equals("离散数学:第8章\\关系与函数")
                 && items.apply(noChapter).title().equals("离散数学:关系与函数"), "format chapter only when supplied by the title");
+        titleFacts(items);
         require(items.reminderLeads(chapter, 60).equals(List.of(1440, 120)), "retain both distinct reminder leads");
         require(ItemRules.response(items.json().toString()).equals(items), "item rules survive storage");
         var sync = SyncState.empty().edit(UUID.randomUUID(), Map.of(), Set.of(), new SyncRules(rule, items));
@@ -58,6 +59,32 @@ public final class HomeworkIntakeExampleCases {
 
     private static ItemRules.Facts homework(String title) {
         return new ItemRules.Facts(Intake.Kind.HOMEWORK, title, "离散数学", EnumSet.of(ItemRules.Source.QQ), LocalDate.of(2026, 12, 6));
+    }
+
+    private static void titleFacts(ItemRules rules) {
+        var wechat = Intake.Source.WECHAT;
+        String notice = "课程：离散数学\n章节：第八章\n作业标题：关系与函数，证明题\n提交截止时间：2026-12-06 20:00";
+        var captured = Intake.parse(wechat, "通知群", notice, 1_796_169_600_000L, java.time.ZoneId.of("Asia/Shanghai"), null);
+        require(captured != null && captured.kind() == Intake.Kind.HOMEWORK && captured.title().equals("关系与函数，证明题"),
+                "capture the labelled subject rather than a metadata line");
+        var original = new HomeworkTitle.Original(wechat, "通知群", notice);
+        var facts = HomeworkTitle.resolve("课程:离散数学", null, List.of(original));
+        var item = new ItemRules.Facts(Intake.Kind.HOMEWORK, facts.title(), facts.course(),
+                Set.of(ItemRules.Source.WECHAT), null, Map.of(), facts.chapter());
+        require(rules.apply(item).title().equals("离散数学:第八章\\关系与函数，证明题")
+                && rules.reminderLeads(item, 60).equals(List.of(1440, 120)), "previously captured chat item uses explicit fields and both saved reminders");
+        var conflicting = new HomeworkTitle.Original(Intake.Source.QQ, "通知群", "学科：计算机组成原理\n章次：第二章");
+        var rejected = HomeworkTitle.resolve(captured.title(), null, List.of(original, conflicting));
+        require(rejected.course().isEmpty() && rejected.chapter().isEmpty(), "competing chat declarations do not select the first course or chapter");
+        var official = new HomeworkTitle.Original(Intake.Source.CHAOXING, "离散数学", "关系与函数，证明题");
+        var merged = HomeworkTitle.resolve(captured.title(), null, List.of(original, conflicting, official));
+        require(merged.course().equals("离散数学") && merged.chapter().isEmpty(), "authoritative course survives merging with chat disagreements");
+        var roster = CourseRoster.verified("2026-2027秋季学期", List.of("C语言"), 1_796_169_600_000L);
+        require(HomeworkTitle.resolve("提交实验报告", roster,
+                List.of(new HomeworkTitle.Original(wechat, "C语言课程群", "提交实验报告"))).course().equals("C语言"),
+                "a verified course name can resolve a WeChat group too");
+        require(rules.apply(homework("第8章与第9章综合作业")).title().equals("离散数学:第8章与第9章综合作业"),
+                "keep a title containing several chapters intact");
     }
 
     private static void require(boolean result, String message) {

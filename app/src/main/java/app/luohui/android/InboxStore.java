@@ -33,6 +33,7 @@ import app.luohui.core.HomeworkNoticeParts;
 import app.luohui.core.HomeworkMatch;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.HomeworkTiming;
+import app.luohui.core.HomeworkTitle;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.DuplicateReview;
@@ -2462,6 +2463,7 @@ final class InboxStore extends SQLiteOpenHelper {
     ItemRules.Facts itemFacts(Entry item, CourseRoster roster, LocalDate date, List<Evidence> originals) {
         var sources = java.util.EnumSet.noneOf(ItemRules.Source.class);
         var applicationTexts = new LinkedHashMap<String, List<String>>();
+        var homework = item.kind() == Intake.Kind.HOMEWORK ? new ArrayList<HomeworkTitle.Original>() : null;
         String course = "";
         String rosterCourse = "";
         for (var evidence : originals) {
@@ -2473,11 +2475,19 @@ final class InboxStore extends SQLiteOpenHelper {
                     applicationTexts.computeIfAbsent(key, ignored -> new ArrayList<>()).add(evidence.body());
                 }
             }
+            if (homework != null) {
+                if (!evidence.web()) homework.add(new HomeworkTitle.Original(evidence.source(), evidence.context(), evidence.body()));
+                continue;
+            }
             if (evidence.source() == Intake.Source.CHAOXING && course.isEmpty()) course = ItemRules.course(evidence.context());
             if (roster != null && evidence.source() == Intake.Source.QQ && rosterCourse.isEmpty()) {
                 String match = roster.courseForGroup(evidence.context());
                 if (match != null) rosterCourse = match;
             }
+        }
+        if (homework != null) {
+            var facts = HomeworkTitle.resolve(item.title(), roster, homework);
+            return new ItemRules.Facts(item.kind(), facts.title(), facts.course(), sources, date, applicationTexts, facts.chapter());
         }
         return new ItemRules.Facts(item.kind(), item.title(), course.isEmpty() ? rosterCourse : course, sources, date, applicationTexts);
     }
