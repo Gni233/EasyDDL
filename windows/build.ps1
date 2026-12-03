@@ -33,7 +33,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.107'
+$version = '0.5.108'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -175,8 +175,8 @@ try {
     }
     $courseAssets = Join-Path $repo 'core/src/main/assets'
     Copy-Item -LiteralPath (Join-Path $courseAssets 'chaoxing-assignments.js'),(Join-Path $courseAssets 'chaoxing-courses.js'),
-        (Join-Path $courseAssets 'chaoxing-work-detail.js'),(Join-Path $courseAssets 'chaoxing-work-previews.js') -Destination $appDir
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native/chaoxing-local-draft.js') -Destination $appDir
+        (Join-Path $courseAssets 'chaoxing-work-detail.js'),(Join-Path $courseAssets 'chaoxing-work-previews.js'),
+        (Join-Path $courseAssets 'chaoxing-local-draft.js') -Destination $appDir
     $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
     $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
         'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }

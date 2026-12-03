@@ -13,6 +13,7 @@ import android.net.http.SslError;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.JsResult;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -47,6 +48,7 @@ public final class CoursePageActivity extends Activity {
     private Provider provider;
     private boolean connecting;
     private String assignmentKey;
+    private CourseAnswerDraft draft;
     private String detailScript;
     private String lastWorkDetail;
     private int pageGeneration;
@@ -86,6 +88,7 @@ public final class CoursePageActivity extends Activity {
         }
         assignmentKey = CourseLinks.assignmentKey(address);
         if (assignmentKey != null) {
+            draft = new CourseAnswerDraft(this, provider, assignmentKey);
             setResult(RESULT_OK, new Intent().putExtra(ADDRESS, address));
             try { detailScript = CourseSync.asset(this, "chaoxing-work-detail.js"); }
             catch (java.io.IOException unavailable) { detailScript = null; }
@@ -96,7 +99,7 @@ public final class CoursePageActivity extends Activity {
         root.setBackgroundColor(ui.colors.paper());
         var bar = ui.row();
         bar.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        bar.addView(ui.button("返回", false, assignmentKey == null ? this::onBackPressed : this::finish));
+        bar.addView(ui.button("返回", false, assignmentKey == null ? this::onBackPressed : () -> draft.confirmLeave(this::finish)));
         heading = ui.text("课程平台", 16, ui.colors.ink(), true);
         heading.setPadding(ui.dp(11), 0, 0, 0);
         heading.setSingleLine(true);
@@ -113,7 +116,8 @@ public final class CoursePageActivity extends Activity {
         entryProblem.setPadding(ui.dp(13), ui.dp(5), ui.dp(11), ui.dp(5));
         entryMessage = ui.text("", 13, ui.colors.ink(), false);
         ui.weight(entryProblem, entryMessage);
-        ui.marginButton(entryProblem, ui.button("重新打开", false, this::retryEntry));
+        ui.marginButton(entryProblem, ui.button("重新打开", false,
+                draft == null ? this::retryEntry : () -> draft.confirmLeave(this::retryEntry)));
         entryProblem.setVisibility(View.GONE);
         ui.add(root, entryProblem, 0);
         page = new WebView(this);
@@ -155,6 +159,10 @@ public final class CoursePageActivity extends Activity {
                 return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (draft != null) {
+                    draft.clearDocument();
+                    finishFile(null);
+                }
                 pageGeneration++;
                 // A main document error can arrive before onPageStarted for the same URL.
                 pageLoadFailed = url.equals(failedAddress) && !url.equals(loadingAddress);
@@ -195,6 +203,7 @@ public final class CoursePageActivity extends Activity {
                     return;
                 }
                 if (!CourseLinks.studyPage(url)) return;
+                if (draft != null) draft.install(view, url);
                 if (recoveryScope == null && notice == null) importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
                         && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
@@ -207,10 +216,18 @@ public final class CoursePageActivity extends Activity {
                 if (title != null && !title.trim().isEmpty()) heading.setText(title);
             }
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams options) {
-                if (fileRequest != null) fileRequest.onReceiveValue(null);
+                if (draft != null && !draft.accepted(view.getUrl())) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                finishFile(null);
                 fileRequest = callback;
                 try { startActivityForResult(options.createIntent(), PICK_FILE); return true; }
-                catch (ActivityNotFoundException unavailable) { fileRequest = null; callback.onReceiveValue(null); return true; }
+                catch (ActivityNotFoundException | SecurityException unavailable) { finishFile(null); return true; }
+            }
+
+            @Override public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
+                return draft != null && draft.beforeUnload(view, url, result);
             }
         });
         if (saved == null || page.restoreState(saved) == null) openEntry();
@@ -345,19 +362,27 @@ public final class CoursePageActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_FILE || fileRequest == null) return;
-        fileRequest.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        if (request != PICK_FILE) return;
+        Uri[] files = WebChromeClient.FileChooserParams.parseResult(result, data);
+        finishFile(draft == null ? files : CourseAnswerDraft.selectedFiles(files));
+    }
+
+    private void finishFile(Uri[] files) {
+        var callback = fileRequest;
         fileRequest = null;
+        if (callback != null) callback.onReceiveValue(files);
     }
 
     @Override public void onBackPressed() {
-        if (page != null && page.canGoBack()) page.goBack();
+        if (draft != null) draft.confirmLeave(this::finish);
+        else if (page != null && page.canGoBack()) page.goBack();
         else finish();
     }
 
     @Override protected void onDestroy() {
         if (discovery != null) discovery.close();
-        if (fileRequest != null) fileRequest.onReceiveValue(null);
+        if (draft != null) draft.clearDocument();
+        finishFile(null);
         if (page != null) {
             page.stopLoading();
             if (page.getParent() instanceof LinearLayout parent) parent.removeView(page);

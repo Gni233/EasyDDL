@@ -1,6 +1,6 @@
 (() => {
     const token = '__EASYDDL_DRAFT_TOKEN__';
-    if (window.__easyDdlAssignmentDraft === token) return;
+    if (!document.body || window.__easyDdlAssignmentDraft === token) return;
     window.__easyDdlAssignmentDraft = token;
 
     const actions = 'button, a, input[type=submit], input[type=button], [role=button], [onclick]';
@@ -15,11 +15,13 @@
     let replay = null;
 
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0 || draft.uncommittedAttachments;
+    const pending = () => [...drafts.values()].some(changed);
+    Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
     function report() {
-        const dirty = [...drafts.values()].some(changed);
+        const dirty = pending();
         if (dirty === wasDirty) return;
         wasDirty = dirty;
-        window.chrome?.webview?.postMessage(token + (dirty ? ':dirty' : ':clean'));
+        if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(token + (dirty ? ':dirty' : ':clean'));
     }
 
     window.addEventListener('beforeunload', event => {
@@ -38,7 +40,7 @@
     }
 
     function showFiles(draft) {
-        draft.list.replaceChildren();
+        draft.list.textContent = '';
         for (const file of draft.files) {
             const row = document.createElement('li');
             const name = document.createElement('span');
@@ -59,7 +61,7 @@
 
     function addEditor(original, editor) {
         if (drafts.has(original)) return;
-        const body = editor?.body;
+        const body = editor && editor.body;
         if (editor && !body) return;
         const baseline = editor ? body.innerText.trimEnd() : original.value;
         const container = document.createElement('div');
@@ -68,19 +70,23 @@
         shadow.innerHTML = `
             <style>
               :host { display:block; color-scheme:light dark; font:14px "Microsoft YaHei UI", sans-serif; }
-              section { box-sizing:border-box; border:1px solid color-mix(in srgb, CanvasText 17%, Canvas);
-                        border-radius:12px; padding:10px 12px; color:CanvasText; background:Canvas; }
+              section { box-sizing:border-box; border:1px solid #c8c8c8; border-color:color-mix(in srgb, CanvasText 17%, Canvas);
+                        border-radius:12px; padding:10px 12px; color:inherit; color:CanvasText; background:Canvas; }
               section:focus-within, section[data-drop] { border-color:color-mix(in srgb, CanvasText 48%, Canvas); }
               textarea { box-sizing:border-box; display:block; width:100%; min-height:114px; padding:5px 2px;
                          resize:vertical; border:0; outline:0; font:inherit; color:inherit; background:transparent; }
               button { border:0; border-radius:7px; padding:6px 10px; cursor:pointer; font:inherit; color:inherit;
-                       background:color-mix(in srgb, CanvasText 7%, Canvas); }
+                       background:rgba(128,128,128,.12); background:color-mix(in srgb, CanvasText 7%, Canvas); }
               button:hover { background:color-mix(in srgb, CanvasText 13%, Canvas); }
               ul { list-style:none; margin:0; padding:0; }
               li { padding-top:6px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
               li span { overflow-wrap:anywhere; }
               small:empty { display:none; }
               small { display:block; padding-top:7px; color:color-mix(in srgb, CanvasText 75%, Canvas); }
+              @media (pointer:coarse) {
+                textarea { font-size:16px; resize:none; }
+                button { min-height:44px; padding-inline:14px; }
+              }
             </style>
             <section>
               <textarea aria-label="作答" placeholder="输入答案，也可以将文件拖到这里" spellcheck="false"></textarea>
@@ -90,6 +96,7 @@
         const section = shadow.querySelector('section');
         const input = shadow.querySelector('textarea');
         const picker = shadow.querySelector('input');
+        if (matchMedia('(pointer:coarse)').matches) input.placeholder = '输入答案';
         const draft = {original, editor, baseline, input, files: [], list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
         input.value = baseline;
         input.addEventListener('input', report);
@@ -126,8 +133,8 @@
 
     function install() {
         if (![...document.querySelectorAll(actions)].some(isSave)) return;
-        for (const editor of Object.values(window.UE?.instants || {})) {
-            if (editor.container?.isConnected && typeof editor.setContent === 'function') addEditor(editor.container, editor);
+        for (const editor of Object.values((window.UE && window.UE.instants) || {})) {
+            if (editor.container && editor.container.isConnected && typeof editor.setContent === 'function') addEditor(editor.container, editor);
         }
         for (const field of document.querySelectorAll(answers)) {
             if (field.getClientRects().length && !field.readOnly && !field.disabled && !field.closest('.edui-editor')) addEditor(field, null);
@@ -153,13 +160,15 @@
     function formPicker(draft) {
         const root = draft.original.closest(question) || draft.original.closest('form');
         const form = draft.original.closest('form');
-        if (!root || form?.enctype !== 'multipart/form-data') return null;
+        if (!root || !form || form.enctype !== 'multipart/form-data') return null;
         const inputs = [...root.querySelectorAll('input[type=file]')].filter(input => input.name && !input.disabled && input.form === form);
         return inputs.length === 1 ? inputs[0] : null;
     }
 
     function editorPicker(draft) {
-        const dialog = document.getElementById(draft.editor?.ui?._dialogs?.attachment?.id);
+        const ui = draft.editor && draft.editor.ui;
+        const attachment = ui && ui._dialogs && ui._dialogs.attachment;
+        const dialog = attachment && document.getElementById(attachment.id);
         const frames = dialog ? dialog.querySelectorAll('iframe') : document.querySelectorAll('.edui-dialog iframe');
         for (const frame of frames) {
             if (!frame.getClientRects().length || getComputedStyle(frame).visibility !== 'visible') continue;
@@ -205,7 +214,7 @@
             link.textContent.trim() === file.name || link.getAttribute('title') === file.name
             || link.hasAttribute('download') && link.getAttribute('download') === file.name)));
         draft.files = draft.files.filter(file => !recorded.has(file));
-        draft.uncommittedAttachments ||= recorded.size > 0;
+        draft.uncommittedAttachments = draft.uncommittedAttachments || recorded.size > 0;
         draft.staged = null;
         showFiles(draft);
     }
@@ -225,7 +234,7 @@
     }
 
     document.addEventListener('click', async event => {
-        const control = event.target.closest?.(actions);
+        const control = event.target.closest && event.target.closest(actions);
         if (!control || !isSave(control) || control === replay || !wasDirty) return;
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -233,26 +242,29 @@
         sending = true;
         let current;
         try {
-            const pending = [...drafts.values()].filter(draft => changed(draft) && draft.original.isConnected);
-            for (const draft of pending) {
+            const draftsToSend = [...drafts.values()].filter(draft => changed(draft) && draft.original.isConnected);
+            const pickers = new Map();
+            for (const draft of draftsToSend) {
                 current = draft;
                 if (draft.staged && editorPicker(draft)) return;
                 reconcileAttachments(draft);
                 if (!draft.files.length) continue;
-                if (draft.editor?.container.querySelector(attachmentButton)) {
+                if (draft.editor && draft.editor.container.querySelector(attachmentButton)) {
                     await stageEditorFiles(draft);
                     return;
                 }
                 const picker = formPicker(draft);
                 if (!picker) throw new Error('当前课程作业没有可用的附件入口。');
                 if (!picker.multiple && draft.files.length !== 1) throw new Error('该作业一次只能添加一个附件。');
+                if ([...pickers.values()].includes(picker)) throw new Error('课程平台共用同一个附件入口，暂时无法分别添加这些文件。');
+                pickers.set(draft, picker);
             }
-            for (const draft of pending) {
+            for (const draft of draftsToSend) {
                 current = draft;
-                if (draft.files.length) attachFiles(formPicker(draft), draft.files);
+                if (draft.files.length) attachFiles(pickers.get(draft), draft.files);
                 sendText(draft);
             }
-            for (const draft of pending) {
+            for (const draft of draftsToSend) {
                 draft.baseline = draft.input.value;
                 draft.files = [];
                 draft.uncommittedAttachments = false;

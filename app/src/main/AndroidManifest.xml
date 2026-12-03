@@ -22,6 +22,7 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
@@ -36,7 +37,7 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".CoursePageActivity" android:exported="false" />
+        <activity android:name=".CoursePageActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" />
 
         <service android:name=".WebFeedJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".CourseSyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />

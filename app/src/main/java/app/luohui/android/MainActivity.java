@@ -297,11 +297,22 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (assignmentPane != null && (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY))) {
+            assignmentPane.confirmLeave(() -> acceptIntent(intent));
+        } else acceptIntent(intent);
+    }
+
+    private void acceptIntent(Intent intent) {
         if (recoveredView != null) restoreAgendaPosition();
         updatePosition = null;
         setIntent(intent);
         handleIntent(intent);
         render(false);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        render(true);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -422,6 +433,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (assignmentPane == null) goBack();
+        else assignmentPane.confirmLeave(this::goBack);
+    }
+
+    private void goBack() {
         if (updatePosition != null && openedId >= 0) {
             var position = new AgendaUpdate.Position(openedId, updatePosition.index(), updatePosition.offset());
             updatePosition = null;
@@ -487,6 +503,15 @@ public final class MainActivity extends Activity {
     }
 
     private void openDetails(long id, CompletionAnchor anchor) {
+        switchDetails(id, () -> showDetails(id, anchor));
+    }
+
+    private void switchDetails(long id, Runnable open) {
+        if (assignmentPane != null && openedId != id) assignmentPane.confirmLeave(open);
+        else open.run();
+    }
+
+    private void showDetails(long id, CompletionAnchor anchor) {
         boolean changed = openedId != id || settingsOpen;
         openedId = id;
         completionAnchor = anchor;
@@ -1040,8 +1065,10 @@ public final class MainActivity extends Activity {
             return;
         }
         if (CourseAssignmentPane.supports(item)) {
-            openDetails(item.id());
-            openAssignment(item);
+            switchDetails(item.id(), () -> {
+                showDetails(item.id(), null);
+                openAssignment(item);
+            });
         } else {
             rememberOpened(item.id());
             openLink(item.link());
@@ -4027,8 +4054,14 @@ public final class MainActivity extends Activity {
         if (fromQuery) leaveAgenda(ref);
         var item = store.rememberedEntry(ref);
         if (item == null) { toast(AgendaItemQuery.UNAVAILABLE); return; }
-        dayFilter = null;
-        openDetails(item.id());
+        switchDetails(item.id(), () -> {
+            dayFilter = null;
+            showDetails(item.id(), null);
+            revealAnswerSection(item, section);
+        });
+    }
+
+    private void revealAnswerSection(InboxStore.Entry item, WorkBrief.Section section) {
         if (section == null) return;
         showAssignmentInformation(true);
         var viewport = scroll;

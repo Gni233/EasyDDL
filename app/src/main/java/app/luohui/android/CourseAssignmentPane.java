@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -39,6 +40,7 @@ final class CourseAssignmentPane {
     private final String address;
     private final String assignment;
     private final Provider provider;
+    private final CourseAnswerDraft draft;
     private final String detailScript;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout surface;
@@ -77,6 +79,7 @@ final class CourseAssignmentPane {
         address = item.link();
         assignment = CourseLinks.assignmentKey(address);
         provider = CourseSync.provider(address);
+        draft = new CourseAnswerDraft(host, provider, assignment);
         String script;
         try { script = CourseSync.asset(host, "chaoxing-work-detail.js"); }
         catch (IOException unavailable) { script = null; }
@@ -89,21 +92,22 @@ final class CourseAssignmentPane {
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
         feedbackActions = ui.row();
-        feedbackActions.addView(ui.button("重新打开", false, this::open));
-        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, this::login));
+        feedbackActions.addView(ui.button("重新打开", false, () -> draft.confirmLeave(this::open)));
+        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, () -> draft.confirmLeave(this::login)));
         ui.add(feedback, feedbackActions, 2);
         ui.add(surface, feedback, 0);
         open();
     }
 
     boolean owns(InboxStore.Entry item) {
-        if (!supports(item) || itemId != item.id() || provider != CourseSync.provider(item.link())) return false;
+        if (item == null || itemId != item.id() || provider != CourseSync.provider(item.link())) return false;
         String current = CourseLinks.assignmentKey(item.link());
         return CourseLinks.assignmentMatch(assignment, current) == 2 || CourseLinks.issuedAnswerOf(assignment, current);
     }
 
     View view() { return surface; }
     String visitedAssignment() { return seenAssignment ? address : null; }
+    void confirmLeave(Runnable leave) { draft.confirmLeave(leave); }
 
     void foreground(boolean active) {
         if (interactive == active) return;
@@ -243,6 +247,8 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                draft.clearDocument();
+                finishFile(null);
                 ++navigation;
                 loadingAddress = url;
                 signingIn |= CourseLinks.authenticationPage(url);
@@ -294,8 +300,12 @@ final class CourseAssignmentPane {
             }
         });
         page.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
+                return draft.beforeUnload(view, url, result);
+            }
+
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams options) {
-                if (!owns(view) || !provider.accepts(view.getUrl()) || !CourseLinks.studyPage(view.getUrl())) {
+                if (!owns(view) || !draft.accepted(view.getUrl())) {
                     callback.onReceiveValue(null);
                     return true;
                 }
@@ -309,7 +319,7 @@ final class CourseAssignmentPane {
     }
 
     void fileResult(int result, Intent data) {
-        finishFile(WebChromeClient.FileChooserParams.parseResult(result, data));
+        finishFile(CourseAnswerDraft.selectedFiles(WebChromeClient.FileChooserParams.parseResult(result, data)));
     }
 
     private void finishFile(Uri[] files) {
@@ -335,6 +345,7 @@ final class CourseAssignmentPane {
             seenAssignment = true;
             signingIn = false;
             feedback.setVisibility(View.GONE);
+            draft.install(view, url);
             if (detailScript != null) readDetail(view, url, generation, 0);
         });
     }
@@ -405,6 +416,7 @@ final class CourseAssignmentPane {
     }
 
     private void releasePage() {
+        draft.clearDocument();
         finishFile(null);
         if (page == null) return;
         WebView old = page;
