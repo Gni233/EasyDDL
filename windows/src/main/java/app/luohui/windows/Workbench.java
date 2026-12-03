@@ -1765,6 +1765,10 @@ public final class Workbench {
             else if (item.kind() == Kind.HOMEWORK && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
+            if (!localAssignment && embeddedAssignment(item)) {
+                var archive = inlineAssignment.archivedDraft(item.link());
+                if (archive != null) add(pane, archive, 8);
+            }
             addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);

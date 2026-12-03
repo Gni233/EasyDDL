@@ -95,15 +95,19 @@ final class WindowsBridge {
     }
 
     static String readDraft(Path file) throws IOException, InterruptedException {
-        return draftCommand("draft-read", file, "");
+        return draftCommand("", "draft-read", file.toString());
     }
 
     static void writeDraft(Path file, String value) throws IOException, InterruptedException {
-        draftCommand("draft-write", file, value);
+        draftCommand(value, "draft-write", file.toString());
     }
 
-    private static String draftCommand(String operation, Path file, String value) throws IOException, InterruptedException {
-        var process = start(operation, file.toString());
+    static String readEditorDrafts(Path directory, String key) throws IOException, InterruptedException {
+        return draftCommand("", "editor-drafts-read", directory.toString(), key);
+    }
+
+    private static String draftCommand(String value, String... arguments) throws IOException, InterruptedException {
+        var process = start(arguments);
         var written = new FutureTask<Void>(() -> {
             byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
             try (var input = process.getOutputStream()) { input.write(bytes); }

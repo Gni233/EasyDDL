@@ -8,6 +8,9 @@ import java.awt.Canvas;
 import java.awt.CardLayout;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.FlowLayout;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
@@ -28,6 +31,7 @@ import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 
@@ -51,6 +55,7 @@ final class InlineAssignmentPane extends JPanel {
     private final JLabel caption = Theme.label("", 14, Theme.INK, true);
     private Session active;
     private String selectedKey;
+    private String expandedArchive;
     private final Timer resize = new Timer(35, event -> transmit(active, "resize"));
 
     InlineAssignmentPane(Component details, Path directory, ZoneId zone, Consumer<String> message) {
@@ -153,6 +158,7 @@ final class InlineAssignmentPane extends JPanel {
 
     void followSelection(String link) {
         selectedKey = CourseLinks.assignmentKey(link);
+        if (expandedArchive != null && !expandedArchive.equals(selectedKey)) expandedArchive = null;
         if (active != null && !active.key.equals(selectedKey)) summary();
         drafts.entrySet().removeIf(entry -> !entry.getKey().equals(selectedKey) && !entry.getValue().dirty()
                 && !entry.getValue().loading() && !pendingWrites.containsKey(entry.getKey()));
@@ -170,6 +176,107 @@ final class InlineAssignmentPane extends JPanel {
         if (key == null) return false;
         var entry = drafts.get(key);
         return entry == null ? local.exists(key) : entry.dirty() || entry.loading();
+    }
+
+    JPanel archivedDraft(String link) {
+        String key = CourseLinks.assignmentKey(link);
+        if (key == null || !latestWrites.containsKey(key) && !local.exists(key) && !local.editorExists(key)) return null;
+        var section = Theme.column(Theme.SURFACE);
+        var contents = Theme.column(Theme.SURFACE);
+        boolean open = key.equals(expandedArchive);
+        contents.setVisible(open);
+        var toggle = Theme.quietButton(open ? "收起本机草稿" : "本机草稿", event -> {
+            boolean expand = !contents.isVisible();
+            expandedArchive = expand ? key : null;
+            contents.removeAll();
+            contents.setVisible(expand);
+            var button = (javax.swing.JButton) event.getSource();
+            button.setText(expand ? "收起本机草稿" : "本机草稿");
+            Theme.disclosure(button, expand);
+            if (expand) readArchive(key, contents);
+            section.revalidate();
+            section.repaint();
+        });
+        Theme.disclosure(toggle, open);
+        Theme.add(section, toggle, 5);
+        Theme.add(section, contents, 0);
+        if (open) readArchive(key, contents);
+        return section;
+    }
+
+    private void readArchive(String key, JPanel contents) {
+        var loading = Theme.label("正在读取本机草稿…", 12, Theme.MUTED, false);
+        Theme.add(contents, loading, 0);
+        var current = latestWrites.get(key);
+        draftIo.execute(() -> {
+            var editors = List.<AssignmentDraftForm.Draft>of();
+            var summary = current == null ? null : current.value();
+            boolean incomplete = false;
+            try {
+                editors = local.readEditorDrafts(key);
+            } catch (IOException | InterruptedException unavailable) {
+                incomplete = true;
+            }
+            try {
+                if (summary == null && local.exists(key)) summary = local.read(key);
+            } catch (IOException | InterruptedException unavailable) {
+                incomplete = true;
+            }
+            var summaryAnswer = summary != null && !summary.empty() && !editors.contains(summary) ? summary : null;
+            var editorAnswers = editors;
+            boolean failed = incomplete;
+            SwingUtilities.invokeLater(() -> {
+                if (loading.getParent() != contents || !key.equals(expandedArchive) || contents.getParent() == null) return;
+                contents.removeAll();
+                if (summaryAnswer != null) {
+                    Theme.add(contents, Theme.label("事项摘要草稿", 12, Theme.MUTED, true), 4);
+                    addArchivedAnswer(contents, "事项摘要草稿", summaryAnswer);
+                }
+                if (!editorAnswers.isEmpty()) {
+                    Theme.add(contents, Theme.label("答题区草稿", 12, Theme.MUTED, true), 4);
+                    for (int index = 0; index < editorAnswers.size(); index++) {
+                        addArchivedAnswer(contents, "答题区草稿 " + (index + 1), editorAnswers.get(index));
+                    }
+                }
+                if (failed || summaryAnswer == null && editorAnswers.isEmpty()) {
+                    Theme.add(contents, Theme.label(failed ? "有本机草稿暂时无法读取，收起后可重试。" : "没有保留的本机草稿。",
+                            12, Theme.MUTED, false), 5);
+                }
+                contents.revalidate();
+                contents.repaint();
+            });
+        });
+    }
+
+    private void addArchivedAnswer(JPanel contents, String heading, AssignmentDraftForm.Draft draft) {
+        if (!draft.text().isEmpty()) {
+            var text = Theme.area(draft.text(), (int) Math.min(6, Math.max(3, draft.text().lines().count())));
+            text.setEditable(false);
+            text.setCaretPosition(0);
+            text.getAccessibleContext().setAccessibleName(heading + "的答案");
+            var scroll = new JScrollPane(text, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            scroll.setBorder(BorderFactory.createLineBorder(Theme.EDGE));
+            Theme.styleScrollPane(scroll);
+            Theme.add(contents, scroll, 8);
+        }
+        for (String path : draft.files()) {
+            var attachment = Theme.row(Theme.SURFACE, FlowLayout.LEFT);
+            String name = Path.of(path).getFileName().toString();
+            var file = Theme.label(name, 12, Theme.INK, false);
+            file.setToolTipText(path);
+            attachment.add(file);
+            var copyPath = Theme.quietButton("复制路径", event -> {
+                try {
+                    Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(path), null);
+                    message.accept("已复制附件路径。");
+                } catch (IllegalStateException unavailable) {
+                    message.accept("剪贴板暂不可用。");
+                }
+            });
+            copyPath.getAccessibleContext().setAccessibleName("复制附件路径 " + name);
+            attachment.add(copyPath);
+            Theme.add(contents, attachment, 4);
+        }
     }
 
     private AssignmentDraftForm openDraft(String key) {

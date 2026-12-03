@@ -49,6 +49,12 @@ internal static class LuohuiBridge
                 return ReadProtected(args[1], DraftEntropy, long.MaxValue);
             if (args.Length == 2 && args[0] == "draft-write")
                 return WriteProtected(args[1], DraftEntropy, Console.In.ReadToEnd());
+            if (args.Length == 3 && args[0] == "editor-drafts-read")
+            {
+                var drafts = new WindowsEditorDraftStore(args[1], args[2]).Read();
+                Console.Write(WindowsEditorDraftStore.Json.Serialize(drafts.Values.Select(edit => new { edit.text, edit.files }).ToArray()));
+                return 0;
+            }
             if ((args.Length == 3 || args.Length == 4 && args[3] == "apps") && args[0] == "watch" &&
                 (args[2] == "ask" || args[2] == "quiet" || args[2] == "ask-live" || args[2] == "quiet-live"))
                 return Watch(int.Parse(args[1], CultureInfo.InvariantCulture), args[2].StartsWith("ask", StringComparison.Ordinal),
