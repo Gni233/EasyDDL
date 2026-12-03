@@ -20,6 +20,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import org.json.JSONObject;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
@@ -56,6 +57,7 @@ final class CourseAssignmentPane {
     private final LinearLayout feedbackActions;
     private WebView page;
     private CourseDiscovery entryDiscovery;
+    private CourseDiscovery submissionDiscovery;
     private ValueCallback<Uri[]> fileRequest;
     private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {}
     private SummaryTransfer summaryTransfer;
@@ -313,6 +315,7 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                closeSubmissionDiscovery();
                 followSubmission(url);
                 inline.detach();
                 clearDeliveredSummary();
@@ -427,6 +430,7 @@ final class CourseAssignmentPane {
     }
 
     private void resetSubmissionReview() {
+        closeSubmissionDiscovery();
         inline.takeSubmission();
         returnedSubmission = null;
         redirectedTo = null;
@@ -441,7 +445,7 @@ final class CourseAssignmentPane {
     }
 
     private void reviewSubmission(WebView view, String url, int generation, ReturnedSubmission returned, int attempt) {
-        if (!current(view, url, generation) || returnedSubmission != returned) return;
+        if (!current(view, url, generation) || returnedSubmission != returned || submissionDiscovery != null) return;
         boolean detail = assignmentPage(url);
         boolean list = !detail && CourseLinks.assignmentListFor(assignment, url);
         String script = detail ? detailScript : list ? receiptListScript : null;
@@ -458,8 +462,35 @@ final class CourseAssignmentPane {
                 main.postDelayed(() -> reviewSubmission(view, url, generation, returned, attempt + 1), 350);
                 return;
             }
+            if (receipt == null && list && proof != null && continueSubmissionList(view, url, generation, returned, proof)) return;
             finishSubmissionReview(view, url, generation, returned, receipt);
         });
+    }
+
+    private boolean continueSubmissionList(WebView view, String url, int generation, ReturnedSubmission returned, JSONObject proof) {
+        if (submissionDiscovery != null || !returned.submitted().awaiting() || !CourseSync.recognizable(proof)
+                || proof.optString("next").isEmpty() && (!proof.optBoolean("earlier") || proof.optString("previous").isEmpty())
+                || !CourseChecks.canReviewReturnedList(provider, assignment, returned.prior(), returned.submitted().source(),
+                System.currentTimeMillis())) return false;
+        try {
+            submissionDiscovery = new CourseDiscovery(host.getApplicationContext(), provider, report -> {
+                var scanner = submissionDiscovery;
+                submissionDiscovery = null;
+                if (scanner != null && current(view, url, generation) && returnedSubmission == returned) {
+                    finishSubmissionReview(view, url, generation, returned, scanner.submittedListReceipt());
+                }
+            });
+            if (submissionDiscovery.continueSubmittedList(address, url, proof, returned.prior(), returned.submitted().source())) return true;
+        } catch (IOException | RuntimeException unavailable) {
+            // A new official course check can still update the item later.
+        }
+        closeSubmissionDiscovery();
+        return false;
+    }
+
+    private void closeSubmissionDiscovery() {
+        if (submissionDiscovery != null) submissionDiscovery.close();
+        submissionDiscovery = null;
     }
 
     private void finishSubmissionReview(WebView view, String url, int generation, ReturnedSubmission returned, CourseChecks.Receipt receipt) {

@@ -45,6 +45,7 @@ import java.util.function.Consumer;
 final class CourseDiscovery {
     private enum Step { CATALOG, COURSE, ASSIGNMENTS }
     private record Course(String url, String title, String key, String target) {}
+    private record SubmittedList(String address, CourseChecks.Receipt prior, CourseChecks.SubmissionStart started) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
@@ -93,6 +94,8 @@ final class CourseDiscovery {
     private String catalogHash;
     private String assignmentKey;
     private String entryCourse;
+    private SubmittedList submittedList;
+    private CourseChecks.Receipt submittedListReceipt;
     private boolean refreshingEntry;
     private final Set<String> entryMatches = new HashSet<>();
     private long since;
@@ -168,7 +171,7 @@ final class CourseDiscovery {
                 String address = request.getUrl().toString();
                 String target = CourseLinks.secureCourseTarget(address);
                 if (CourseLinks.authenticationPage(target)) { finish(State.LOGIN); return true; }
-                if (!provider.accepts(target)) { failedPage(); return true; }
+                if (!provider.accepts(target) || !withinSubmittedList(target)) { failedPage(); return true; }
                 if (target.equals(address)) return false;
                 main.post(() -> { if (!closed) navigate(target, step); });
                 return true;
@@ -177,6 +180,7 @@ final class CourseDiscovery {
             @Override public void onPageStarted(WebView web, String url, Bitmap favicon) {
                 if (closed) return;
                 if (CourseLinks.authenticationPage(url)) { finish(State.LOGIN); return; }
+                if (!withinSubmittedList(url)) { failedPage(); return; }
                 navigation++;
                 loading = true;
             }
@@ -221,6 +225,32 @@ final class CourseDiscovery {
         startTargetedCourse(reference, list);
     }
 
+    boolean continueSubmittedList(String reference, String address, JSONObject visible, CourseChecks.Receipt prior,
+                                  CourseChecks.SubmissionStart submission) {
+        String key = CourseLinks.assignmentKey(reference);
+        String previous = visible.optBoolean("earlier") ? visible.optString("previous") : "";
+        String next = previous.isEmpty() ? visible.optString("next") : previous;
+        if (!provider.accepts(address) || !CourseLinks.assignmentListFor(key, address)
+                || !CourseLinks.sameAssignmentList(address, visible.optString("page"))
+                || !provider.accepts(next) || !CourseLinks.sameAssignmentList(address, next) || address.equals(next)
+                || !CourseLinks.assignmentListFor(key, next)
+                || !CourseChecks.canReviewReturnedList(provider, key, prior, submission, System.currentTimeMillis())) return false;
+        assignmentKey = key;
+        submittedList = new SubmittedList(address, prior, submission);
+        receiptFromFirstPage = previous.isEmpty();
+        assignmentPages.add(address);
+        receiptPages.add(visible);
+        view.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
+        return receiptPage(address, next);
+    }
+
+    CourseChecks.Receipt submittedListReceipt() { return submittedListReceipt; }
+
+    private boolean withinSubmittedList(String address) {
+        return submittedList == null || CourseLinks.sameAssignmentList(submittedList.address(), address)
+                && CourseLinks.assignmentListFor(assignmentKey, address);
+    }
+
     private void startTargetedCourse(String reference, String list) {
         String key = CourseLinks.assignmentKey(reference);
         if (CourseLinks.assignmentListFor(key, list)) {
@@ -252,7 +282,7 @@ final class CourseDiscovery {
         if (closed) return;
         step = next;
         pageFailed = false;
-        if (!provider.accepts(address) || !CourseLinks.studyPage(address)) { failedPage(); return; }
+        if (!provider.accepts(address) || !CourseLinks.studyPage(address) || !withinSubmittedList(address)) { failedPage(); return; }
         since = SystemClock.elapsedRealtime();
         loading = true;
         navigation++;
@@ -268,6 +298,8 @@ final class CourseDiscovery {
     private void check() {
         if (closed || pageFailed) return;
         if (assignmentKey == null && !currentScope()) { finish(State.UNAVAILABLE); return; }
+        if (submittedList != null && !CourseChecks.canReviewReturnedList(provider, assignmentKey, submittedList.prior(),
+                submittedList.started(), System.currentTimeMillis())) { finish(State.UNAVAILABLE); return; }
         long now = SystemClock.elapsedRealtime();
         if (now - started > (assignmentKey == null ? 240_000L : 20_000L)) {
             finish(checked > 0 ? State.PARTIAL : State.UNAVAILABLE);
@@ -475,12 +507,20 @@ final class CourseDiscovery {
         if (targeted && !refreshingEntry && !receiptFromFirstPage) {
             String previous = data.optString("previous");
             if (!previous.isEmpty() || data.optBoolean("earlier")) {
-                if (!receiptPage(previous)) finish(State.UNAVAILABLE);
+                if (!receiptPage(view.getUrl(), previous)) finish(State.UNAVAILABLE);
                 return;
             }
             receiptFromFirstPage = true;
             assignmentPages.clear();
             assignmentPages.add(view.getUrl());
+        }
+        if (submittedList != null) {
+            receiptPages.add(data);
+            submittedListReceipt = CourseChecks.submittedAfterPagination(provider, assignmentKey, submittedList.prior(),
+                    receiptPages, submittedList.started(), System.currentTimeMillis());
+            if (submittedListReceipt != null) finish(State.READY);
+            else if (receiptPages.size() >= 10 || !receiptPage(view.getUrl(), data.optString("next"))) finish(State.UNAVAILABLE);
+            return;
         }
         boolean includeOpen = !targeted && !courseStatusOnly();
         CourseSync.readAssignments(context, provider, data, targeted ? "" : courses.get(courseIndex).title(),
@@ -527,7 +567,7 @@ final class CourseDiscovery {
                     CourseLinks.assignmentMatch(assignmentKey, key) == 2)
                     || entryMatches.size() == 1 ? State.READY : State.UNAVAILABLE);
             else if (next.isEmpty()) finishReceipt();
-            else if (!receiptPage(next)) finish(State.UNAVAILABLE);
+            else if (!receiptPage(view.getUrl(), next)) finish(State.UNAVAILABLE);
             return;
         }
         if (!next.isEmpty()) {
@@ -554,8 +594,8 @@ final class CourseDiscovery {
         }
     }
 
-    private boolean receiptPage(String address) {
-        if (assignmentPages.size() >= 10 || !CourseLinks.sameAssignmentList(view.getUrl(), address)
+    private boolean receiptPage(String current, String address) {
+        if (assignmentPages.size() >= 10 || !CourseLinks.sameAssignmentList(current, address)
                 || !provider.accepts(address) || !assignmentPages.add(address)) return false;
         navigate(address, Step.ASSIGNMENTS);
         return true;

@@ -216,29 +216,44 @@ public final class CourseChecks {
     /** Checks the first course document reached by an explicit submission. */
     public static Receipt submittedAfterNavigation(CourseLinks.Provider provider, String assignment, Receipt prior,
                                                    JSONObject proof, boolean detail, SubmissionStart started, long now) {
+        if (proof == null) return null;
+        if (!detail) return submittedAfterPagination(provider, assignment, prior, List.of(proof), started, now);
         long sentAt = started.sentAt();
-        if (provider == null || assignment == null || proof == null || sentAt <= 0 || sentAt > now || now - sentAt >= 20_000) return null;
+        if (!recentSubmission(provider, assignment, started, now)) return null;
         var atClick = started.priorStatus();
         if (matchesSubmissionDocument(provider, assignment, started.document(), atClick)) {
             if (atClick.optBoolean("conflicting")) return null;
             var status = receiptStatus(atClick.optString("status"));
             if (status != null) prior = new Receipt(status, sentAt);
         }
-        boolean freshOpen = prior != null && prior.checkedAt() <= sentAt && sentAt - prior.checkedAt() <= 300_000
-                && (prior.status() == Status.PENDING || prior.reopens());
-        Receipt returned;
-        if (detail) {
-            var status = proof.optJSONObject("receipt");
-            boolean explicit = status != null && status.optBoolean("explicitSubmit")
-                    && (prior == null || prior.status() != Status.SUBMITTED && prior.status() != Status.CLOSED);
-            if (!freshOpen && !explicit) return null;
-            returned = detailReceipt(provider, assignment, proof, now);
-        } else {
-            long capturedAt = proof.optLong("capturedAt");
-            if (!freshOpen || capturedAt < sentAt || capturedAt > now) return null;
-            returned = submittedOnReturnedList(provider, assignment, proof, capturedAt, now);
+        var status = proof.optJSONObject("receipt");
+        boolean explicit = status != null && status.optBoolean("explicitSubmit")
+                && (prior == null || prior.status() != Status.SUBMITTED && prior.status() != Status.CLOSED);
+        if (!recentlyOpen(prior, sentAt) && !explicit) return null;
+        var returned = detailReceipt(provider, assignment, proof, now);
+        return returned != null && returned.status() == Status.SUBMITTED ? returned : null;
+    }
+
+    public static boolean canReviewReturnedList(CourseLinks.Provider provider, String assignment, Receipt prior,
+                                               SubmissionStart started, long now) {
+        if (!recentSubmission(provider, assignment, started, now)) return false;
+        var atClick = started.priorStatus();
+        if (matchesSubmissionDocument(provider, assignment, started.document(), atClick)) {
+            if (atClick.optBoolean("conflicting")) return false;
+            var status = receiptStatus(atClick.optString("status"));
+            if (status != null) return status == Status.PENDING || status == Status.MAKEUP || status == Status.RETRY;
         }
-        return returned != null && returned.status() == Status.SUBMITTED && returned.checkedAt() >= sentAt ? returned : null;
+        return recentlyOpen(prior, started.sentAt());
+    }
+
+    private static boolean recentSubmission(CourseLinks.Provider provider, String assignment, SubmissionStart started, long now) {
+        long sentAt = started.sentAt();
+        return provider != null && assignment != null && sentAt > 0 && sentAt <= now && now - sentAt < 20_000;
+    }
+
+    private static boolean recentlyOpen(Receipt receipt, long sentAt) {
+        return receipt != null && receipt.checkedAt() <= sentAt && sentAt - receipt.checkedAt() <= 300_000
+                && (receipt.status() == Status.PENDING || receipt.reopens());
     }
 
     private static boolean matchesSubmissionDocument(CourseLinks.Provider provider, String assignment, String document, JSONObject sample) {
@@ -253,41 +268,54 @@ public final class CourseChecks {
                 && java.net.URI.create(document).getPath().equals(java.net.URI.create(page).getPath());
     }
 
-    private static Receipt submittedOnReturnedList(CourseLinks.Provider provider, String assignment, JSONObject page, long capturedAt, long now) {
-        String list = page.optString("page");
-        if (!provider.accepts(list) || !CourseLinks.assignmentListFor(assignment, list) || page.optBoolean("unresolvedPending")) return null;
-        var rows = CourseBackfill.page(provider, page, page.optString("course"), capturedAt);
-        if (rows == null || rows.isEmpty() || page.optInt("inspected") <= 0) return null;
-        var completed = submissionKeys(provider, page, "completed");
-        var explicit = submissionKeys(provider, page, "explicitCompleted");
-        var pending = submissionKeys(provider, page, "pendingConflicts");
-        if (completed == null || explicit == null || pending == null) return null;
+    /** Additional pages can confirm an exact answer while retaining conflicting states seen earlier in the same list. */
+    public static Receipt submittedAfterPagination(CourseLinks.Provider provider, String assignment, Receipt prior,
+                                                   List<JSONObject> pages, SubmissionStart started, long now) {
+        if (pages.isEmpty() || pages.size() > 10 || !canReviewReturnedList(provider, assignment, prior, started, now)) return null;
+        var firstPage = pages.get(0);
+        String first = firstPage.optString("page");
+        var rows = new ArrayList<CourseBackfill.Work>();
+        var completed = new HashSet<String>();
+        var explicit = new HashSet<String>();
+        var pending = new HashSet<String>();
         var submitted = new HashSet<String>();
-        for (var row : rows) {
-            if (!CourseLinks.assignmentListFor(row.key(), list)) return null;
-            if (row.submitted()) submitted.add(row.key());
-            if (CourseBackfill.openStatus(row.status())) pending.add(row.key());
+        for (var page : pages) {
+            String list = page.optString("page");
+            long capturedAt = page.optLong("capturedAt");
+            if (capturedAt < started.sentAt() || capturedAt > now || !provider.accepts(list)
+                    || !CourseLinks.assignmentListFor(assignment, list) || !CourseLinks.sameAssignmentList(first, list)
+                    || page.optBoolean("unresolvedPending")) return null;
+            var work = CourseBackfill.page(provider, page, page.optString("course"), capturedAt);
+            if (work == null || work.isEmpty() && !page.optBoolean("empty") || !work.isEmpty() && page.optInt("inspected") <= 0
+                    || !submissionKeys(provider, page, "completed", completed)
+                    || !submissionKeys(provider, page, "explicitCompleted", explicit)
+                    || !submissionKeys(provider, page, "pendingConflicts", pending)) return null;
+            for (var row : work) {
+                if (!CourseLinks.assignmentListFor(row.key(), list)) return null;
+                if (row.submitted()) submitted.add(row.key());
+                if (CourseBackfill.openStatus(row.status())) pending.add(row.key());
+            }
+            rows.addAll(work);
         }
         explicit.retainAll(submitted);
-        boolean complete = !page.optBoolean("more") && !page.optBoolean("earlier")
-                && page.optInt("skipped") == 0 && page.optString("next").isEmpty();
+        boolean complete = pages.size() == 1 && firstPage.optInt("inspected") > 0 && !firstPage.optBoolean("more")
+                && !firstPage.optBoolean("earlier") && firstPage.optInt("skipped") == 0 && firstPage.optString("next").isEmpty();
         // An incomplete list can only prove a visible, exact answer identity.
         var observed = CourseSubmission.from(completed, explicit, pending, complete, true, rows);
         if (!observed.matches(assignment)) return null;
-        return targetedReceipt(provider, assignment, CourseSubmission.Status.SUBMITTED, List.of(page), now);
+        return targetedReceipt(provider, assignment, CourseSubmission.Status.SUBMITTED, pages, now);
     }
 
-    private static Set<String> submissionKeys(CourseLinks.Provider provider, JSONObject page, String field) {
+    private static boolean submissionKeys(CourseLinks.Provider provider, JSONObject page, String field, Set<String> keys) {
         var values = page.optJSONArray(field);
-        if (values == null || values.length() > 300) return null;
-        var keys = new HashSet<String>();
+        if (values == null || values.length() > 300) return false;
         for (int index = 0; index < values.length(); index++) {
             String address = values.optString(index);
             String key = provider.accepts(address) ? CourseLinks.assignmentKey(address) : null;
-            if (key == null) return null;
+            if (key == null) return false;
             keys.add(key);
         }
-        return keys;
+        return true;
     }
 
     public static Receipt targetedReceipt(CourseLinks.Provider provider, String key, CourseSubmission.Status verified,
