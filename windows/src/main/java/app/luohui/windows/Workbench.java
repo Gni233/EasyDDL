@@ -2179,6 +2179,13 @@ public final class Workbench {
             intakePage.hint(AppNotice.itemRuleExample(applicationNotices.bindings()));
         }));
         tools.add(new IntakePage.Shortcut("记忆", () -> instructionMemory(() -> refreshIntakeGuidance(context))));
+        tools.add(new IntakePage.Shortcut("填入示例", () -> {
+            if (!intakePage.text().isBlank()) {
+                intakePage.feedback("输入框已有草稿。", false);
+                return;
+            }
+            intakePage.fill(InstructionPlan.INTAKE_EXAMPLE);
+        }));
         if (discussed != null) tools.add(new IntakePage.Shortcut(AgendaItemQuery.resumeLabel(title(discussed)), () -> {
             if (!previous.equals(inbox.recentlyDiscussed()) || discussedItem(previous) == null) {
                 refreshIntakeGuidance(context);
@@ -7212,9 +7219,10 @@ public final class Workbench {
 
     private void addDetailReminder(JPanel pane, Item item) {
         if (item.done() || dateUnconfirmed(item)) return;
-        Long reminderAt = inbox.reminderAt(item, itemRoster);
-        if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
-            var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + date(reminderAt), 12, MUTED, false);
+        long now = System.currentTimeMillis();
+        var times = inbox.reminderTimes(item, itemRoster).stream().filter(at -> at > now).map(this::date).toList();
+        if (!times.isEmpty()) {
+            var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + String.join("、", times), 12, MUTED, false);
             reminder.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
             add(pane, reminder, 6);
         } else if (Integer.valueOf(0).equals(item.reminderOverride())) {

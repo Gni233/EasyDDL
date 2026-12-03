@@ -53,6 +53,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.ReminderSchedule;
+import app.luohui.core.ReminderProgress;
 import app.luohui.core.IntakeConnections;
 import app.luohui.core.Intake.Kind;
 import app.luohui.core.Intake.Rule;
@@ -2535,35 +2536,53 @@ final class DesktopInbox {
     List<Item> dueReminders(long now) throws IOException {
         boolean scoped = itemRules.hasReminderRules();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
-        var due = new java.util.LinkedHashMap<Long, Item>();
+        var progress = ReminderProgress.read(directory(), now);
+        var single = new java.util.LinkedHashMap<Long, Item>();
+        var multiple = new ArrayList<Item>();
         for (var item : items) {
             if (item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null || !visible(item)
                     || item.general.status().sourceClosed()
                     || item.reminderOverride == null && !scoped && rule.reminderHours() == 0) continue;
             Long deadline = exactDeadline(item, roster);
             if (deadline == null || deadline <= now || Objects.equals(item.remindedFor, deadline)) continue;
-            Long at = reminderAt(item, roster, deadline);
-            if (at != null && now >= at) due.put(item.id, withReminder(item, deadline));
+            var leads = reminderLeads(item, roster, deadline);
+            Long at = ReminderSchedule.pending(deadline, leads, progress.through(item.id, deadline), now);
+            if (at == null || now < at) continue;
+            var reminder = withReminder(item, deadline);
+            if (leads.size() > 1) {
+                progress.record(item.id, deadline, at);
+                multiple.add(reminder);
+            } else single.put(item.id, reminder);
         }
-        if (due.isEmpty()) return List.of();
-        List<Item> checked = items.stream().map(item -> due.getOrDefault(item.id, item)).toList();
-        commit(checked, rule, feeds, nextId);
-        return List.copyOf(due.values());
+        if (!single.isEmpty()) {
+            List<Item> checked = items.stream().map(item -> single.getOrDefault(item.id, item)).toList();
+            commit(checked, rule, feeds, nextId);
+        }
+        if (!multiple.isEmpty()) {
+            try { progress.save(now); }
+            catch (IOException unavailable) {
+                if (single.isEmpty()) throw unavailable;
+                return List.copyOf(single.values());
+            }
+        }
+        multiple.addAll(single.values());
+        return multiple;
     }
 
-    Long reminderAt(Item item, CourseRoster roster) {
-        return reminderAt(item, roster, exactDeadline(item, roster));
+    List<Long> reminderTimes(Item item, CourseRoster roster) {
+        Long deadline = exactDeadline(item, roster);
+        return ReminderSchedule.times(deadline, reminderLeads(item, roster, deadline));
     }
 
-    private Long reminderAt(Item item, CourseRoster roster, Long deadline) {
-        if (deadline == null || item.general.allDay() != null) return null;
-        if (item.reminderOverride != null) return ReminderSchedule.at(deadline, item.reminderOverride);
+    private List<Integer> reminderLeads(Item item, CourseRoster roster, Long deadline) {
+        if (deadline == null || item.general.allDay() != null) return List.of();
+        if (item.reminderOverride != null) return List.of(item.reminderOverride);
         int minutes = rule.reminderHours() * 60;
         if (itemRules.hasReminderRules()) {
             var date = Instant.ofEpochMilli(deadline).atZone(zone).toLocalDate();
-            minutes = itemRules.reminderMinutes(itemFacts(item, roster, date), minutes);
+            return itemRules.reminderLeads(itemFacts(item, roster, date), minutes);
         }
-        return ReminderSchedule.at(deadline, minutes);
+        return List.of(minutes);
     }
 
     private static Item withReminder(Item item, long deadline) {

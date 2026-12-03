@@ -33,6 +33,7 @@ public final class SyncState {
     private static final int FORMAT_WITH_APPLICATION_DEADLINE_MARKERS = 15;
     private static final int FORMAT_WITH_DEADLINE_REGISTERS = 16;
     private static final int FORMAT_WITH_COURSE_OUTCOMES = 17;
+    private static final int FORMAT_WITH_EXTENDED_ITEM_RULES = 18;
     private static final int MAX_ITEMS = 15_000;
     private static final int MAX_SAVED_QUERY_RECORDS = 4096;
     private static final long MAX_CLOCK = 9_000_000_000_000_000L;
@@ -597,6 +598,8 @@ public final class SyncState {
     }
 
     JSONObject encode() throws Exception {
+        boolean extendedRules = extendedRules(itemRules);
+        if (extendedRules && !courseOutcomes) return withCourseOutcomes().encode();
         var entries = new JSONArray();
         boolean hasReceipts = false;
         for (var entry : new TreeMap<>(rows).entrySet()) {
@@ -649,6 +652,7 @@ public final class SyncState {
         if (itemRules != null && itemRules.value.hasApplicationDeadlineMarkers()) format = FORMAT_WITH_APPLICATION_DEADLINE_MARKERS;
         if (deadlineRegisters) format = FORMAT_WITH_DEADLINE_REGISTERS;
         if (courseOutcomes) format = FORMAT_WITH_COURSE_OUTCOMES;
+        if (extendedRules) format = FORMAT_WITH_EXTENDED_ITEM_RULES;
         var data = new JSONObject().put("format", format)
                 .put("clock", clock).put("items", entries);
         if (!cutoffLabels.isEmpty()) data.put("cutoffLabels", HomeworkTiming.encodeLabels(cutoffLabels));
@@ -691,7 +695,7 @@ public final class SyncState {
 
     static SyncState decode(JSONObject data) throws Exception {
         int format = data.getInt("format");
-        if (format > FORMAT_WITH_COURSE_OUTCOMES) throw new NewerVersion();
+        if (format > FORMAT_WITH_EXTENDED_ITEM_RULES) throw new NewerVersion();
         if (format < FORMAT) throw new IllegalArgumentException("同步格式版本不受支持。");
         boolean independent = format >= FORMAT_WITH_DEADLINE_REGISTERS;
         boolean officialCourses = format >= FORMAT_WITH_COURSE_OUTCOMES;
@@ -781,6 +785,9 @@ public final class SyncState {
         }
         var itemRules = data.has("rules") ? readField(data, "rules", clock,
                 array -> ItemRules.response(array.getJSONObject(2).toString())) : null;
+        if ((format == FORMAT_WITH_EXTENDED_ITEM_RULES) != extendedRules(itemRules)) {
+            throw new IllegalArgumentException("同步格式与数据不匹配。");
+        }
         boolean hasOriginalText = itemRules != null && itemRules.value.hasOriginalTextRules();
         boolean hasApplicationDeadline = itemRules != null && itemRules.value.hasApplicationDeadlineMarkers();
         if (format <= FORMAT_WITH_APPLICATION_DEADLINE_MARKERS
@@ -789,6 +796,10 @@ public final class SyncState {
             throw new IllegalArgumentException("同步格式与数据不匹配。");
         }
         return new SyncState(clock, rows, intake, itemRules, defaults, aliases, queries, websites, cutoffLabels, independent, officialCourses);
+    }
+
+    private static boolean extendedRules(Field<ItemRules> field) {
+        return field != null && (field.value.hasMultipleReminderRules() || field.value.hasChapterTitleRules());
     }
 
     private static Row readRow(JSONObject row, long clock, int format, boolean independent, boolean officialCourses) throws Exception {

@@ -57,8 +57,21 @@ final class IntakePage extends JPanel {
             g.setFont(getFont());
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             String placeholder = context != null && context.target() != null ? "写下新的截止时间"
-                    : context != null && context.scope() != null ? "继续问这项事项" : "写下你想汇入或处理的信息";
-            g.drawString(placeholder, getInsets().left, getInsets().top + g.getFontMetrics().getAscent());
+                    : context != null && context.scope() != null ? "继续问这项事项" : app.luohui.core.InstructionPlan.INTAKE_EXAMPLE;
+            var insets = getInsets();
+            int width = getWidth() - insets.left - insets.right;
+            if (width > 0) {
+                var text = new java.text.AttributedString(placeholder);
+                text.addAttribute(java.awt.font.TextAttribute.FONT, getFont());
+                var lines = new java.awt.font.LineBreakMeasurer(text.getIterator(), g.getFontRenderContext());
+                float y = insets.top;
+                while (lines.getPosition() < placeholder.length()) {
+                    var line = lines.nextLayout(width);
+                    y += line.getAscent();
+                    line.draw(g, insets.left, y);
+                    y += line.getDescent() + line.getLeading();
+                }
+            }
             g.dispose();
         }
     };
@@ -172,6 +185,7 @@ final class IntakePage extends JPanel {
             feedback("", false);
         }
         context = next;
+        editor.getAccessibleContext().setAccessibleDescription(next.general() ? app.luohui.core.InstructionPlan.INTAKE_EXAMPLE : null);
         title.setText(display);
         title.setToolTipText(next.general() ? null : display);
         editor.repaint();

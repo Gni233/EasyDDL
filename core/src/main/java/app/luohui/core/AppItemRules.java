@@ -380,7 +380,7 @@ final class AppItemRules {
                 var priorReminder = reminder == null ? rule.reminderMinutes() : null;
                 if (!priorTitle.isEmpty() || priorPriority != null || priorReminder != null) {
                     rows.add(new ItemRules.Rule(rule.kind(), null, rule.contains(), null, priorTitle, priorPriority, "", priorReminder,
-                            null, rule.originalText()));
+                            null, rule.originalText(), priorReminder == null ? List.of() : rule.reminderOffsets()));
                 }
             } else rows.add(rule);
         }
@@ -457,6 +457,7 @@ final class AppItemRules {
                 || hasTitle != (action == Action.TITLE) || hasPriority != (action == Action.PRIORITY) || hasReminder != (action == Action.REMINDER)) {
             throw originalScopeError();
         }
+        if (!rule.reminderOffsets().isEmpty()) throw new IllegalArgumentException("请将多次提醒设为按事项类型生效的规则。");
         var scoped = current.forApplication(request.identity);
         var reminder = hasReminder ? new AgendaReminder(rule.reminderMinutes(), scope.kind) : null;
         return bind(request, current, edit(scoped, scope, hasTitle ? rule.title() : null, rule.priority(), reminder));

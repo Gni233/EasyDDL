@@ -2325,7 +2325,7 @@ public final class MainActivity extends Activity {
         var card = ui.panel(ui.colors.surface());
         var config = getResources().getConfiguration();
         boolean compact = config.screenWidthDp < 360 || config.fontScale >= 1.3f;
-        var input = field("例如：查看本周作业", intakeDraft, compact ? 2 : 3);
+        var input = field(InstructionPlan.INTAKE_EXAMPLE, intakeDraft, compact ? 4 : 3);
         input.setContentDescription("汇入需求");
         input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 10));
         input.setPaddingRelative(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
@@ -2388,6 +2388,11 @@ public final class MainActivity extends Activity {
         prefix.setContentDescription("汇入 · 事项规则");
         options.addView(prefix);
         ui.marginButton(options, ui.button("记忆", false, () -> instructionMemory(() -> render(true))));
+        ui.marginButton(options, ui.button("填入示例", false, () -> {
+            if (input.length() != 0) { toast("输入框已有草稿。"); return; }
+            input.setText(InstructionPlan.INTAKE_EXAMPLE);
+            input.setSelection(input.length());
+        }));
         ui.add(body, options, 7);
         var tools = ui.row();
         ui.weight(tools, ui.button("导入文字或链接", false, () -> {
@@ -2499,7 +2504,7 @@ public final class MainActivity extends Activity {
         LinearLayout content = dialogContent();
         if (target != null) ui.add(content, ui.text(target.title(), 15, ui.colors.ink(), true), 0);
         else if (item != null) ui.add(content, ui.text(title(item), 15, ui.colors.ink(), true), 0);
-        String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? "例如：最近有什么变化？" : DeadlineEdit.HINT;
+        String example = scope != null ? AgendaItemQuery.CONTINUE_HINT : target == null ? InstructionPlan.INTAKE_EXAMPLE : DeadlineEdit.HINT;
         EditText input = field(example, initial, 3);
         input.setSelection(input.length());
         int limit = target == null ? 1000 : 200;
@@ -4318,10 +4323,12 @@ public final class MainActivity extends Activity {
 
     private void addDetailReminder(LinearLayout body, InboxStore.Entry entry) {
         if (entry.done() || dateUnconfirmed(entry)) return;
-        Long reminderAt = store.reminderAt(entry, preferences.reminderSettings(), itemRoster);
-        if (reminderAt != null && reminderAt > System.currentTimeMillis()) {
+        long now = System.currentTimeMillis();
+        var times = store.reminderTimes(entry, preferences.reminderSettings(), itemRoster).stream()
+                .filter(at -> at > now).map(Reminders::date).collect(java.util.stream.Collectors.toList());
+        if (!times.isEmpty()) {
             String label = entry.demo() ? "示例提醒  " : "提醒时间  ";
-            ui.add(body, ui.text(label + Reminders.date(reminderAt), 12, ui.colors.muted(), false), 4);
+            ui.add(body, ui.text(label + String.join("、", times), 12, ui.colors.muted(), false), 4);
         } else if (Integer.valueOf(0).equals(entry.reminderOverride())) {
             ui.add(body, ui.text("此事项的时间提醒已关闭", 12, ui.colors.muted(), false), 4);
         }

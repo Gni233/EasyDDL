@@ -22,8 +22,10 @@ import java.util.regex.Pattern;
 
 public record ItemRules(List<ItemRules.Rule> rules) {
     public static final String REMOVE_ACTION = "移除一条";
-    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "application", "originalText");
-    private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind)\\}");
+    private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "reminderOffsets", "application", "originalText");
+    private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind|chapter|content)\\}");
+    private static final Pattern CHAPTER = Pattern.compile("第\\s*(?:\\d+|[〇零一二两三四五六七八九十百]+)\\s*(?:章(?:\\s*第\\s*\\d+\\s*节)?|节|单元)");
+    private static final String CHAPTER_TITLE = "{course}:{chapter}\\{content}";
     private static final int LIMIT = 12;
     private static final String GUIDANCE = """
             Translate the user's requested recurring item behavior into the app's supported rules.
@@ -36,7 +38,11 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             in HOMEWORK, EVENT, REFERENCE, or OTHER notices), and reminderMinutes (integer 0 to 10080; 0 turns off deadline reminders for matching items).
             Include at least one action per rule. A deadlineMarker requires an explicit supported kind, without a timing condition.
             For non-homework items the marker starts a field or clause. The app reads the date directly after it.
-            Convert hours to minutes for reminderMinutes. An omitted reminderMinutes has no effect on the reminder setting.
+            Convert hours to minutes. For multiple advance alerts use reminderOffsets (up to 8 distinct positive integer minute values, 1 to 10080)
+            instead of reminderMinutes. An omitted reminder setting has no effect.
+            Homework titles may use {chapter} and {content} to format a supplied chapter and the remaining original title.
+            For 作业标题采用“学科:章次\\内容” use {"kind":"HOMEWORK","title":"{course}:{chapter}\\\\{content}"}.
+            For 所有作业提前24小时和2小时都提醒一次 use {"kind":"HOMEWORK","reminderOffsets":[1440,120]}.
             Use only these fields. Later matching rules override earlier rules for the same action. Use at most 12 rules.
             For 所有标题采用学科：作业的格式 in the context of assignments use {"kind":"HOMEWORK","title":"{course}：{title}"}.
             For 把微信里的报名放前面 add {"kind":"EVENT","source":"WECHAT","priority":"HIGH"}.
@@ -94,8 +100,11 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             }
         }
     }
-    public record Display(String title, Priority priority, Integer reminderMinutes) {
-        public Display(String title, Priority priority) { this(title, priority, null); }
+    public record Display(String title, Priority priority, Integer reminderMinutes, List<Integer> reminders) {
+        public Display(String title, Priority priority) { this(title, priority, null, List.of()); }
+        public Display(String title, Priority priority, Integer reminderMinutes) {
+            this(title, priority, reminderMinutes, reminderMinutes == null ? List.of() : List.of(reminderMinutes));
+        }
     }
     public record DeadlineMarker(Source source, String text) {}
 
@@ -136,7 +145,12 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     }
 
     public record Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
-                       String deadlineMarker, Integer reminderMinutes, AgendaSource application, OriginalText originalText) {
+                       String deadlineMarker, Integer reminderMinutes, AgendaSource application, OriginalText originalText,
+                       List<Integer> reminderOffsets) {
+        public Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
+                    String deadlineMarker, Integer reminderMinutes, AgendaSource application, OriginalText originalText) {
+            this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, application, originalText, List.of());
+        }
         public Rule(Intake.Kind kind, Source source, String contains, Timing timing, String title, Priority priority,
                     String deadlineMarker, Integer reminderMinutes) {
             this(kind, source, contains, timing, title, priority, deadlineMarker, reminderMinutes, null, null);
@@ -148,6 +162,11 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         }
 
         public Rule {
+            if (!reminderOffsets.isEmpty()) {
+                reminderOffsets = ReminderSchedule.normalizeLeads(reminderOffsets);
+                reminderMinutes = reminderOffsets.get(0);
+                if (reminderOffsets.size() == 1) reminderOffsets = List.of();
+            }
             if (application == null && source == Source.APP || application != null && (source != Source.APP
                     || application.platform() != Source.APP || application.isApplicationIntent())) {
                 throw new IllegalArgumentException("应用事项规则需要明确的应用身份。");
@@ -163,6 +182,10 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                     throw new IllegalArgumentException("请输入原文中的截止提示语。");
                 }
             }
+        }
+
+        List<Integer> reminders() {
+            return !reminderOffsets.isEmpty() ? reminderOffsets : reminderMinutes == null ? List.of() : List.of(reminderMinutes);
         }
 
         boolean matches(Facts item) {
@@ -188,19 +211,21 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
         private Rule withApplication(AgendaSource target) {
             return new Rule(kind, target == null ? null : Source.APP, contains, timing, title, priority, deadlineMarker,
-                    reminderMinutes, target, originalText);
+                    reminderMinutes, target, originalText, reminderOffsets);
         }
 
         private Rule onlyActions(Set<ActionType> keep) {
             return new Rule(kind, source, contains, timing, keep.contains(ActionType.TITLE) ? title : "",
                     keep.contains(ActionType.PRIORITY) ? priority : null, keep.contains(ActionType.DEADLINE) ? deadlineMarker : "",
-                    keep.contains(ActionType.REMINDER) ? reminderMinutes : null, application, originalText);
+                    keep.contains(ActionType.REMINDER) ? reminderMinutes : null, application, originalText,
+                    keep.contains(ActionType.REMINDER) ? reminderOffsets : List.of());
         }
 
         private Rule addingActions(Rule more) {
             return new Rule(kind, source, contains, timing, more.title.isEmpty() ? title : more.title,
                     more.priority == null ? priority : more.priority, more.deadlineMarker.isEmpty() ? deadlineMarker : more.deadlineMarker,
-                    more.reminderMinutes == null ? reminderMinutes : more.reminderMinutes, application, originalText);
+                    more.reminderMinutes == null ? reminderMinutes : more.reminderMinutes, application, originalText,
+                    more.reminderMinutes == null ? reminderOffsets : more.reminderOffsets);
         }
 
         private String scopeLabel() {
@@ -236,7 +261,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (!title.isEmpty()) actions.add(new RuleAction(scope, label, ActionType.TITLE, title));
             if (priority != null) actions.add(new RuleAction(scope, label, ActionType.PRIORITY, priority.name()));
             if (!deadlineMarker.isEmpty()) actions.add(new RuleAction(scope, label, ActionType.DEADLINE, deadlineMarker));
-            if (reminderMinutes != null) actions.add(new RuleAction(scope, label, ActionType.REMINDER, reminderMinutes.toString()));
+            if (reminderMinutes != null) actions.add(new RuleAction(scope, label, ActionType.REMINDER,
+                    reminders().stream().map(String::valueOf).collect(Collectors.joining(","))));
             return actions;
         }
 
@@ -253,11 +279,13 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     private record RuleAction(RuleScope scope, String label, ActionType type, String value) {
         String description() {
             return switch (type) {
-                case TITLE -> "标题用 " + value.replace("{course}", "学科").replace("{title}", "原始标题")
+                case TITLE -> "标题用 " + value.replace("{course}", "学科").replace("{chapter}", "章次")
+                        .replace("{content}", "内容").replace("{title}", "原始标题")
                         .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别");
                 case PRIORITY -> "排序" + Priority.valueOf(value).label;
                 case DEADLINE -> "从「" + value + "」后识别截止日期";
-                case REMINDER -> ReminderSchedule.describe(Integer.parseInt(value));
+                case REMINDER -> ReminderSchedule.describe(java.util.Arrays.stream(value.split(",")).map(Integer::valueOf)
+                        .collect(Collectors.toList()));
             };
         }
 
@@ -335,19 +363,23 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public Display apply(Facts item) {
         String title = item.title;
         Priority priority = Priority.NORMAL;
-        Integer reminder = null;
+        Rule reminder = null;
         for (var rule : rules) if (rule.matches(item)) {
             if (!rule.title.isEmpty()) {
                 var formatted = format(item, rule.title);
                 if (formatted != null) title = formatted;
             }
             if (rule.priority != null) priority = rule.priority;
-            if (rule.reminderMinutes != null) reminder = rule.reminderMinutes;
+            if (rule.reminderMinutes != null) reminder = rule;
         }
-        return new Display(title, priority, reminder);
+        return reminder == null ? new Display(title, priority)
+                : new Display(title, priority, reminder.reminderMinutes, reminder.reminders());
     }
 
     public boolean hasReminderRules() { return rules.stream().anyMatch(rule -> rule.reminderMinutes != null); }
+    public boolean hasMultipleReminderRules() { return rules.stream().anyMatch(rule -> !rule.reminderOffsets.isEmpty()); }
+    boolean hasChapterTitleRules() { return rules.stream().anyMatch(rule ->
+            rule.title.contains("{chapter}") || rule.title.contains("{content}")); }
     public boolean hasApplicationRules() { return rules.stream().anyMatch(rule -> rule.application != null); }
     boolean hasOriginalTextRules() { return rules.stream().anyMatch(rule -> rule.originalText != null); }
     public boolean hasApplicationDeadlineMarkers() {
@@ -505,6 +537,12 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         return minutes;
     }
 
+    public List<Integer> reminderLeads(Facts item, int fallback) {
+        List<Integer> leads = List.of(fallback);
+        for (var rule : rules) if (rule.reminderMinutes != null && rule.matches(item)) leads = rule.reminders();
+        return leads;
+    }
+
     public List<DeadlineMarker> deadlineMarkers(Facts item) {
         return rules.stream().filter(rule -> rule.application == null && !rule.deadlineMarker.isEmpty() && rule.matches(item))
                 .map(rule -> new DeadlineMarker(rule.source, rule.deadlineMarker)).distinct().collect(java.util.stream.Collectors.toList());
@@ -531,6 +569,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             var uncoupled = title.substring(item.course.length()).replaceFirst("^[\\s:：·\\-]+", "").trim();
             if (!uncoupled.isEmpty()) title = uncoupled;
         }
+        String chapter = "";
+        String content = title;
+        if (template.contains("{chapter}") || template.contains("{content}")) {
+            var match = CHAPTER.matcher(title);
+            if (match.find()) {
+                chapter = match.group();
+                String rest = (title.substring(0, match.start()) + title.substring(match.end()))
+                        .replaceAll("^[\\s:：·\\\\()（）\\-]+|[\\s:：·\\\\()（）\\-]+$", "");
+                if (!rest.isBlank()) content = rest;
+                else template = template.replace("{chapter}\\", "");
+            } else template = template.replace("{chapter}\\", "");
+        }
         var slots = SLOT.matcher(template);
         var result = new StringBuffer();
         while (slots.find()) {
@@ -540,6 +590,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                         .collect(java.util.stream.Collectors.toList()));
                 case "date" -> item.date == null ? "" : item.date.toString();
                 case "kind" -> item.kind.label;
+                case "chapter" -> chapter;
+                case "content" -> content;
                 default -> title;
             };
             if (value.isBlank()) return null;
@@ -559,7 +611,8 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (!rule.title.isEmpty()) data.put("title", rule.title);
             if (rule.priority != null) data.put("priority", rule.priority.name());
             if (!rule.deadlineMarker.isEmpty()) data.put("deadlineMarker", rule.deadlineMarker);
-            if (rule.reminderMinutes != null) data.put("reminderMinutes", rule.reminderMinutes);
+            if (!rule.reminderOffsets.isEmpty()) data.put("reminderOffsets", new JSONArray(rule.reminderOffsets));
+            else if (rule.reminderMinutes != null) data.put("reminderMinutes", rule.reminderMinutes);
             if (rule.application != null) data.put("application", new JSONObject()
                     .put("key", rule.application.key()).put("label", rule.application.label()));
             if (rule.originalText != null) data.put("originalText", new JSONObject()
@@ -607,7 +660,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             String title = text(row, "title", 80);
             var priority = value(Priority.class, text(row, "priority", 12));
             String literals = SLOT.matcher(title).replaceAll("");
-            if (!title.isEmpty() && (!title.contains("{title}") || literals.contains("{") || literals.contains("}")
+            if (!title.isEmpty() && (!(title.contains("{title}") || title.contains("{content}")) || literals.contains("{") || literals.contains("}")
                     || literals.contains("<") || literals.contains(">"))) {
                 throw new IllegalArgumentException("标题模板需要保留原始标题，并使用可用字段。");
             }
@@ -615,6 +668,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             var timing = value(Timing.class, text(row, "timing", 12));
             String marker = text(row, "deadlineMarker", 24);
             Integer reminder = null;
+            var offsets = new ArrayList<Integer>();
             if (row.has("reminderMinutes")) {
                 Object value = row.get("reminderMinutes");
                 if (!(value instanceof Integer minutes) || minutes < 0 || minutes > ReminderSchedule.MAX_MINUTES) {
@@ -622,8 +676,20 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                 }
                 reminder = minutes;
             }
+            if (row.has("reminderOffsets")) {
+                var values = row.getJSONArray("reminderOffsets");
+                if (reminder != null || values.length() == 0 || values.length() > ReminderSchedule.MAX_LEADS) {
+                    throw new IllegalArgumentException("一次只能设置一套提前提醒时间。");
+                }
+                for (int index = 0; index < values.length(); index++) {
+                    if (!(values.get(index) instanceof Integer minutes)) throw new IllegalArgumentException("提醒时间需要填写整数分钟。");
+                    offsets.add(minutes);
+                }
+            }
             if (!marker.isEmpty()) validateMarker(kind, timing, marker);
-            if (title.isEmpty() && priority == null && marker.isEmpty() && reminder == null) throw new IllegalArgumentException("规则缺少可执行动作。");
+            if (title.isEmpty() && priority == null && marker.isEmpty() && reminder == null && offsets.isEmpty()) {
+                throw new IllegalArgumentException("规则缺少可执行动作。");
+            }
             var source = value(Source.class, text(row, "source", 12));
             var scope = row.has("application") ? row.getJSONObject("application") : null;
             var application = scope == null ? null : new AgendaSource(Source.APP, scope.getString("key"), scope.getString("label"));
@@ -635,7 +701,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
                 throw new IllegalArgumentException("组合原文条件需要绑定明确的应用。");
             }
             var rule = new Rule(kind, source,
-                    text(row, "contains", 40), timing, title, priority, marker, reminder, application, original);
+                    text(row, "contains", 40), timing, title, priority, marker, reminder, application, original, offsets);
             rules.remove(rule);
             rules.add(rule);
         }
@@ -669,26 +735,29 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     private static final Pattern LOCAL_CLEAR = Pattern.compile("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则[。!]?");
     private static final Pattern LOCAL_TITLE = Pattern.compile("(?:(?:我想|请)?把)?(?:所有|全部)?(作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
-            + "(?:学科|课程):(?:作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
+            + "(?:学科|课程):(?:(章次\\\\内容)|作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
     private static final Pattern LOCAL_MARKER = Pattern.compile("^(?:请|以后|今后)?\\s*(?:所有|全部)?\\s*"
             + "(?:(QQ|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*)?(作业|报名(?:通知|事项)?|资料(?:事项)?|其他(?:主题)?事项)\\s*(?:中|里)\\s*"
             + "(「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")\\s*(?:后面|之后|后)\\s*(?:就是|是|为)\\s*截止(?:日期|时间|时刻)[。.!！]?$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern LOCAL_REMINDER = Pattern.compile("^(?:请)?(?:以后|今后)?(?:所有|全部)?"
             + "(作业|报名(?:通知|事项)?|资料(?:事项)?)(.+?)[。！!？?]*$");
+    private static final Pattern MULTIPLE_LEADS = Pattern.compile("^提前(.+?)(?:都|各)?提醒(?:一次|我)?$");
 
     static boolean recognizesLocal(String instruction) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
         var title = LOCAL_TITLE.matcher(value);
-        return LOCAL_CLEAR.matcher(value).matches() || title.matches() && title.group(1) != null
+        return LOCAL_CLEAR.matcher(value).matches() || title.matches() && (title.group(1) != null || title.group(2) != null)
                 || LOCAL_MARKER.matcher(instruction.strip()).matches() || localReminder(value) != null;
     }
 
     public static ItemRules local(String instruction, ItemRules current) {
         String value = Intake.normalize(instruction).replaceAll("\\s+", "");
         if (LOCAL_CLEAR.matcher(value).matches()) return empty();
-        if (LOCAL_TITLE.matcher(value).matches()) {
-            return current.append(new Rule(Intake.Kind.HOMEWORK, null, "", null, "{course}：{title}", null, "", null));
+        var title = LOCAL_TITLE.matcher(value);
+        if (title.matches()) {
+            String template = title.group(2) == null ? "{course}：{title}" : CHAPTER_TITLE;
+            return current.append(new Rule(Intake.Kind.HOMEWORK, null, "", null, template, null, "", null));
         }
         var marker = LOCAL_MARKER.matcher(instruction.strip());
         if (marker.matches()) {
@@ -722,7 +791,21 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             case "报名" -> Intake.Kind.EVENT;
             default -> Intake.Kind.REFERENCE;
         };
-        var reminder = AgendaReminder.localItem(match.group(2), kind);
+        var durationRequest = match.group(2);
+        var multiple = MULTIPLE_LEADS.matcher(durationRequest);
+        if (multiple.matches()) {
+            var terms = multiple.group(1).split("(?:和|以及|及|与|或|、|,|，)");
+            if (terms.length > 1 && !durationRequest.contains("或")) {
+                var leads = new ArrayList<Integer>();
+                for (String term : terms) {
+                    var reminder = AgendaReminder.localItem("提前" + term + "提醒", kind);
+                    if (reminder == null || reminder.minutes() == null) return null;
+                    leads.add(reminder.minutes());
+                }
+                return new Rule(kind, null, "", null, "", null, "", null, null, null, leads);
+            }
+        }
+        var reminder = AgendaReminder.localItem(durationRequest, kind);
         return reminder == null || reminder.minutes() == null ? null
                 : new Rule(kind, null, "", null, "", null, "", reminder.minutes());
     }
@@ -833,18 +916,18 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         var before = previous.apply(item.before);
         var after = apply(item.after);
         boolean moved = !Objects.equals(item.before.date, item.after.date);
-        boolean reminded = item.reminderOverride == null && !Objects.equals(before.reminderMinutes, after.reminderMinutes);
+        boolean reminded = item.reminderOverride == null && !before.reminders.equals(after.reminders);
         boolean retitled = !before.title.equals(after.title);
         boolean reprioritized = before.priority != after.priority;
         if (!(moved || reminded || retitled || reprioritized)) return null;
         var lines = new ArrayList<String>();
         lines.add(retitled ? before.title + " → " + after.title : after.title);
         if (reprioritized) lines.add(before.priority.label + " → " + after.priority.label);
-        if (reminded) lines.add(reminderLabel(before.reminderMinutes) + " → " + reminderLabel(after.reminderMinutes));
+        if (reminded) lines.add(reminderLabel(before.reminders) + " → " + reminderLabel(after.reminders));
         if (moved) lines.add(dateLabel(item.before.date) + " → " + dateLabel(item.after.date));
         return String.join(" · ", lines);
     }
 
-    private static String reminderLabel(Integer value) { return value == null ? "默认提醒" : ReminderSchedule.describe(value); }
+    private static String reminderLabel(List<Integer> value) { return value.isEmpty() ? "默认提醒" : ReminderSchedule.describe(value); }
     private static String dateLabel(LocalDate day) { return day == null ? "日期待确认" : day.toString(); }
 }

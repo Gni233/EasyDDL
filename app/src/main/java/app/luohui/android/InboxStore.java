@@ -55,6 +55,7 @@ import app.luohui.core.CourseChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.CourseSubmission;
 import app.luohui.core.ReminderSchedule;
+import app.luohui.core.ReminderProgress;
 
 import android.content.ContentValues;
 import android.content.Context;
@@ -120,7 +121,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
         WorkDetail withoutDeadline() { return deadline == null ? this : new WorkDetail(overview, prompts, attachments, null); }
     }
-    record TimedReminder(Entry entry, long deadline, long at) {}
+    record TimedReminder(Entry entry, long deadline, long at, boolean repeated) {}
     record Result(long id, boolean added, boolean changed, List<AgendaSelection.Ref> refs) {
         static final Result IGNORED = new Result(-1, false, false);
         Result(long id, boolean added, boolean changed) { this(id, added, changed, List.of()); }
@@ -2074,9 +2075,11 @@ final class InboxStore extends SQLiteOpenHelper {
         return query(PENDING_REMINDERS, new String[]{Long.toString(now)}, "due ASC");
     }
 
-    Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) {
+    Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
+        var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+        boolean includeStored = settings.rules().hasReminderRules() || !progress.isEmpty();
         Long first = null;
-        if (!settings.rules().hasReminderRules()) {
+        if (!includeStored) {
             String fallback = Integer.toString(settings.defaultMinutes());
             try (Cursor cursor = getReadableDatabase().rawQuery("SELECT MIN(due - COALESCE(reminder_override, CAST(? AS INTEGER)) * 60000)"
                     + " FROM entries WHERE " + PENDING_REMINDERS + " AND COALESCE(reminder_override, CAST(? AS INTEGER)) > 0",
@@ -2084,17 +2087,18 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (cursor.moveToFirst() && !cursor.isNull(0)) first = cursor.getLong(0);
             }
         }
-        for (var entry : reminderCandidates(now, settings, settings.rules().hasReminderRules())) {
-            var due = pendingReminder(entry, now, settings, roster);
+        for (var entry : reminderCandidates(now, settings, includeStored)) {
+            var due = pendingReminder(entry, now, settings, roster, progress);
             if (due != null && (first == null || due.at() < first)) first = due.at();
         }
         return first;
     }
 
-    List<TimedReminder> dueReminders(long now, Preferences.ReminderSettings settings, CourseRoster roster) {
+    List<TimedReminder> dueReminders(long now, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
+        var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
         var due = new ArrayList<TimedReminder>();
         for (var entry : reminderCandidates(now, settings, true)) {
-            var reminder = pendingReminder(entry, now, settings, roster);
+            var reminder = pendingReminder(entry, now, settings, roster, progress);
             if (reminder != null && reminder.at() <= now) due.add(reminder);
         }
         return due;
@@ -2115,28 +2119,31 @@ final class InboxStore extends SQLiteOpenHelper {
         return candidates;
     }
 
-    private TimedReminder pendingReminder(Entry entry, long now, Preferences.ReminderSettings settings, CourseRoster roster) {
+    private TimedReminder pendingReminder(Entry entry, long now, Preferences.ReminderSettings settings, CourseRoster roster,
+                                          ReminderProgress progress) {
         if (entry == null || entry.done() || entry.demo() || entry.attention() && entry.correctedDeadline() == null
                 || entry.general().status().sourceClosed()) return null;
         Long deadline = exactDeadline(entry, settings.rules(), roster);
         if (deadline == null || deadline <= now || Objects.equals(deadline, entry.reminderSentFor())) return null;
-        Long at = reminderAt(entry, settings, roster, deadline);
-        return at == null ? null : new TimedReminder(entry, deadline, at);
+        var leads = reminderLeads(entry, settings, roster, deadline);
+        Long at = ReminderSchedule.pending(deadline, leads, progress.through(entry.id(), deadline), now);
+        return at == null ? null : new TimedReminder(entry, deadline, at, leads.size() > 1);
     }
 
-    Long reminderAt(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster) {
-        return reminderAt(entry, settings, roster, exactDeadline(entry, settings.rules(), roster));
+    List<Long> reminderTimes(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster) {
+        Long deadline = exactDeadline(entry, settings.rules(), roster);
+        return ReminderSchedule.times(deadline, reminderLeads(entry, settings, roster, deadline));
     }
 
-    private Long reminderAt(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster, Long deadline) {
-        if (deadline == null || entry.general().allDay() != null) return null;
-        if (entry.reminderOverride() != null) return ReminderSchedule.at(deadline, entry.reminderOverride());
+    private List<Integer> reminderLeads(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster, Long deadline) {
+        if (deadline == null || entry.general().allDay() != null) return List.of();
+        if (entry.reminderOverride() != null) return List.of(entry.reminderOverride());
         int minutes = settings.defaultMinutes();
         if (settings.rules().hasReminderRules()) {
             var date = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).toLocalDate();
-            minutes = settings.rules().reminderMinutes(itemFacts(entry, roster, date), minutes);
+            return settings.rules().reminderLeads(itemFacts(entry, roster, date), minutes);
         }
-        return ReminderSchedule.at(deadline, minutes);
+        return List.of(minutes);
     }
 
     Entry find(long id) {
@@ -3016,15 +3023,25 @@ final class InboxStore extends SQLiteOpenHelper {
         return getWritableDatabase().update("entries", values, query, params.toArray(new String[0])) == 1;
     }
 
-    boolean markReminded(TimedReminder reminder, Preferences.ReminderSettings settings, CourseRoster roster) {
-        if (reminder.entry().due() != null && reminder.entry().correctedDeadline() == null) return markReminded(reminder.entry());
+    boolean markReminded(TimedReminder reminder, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
+        if (!reminder.repeated() && reminder.entry().due() != null && reminder.entry().correctedDeadline() == null) {
+            return markReminded(reminder.entry());
+        }
         var database = getWritableDatabase();
         database.beginTransaction();
         try {
             long now = System.currentTimeMillis();
             String id = Long.toString(reminder.entry().id());
-            var current = pendingReminder(find(database, "id", id), now, settings, roster);
-            if (current == null || current.deadline() != reminder.deadline() || current.at() > now) return false;
+            var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+            var current = pendingReminder(find(database, "id", id), now, settings, roster, progress);
+            if (current == null || current.deadline() != reminder.deadline() || current.at() != reminder.at()
+                    || current.at() > now || current.repeated() != reminder.repeated()) return false;
+            if (current.repeated()) {
+                progress.record(current.entry().id(), current.deadline(), current.at());
+                progress.save(now);
+                database.setTransactionSuccessful();
+                return true;
+            }
             var values = new ContentValues();
             values.put("remind_sent_due", reminder.deadline());
             boolean saved = database.update("entries", values, "id = ?", new String[]{id}) == 1;

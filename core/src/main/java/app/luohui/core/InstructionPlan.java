@@ -21,7 +21,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static final String ITEMS_PREFIX = "事项规则：";
     public static final String TRY_EXAMPLE = "用示例汇入";
-    public static final String INTAKE_EXAMPLE = "汇入 QQ 和微信的报名和资料";
+    public static final String INTAKE_EXAMPLE = "汇入微信和QQ本学期所有作业通知，标题采用“学科:章次\\内容”；所有作业提前 24 小时和2小时都提醒一次。";
     public static final String APPROVAL_EXAMPLE = "已安装钉钉时，也可说「汇入钉钉的审批通知」。";
     public static final String CALENDAR_ADDRESS = "填写日历地址";
     public static final String CALENDAR_WAITING = "日历待填写 HTTPS 地址";
@@ -536,6 +536,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
         if (RememberedWebsite.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的网页范围。");
         if (RememberedGroup.referred(text)) throw new IllegalArgumentException("请用模型修改记忆中的群聊范围。");
+        var combined = knownIntakeAndItemRules(text, original, before);
+        if (combined != null) return combined;
         try { return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null, null); }
         catch (IllegalArgumentException item) {
             if (ITEM_WORDS.matcher(text).find()
@@ -554,6 +556,18 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         }
     }
 
+    private static InstructionPlan knownIntakeAndItemRules(String text, String original, Snapshot before) {
+        var parts = split(text).clauses;
+        if (parts.size() < 2 || !INTAKE_VERB.matcher(Intake.normalize(parts.get(0))).find()
+                || !parts.subList(1, parts.size()).stream().allMatch(ItemRules::recognizesLocal)) return null;
+        var items = before.items;
+        for (var clause : parts.subList(1, parts.size())) items = ItemRules.local(clause, items);
+        var base = local(parts.get(0), before);
+        if (base.intake == null || base.intake.stop() != null) return null;
+        return new InstructionPlan(base.before, base.intake, base.intakeText, items, original, base.website, base.group,
+                base.query, base.action, base.adjustment, base.memoryProposal, base.chatFilters, base.websiteCorrection, base.initialNamedChatIntake);
+    }
+
     public static InstructionPlan model(String name, String instruction, Snapshot before, Complete complete) throws Exception {
         return model(name, instruction, before, null, complete);
     }
@@ -568,6 +582,14 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (!itemHint && !text.equals(requestText)
                 && ApplicationIntake.initialConnectorRequests(text).stream().anyMatch(AppNotice.Request::namedChat)) {
             return local(original, before, previous);
+        }
+        if (!itemHint) {
+            try {
+                var combined = knownIntakeAndItemRules(text, original, before);
+                if (combined != null) return combined;
+            } catch (ModelConnection.SetupRequired needsModel) {
+                // The model can resolve source scopes that the local organizer cannot parse.
+            }
         }
         var resumed = addressFollowUp(text, before);
         if (resumed != null) return resumed;

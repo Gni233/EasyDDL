@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -93,14 +94,14 @@ public final class Reminders extends BroadcastReceiver {
                 CourseSyncJob.schedule(context);
                 WebFeedJob.schedule(context, false);
             }
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | IOException failure) {
             Log.w("Luohui", "Background scheduling failed: " + failure.getClass().getSimpleName());
         } finally {
             rescheduleAlarm(context);
         }
     }
 
-    private static void notifyDue(Context context) {
+    private static void notifyDue(Context context) throws IOException {
         var preferences = new Preferences(context);
         var settings = preferences.reminderSettings();
         if (!enabled(context)) return;
@@ -141,7 +142,7 @@ public final class Reminders extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             if (at == null) alarms.cancel(pending);
             else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1_000L, at), pending);
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | IOException failure) {
             Log.w("Luohui", "Reminder scheduling failed: " + failure.getClass().getSimpleName());
         }
     }
