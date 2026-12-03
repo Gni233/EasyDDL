@@ -452,7 +452,7 @@ final class Preferences {
         editor.putString("appNotices", AppNotice.encode(next.bindings())).putString("appNoticeNames", new JSONObject(next.names()).toString());
         for (var change : changes) if (change.after() == null) {
             String body = "appNoticeBody." + change.identity();
-            editor.remove(body).remove(body + ".scope").remove("appNoticeCheck." + change.identity());
+            editor.remove(body).remove(body + ".scope").remove(body + ".readable").remove("appNoticeCheck." + change.identity());
         }
         return true;
     }
@@ -472,7 +472,14 @@ final class Preferences {
     void recordNotification(Intake.Source source, long timestamp) {
         String key = "notification." + source.name();
         if (source == Intake.Source.APP) store.edit().putLong(key, timestamp).apply();
-        else saveStamp(key, NotificationReplay.scope(rule(), source), timestamp, true);
+        else {
+            String scope = NotificationReplay.scope(rule(), source);
+            synchronized (WEB_SETTINGS) {
+                if (!scope.isEmpty() && timestamp > scopedStamp(key, scope)) {
+                    store.edit().putLong(key, timestamp).putString(key + ".scope", scope).apply();
+                }
+            }
+        }
     }
 
     long lastNotificationBody(Intake.Source source, Intake.Rule rule) {
@@ -480,7 +487,7 @@ final class Preferences {
     }
 
     boolean recordNotificationBody(Intake.Source source, String scope, long timestamp, boolean readable) {
-        return saveStamp("notificationBody." + source.name(), scope, timestamp, readable);
+        return saveBodyStamp("notificationBody." + source.name(), scope, timestamp, readable);
     }
 
     private long scopedStamp(String key, String scope) {
@@ -489,11 +496,30 @@ final class Preferences {
         }
     }
 
-    private boolean saveStamp(String key, String scope, long timestamp, boolean readable) {
+    record NotificationBody(long latest, long lastReadAt) {
+        static final NotificationBody EMPTY = new NotificationBody(0, 0);
+    }
+
+    NotificationBody notificationBody(Intake.Source source, Intake.Rule rule) {
+        return scopedBody("notificationBody." + source.name(), NotificationReplay.scope(rule, source));
+    }
+
+    private NotificationBody scopedBody(String key, String scope) {
         synchronized (WEB_SETTINGS) {
             long previous = scopedStamp(key, scope);
-            if (scope.isEmpty() || timestamp <= 0 || timestamp <= Math.abs(previous)) return false;
-            store.edit().putLong(key, readable ? timestamp : -timestamp).putString(key + ".scope", scope).apply();
+            return previous == 0 ? NotificationBody.EMPTY
+                    : new NotificationBody(previous, Math.max(previous, store.getLong(key + ".readable", 0)));
+        }
+    }
+
+    private boolean saveBodyStamp(String key, String scope, long timestamp, boolean readable) {
+        if (scope.isEmpty() || timestamp <= 0) return false;
+        synchronized (WEB_SETTINGS) {
+            var previous = scopedBody(key, scope);
+            long lastRead = readable ? Math.max(timestamp, previous.lastReadAt()) : previous.lastReadAt();
+            long latest = timestamp > Math.abs(previous.latest()) ? (readable ? timestamp : -timestamp) : previous.latest();
+            if (latest == previous.latest() && lastRead == previous.lastReadAt()) return false;
+            store.edit().putLong(key, latest).putLong(key + ".readable", lastRead).putString(key + ".scope", scope).apply();
             return true;
         }
     }
@@ -504,10 +530,14 @@ final class Preferences {
     }
 
     long lastAppNoticeBody(NotificationReplay.NamedRequest review) {
-        return review == null ? 0 : scopedStamp("appNoticeBody." + review.named().identity(), review.scope());
+        return appNoticeBody(review).latest();
     }
 
-    record AppNoticeCheck(long at, long lastSuccessAt, int readable, boolean complete) {}
+    NotificationBody appNoticeBody(NotificationReplay.NamedRequest review) {
+        return review == null ? NotificationBody.EMPTY : scopedBody("appNoticeBody." + review.named().identity(), review.scope());
+    }
+
+    record AppNoticeCheck(long at, long lastBodyReadAt, int readable, boolean complete) {}
 
     NotificationReplay.NamedRequest appNoticeReview(AppNotice.Binding binding, long now) {
         var named = new SourceCoverage.Named(Intake.Source.APP, binding.identity(), binding.label());
@@ -517,10 +547,14 @@ final class Preferences {
     AppNoticeCheck appNoticeCheck(NotificationReplay.NamedRequest review) {
         if (review == null) return null;
         var parts = store.getString("appNoticeCheck." + review.named().identity(), "").split("\t", -1);
-        if (parts.length != 5 || !review.scope().equals(parts[0])) return null;
+        if (parts.length != 5) return null;
+        boolean legacy = review.scope().equals(parts[0]);
+        if (!legacy && !("body:" + review.scope()).equals(parts[0])) return null;
         try {
-            var check = new AppNoticeCheck(Long.parseLong(parts[1]), Long.parseLong(parts[2]), Integer.parseInt(parts[3]), "1".equals(parts[4]));
-            return check.at() > 0 && check.lastSuccessAt() >= 0 && check.lastSuccessAt() <= check.at() && check.readable() >= 0 ? check : null;
+            long at = Long.parseLong(parts[1]);
+            int readable = Integer.parseInt(parts[3]);
+            long body = legacy ? (readable > 0 ? at : 0) : Long.parseLong(parts[2]);
+            return at > 0 && body >= 0 && body <= at && readable >= 0 ? new AppNoticeCheck(at, body, readable, "1".equals(parts[4])) : null;
         } catch (NumberFormatException invalid) { return null; }
     }
 
@@ -529,15 +563,16 @@ final class Preferences {
             if (review == null || !capturing() || !review.matches(rule(), appNotices())) return;
             var previous = appNoticeCheck(review);
             long at = System.currentTimeMillis();
-            long success = complete ? at : previous == null ? 0 : previous.lastSuccessAt();
+            if (previous != null && previous.at() > at) return;
+            long body = readable > 0 ? at : previous == null ? 0 : previous.lastBodyReadAt();
             store.edit().putString("appNoticeCheck." + review.named().identity(),
-                    review.scope() + "\t" + at + "\t" + success + "\t" + readable + (complete ? "\t1" : "\t0")).apply();
+                    "body:" + review.scope() + "\t" + at + "\t" + body + "\t" + readable + (complete ? "\t1" : "\t0")).apply();
         }
     }
 
     boolean recordAppNoticeBody(AppNotice.Binding binding, long timestamp, boolean hasBody) {
         var review = appNoticeReview(binding, timestamp);
-        return review != null && saveStamp("appNoticeBody." + binding.identity(), review.scope(), timestamp, hasBody);
+        return review != null && saveBodyStamp("appNoticeBody." + binding.identity(), review.scope(), timestamp, hasBody);
     }
 
     private String homeworkPatternText = "";
