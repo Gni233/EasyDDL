@@ -52,6 +52,29 @@ public final class NotificationReplayCases {
         require(NotificationReplay.checkedApplication(path, second) == null, "a different application's check cannot enter this record");
         System.out.println("PASS application notification coverage survives restart and keeps exact scope, attempts, and body evidence");
 
+        var legacyApplication = path.resolve("application-notification-replay-" + named.key() + ".txt");
+        Files.writeString(legacyApplication, original.scope() + "\t103\tUNAVAILABLE\t0\t0\t100");
+        require(NotificationReplay.checkedApplication(path, original).equals(failed),
+                "the prior Windows application format retains its independent check and body evidence");
+        NotificationReplay.rememberApplicationBody(path, original, 110);
+        NotificationReplay.rememberApplicationBody(path, subset, 120);
+        var applicationLive = NotificationReplay.checkedApplication(path, original);
+        require(applicationLive.latest().equals(failed.latest()) && applicationLive.lastBodyReadAt() == 110
+                && NotificationReplay.checkedApplication(path, subset) == null,
+                "whole-application live coverage preserves older attempts and ignores narrower evidence");
+        NotificationReplay.rememberApplication(path, original, new NotificationReplay.Check(named.key(), 111,
+                NotificationReplay.Outcome.PARTIAL, new NotificationReplay.Count(1, 0)));
+        var partiallyRead = NotificationReplay.checkedApplication(path, original);
+        require(partiallyRead.latest().outcome() == NotificationReplay.Outcome.PARTIAL && partiallyRead.lastBodyReadAt() == 111,
+                "partial replay proves at least one read without marking a whole check complete");
+        NotificationReplay.rememberApplicationBody(path, second, 121);
+        var liveOnly = NotificationReplay.checkedApplication(path, second);
+        require(liveOnly.latest() == null && liveOnly.lastBodyReadAt() == 121
+                && NotificationReplay.checkedApplication(path, original).equals(partiallyRead)
+                && NotificationReplay.checkedApplication(path, next) == null,
+                "same-name apps and revised scopes cannot interfere with standalone live coverage");
+        System.out.println("PASS legacy Windows application records and current standalone live body evidence coexist");
+
         var source = Intake.Source.WECHAT;
         var scope = NotificationReplay.scope(rule, source);
         var legacy = path.resolve("notification-replay-wechat.txt");

@@ -2496,7 +2496,8 @@ public final class Workbench {
                 lines.add(notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
             }
         }
-        lines.add(SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+        lines.add(named.source() == Source.APP ? applicationReplayDetail(named)
+                : SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
         if (connectionLine >= 0) {
             showApplicationRecheck(named, lines, connectionLine, feedback, action);
             return;
@@ -2611,10 +2612,11 @@ public final class Workbench {
             } else {
                 var binding = applicationNotices.bindings().get(named.identity());
                 lines.set(0, binding == null ? "当前未汇入该应用通知。" : binding.scope().summary());
-                lines.set(retainedLine, SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date));
+                lines.set(retainedLine, applicationReplayDetail(named));
             }
             lines.set(connectionLine, notificationState.getText().lines().findFirst().orElse("系统通知暂未接入"));
-            summary.setText(String.join("\n", lines) + "\n\n" + message);
+            String detail = String.join("\n", lines);
+            summary.setText(lines.get(retainedLine).lines().anyMatch(message::equals) ? detail : detail + "\n\n" + message);
             summary.setCaretPosition(0);
             if (caption != null) run.setText(caption);
             run.setEnabled(caption != null);
@@ -2847,25 +2849,14 @@ public final class Workbench {
         for (var app : apps.values().stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label)).toList()) {
             var named = new SourceCoverage.Named(Source.APP, app.identity(), app.label());
             var requested = NotificationReplay.NamedRequest.begin(named, rule, apps, now);
-            var live = applicationReadAt.get(app.identity());
-            long read = live != null && requested != null && requested.scope().equals(live.scope()) ? live.at() : 0;
-            var saved = NotificationReplay.checkedApplication(inbox.directory(), requested);
+            var saved = applicationCoverage(requested);
             var check = saved == null ? null : saved.latest();
+            long read = saved == null ? 0 : saved.lastBodyReadAt();
             long attempt = check == null ? read : Math.max(read, check.at());
-            long success = saved == null ? read : Math.max(read, saved.lastBodyReadAt());
-            var health = notificationHealth(success > 0 && success >= attempt);
-            String status = notificationStatusLine();
-            if (notificationReady() && check != null && check.at() >= read) {
-                if (check.outcome() != NotificationReplay.Outcome.CHECKED) health = SourceStatisticsWindow.Health.ATTENTION;
-                else if (check.count().readable() == 0) {
-                    health = SourceStatisticsWindow.Health.WAITING;
-                    status = "暂无留存正文";
-                }
-            }
-            String coverage = check != null && check.at() >= read ? check.describe(this::date)
-                    : read > 0 ? "已读到该应用的通知正文" : "等待系统提供该应用的通知正文";
-            sources.add(sourceRow(named.key(), app.label(), "应", "应用通知", notificationReady(), true, health,
-                    status, success, attempt, 0, health == SourceStatisticsWindow.Health.HEALTHY, coverage, app.scope().summary(),
+            var presentation = notificationPresentation(check, read, "等待系统提供该应用的通知正文");
+            sources.add(sourceRow(named.key(), app.label(), "应", "应用通知", notificationReady(), true, presentation.health(),
+                    presentation.status(), read, attempt, 0, presentation.health() == SourceStatisticsWindow.Health.HEALTHY,
+                    presentation.detail(), app.scope().summary(),
                     "查看通知接入", () -> showNamedSourceCoverage(named)));
         }
         sources.addAll(webStatistics(rule));
@@ -2965,26 +2956,17 @@ public final class Workbench {
         long attempt = replay == null ? read : Math.max(read, replay.at());
         boolean connected = fromNotifications && notificationReady();
         boolean automatic = fromNotifications || settings.automatic();
-        var health = fromNotifications ? notificationHealth(read > 0) : SourceStatisticsWindow.Health.HEALTHY;
-        String status = fromNotifications ? notificationStatusLine() : settings.automatic()
+        var presentation = fromNotifications ? notificationPresentation(replay, read, "等待系统提供" + chat.label + "通知正文") : null;
+        var health = presentation == null ? SourceStatisticsWindow.Health.HEALTHY : presentation.health();
+        String status = presentation != null ? presentation.status() : settings.automatic()
                 ? "在电脑空闲时检查已启用的群聊范围。" : "群聊历史按需检查。";
-        if (connected && replay != null && replay.at() >= read) {
-            if (replay.outcome() != NotificationReplay.Outcome.CHECKED) {
-                health = SourceStatisticsWindow.Health.ATTENTION;
-                status = replay.outcome() == NotificationReplay.Outcome.PARTIAL ? "部分已读" : "暂未能读取通知";
-            } else if (replay.count().readable() == 0) {
-                health = SourceStatisticsWindow.Health.WAITING;
-                status = "暂无留存正文";
-            }
-        }
         if (connected && NotificationReplay.scope(rule, source).equals(runningNotificationReplay.get(source))) {
             health = SourceStatisticsWindow.Health.CHECKING;
             status = "正在补查系统保留的通知";
         }
         var ranges = new ArrayList<String>();
         var actual = new ArrayList<String>();
-        if (fromNotifications) actual.add(replay != null && replay.at() >= read ? replay.describe(this::date)
-                : read > 0 ? SourceCoverage.READABLE_NOTICE : "等待系统提供" + chat.label + "通知正文");
+        if (presentation != null) actual.add(presentation.detail());
         long next = 0;
         for (var route : routes) ranges.add(SourceCoverage.chatRange(route, source));
         for (var route : history) {
@@ -3019,6 +3001,25 @@ public final class Workbench {
     private SourceStatisticsWindow.Health notificationHealth(boolean verified) {
         if (notificationReady()) return verified ? SourceStatisticsWindow.Health.HEALTHY : SourceStatisticsWindow.Health.FIRST;
         return notifications.running() ? SourceStatisticsWindow.Health.CHECKING : SourceStatisticsWindow.Health.ACTION;
+    }
+
+    private record NotificationPresentation(SourceStatisticsWindow.Health health, String status, String detail) {}
+
+    private NotificationPresentation notificationPresentation(NotificationReplay.Check check, long read, String waiting) {
+        var health = notificationHealth(read > 0);
+        String status = notificationStatusLine();
+        boolean latestCheck = check != null && check.at() >= read;
+        if (notificationReady() && latestCheck) {
+            if (check.outcome() != NotificationReplay.Outcome.CHECKED) {
+                health = SourceStatisticsWindow.Health.ATTENTION;
+                status = check.outcome() == NotificationReplay.Outcome.PARTIAL ? "部分已读" : "暂未能读取通知";
+            } else if (check.count().readable() == 0) {
+                health = SourceStatisticsWindow.Health.WAITING;
+                status = "暂无留存正文";
+            }
+        }
+        String detail = latestCheck ? check.describe(this::date) : read > 0 ? SourceCoverage.READABLE_NOTICE : waiting;
+        return new NotificationPresentation(health, status, detail);
     }
 
     private String notificationStatusLine() {
@@ -5003,6 +5004,8 @@ public final class Workbench {
             var request = NotificationReplay.NamedRequest.begin(named, inbox.rule(), bindings, now);
             if (request != null) {
                 applicationReadAt.put(binding.identity(), new NotificationRead(request.scope(), now));
+                try { NotificationReplay.rememberApplicationBody(inbox.directory(), request, now); }
+                catch (IOException unavailable) { System.err.println("Could not save application notice body coverage."); }
                 refreshSourceStatistics();
             }
         }
@@ -5666,6 +5669,28 @@ public final class Workbench {
         if (read == 0) return result;
         String body = "最近读到正文 · " + date(read);
         return result.isEmpty() ? body : body + "\n" + result;
+    }
+
+    private String applicationReplayDetail(SourceCoverage.Named named) {
+        String originals = SourceCoverage.retained(inbox.recentSourceOriginal(named), this::date);
+        if (named.kind() != null) return originals;
+        var request = NotificationReplay.NamedRequest.begin(named, inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis());
+        var saved = applicationCoverage(request);
+        if (saved == null) return originals;
+        var lines = new ArrayList<String>();
+        if (saved.lastBodyReadAt() > 0) lines.add("最近读到正文 · " + date(saved.lastBodyReadAt()));
+        if (saved.latest() != null) lines.add(saved.latest().describe(this::date));
+        lines.add(originals);
+        return String.join("\n", lines);
+    }
+
+    private NotificationReplay.Coverage applicationCoverage(NotificationReplay.NamedRequest request) {
+        if (request == null) return null;
+        var saved = NotificationReplay.checkedApplication(inbox.directory(), request);
+        var live = applicationReadAt.get(request.named().identity());
+        if (live == null || !live.scope().equals(request.scope())
+                || saved != null && live.at() <= saved.lastBodyReadAt()) return saved;
+        return new NotificationReplay.Coverage(saved == null ? null : saved.latest(), live.at());
     }
 
     private long lastNotificationBody(Rule rule, Source source, NotificationReplay.Coverage saved) {

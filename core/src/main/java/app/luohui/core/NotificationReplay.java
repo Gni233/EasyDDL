@@ -36,7 +36,6 @@ public final class NotificationReplay {
         }
     }
 
-    public record ApplicationCoverage(Check latest, long lastBodyReadAt) {}
     public record Coverage(Check latest, long lastBodyReadAt) {}
 
     public record NamedRequest(SourceCoverage.Named named, String scope, long startedAt) {
@@ -137,9 +136,10 @@ public final class NotificationReplay {
                 long body = bodyTime(parts[1]);
                 return body == 0 ? null : new Coverage(null, body);
             }
-            if (parts.length != 5) return null;
+            if (parts.length != 5 && parts.length != 6) return null;
             var check = parseCheck(parts, scope);
-            return check == null ? null : new Coverage(check, Math.max(readTime(check), bodyTime(input.readLine())));
+            long savedBody = bodyTime(parts.length == 6 ? parts[5] : input.readLine());
+            return check == null ? null : new Coverage(check, Math.max(readTime(check), savedBody));
         } catch (IOException | IllegalArgumentException invalid) { return null; }
     }
 
@@ -153,26 +153,18 @@ public final class NotificationReplay {
         return check == null || check.outcome == Outcome.UNAVAILABLE || check.count.readable == 0 ? 0 : check.at;
     }
 
-    public static ApplicationCoverage checkedApplication(Path directory, NamedRequest request) {
-        if (!wholeApplication(request)) return null;
-        try (var input = Files.newBufferedReader(applicationFile(directory, request))) {
-            String line = input.readLine();
-            if (line == null) return null;
-            var parts = line.split("\t", -1);
-            if (parts.length != 6) return null;
-            var check = parseCheck(parts, request.scope);
-            long bodyRead = Long.parseLong(parts[5]);
-            return check == null || bodyRead < 0 || bodyRead > check.at ? null : new ApplicationCoverage(check, bodyRead);
-        } catch (IOException | IllegalArgumentException invalid) { return null; }
+    public static Coverage checkedApplication(Path directory, NamedRequest request) {
+        return wholeApplication(request) ? readCoverage(applicationFile(directory, request), request.scope) : null;
     }
 
-    public static void rememberApplication(Path directory, NamedRequest request, Check check) throws IOException {
-        if (!wholeApplication(request) || !request.named.key().equals(check.scope) || check.at <= 0) return;
-        var previous = checkedApplication(directory, request);
-        if (previous != null && previous.latest.at > check.at) return;
-        long bodyRead = check.outcome == Outcome.CHECKED && check.count.readable > 0 ? check.at
-                : previous == null ? 0 : previous.lastBodyReadAt;
-        write(applicationFile(directory, request), wire(request.scope, check) + "\t" + bodyRead);
+    public static synchronized void rememberApplication(Path directory, NamedRequest request, Check check) throws IOException {
+        if (!wholeApplication(request) || !request.named.key().equals(check.scope)) return;
+        rememberCheck(applicationFile(directory, request), request.scope, check);
+    }
+
+    public static synchronized void rememberApplicationBody(Path directory, NamedRequest request, long at) throws IOException {
+        if (!wholeApplication(request)) return;
+        rememberBody(applicationFile(directory, request), request.scope, at);
     }
 
     private static boolean wholeApplication(NamedRequest request) {
@@ -188,18 +180,24 @@ public final class NotificationReplay {
     }
 
     public static synchronized void remember(Path directory, Intake.Source source, Check check) throws IOException {
-        var path = file(directory, source);
-        if (check.scope.isEmpty() || check.at <= 0) return;
-        var previous = readCoverage(path, check.scope);
+        rememberCheck(file(directory, source), check.scope, check);
+    }
+
+    private static void rememberCheck(Path path, String scope, Check check) throws IOException {
+        if (scope.isEmpty() || check.at <= 0) return;
+        var previous = readCoverage(path, scope);
         var latest = previous == null ? null : previous.latest;
         long body = Math.max(readTime(check), previous == null ? 0 : previous.lastBodyReadAt);
-        if (latest == null || latest.at <= check.at) writeCoverage(path, check.scope, check, body);
-        else if (body > previous.lastBodyReadAt) writeCoverage(path, check.scope, latest, body);
+        if (latest == null || latest.at <= check.at) writeCoverage(path, scope, check, body);
+        else if (body > previous.lastBodyReadAt) writeCoverage(path, scope, latest, body);
     }
 
     public static synchronized void rememberBody(Path directory, Intake.Source source, String scope, long at) throws IOException {
+        rememberBody(file(directory, source), scope, at);
+    }
+
+    private static void rememberBody(Path path, String scope, long at) throws IOException {
         if (scope.isEmpty() || at <= 0) return;
-        var path = file(directory, source);
         var previous = readCoverage(path, scope);
         if (previous == null || at > previous.lastBodyReadAt) {
             writeCoverage(path, scope, previous == null ? null : previous.latest, at);
