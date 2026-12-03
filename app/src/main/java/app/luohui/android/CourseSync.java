@@ -81,8 +81,17 @@ final class CourseSync {
     CourseProgress progress(Provider provider) { return new CourseProgress(context.getFilesDir().toPath(), provider.name()); }
 
     boolean hasSession(Provider provider) {
-        return (values.getLong(provider.name() + ".success", 0) > 0 || values.getLong(provider.name() + ".catalog", 0) > 0)
+        return (values.getLong(provider.name() + ".success", 0) > 0 || values.getLong(provider.name() + ".catalog", 0) > 0
+                || values.getBoolean(provider.name() + ".verifiedAssignment", false))
                 && !state(provider).equals(State.LOGIN.name());
+    }
+
+    void assignmentReached(Provider provider) {
+        String key = provider.name();
+        if (hasSession(provider)) return;
+        var edit = values.edit().putBoolean(key + ".verifiedAssignment", true);
+        if (state(provider).equals(State.LOGIN.name())) edit.remove(key + ".state");
+        edit.apply();
     }
 
     void catalogReached(Provider provider) {
@@ -249,12 +258,7 @@ final class CourseSync {
     void noticeSession(NoticeReview review, State state) {
         String key = review.target().provider().name();
         if (state == State.LOGIN) {
-            var edit = values.edit().putString(key + ".state", State.LOGIN.name());
-            if (!values.contains(key + ".completeAt")) {
-                var previous = lastComplete(key, state(review.target().provider()));
-                if (previous != null) saveComplete(edit, key, previous);
-            }
-            edit.apply();
+            loginRequired(review.target().provider());
         } else if (state == State.READY) {
             var edit = values.edit().putLong(key + ".catalog", System.currentTimeMillis());
             if (this.state(review.target().provider()).equals(State.LOGIN.name())) edit.remove(key + ".state");
@@ -262,6 +266,16 @@ final class CourseSync {
                     .putLong(key + ".next", System.currentTimeMillis() + INTERVAL);
             edit.apply();
         }
+    }
+
+    void loginRequired(Provider provider) {
+        String key = provider.name();
+        var edit = values.edit().putString(key + ".state", State.LOGIN.name());
+        if (!values.contains(key + ".completeAt")) {
+            var previous = lastComplete(key, state(provider));
+            if (previous != null) saveComplete(edit, key, previous);
+        }
+        edit.apply();
     }
 
     String summary(Provider provider, Intake.Rule rule, boolean checking) {

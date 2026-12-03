@@ -214,6 +214,14 @@ final class CourseDiscovery {
 
     void refreshAssignmentEntry(String reference, String list) {
         refreshingEntry = true;
+        startTargetedCourse(reference, list);
+    }
+
+    void reviewReturnedAssignment(String reference, String list) {
+        startTargetedCourse(reference, list);
+    }
+
+    private void startTargetedCourse(String reference, String list) {
         String key = CourseLinks.assignmentKey(reference);
         if (CourseLinks.assignmentListFor(key, list)) {
             startAssignmentList(list, key);
@@ -338,7 +346,7 @@ final class CourseDiscovery {
             }
             partial = true;
         }
-        if (refreshingEntry) {
+        if (entryCourse != null) {
             var matches = found.values().stream().filter(course -> entryCourse.equals(course.target()))
                     .collect(java.util.stream.Collectors.toList());
             if (matches.size() == 1) navigate(matches.get(0).url(), Step.COURSE);
@@ -452,7 +460,8 @@ final class CourseDiscovery {
         if (!CourseSync.recognizable(data)) { again(550); return; }
         main.removeCallbacks(check);
         boolean targeted = assignmentKey != null;
-        if (targeted && (refreshingEntry ? !CourseLinks.assignmentListFor(assignmentKey, data.optString("page"))
+        if (targeted && (refreshingEntry || entryCourse != null
+                ? !CourseLinks.assignmentListFor(assignmentKey, data.optString("page"))
                 : !CourseLinks.sameAssignmentList(view.getUrl(), data.optString("page")))) {
             finish(State.UNAVAILABLE);
             return;

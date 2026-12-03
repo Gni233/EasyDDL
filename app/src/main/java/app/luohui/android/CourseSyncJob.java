@@ -12,6 +12,7 @@ import android.os.PersistableBundle;
 import android.util.Log;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 
 import java.io.IOException;
@@ -27,8 +28,11 @@ public final class CourseSyncJob extends JobService {
     private static final IdentityHashMap<Object, Provider> INTERACTIVE = new IdentityHashMap<>();
     private static volatile CourseSyncJob active;
 
-    private record Check(Provider provider, String scope, long earliest, CourseSync.NoticeReview notice) {
-        String courseClass() { return notice == null ? "" : notice.target().course(); }
+    private record Check(Provider provider, String scope, long earliest, CourseSync.NoticeReview notice, CourseReturnReviews.Work returned) {
+        String courseClass() {
+            if (returned != null) return "receipt:" + CourseProgress.hash(returned.request().key());
+            return notice == null ? "" : notice.target().course();
+        }
     }
 
     private JobParameters running;
@@ -50,6 +54,9 @@ public final class CourseSyncJob extends JobService {
     }
 
     private static boolean current(Context app, Check check) {
+        if (check == null) return false;
+        if (check.returned() != null) return new CourseSync(app).hasSession(check.provider())
+                && CourseReturnReviews.current(app, check.returned(), System.currentTimeMillis());
         var rule = new Preferences(app).rule();
         var reviewed = new CourseSync(app).reviewCourses(rule, check.provider());
         return CourseSync.needed(rule, check.provider(), reviewed)
@@ -74,11 +81,12 @@ public final class CourseSyncJob extends JobService {
     static boolean checkingAll(Provider provider, String scope) {
         var running = active;
         var check = running == null ? null : running.selected;
-        return check != null && check.provider() == provider && check.notice() == null && scope.equals(check.scope());
+        return check != null && check.provider() == provider && check.notice() == null && check.returned() == null && scope.equals(check.scope());
     }
 
     static boolean checking(CourseBackfill.Target target) {
-        return checking(target.provider()) && (active.selected.notice() == null || active.selected.notice().target().equals(target));
+        return checking(target.provider()) && active.selected.returned() == null
+                && (active.selected.notice() == null || active.selected.notice().target().equals(target));
     }
 
     private static Check next(Context context, long now) {
@@ -86,6 +94,13 @@ public final class CourseSyncJob extends JobService {
         var sync = new CourseSync(context);
         var noticeChecks = sync.noticeChecks();
         Check next = null;
+        for (var review : CourseReturnReviews.pending(context, now)) {
+            if (!sync.hasSession(review.provider())) continue;
+            long heldUntil = INTERACTIVE.containsValue(review.provider()) ? now + INTERACTIVE_DELAY : 0;
+            long planned = Math.max(review.request().earliest(), heldUntil);
+            if (next == null || planned < next.earliest()) next = new Check(review.provider(), "", planned, null, review);
+        }
+        if (next != null && next.earliest() <= now) return next;
         for (var provider : Provider.values()) {
             var reviewed = sync.reviewCourses(rule, provider);
             if (!CourseSync.needed(rule, provider, reviewed)) continue;
@@ -94,13 +109,13 @@ public final class CourseSyncJob extends JobService {
             long heldUntil = INTERACTIVE.containsValue(provider) ? now + INTERACTIVE_DELAY : 0;
             if (earliest >= 0) {
                 long planned = Math.max(earliest, heldUntil);
-                if (next == null || planned < next.earliest()) next = new Check(provider, scope, planned, null);
+                if (next == null || planned < next.earliest()) next = new Check(provider, scope, planned, null, null);
             }
             if (!sync.hasSession(provider)) continue;
             for (var notice : sync.noticeReviews(rule, provider, reviewed, now)) {
                 long planned = Math.max(sync.noticeDue(notice, noticeChecks, now), heldUntil);
                 if (planned != Long.MAX_VALUE && (next == null || planned < next.earliest())) {
-                    next = new Check(provider, scope, planned, notice);
+                    next = new Check(provider, scope, planned, notice, null);
                 }
             }
         }
@@ -157,6 +172,10 @@ public final class CourseSyncJob extends JobService {
     private void start(JobParameters params, Check due) {
         if (running != params) return;
         if (!current(this, due)) { finish(); return; }
+        if (due.returned() != null) {
+            CourseSync.resolveTarget(this, due.returned().address(), target -> startReturnReview(params, due, target.list()));
+            return;
+        }
         try {
             discovery = new CourseDiscovery(getApplicationContext(), due.provider(), due.notice(), report -> {
                 if (running == params && selected == due) finish();
@@ -171,6 +190,25 @@ public final class CourseSyncJob extends JobService {
                     if (running == params && selected == due) finish();
                 });
             }
+        }
+    }
+
+    private void startReturnReview(JobParameters params, Check due, String list) {
+        if (running != params || selected != due) return;
+        if (!current(this, due)) { finish(); return; }
+        var work = due.returned();
+        long started = System.currentTimeMillis();
+        try {
+            discovery = new CourseDiscovery(getApplicationContext(), due.provider(), report -> {
+                if (running != params || selected != due) return;
+                if (report.state() == CourseSync.State.LOGIN) new CourseSync(this).loginRequired(due.provider());
+                else CourseReturnReviews.finish(this, work, report.verified(), started, System.currentTimeMillis());
+                finish();
+            });
+            discovery.reviewReturnedAssignment(work.address(), list);
+        } catch (IOException | RuntimeException unavailable) {
+            CourseReturnReviews.finish(this, work, false, started, System.currentTimeMillis());
+            finish();
         }
     }
 

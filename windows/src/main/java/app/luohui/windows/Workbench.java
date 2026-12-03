@@ -10,6 +10,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
 import app.luohui.core.CourseBackfill;
 import app.luohui.core.CourseChecks;
+import app.luohui.core.PendingCourseReceipts;
 import app.luohui.core.CourseNoticeChecks;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.FeedChecks;

@@ -48,6 +48,7 @@ public final class CoursePageActivity extends Activity {
     private Provider provider;
     private boolean connecting;
     private String assignmentKey;
+    private boolean returnReviewRemembered;
     private CourseAnswerDraft draft;
     private String detailScript;
     private String lastWorkDetail;
@@ -345,6 +346,7 @@ public final class CoursePageActivity extends Activity {
         visible = true;
         if (provider == null) return;
         CourseSyncJob.beginInteractive(this, this, provider);
+        if (returnReviewRemembered) CourseReturnReviews.ensurePending(this, -1, address);
         if (connecting && page != null && !pageLoadFailed && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl(), 0);
     }
 
@@ -380,6 +382,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (isFinishing() && returnReviewRemembered) CourseReturnReviews.ensurePending(this, -1, address);
         if (discovery != null) discovery.close();
         if (draft != null) draft.clearDocument();
         finishFile(null);
@@ -398,6 +401,9 @@ public final class CoursePageActivity extends Activity {
                 if (isDestroyed() || isFinishing() || generation != pageGeneration || !url.equals(page.getUrl())) return;
                 if (raw != null && !raw.equals(lastWorkDetail)) {
                     lastWorkDetail = raw;
+                    if (!returnReviewRemembered && !"null".equals(raw)) {
+                        returnReviewRemembered = CourseReturnReviews.remember(this, -1, address, url);
+                    }
                     CourseSync.saveWorkDetail(this, provider, assignmentKey, url, raw);
                 }
                 if (attempt < 3) readWorkDetail(url, generation, attempt + 1);

@@ -135,9 +135,8 @@ public final class MainActivity extends Activity {
     private CourseAssignmentPane assignmentPane;
     private boolean assignmentInformation;
     private Provider checkingCourse;
-    private String returnedAssignment;
-    private int returnedLookup;
-    private boolean resolvingReturned;
+    private int answerLookup;
+    private boolean resolvingAnswer;
     private NamedNotificationCheck namedNotificationCheck;
     private Runnable namedWebCoverageChanged;
     private RecoveredView recoveredView;
@@ -351,7 +350,6 @@ public final class MainActivity extends Activity {
         if (namedNotificationCheck != null) namedNotificationCheck.resume();
         courseAnswersChanged.run();
         Reminders.restore(this);
-        if (returnedAssignment != null) checkReturnedAssignment();
         CourseSyncJob.schedule(this);
         if (deviceSync != null) deviceSync.restore();
     }
@@ -377,9 +375,6 @@ public final class MainActivity extends Activity {
             if (result == RESULT_OK && data != null) main.post(() -> showCourseRecovery(data));
             return;
         }
-        if (request != LinkRouter.COURSE_WORK || result != RESULT_OK || data == null) return;
-        String address = data.getStringExtra(CoursePageActivity.ADDRESS);
-        if (CourseLinks.assignmentKey(address) != null && CourseSync.provider(address) != null) returnedAssignment = address;
     }
 
     private void showCourseRecovery(Intent data) {
@@ -410,8 +405,8 @@ public final class MainActivity extends Activity {
         if (courseDiscovery != null) courseDiscovery.close();
         courseDiscovery = null;
         checkingCourse = null;
-        returnedLookup++;
-        resolvingReturned = false;
+        answerLookup++;
+        resolvingAnswer = false;
         CourseSyncJob.endInteractive(this, this);
         super.onStop();
     }
@@ -794,19 +789,9 @@ public final class MainActivity extends Activity {
 
     private void keepAssignmentPane(InboxStore.Entry entry) {
         if (assignmentPane != null && !assignmentPane.owns(entry)) {
-            String visited = assignmentPane.visitedAssignment();
             assignmentPane.close();
             assignmentPane = null;
             assignmentInformation = false;
-            if (visited != null) {
-                if (returnedAssignment != null) courses.checkSoon(CourseSync.provider(visited));
-                else {
-                    returnedAssignment = visited;
-                    main.post(() -> {
-                        if (resumed && returnedAssignment != null && !isDestroyed()) checkReturnedAssignment();
-                    });
-                }
-            }
         }
         if (assignmentPane != null) assignmentPane.foreground(resumed);
         else assignmentInformation = false;
@@ -2152,47 +2137,6 @@ public final class MainActivity extends Activity {
         var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);
         if (replay != null) coverage += "\n" + replay.describe(Reminders::date);
         return coverage;
-    }
-
-    private void checkReturnedAssignment() {
-        if (resolvingReturned || courseDiscovery != null) return;
-        String address = returnedAssignment;
-        CourseSyncJob.beginInteractive(this, this, CourseSync.provider(address));
-        int lookup = ++returnedLookup;
-        resolvingReturned = true;
-        CourseSync.resolveTarget(this, address, resolved -> {
-            if (lookup != returnedLookup || isFinishing() || isDestroyed()) return;
-            resolvingReturned = false;
-            if (address.equals(returnedAssignment) && courseDiscovery == null) beginReturnedCheck(address, resolved.list());
-        });
-    }
-
-    private void beginReturnedCheck(String address, String list) {
-        Provider provider = CourseSync.provider(address);
-        if (list != null) {
-            try {
-                courseDiscovery = new CourseDiscovery(this, provider, report -> {
-                    returnedAssignment = null;
-                    courseDiscovery = null;
-                    checkingCourse = null;
-                    if (report.state() == CourseSync.State.LOGIN) {
-                        courses.record(provider, report, CourseProgress.scope(preferences.rule(), provider));
-                        toast("请在EasyDDL内完成课程平台登录");
-                    } else if (!report.verified()) courses.checkSoon(provider);
-                    CourseSyncJob.endInteractive(this, this);
-                });
-                checkingCourse = provider;
-                courseDiscovery.startAssignmentList(list, CourseLinks.assignmentKey(address));
-                return;
-            } catch (java.io.IOException | RuntimeException unavailable) {
-                if (courseDiscovery != null) courseDiscovery.close();
-                courseDiscovery = null;
-                checkingCourse = null;
-            }
-        }
-        returnedAssignment = null;
-        courses.checkSoon(provider);
-        CourseSyncJob.endInteractive(this, this);
     }
 
     private boolean listenerGranted() {
@@ -4061,20 +4005,20 @@ public final class MainActivity extends Activity {
             else LinkRouter.connect(this, provider);
             return;
         }
-        if (courseDiscovery != null || resolvingReturned) { toast("正在核对课程，稍后可重试。"); return; }
+        if (courseDiscovery != null || resolvingAnswer) { toast("正在核对课程，稍后可重试。"); return; }
         CourseSyncJob.beginInteractive(this, this, provider);
         if (notice != null) {
             beginAnswerCheck(provider, notice, null, null);
             return;
         }
-        resolvingReturned = true;
+        resolvingAnswer = true;
         checkingCourse = provider;
         courseAnswersChanged.run();
         String key = CourseLinks.assignmentKey(item.link());
-        int lookup = ++returnedLookup;
+        int lookup = ++answerLookup;
         CourseSync.resolveTarget(this, item.link(), resolved -> {
-            if (lookup != returnedLookup || isDestroyed() || isFinishing()) return;
-            resolvingReturned = false;
+            if (lookup != answerLookup || isDestroyed() || isFinishing()) return;
+            resolvingAnswer = false;
             var current = store.rememberedEntry(ref);
             if (!courseReviewable(current, provider, System.currentTimeMillis()) || !courses.tracksAssignments(preferences.rule(), provider)
                     || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(current.link())) == 0) {
@@ -4112,7 +4056,6 @@ public final class MainActivity extends Activity {
         checkingCourse = null;
         CourseSyncJob.endInteractive(this, this);
         courseAnswersChanged.run();
-        if (returnedAssignment != null) checkReturnedAssignment();
     }
 
     private void openAnswerDetails(AgendaSelection.Ref ref, WorkBrief.Section section) {
@@ -4809,7 +4752,6 @@ public final class MainActivity extends Activity {
                 courseDiscovery = null;
                 checkingCourse = null;
             }
-            if (returnedAssignment != null) checkReturnedAssignment();
             CourseSyncJob.schedule(this);
         }
         replayNotificationsAfterRules(previous, proposal);

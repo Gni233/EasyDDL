@@ -65,7 +65,33 @@ public final class CourseChecksCases {
         unconfirmed(data, later);
         openActions(Files.createDirectory(data.resolve("open-actions")), later);
         noticeCoverage(data, later);
+        pendingReturns(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
+    }
+
+    private static void pendingReturns(java.nio.file.Path directory, long now) throws Exception {
+        var source = new AgendaSelection.Ref(1, "a".repeat(64));
+        var otherSource = new AgendaSelection.Ref(2, "b".repeat(64));
+        String first = CourseLinks.assignmentKey(SIGNED);
+        String other = CourseLinks.assignmentKey(OTHER_CLASS);
+        var queue = new PendingCourseReceipts(directory);
+        queue.add(source, first, now, true);
+        queue.add(otherSource, other, now + 1, false);
+        var old = new PendingCourseReceipts(directory).ordered();
+        require(old.size() == 2 && old.get(0).work().ref().equals(source) && !old.get(1).retry(),
+                "the stored queue retains once-only and retryable requests on reopening");
+        require(!Files.readString(directory.resolve("course-return-checks.properties")).contains("private-session-signature"),
+                "queue contains canonical identifiers without signed URLs");
+        queue.finish(old.get(0), false, now + 2);
+        var retry = new PendingCourseReceipts(directory).ordered();
+        require(retry.get(0).key().equals(other) && retry.get(1).earliest() > now + 2,
+                "an incomplete receipt keeps the exact assignment pending without delaying another class");
+        queue.add(source, first, now + 3, true);
+        queue.finish(retry.get(1), true, now + 4);
+        require(queue.ordered().size() == 2, "a late answer from an older request preserves a newer visit");
+        queue.finish(queue.ordered().get(0), false, now + 5);
+        queue.finish(queue.ordered().get(0), true, now + 6);
+        require(new PendingCourseReceipts(directory).ordered().isEmpty(), "the exact request is removed after settlement");
     }
 
     private static void newlyObservedAnswers(java.nio.file.Path directory, long now) throws Exception {

@@ -1,0 +1,118 @@
+package app.luohui.android;
+
+import android.content.Context;
+import android.util.Log;
+
+import app.luohui.core.CourseChecks;
+import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseReview;
+import app.luohui.core.Intake;
+import app.luohui.core.PendingCourseReceipts;
+
+import java.io.IOException;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Keeps a check tied to the tracked assignment that the user opened. */
+final class CourseReturnReviews {
+    record Work(PendingCourseReceipts.Request request, Provider provider, String address) {}
+
+    private CourseReturnReviews() {}
+
+    static synchronized boolean remember(Context context, long id, String original, String visited) {
+        return remember(context, id, original, visited, false);
+    }
+
+    static synchronized void ensurePending(Context context, long id, String original) {
+        remember(context, id, original, original, true);
+    }
+
+    private static boolean remember(Context context, long id, String original, String visited, boolean onlyIfMissing) {
+        long now = System.currentTimeMillis();
+        var provider = CourseSync.provider(original);
+        if (provider == null || !provider.accepts(visited)) return false;
+        String key = CourseLinks.assignmentKey(original);
+        String actual = CourseLinks.assignmentKey(visited);
+        if (CourseLinks.assignmentMatch(key, actual) != 2 && !CourseLinks.issuedAnswerOf(key, actual)) return false;
+        try (var inbox = new InboxStore(context)) {
+            var item = id > 0 ? inbox.find(id) : inbox.exactAssignment(original);
+            if (!eligible(item, provider, now) || CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(item.link())) != 2) return false;
+            var queue = queue(context);
+            if (onlyIfMissing && (item.submitted() || queue.ordered().stream()
+                    .anyMatch(request -> CourseLinks.assignmentMatch(key, request.key()) > 0))) return false;
+            var ref = inbox.itemRef(item.id());
+            if (ref == null) return false;
+            queue.add(ref, CourseLinks.assignmentKey(item.link()), now, true);
+        } catch (IOException | RuntimeException unavailable) {
+            Log.w("Luohui", "Could not remember course receipt review", unavailable);
+            return false;
+        }
+        new CourseSync(context).assignmentReached(provider);
+        CourseSyncJob.schedule(context);
+        return true;
+    }
+
+    static synchronized List<Work> pending(Context context, long now) {
+        var queue = queue(context);
+        var requests = queue.ordered();
+        if (requests.isEmpty()) return List.of();
+        var pending = new ArrayList<Work>();
+        try (var inbox = new InboxStore(context)) {
+            for (var request : requests) {
+                var work = resolve(inbox, request, now);
+                if (work == null || settled(context, inbox, work, request.work().at(), now, true)) queue.finish(request, true, now);
+                else pending.add(work);
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            Log.w("Luohui", "Could not read course receipt reviews", unavailable);
+        }
+        return List.copyOf(pending);
+    }
+
+    static synchronized boolean current(Context context, Work work, long now) {
+        if (!queue(context).ordered().contains(work.request())) return false;
+        try (var inbox = new InboxStore(context)) {
+            return work.equals(resolve(inbox, work.request(), now));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static synchronized void finish(Context context, Work work, boolean verified, long started, long now) {
+        try (var inbox = new InboxStore(context)) {
+            queue(context).finish(work.request(), verified && settled(context, inbox, work, started, now, false), now);
+        } catch (IOException | RuntimeException unavailable) {
+            Log.w("Luohui", "Could not finish course receipt review", unavailable);
+        }
+    }
+
+    private static Work resolve(InboxStore inbox, PendingCourseReceipts.Request request, long now) {
+        var item = inbox.rememberedEntry(request.work().ref());
+        var provider = item == null ? null : CourseSync.provider(item.link());
+        if (provider == null || request.work().at() < CourseReview.cutoff(now, ZoneId.systemDefault()) || !eligible(item, provider, now)) return null;
+        String key = CourseLinks.assignmentKey(item.link());
+        if (CourseLinks.assignmentMatch(request.key(), key) != 2 && !CourseLinks.issuedAnswerOf(request.key(), key)) return null;
+        return new Work(request, provider, item.link());
+    }
+
+    private static boolean eligible(InboxStore.Entry item, Provider provider, long now) {
+        return item != null && item.kind() == Intake.Kind.HOMEWORK && !item.demo() && !item.general().status().sourceClosed()
+                && CourseReview.exactClass(CourseReview.target(provider, item.link(), item.updated(), item.due(),
+                        CourseReview.cutoff(now, ZoneId.systemDefault())));
+    }
+
+    private static boolean settled(Context context, InboxStore inbox, Work work, long since, long now, boolean submittedOnly) {
+        var item = inbox.rememberedEntry(work.request().work().ref());
+        if (item == null) return false;
+        var prior = CourseChecks.detail(context.getFilesDir().toPath(), work.provider(), work.address(), now, ZoneId.systemDefault(), null).receipt();
+        return prior != null && prior.checkedAt() >= since && (!submittedOnly || prior.status() == CourseChecks.Status.SUBMITTED)
+                && (prior.status() != CourseChecks.Status.SUBMITTED || item.submitted())
+                && (!prior.reopens() || !item.submitted());
+    }
+
+    private static PendingCourseReceipts queue(Context context) {
+        return new PendingCourseReceipts(context.getFilesDir().toPath());
+    }
+}

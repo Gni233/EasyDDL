@@ -1,13 +1,11 @@
-package app.luohui.windows;
-
-import app.luohui.core.AgendaSelection;
-import app.luohui.core.CourseLinks;
+package app.luohui.core;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,15 +13,15 @@ import java.util.Map;
 import java.util.Properties;
 
 /** Stores a follow-up check for an assignment whose return check could not read a receipt. */
-final class PendingCourseReceipts {
+public final class PendingCourseReceipts {
     private static final long RETRY = 5 * 60_000L;
 
-    record Request(AgendaSelection.Opened work, String key, long earliest, boolean retry) {}
+    public record Request(AgendaSelection.Opened work, String key, long earliest, boolean retry) {}
 
     private final Path file;
     private Map<String, Request> entries = new LinkedHashMap<>();
 
-    PendingCourseReceipts(Path directory) {
+    public PendingCourseReceipts(Path directory) {
         file = directory.resolve("course-return-checks.properties");
         var values = new Properties();
         try (var input = Files.newInputStream(file)) { values.load(input); }
@@ -41,11 +39,13 @@ final class PendingCourseReceipts {
         }
     }
 
-    List<Request> ordered() {
-        return entries.values().stream().sorted(Comparator.comparingLong(Request::earliest)).toList();
+    public List<Request> ordered() {
+        var ordered = new ArrayList<>(entries.values());
+        ordered.sort(Comparator.comparingLong(Request::earliest));
+        return List.copyOf(ordered);
     }
 
-    void add(AgendaSelection.Ref ref, String key, long now, boolean retry) throws IOException {
+    public void add(AgendaSelection.Ref ref, String key, long now, boolean retry) throws IOException {
         boolean keepRetry = retry || entries.values().stream().anyMatch(request -> request.retry()
                 && CourseLinks.assignmentMatch(key, request.key()) != 0);
         var updated = new LinkedHashMap<>(entries);
@@ -54,7 +54,7 @@ final class PendingCourseReceipts {
         save(updated);
     }
 
-    void finish(Request request, boolean received, long now) throws IOException {
+    public void finish(Request request, boolean received, long now) throws IOException {
         if (!request.equals(entries.get(request.key()))) return;
         var updated = new LinkedHashMap<>(entries);
         if (received || !request.retry()) updated.remove(request.key());

@@ -2151,6 +2151,16 @@ final class InboxStore extends SQLiteOpenHelper {
         return find(getReadableDatabase(), "id", Long.toString(id));
     }
 
+    Entry exactAssignment(String address) {
+        var provider = CourseSync.provider(address);
+        String key = CourseLinks.assignmentKey(address);
+        if (provider == null || key == null) return null;
+        var matches = courseEntries(provider, System.currentTimeMillis(), Set.of()).stream()
+                .filter(item -> CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(item.link())) == 2)
+                .limit(2).collect(Collectors.toList());
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
     private Entry find(SQLiteDatabase database, String key, String value) {
         try (Cursor cursor = database.rawQuery("SELECT " + ENTRY_COLUMNS + " FROM entries WHERE " + key + " = ?",
                 new String[]{value})) {

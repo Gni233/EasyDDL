@@ -106,7 +106,6 @@ final class CourseAssignmentPane {
     }
 
     View view() { return surface; }
-    String visitedAssignment() { return seenAssignment ? address : null; }
     void confirmLeave(Runnable leave) { draft.confirmLeave(leave); }
 
     void foreground(boolean active) {
@@ -114,6 +113,7 @@ final class CourseAssignmentPane {
         interactive = active;
         if (active) {
             CourseSyncJob.beginInteractive(host, this, provider);
+            if (seenAssignment) CourseReturnReviews.ensurePending(host, itemId, address);
             if (page != null) page.onResume();
         } else {
             if (page != null) page.onPause();
@@ -342,6 +342,7 @@ final class CourseAssignmentPane {
                 return;
             }
             if (!assignmentPage(url)) return;
+            if (!seenAssignment) CourseReturnReviews.remember(host, itemId, address, url);
             seenAssignment = true;
             signingIn = false;
             feedback.setVisibility(View.GONE);
@@ -426,6 +427,7 @@ final class CourseAssignmentPane {
     }
 
     void close() {
+        if (!closed && seenAssignment) CourseReturnReviews.ensurePending(host, itemId, address);
         foreground(false);
         closed = true;
         portal = null;

@@ -123,7 +123,6 @@
         const section = shadow.querySelector('section');
         const input = shadow.querySelector('textarea');
         const picker = shadow.querySelector('input');
-        if (matchMedia('(pointer:coarse)').matches) input.placeholder = '输入答案';
         const draft = {original, editor, baseline, input, files: [], list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
         input.value = baseline;
         input.addEventListener('input', report);
