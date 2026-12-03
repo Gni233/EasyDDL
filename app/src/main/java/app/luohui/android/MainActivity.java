@@ -605,11 +605,7 @@ public final class MainActivity extends Activity {
             todayShortcut.setTooltipText("回到今天");
             todayShortcut.setVisibility(View.GONE);
             ui.marginButton(masthead, todayShortcut);
-            ui.marginButton(masthead, moreButton(source == null ? "更多操作" : "更多操作，已筛选来源", menu -> {
-                menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> { importDialog("", ""); return true; });
-                menu.getMenu().add("按来源查看").setOnMenuItemClickListener(item -> { showSourceFilter(); return true; });
-                menu.getMenu().add("设置").setOnMenuItemClickListener(item -> { openSettingsPage(); return true; });
-            }));
+            ui.marginButton(masthead, ui.button("设置", false, this::openSettingsPage));
         }
         if (assignmentPane == null) {
             if (masthead.getChildCount() > 0) {
@@ -787,9 +783,15 @@ public final class MainActivity extends Activity {
                 }
             }
         }
-        if (assignmentPane == null && CourseAssignmentPane.supports(entry)) assignmentPane = new CourseAssignmentPane(this, ui, entry);
         if (assignmentPane != null) assignmentPane.foreground(resumed);
         else assignmentInformation = false;
+    }
+
+    private void openAssignment(InboxStore.Entry entry) {
+        if (!CourseAssignmentPane.supports(entry)) return;
+        if (assignmentPane == null) assignmentPane = new CourseAssignmentPane(this, ui, entry);
+        assignmentInformation = false;
+        render(true);
     }
 
     private void showAssignmentInformation(boolean visible) {
@@ -1037,8 +1039,10 @@ public final class MainActivity extends Activity {
             toast(AgendaUpdate.ENTRY_CHANGED);
             return;
         }
-        if (CourseAssignmentPane.supports(item)) openDetails(item.id());
-        else {
+        if (CourseAssignmentPane.supports(item)) {
+            openDetails(item.id());
+            openAssignment(item);
+        } else {
             rememberOpened(item.id());
             openLink(item.link());
         }
@@ -1748,7 +1752,9 @@ public final class MainActivity extends Activity {
         else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, ui.colors.muted(), false), 6);
 
         Button primary = null;
-        if (assignmentPane == null && !entry.general().status().sourceClosed() && entry.link() != null) {
+        if (CourseAssignmentPane.supports(entry)) {
+            primary = ui.button(ItemActions.label(entry.kind(), entry.link(), entry.submitted()), true, () -> openAssignment(entry));
+        } else if (assignmentPane == null && !entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
             primary = ui.button(action + (CourseLinks.coursePage(entry.link()) ? "" : "  ↗"), true, () -> openLink(entry.link()));
@@ -1960,6 +1966,13 @@ public final class MainActivity extends Activity {
 
     private void settings(LinearLayout body) {
         var rule = preferences.rule();
+        var agenda = ui.panel(ui.colors.surface());
+        ui.add(agenda, ui.text("事项", 17, ui.colors.ink(), true), 0);
+        var agendaActions = ui.row();
+        agendaActions.addView(ui.button("导入文字或链接", false, () -> importDialog("", "")));
+        ui.marginButton(agendaActions, ui.button("按来源查看", false, this::showSourceFilter));
+        ui.add(agenda, agendaActions, 7);
+        ui.add(body, agenda, 11);
         ui.add(body, ui.text("汇入状态", 19, ui.colors.ink(), true), 0);
         if (deviceSync != null && SourceCoverage.recoveryAvailable(deviceSync.view().status())) {
             int missing = sourceRecoveryTargets().size();

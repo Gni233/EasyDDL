@@ -29,6 +29,10 @@ import java.io.IOException;
 /** One official page and its live form, owned by the currently open agenda item. */
 final class CourseAssignmentPane {
     static final int PICK_FILE = 25;
+    private static final String DENIED = "(() => {"
+            + "const body=document.body;if(!body || body.querySelector('.detailsHead,.work-detail,.workDetail,.questionLi,.question-stem'))return false;"
+            + "const text=(body.innerText||'').trim();return text.length<500 && "
+            + "/(?:没有权限访问|无权访问|没有访问权限|无访问权限|您没有权限|访问被拒绝)/.test(text);})()";
 
     private final Activity host;
     private final long itemId;
@@ -42,6 +46,7 @@ final class CourseAssignmentPane {
     private final TextView message;
     private final LinearLayout feedbackActions;
     private WebView page;
+    private CourseDiscovery entryDiscovery;
     private ValueCallback<Uri[]> fileRequest;
     private int navigation;
     private int load;
@@ -52,6 +57,8 @@ final class CourseAssignmentPane {
     private boolean handoffQueued;
     private boolean signingIn;
     private boolean returnedAfterLogin;
+    private boolean recoveredEntry;
+    private boolean askedForLogin;
     private boolean seenAssignment;
     private boolean interactive;
     private boolean closed;
@@ -83,7 +90,7 @@ final class CourseAssignmentPane {
         ui.add(feedback, message, 0);
         feedbackActions = ui.row();
         feedbackActions.addView(ui.button("重新打开", false, this::open));
-        ui.marginButton(feedbackActions, ui.button("使用课程页", false, () -> LinkRouter.open(host, address)));
+        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, this::login));
         ui.add(feedback, feedbackActions, 2);
         ui.add(surface, feedback, 0);
         open();
@@ -113,6 +120,8 @@ final class CourseAssignmentPane {
     private void open() {
         if (closed) return;
         if (page == null) createPage();
+        if (entryDiscovery != null) entryDiscovery.close();
+        entryDiscovery = null;
         WebView current = page;
         current.stopLoading();
         portal = null;
@@ -120,15 +129,83 @@ final class CourseAssignmentPane {
         failed = null;
         signingIn = false;
         returnedAfterLogin = false;
+        recoveredEntry = false;
+        askedForLogin = false;
         int attempt = ++load;
         ++navigation;
         show("正在打开课程作业…", false);
         CourseSync.resolveTarget(host, address, target -> {
-            if (owns(current) && attempt == load) {
-                loadingAddress = target.launch();
-                current.loadUrl(target.launch());
-            }
+            if (!owns(current) || attempt != load) return;
+            if (target.launch().equals(address) && CourseLinks.requiresAssignmentLaunch(address)) recoverEntry(current, target.list());
+            else loadAssignment(current, target.launch());
         });
+    }
+
+    private void loadAssignment(WebView view, String launch) {
+        loadingAddress = launch;
+        show("正在打开课程作业…", false);
+        view.loadUrl(launch);
+    }
+
+    private void refreshEntry(WebView view) {
+        if (recoveredEntry) {
+            show("课程平台拒绝访问这项作业。可重新登录后再试。", true);
+            return;
+        }
+        int attempt = load;
+        CourseSync.resolveTarget(host, address, target -> {
+            if (owns(view) && attempt == load) recoverEntry(view, target.list());
+        });
+    }
+
+    private void recoverEntry(WebView view, String list) {
+        if (entryDiscovery != null) return;
+        recoveredEntry = true;
+        show("正在从课程列表重新获取作业入口…", false);
+        int attempt = load;
+        try {
+            entryDiscovery = new CourseDiscovery(host, provider, report -> {
+                entryDiscovery = null;
+                if (!owns(view) || load != attempt) return;
+                if (report.state() == CourseSync.State.LOGIN && !askedForLogin) {
+                    login();
+                    return;
+                }
+                if (report.state() != CourseSync.State.READY) {
+                    if (CourseLinks.assignmentListFor(assignment, list) && report.state() != CourseSync.State.LOGIN) {
+                        recoverEntry(view, null);
+                        return;
+                    }
+                    show(report.state() == CourseSync.State.LOGIN ? "请在 EasyDDL 内登录课程平台后重试。"
+                            : "课程列表暂未找到这项作业的入口。", true);
+                    return;
+                }
+                CourseSync.resolveTarget(host, address, target -> {
+                    if (!owns(view) || attempt != load) return;
+                    if (target.launch().equals(address)) show("课程平台暂未提供可用的作业入口。", true);
+                    else loadAssignment(view, target.launch());
+                });
+            });
+            entryDiscovery.refreshAssignmentEntry(address, list);
+        } catch (IOException | RuntimeException unavailable) {
+            if (entryDiscovery != null) entryDiscovery.close();
+            entryDiscovery = null;
+            show("暂时无法重新获取作业入口。", true);
+        }
+    }
+
+    private void login() {
+        if (page == null || closed) return;
+        if (entryDiscovery != null) entryDiscovery.close();
+        entryDiscovery = null;
+        ++load;
+        askedForLogin = true;
+        recoveredEntry = false;
+        signingIn = true;
+        returnedAfterLogin = false;
+        failed = null;
+        show("请在这里登录课程平台。", true);
+        page.loadUrl(provider.login);
     }
 
     private void createPage() {
@@ -178,13 +255,15 @@ final class CourseAssignmentPane {
             @Override public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
                 if (!current(view, url, navigation)) return;
-                feedback.setVisibility(View.GONE);
+                if (!signingIn) feedback.setVisibility(View.GONE);
                 if (portal != null) readPortal(view, url, navigation, 0);
                 if (assignmentPage(url)) {
-                    seenAssignment = true;
-                    signingIn = false;
-                    if (detailScript != null) readDetail(view, url, navigation, 0);
-                } else if (signingIn && provider.accepts(url) && CourseLinks.studyPage(url)) returnFromLogin(view, url, navigation);
+                    checkAccess(view, url, navigation);
+                } else if (signingIn && !url.equals(provider.login) && provider.accepts(url) && CourseLinks.studyPage(url)) {
+                    returnFromLogin(view, url, navigation);
+                } else if (!seenAssignment && provider.accepts(url) && CourseLinks.studyPage(url)) {
+                    checkAccess(view, url, navigation);
+                }
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -192,7 +271,13 @@ final class CourseAssignmentPane {
             }
 
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
-                if (request.isForMainFrame()) fail(view, request.getUrl().toString(), "课程平台暂时无法打开。");
+                if (!request.isForMainFrame()) return;
+                String url = request.getUrl().toString();
+                if (owns(view) && !seenAssignment && !signingIn && provider.accepts(url) && url.equals(loadingAddress)
+                        && (error.getStatusCode() == 401 || error.getStatusCode() == 403)) {
+                    failed = url;
+                    refreshEntry(view);
+                } else fail(view, url, "课程平台暂时无法打开。");
             }
 
             @Override public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
@@ -236,6 +321,22 @@ final class CourseAssignmentPane {
     private boolean assignmentPage(String url) {
         return provider.accepts(url) && CourseLinks.studyPage(url)
                 && CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(url)) > 0;
+    }
+
+    private void checkAccess(WebView view, String url, int generation) {
+        view.evaluateJavascript(DENIED, denied -> {
+            if (!current(view, url, generation)) return;
+            if ("true".equals(denied)) {
+                failed = url;
+                refreshEntry(view);
+                return;
+            }
+            if (!assignmentPage(url)) return;
+            seenAssignment = true;
+            signingIn = false;
+            feedback.setVisibility(View.GONE);
+            if (detailScript != null) readDetail(view, url, generation, 0);
+        });
     }
 
     private boolean owns(WebView view) { return !closed && page == view; }
@@ -287,7 +388,7 @@ final class CourseAssignmentPane {
         }
         returnedAfterLogin = true;
         CourseSync.resolveTarget(host, address, target -> {
-            if (current(view, url, generation)) view.loadUrl(target.launch());
+            if (current(view, url, generation)) recoverEntry(view, target.list());
         });
     }
 
@@ -316,6 +417,8 @@ final class CourseAssignmentPane {
         foreground(false);
         closed = true;
         portal = null;
+        if (entryDiscovery != null) entryDiscovery.close();
+        entryDiscovery = null;
         main.removeCallbacksAndMessages(null);
         releasePage();
     }

@@ -235,11 +235,15 @@ public final class CourseLinks {
 
     private static boolean assigned(String value) { return value != null && !unassigned(value); }
 
-    static String assignmentCourseTarget(String address) {
+    public static String assignmentCourseTarget(String address) {
         String key = assignmentKey(address);
         int separator = key == null ? -1 : key.indexOf('|');
         if (separator < 1) return null;
         return courseTarget(assignmentFields(key.substring(separator + 1)));
+    }
+
+    public static boolean requiresAssignmentLaunch(String address) {
+        return assignmentKey(address) != null && URI.create(address).getPath().toLowerCase(Locale.ROOT).matches(".*/task/?");
     }
 
     static String listCourseTarget(String address) {

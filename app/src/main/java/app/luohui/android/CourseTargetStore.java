@@ -48,11 +48,23 @@ final class CourseTargetStore {
         var stored = entries(app, provider);
         var sessions = new HashMap<String, String>();
         var saved = issuedAnswer(stored, key, sessions, now);
-        if (saved == null) saved = stored.get(key);
+        if (saved == null) saved = equivalent(stored, key, sessions, now);
         if (saved == null) return new Target(reference, null);
         String launch = usable(saved.launch(), sessions, now) ? saved.launch().url() : reference;
         String list = usable(saved.list(), sessions, now) ? saved.list().url() : null;
         return new Target(launch, list);
+    }
+
+    private static Saved equivalent(Map<String, Saved> stored, String reference, Map<String, String> sessions, long now) {
+        var selected = stored.get(reference);
+        for (var entry : stored.entrySet()) {
+            var candidate = entry.getValue();
+            if (CourseLinks.assignmentMatch(reference, entry.getKey()) != 2 || !usable(candidate.launch(), sessions, now)) continue;
+            if (selected == null || !usable(selected.launch(), sessions, now) || candidate.launch().seen() > selected.launch().seen()) {
+                selected = candidate;
+            }
+        }
+        return selected;
     }
 
     private static Saved issuedAnswer(Map<String, Saved> saved, String reference, Map<String, String> sessions, long now) {
