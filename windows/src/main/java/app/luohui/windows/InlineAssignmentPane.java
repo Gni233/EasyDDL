@@ -280,7 +280,7 @@ final class InlineAssignmentPane extends JPanel {
                          Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
         Thread.ofVirtual().name("easyddl-inline-assignment").start(() -> {
             try {
-                ChaoxingConnect.readAssignmentOutput(link, zone, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
+                ChaoxingConnect.readAssignmentOutput(directory, link, zone, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
                     if (sessions.get(session.key) != session) return;
                     int delimiter = event.indexOf('\t');
                     String kind = delimiter < 0 ? event : event.substring(0, delimiter);
@@ -355,11 +355,8 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     private void send(Session session, String command) {
-        try {
-            var input = session.process.getOutputStream();
-            input.write((command + '\n').getBytes(StandardCharsets.US_ASCII));
-            input.flush();
-        } catch (IOException unavailable) { failed(session); }
+        try { ChaoxingConnect.sendAssignmentCommand(session.process, command); }
+        catch (IOException unavailable) { failed(session); }
     }
 
     private void failed(Session session) {

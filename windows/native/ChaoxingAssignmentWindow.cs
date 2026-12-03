@@ -22,6 +22,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private string pendingDraft;
     private Func<Task> flushDraft;
     private WindowsCourseEditor editor;
+    private Action<string> confirmSubmitted;
 
     internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner, string assignmentKey)
     {
@@ -106,6 +107,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     pendingDraft = line.Substring(6);
                     if (flushDraft != null) await flushDraft();
                 }
+                else if (line.StartsWith("confirm-submission ", StringComparison.Ordinal) && confirmSubmitted != null)
+                    confirmSubmitted(line.Substring(19));
             }
         }
         catch (IOException) { }
@@ -167,7 +170,16 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private async void CloseOnPipeEnd()
     {
-        try { await Task.Run(() => Console.In.ReadLine()); }
+        try
+        {
+            while (!IsDisposed)
+            {
+                string line = await Task.Run(() => Console.In.ReadLine());
+                if (line == null || IsDisposed) break;
+                if (line.StartsWith("confirm-submission ", StringComparison.Ordinal) && confirmSubmitted != null)
+                    confirmSubmitted(line.Substring(19));
+            }
+        }
         catch (IOException) { }
         if (!IsDisposed)
         {
@@ -215,11 +227,57 @@ internal sealed class ChaoxingAssignmentWindow : Form
         bool returning = false;
         bool openedAssignment = false;
         ulong? assignmentNavigation = null;
+        WindowsSubmission returnedSubmission = null;
         Uri receiptPage = null;
         ulong? receiptNavigation = null;
         TaskCompletionSource<bool> receiptLoaded = null;
         Func<ulong, Uri, bool> assignmentCurrent = (navigation, page) =>
             !IsDisposed && !returning && assignmentNavigation == navigation && view.Source == page.AbsoluteUri;
+        Action releaseSubmission = delegate
+        {
+            var previous = returnedSubmission;
+            returnedSubmission = null;
+            if (previous == null) return;
+            previous.Resolved.TrySetResult(false);
+            if (previous.SummaryId != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + previous.SummaryId);
+        };
+        Func<ulong, string, object, Task> offerReceipt = async (navigation, kind, proof) =>
+        {
+            var submitted = returnedSubmission;
+            if (submitted == null || submitted.Navigation != navigation || !submitted.AwaitingResult) return;
+            submitted.EvidenceSent = true;
+            SendSubmissionEvidence(submitted, kind, proof);
+            await Task.WhenAny(submitted.Resolved.Task, Task.Delay(1500));
+            if (returnedSubmission == submitted) releaseSubmission();
+        };
+        confirmSubmitted = id =>
+        {
+            var submitted = returnedSubmission;
+            if (submitted == null || submitted.Id != id || !submitted.EvidenceSent || !submitted.AwaitingResult
+                || returning || assignmentNavigation != submitted.Navigation) return;
+            try
+            {
+                var retired = draftStore.Retire(submitted.Versions);
+                if (submitted.SummaryId != null)
+                {
+                    string status = retired.Contains(submitted.SummarySlot) ? "WORK_NATIVE_DRAFT_CONFIRMED" : "WORK_NATIVE_DRAFT_UNAVAILABLE";
+                    Console.WriteLine(status + "\t" + submitted.SummaryId);
+                }
+                if (retired.Count == submitted.Versions.Count)
+                {
+                    draftDirty = false;
+                    Console.WriteLine("WORK_DRAFT_CLEAN");
+                }
+                returnedSubmission = null;
+                submitted.Resolved.TrySetResult(true);
+            }
+            catch (Exception unavailable)
+            {
+                if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
+                ReportEditor("WORK_EDITOR_SAVE_FAILED");
+                releaseSubmission();
+            }
+        };
         if (inline != null)
         {
             flushDraft = async delegate
@@ -287,9 +345,17 @@ internal sealed class ChaoxingAssignmentWindow : Form
             {
                 if (assignmentNavigation != args.NavigationId)
                 {
-                    if (editor != null) { editor.Dispose(); editor = null; }
+                    releaseSubmission();
+                    if (editor != null)
+                    {
+                        returnedSubmission = editor.TakeSubmission();
+                        if (returnedSubmission != null) returnedSubmission.Navigation = args.NavigationId;
+                        editor.Dispose();
+                        editor = null;
+                    }
                     draftNavigation = null;
-                    if (transferredDraft != null) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + transferredDraft);
+                    if (transferredDraft != null && (returnedSubmission == null || returnedSubmission.SummaryId != transferredDraft))
+                        Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + transferredDraft);
                     transferredDraft = null;
                 }
                 assignmentNavigation = args.NavigationId;
@@ -347,6 +413,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (IsDisposed || args.NavigationId != assignmentNavigation) return;
             if (!args.IsSuccess)
             {
+                releaseSubmission();
                 if (inline != null && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     Console.WriteLine("WORK_ERROR");
                 return;
@@ -355,6 +422,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (!Uri.TryCreate(view.Source, UriKind.Absolute, out uri)) return;
             if (uri.IdnHost.StartsWith("passport", StringComparison.OrdinalIgnoreCase) || uri.IdnHost == "sep.ucas.ac.cn")
             {
+                releaseSubmission();
                 signedInAgain = true;
                 state.Text = "请在此窗口完成学校认证。";
                 if (inline != null) Console.WriteLine("WORK_LOGIN");
@@ -368,7 +436,11 @@ internal sealed class ChaoxingAssignmentWindow : Form
             }
             bool workPage = ChaoxingWorkLinks.IsWorkPage(uri);
             if (workPage && !ChaoxingWorkLinks.SameWork(target.Reference, uri.AbsoluteUri, false)
-                && !ChaoxingWorkLinks.IssuedAnswerOf(target.Reference, uri.AbsoluteUri)) return;
+                && !ChaoxingWorkLinks.IssuedAnswerOf(target.Reference, uri.AbsoluteUri))
+            {
+                releaseSubmission();
+                return;
+            }
             bool leftWork = wasOnWorkPage && !workPage;
             wasOnWorkPage = workPage;
             openedAssignment |= workPage;
@@ -376,6 +448,24 @@ internal sealed class ChaoxingAssignmentWindow : Form
             {
                 if (workPage)
                 {
+                    if (returnedSubmission != null)
+                    {
+                        for (int probe = 0; probe < 5 && assignmentCurrent(args.NavigationId, uri); probe++)
+                        {
+                            string result = await view.ExecuteScriptAsync(detailScript);
+                            if (!assignmentCurrent(args.NavigationId, uri)) return;
+                            var detail = ParseReceiptPage(result);
+                            object receipt;
+                            if (detail != null && detail.TryGetValue("receipt", out receipt))
+                            {
+                                await offerReceipt(args.NavigationId, "detail", detail);
+                                break;
+                            }
+                            await Task.Delay(350);
+                        }
+                        if (!assignmentCurrent(args.NavigationId, uri)) return;
+                        releaseSubmission();
+                    }
                     draftPage = uri;
                     draftNavigation = null;
                     draftToken = Guid.NewGuid().ToString("N");
@@ -408,8 +498,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         if (!workPage)
                         {
                             var page = ParseReceiptPage(detail);
-                            if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more")) SendReceipt(new[] { page });
+                            if (page != null && !PageFlag(page, "earlier") && !PageFlag(page, "more"))
+                            {
+                                await offerReceipt(args.NavigationId, "list", page);
+                                if (assignmentCurrent(args.NavigationId, uri)) SendReceipt(new[] { page });
+                            }
                             else if (inline != null && leftWork) Console.WriteLine("WORK_RETURN");
+                            if (assignmentCurrent(args.NavigationId, uri)) releaseSubmission();
                             return;
                         }
                         state.Text = "";
@@ -421,6 +516,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 if (workPage && previousDetail == null && assignmentCurrent(args.NavigationId, uri))
                     state.Text = "请核对官方页面提示。入口失效时可返回EasyDDL重新同步。";
                 if (inline != null && leftWork && assignmentCurrent(args.NavigationId, uri)) Console.WriteLine("WORK_RETURN");
+                if (assignmentCurrent(args.NavigationId, uri)) releaseSubmission();
             }
             catch (InvalidOperationException) { }
             catch (System.Runtime.InteropServices.COMException) { }
@@ -467,6 +563,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (draftDirty && MessageBox.Show(this, exitText,
                 "作答未保存", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             returning = true;
+            releaseSubmission();
             Console.WriteLine("WORK_RETURN");
             Hide();
             await Task.Yield();
@@ -629,5 +726,13 @@ internal sealed class ChaoxingAssignmentWindow : Form
         byte[] contents = Encoding.UTF8.GetBytes(packet);
         if (contents.Length <= 370000)
             Console.WriteLine("WORK_STATUS\t" + Convert.ToBase64String(contents));
+    }
+
+    private static void SendSubmissionEvidence(WindowsSubmission attempt, string kind, object proof)
+    {
+        var packet = new JavaScriptSerializer().Serialize(new { id = attempt.Id, sentAt = attempt.SentAt, kind, proof });
+        byte[] contents = Encoding.UTF8.GetBytes(packet);
+        if (contents.Length <= 370000)
+            Console.WriteLine("WORK_SUBMISSION_EVIDENCE\t" + Convert.ToBase64String(contents));
     }
 }

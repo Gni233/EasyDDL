@@ -38,10 +38,33 @@ internal sealed class WindowsEditorDraftStore
             if (edit == null && found == null) return null;
             if (edit == null) stored.Remove(slot);
             else stored[slot] = edit;
-            if (stored.Count == 0) File.Delete(path);
-            else LuohuiBridge.WriteProtected(path, Entropy, Json.Serialize(stored));
+            WriteLocked(stored);
             return null;
         });
+    }
+
+    internal HashSet<string> Retire(Dictionary<string, string> versions)
+    {
+        return Locked(delegate
+        {
+            var stored = ReadLocked();
+            var retired = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var submitted in versions)
+            {
+                Edit candidate;
+                if (!stored.TryGetValue(submitted.Key, out candidate) || candidate.revision != submitted.Value) continue;
+                stored.Remove(submitted.Key);
+                retired.Add(submitted.Key);
+            }
+            if (retired.Count != 0) WriteLocked(stored);
+            return retired;
+        });
+    }
+
+    private void WriteLocked(Dictionary<string, Edit> stored)
+    {
+        if (stored.Count == 0) File.Delete(path);
+        else LuohuiBridge.WriteProtected(path, Entropy, Json.Serialize(stored));
     }
 
     private Dictionary<string, Edit> ReadLocked()

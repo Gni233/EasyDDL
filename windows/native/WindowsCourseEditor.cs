@@ -16,6 +16,7 @@ internal sealed class WindowsCourseEditor : IDisposable
     private readonly Dictionary<string, string> offers = new Dictionary<string, string>();
     private readonly Dictionary<string, string> missingFiles = new Dictionary<string, string>();
     private readonly HashSet<string> incomplete = new HashSet<string>();
+    private readonly Dictionary<string, string> checkpointed = new Dictionary<string, string>();
     private readonly Timer writeDelay = new Timer { Interval = 250 };
     private readonly CoreWebView2 view;
     private readonly Func<bool> current;
@@ -24,6 +25,7 @@ internal sealed class WindowsCourseEditor : IDisposable
     private string summaryId, summaryStamp;
     private bool reportedBackup;
     private bool disposed;
+    private WindowsSubmission submission;
 
     internal WindowsCourseEditor(WindowsEditorDraftStore store, CoreWebView2 view, string token, Func<bool> current, Action<string> report)
     {
@@ -58,6 +60,17 @@ internal sealed class WindowsCourseEditor : IDisposable
         if (disposed || !current()) return;
         var update = WindowsEditorDraftStore.Json.Deserialize<Signal>(value);
         if (update == null) return;
+        if (update.cancelSubmit != null)
+        {
+            if (submission != null && submission.Id == update.cancelSubmit) submission = null;
+            return;
+        }
+        if (update.prepareSubmit != null)
+        {
+            PrepareSubmission(update);
+            await Invoke("submitPrepared", new { id = update.prepareSubmit, ready = submission != null });
+            return;
+        }
         if (update.restore != null)
         {
             var slot = offers.FirstOrDefault(pair => pair.Value == update.restore).Key;
@@ -75,6 +88,8 @@ internal sealed class WindowsCourseEditor : IDisposable
             return;
         }
         if (!IsSlot(update.edit) || update.text == null || update.baseline == null || update.refs == null || update.count < 0) return;
+        checkpointed.Remove(update.edit);
+        if (submission != null && submission.Versions.ContainsKey(update.edit)) submission = null;
         if (offers.ContainsKey(update.edit))
         {
             incomplete.Add(update.edit);
@@ -109,6 +124,7 @@ internal sealed class WindowsCourseEditor : IDisposable
             revision = Guid.NewGuid().ToString("N"), baseline = update.baseline, text = update.text, files = files.ToArray(),
             origin = update.acknowledged ? null : origin
         };
+        if (!empty && update.checkpoint != null) checkpointed[update.edit] = update.checkpoint;
         if (update.acknowledged)
         {
             Flush();
@@ -124,6 +140,34 @@ internal sealed class WindowsCourseEditor : IDisposable
             writeDelay.Stop();
             writeDelay.Start();
         }
+    }
+
+    private void PrepareSubmission(Signal request)
+    {
+        submission = null;
+        Guid identifier;
+        if (!Guid.TryParseExact(request.prepareSubmit, "N", out identifier) || request.slots == null || request.slots.Length == 0) return;
+        Flush();
+        var versions = new Dictionary<string, string>();
+        string summarySlot = null;
+        foreach (string slot in request.slots)
+        {
+            string stamp;
+            WindowsEditorDraftStore.Edit edit;
+            if (!IsSlot(slot) || versions.ContainsKey(slot) || incomplete.Contains(slot) || pending.ContainsKey(slot)
+                || !checkpointed.TryGetValue(slot, out stamp) || stamp != request.prepareSubmit || !saved.TryGetValue(slot, out edit)) return;
+            versions.Add(slot, edit.revision);
+            if (summaryId != null && edit.origin == summaryStamp) summarySlot = slot;
+        }
+        checkpointed.Clear();
+        submission = new WindowsSubmission(request.prepareSubmit, versions, summarySlot, summarySlot == null ? null : summaryId);
+    }
+
+    internal WindowsSubmission TakeSubmission()
+    {
+        var prepared = submission;
+        submission = null;
+        return prepared != null && prepared.Departing ? prepared : null;
     }
 
     private static bool IsSlot(string slot)
@@ -258,6 +302,10 @@ internal sealed class WindowsCourseEditor : IDisposable
     {
         public Signal() { }
         public string restore { get; set; }
+        public string prepareSubmit { get; set; }
+        public string cancelSubmit { get; set; }
+        public string checkpoint { get; set; }
+        public string[] slots { get; set; }
         public string unavailable { get; set; }
         public string edit { get; set; }
         public string baseline { get; set; }

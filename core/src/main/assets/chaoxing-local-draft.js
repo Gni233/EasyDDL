@@ -21,6 +21,7 @@
     let confirmedSummary = '';
     let localPort = null;
     let desktopEditor = false;
+    let desktopCheckpoint = null;
     let localQueue = Promise.resolve();
     let lastFocused = null;
     const localRefs = new WeakMap();
@@ -55,14 +56,14 @@
         return editors.length === 1 ? 'single' : '';
     }
 
-    function backup(draft, acknowledged = false) {
+    function backup(draft, acknowledged = false, checkpoint = null) {
         if ((!localPort && !desktopEditor) || draft.loadingFiles) return;
         const slot = slotFor(draft);
         if (!slot) return;
         if (desktopEditor) {
             const summary = deliveredSummary && deliveredSummary.draft === draft ? deliveredSummary.id : '';
             desktopMessage({edit: slot, baseline: draft.baseline, text: draft.input.value,
-                refs: [...draft.missing.keys()], count: draft.files.length, acknowledged, summary}, draft.files);
+                refs: [...draft.missing.keys()], count: draft.files.length, acknowledged, summary, checkpoint}, draft.files);
             return;
         }
         const refs = draft.files.map(file => localRefs.get(file)).filter(Boolean);
@@ -79,6 +80,27 @@
             try { host.postMessageWithAdditionalObjects(message, files); }
             catch { host.postMessage(token + ':editor:' + JSON.stringify({unavailable: value.edit})); }
         }
+    }
+
+    async function prepareDesktopSubmit(sent) {
+        const slots = sent.map(({draft}) => slotFor(draft));
+        if (slots.some(slot => !slot) || new Set(slots).size !== slots.length) return null;
+        const id = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
+        const ready = await new Promise(resolve => {
+            const timer = setTimeout(() => {
+                desktopCheckpoint = null;
+                resolve(false);
+            }, 450);
+            desktopCheckpoint = {id, accept(result) { clearTimeout(timer); desktopCheckpoint = null; resolve(result); }};
+            for (const {draft} of sent) backup(draft, false, id);
+            desktopMessage({prepareSubmit: id, slots});
+        });
+        if (!ready) desktopMessage({cancelSubmit: id});
+        return ready === null ? false : ready ? id : null;
+    }
+
+    function cancelDesktopSubmit(id) {
+        if (id) desktopMessage({cancelSubmit: id});
     }
 
     async function offerDesktopDraft(edit) {
@@ -228,6 +250,10 @@
     }});
     if (window.chrome && window.chrome.webview) {
         Object.defineProperty(window, 'easyDdlDesktopEditor_' + token, {value: (action, value) => {
+            if (action === 'submitPrepared') {
+                if (desktopCheckpoint && desktopCheckpoint.id === value.id) desktopCheckpoint.accept(value.ready === true);
+                return true;
+            }
             if (action === 'offer') {
                 desktopEditor = true;
                 for (const edit of value) offerDesktopDraft(edit);
@@ -588,6 +614,7 @@
 
     function completeAttempt(current, result) {
         if (attempt !== current) return;
+        cancelDesktopSubmit(current.checkpoint);
         clearTimeout(current.timer);
         attempt = null;
         const previous = waiting.get(current.action);
@@ -623,6 +650,7 @@
 
     function expireAttempt(current) {
         if (attempt !== current) return;
+        cancelDesktopSubmit(current.checkpoint);
         current.expired = true;
         current.allowNavigation = false;
         for (const value of current.sent) value.draft.note.textContent = '暂未确认结果，草稿仍保留。';
@@ -642,12 +670,15 @@
     document.addEventListener('invalid', event => {
         if (attempt && (!attempt.form || attempt.form === event.target.form)) completeAttempt(attempt, 'failed');
     }, true);
-    document.addEventListener('pointerdown', () => {
-        if (attempt) attempt.allowNavigation = false;
-    }, true);
-    document.addEventListener('keydown', () => {
-        if (attempt) attempt.allowNavigation = false;
-    }, true);
+    function interruptNavigation(event) {
+        if (!event.isTrusted) return;
+        if (desktopCheckpoint) desktopCheckpoint.accept(null);
+        if (!attempt) return;
+        attempt.allowNavigation = false;
+        cancelDesktopSubmit(attempt.checkpoint);
+    }
+    document.addEventListener('pointerdown', interruptNavigation, true);
+    document.addEventListener('keydown', interruptNavigation, true);
 
     document.addEventListener('click', async event => {
         const control = event.target.closest && event.target.closest(actions);
@@ -698,8 +729,15 @@
                 markup: draft.editor ? draft.editor.body.innerHTML : null}));
             if (!sent.length) return;
             const action = actionLabel(control).startsWith('提交') ? 'submit' : 'save';
+            const checkpoint = action === 'submit' && desktopEditor && !waiting.has(action) ? await prepareDesktopSubmit(sent) : null;
+            if (checkpoint === false) return;
+            if (!control.isConnected || sent.some(value => !stillMatches(value))) {
+                cancelDesktopSubmit(checkpoint);
+                for (const {draft} of sent) draft.note.textContent = '作答内容已改变，请重新确认提交。';
+                return;
+            }
             const active = {action, before, sent, form: control.form || control.closest('form'), allowNavigation: true,
-                until: Date.now() + 7000};
+                until: Date.now() + 7000, checkpoint};
             attempt = active;
             for (const value of sent) value.draft.note.textContent = '等待课程平台确认…';
             active.timer = setTimeout(() => expireAttempt(active), 7000);

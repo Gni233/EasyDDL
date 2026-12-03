@@ -181,16 +181,20 @@
         ['未交', '待提交'], ['未提交', '待提交'], ['待提交', '待提交'], ['可补交', '可补交'], ['待重做', '待重做'], ['退回重做', '待重做']
     ]);
     const statuses = new Set();
+    let explicitSubmit = false;
     for (const field of [header, ...header.querySelectorAll('p, li, td, .submit-status, .submitStatus, [data-submission-status]')].slice(0, 30)) {
         if (!visible(field)) continue;
         const value = text(field).replace(/\s+/g, ' ').trim();
         const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value);
         const submissionField = field.matches('.submit-status, .submitStatus, [data-submission-status]');
-        const status = labels.get(label ? label[1] : submissionField ? value : '');
+        const result = label ? label[1] : submissionField ? value : '';
+        const status = labels.get(result);
         if (status) statuses.add(status);
+        if (result === '提交成功') explicitSubmit = true;
     }
     if (statuses.size !== 1) return work;
     const page = identityPage(new URL(location.href));
     work.receipt = {page: page.href, status: [...statuses][0]};
+    if (explicitSubmit) work.receipt.explicitSubmit = true;
     return work;
 })()

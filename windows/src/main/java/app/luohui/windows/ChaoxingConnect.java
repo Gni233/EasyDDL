@@ -140,15 +140,15 @@ final class ChaoxingConnect {
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href,
                 java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
         workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(route.href, workWindow, details, receipt, status, pending));
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(directory, route.href, workWindow, details, receipt, status, pending));
         return true;
     }
 
-    private void readAssignment(String link, Process workWindow, Consumer<WorkDetail> details,
+    private void readAssignment(Path directory, String link, Process workWindow, Consumer<WorkDetail> details,
                                 Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) {
         boolean needsReceipt = false;
         try {
-            needsReceipt = readAssignmentOutput(link, zone, workWindow, details, receipt, event -> {
+            needsReceipt = readAssignmentOutput(directory, link, zone, workWindow, details, receipt, event -> {
                 switch (event) {
                     case "WORK_READY" -> status.accept("已在EasyDDL内打开作答窗口。");
                     case "WORK_STALE" -> status.accept("作业入口需要更新。");
@@ -182,16 +182,26 @@ final class ChaoxingConnect {
                 java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
     }
 
-    static boolean readAssignmentOutput(String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,
+    static boolean readAssignmentOutput(Path directory, String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,
                                         Consumer<CourseChecks.Receipt> receipt, Consumer<String> event) {
         boolean needsReceipt = false;
         var assignment = CourseLinks.assignmentKey(link);
+        var provider = Provider.forAssignment(link);
+        var prior = provider == null ? null : CourseChecks.detail(directory, provider.core(), link, System.currentTimeMillis(), zone,
+                CourseChecks.Condition.WAITING);
+        CourseChecks.Receipt baseline = prior == null || prior.unconfirmedAt() > 0 ? null : prior.receipt();
+        final String submissionEvidencePrefix = "WORK_SUBMISSION_EVIDENCE\t";
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
-                if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
+                if (line.startsWith(submissionEvidencePrefix) && line.length() < 500_000) {
+                    var packet = new JSONObject(decode(line.substring(submissionEvidencePrefix.length())));
+                    String confirmed = confirmedRedirect(link, baseline, packet, System.currentTimeMillis());
+                    if (!confirmed.isEmpty()) sendAssignmentCommand(workWindow, "confirm-submission " + confirmed);
+                } else if (line.startsWith("WORK_STATUS\t") && line.length() < 500_000) {
                     var result = assignmentReceipt(link, new JSONObject(decode(line.substring(12))), System.currentTimeMillis());
                     if (result != null) {
                         needsReceipt = false;
+                        baseline = result;
                         receipt.accept(result);
                     }
                 }
@@ -199,10 +209,12 @@ final class ChaoxingConnect {
                     JSONObject detail = new JSONObject(decode(line.substring(12)));
                     var contents = CoursePreviews.readDetail(detail, assignment, zone);
                     if (contents != null) details.accept(new WorkDetail(contents));
-                    var provider = Provider.forAssignment(link);
                     var result = provider == null ? null : CourseChecks.detailReceipt(provider.core(), assignment,
                             detail, System.currentTimeMillis());
-                    if (result != null) receipt.accept(result);
+                    if (result != null) {
+                        baseline = result;
+                        receipt.accept(result);
+                    }
                 } else {
                     if (line.equals("WORK_RETURN") || line.equals("WORK_STALE")) needsReceipt = true;
                     event.accept(line);
@@ -210,6 +222,39 @@ final class ChaoxingConnect {
             }
         } catch (IOException | IllegalArgumentException | org.json.JSONException unavailable) { event.accept("WORK_INTERRUPTED"); }
         return needsReceipt;
+    }
+
+    static void sendAssignmentCommand(Process window, String command) throws IOException {
+        var input = window.getOutputStream();
+        synchronized (input) {
+            input.write((command + '\n').getBytes(StandardCharsets.US_ASCII));
+            input.flush();
+        }
+    }
+
+    static String confirmedRedirect(String link, CourseChecks.Receipt prior, JSONObject attempt, long now) {
+        String id = attempt.optString("id");
+        long sentAt = attempt.optLong("sentAt");
+        if (!id.matches("[0-9a-f]{32}") || sentAt <= 0 || sentAt > now || now - sentAt >= 20_000) return "";
+        var proof = attempt.optJSONObject("proof");
+        var provider = Provider.forAssignment(link);
+        if (provider == null || proof == null) return "";
+        boolean sameDetail = "detail".equals(attempt.optString("kind"));
+        boolean freshOpen = prior != null && prior.checkedAt() <= sentAt && sentAt - prior.checkedAt() <= 300_000
+                && (prior.status() == CourseChecks.Status.PENDING || prior.reopens());
+        CourseChecks.Receipt returned;
+        if (sameDetail) {
+            var result = proof.optJSONObject("receipt");
+            boolean explicit = result != null && result.optBoolean("explicitSubmit")
+                    && (prior == null || prior.status() != CourseChecks.Status.SUBMITTED);
+            if (!freshOpen && !explicit) return "";
+            returned = CourseChecks.detailReceipt(provider.core(), CourseLinks.assignmentKey(link), proof, now);
+        } else if ("list".equals(attempt.optString("kind"))) {
+            long capturedAt = proof.optLong("capturedAt");
+            if (!freshOpen || capturedAt < sentAt || capturedAt > now) return "";
+            returned = assignmentReceipt(link, proof, now);
+        } else return "";
+        return returned != null && returned.status() == CourseChecks.Status.SUBMITTED && returned.checkedAt() >= sentAt ? id : "";
     }
 
     static CourseChecks.Receipt assignmentReceipt(String link, JSONObject page, long now) {
