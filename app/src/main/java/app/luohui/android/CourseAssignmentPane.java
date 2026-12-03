@@ -28,7 +28,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 /** One official page and its live form, owned by the currently open agenda item. */
 final class CourseAssignmentPane {
@@ -53,8 +52,10 @@ final class CourseAssignmentPane {
     private WebView page;
     private CourseDiscovery entryDiscovery;
     private ValueCallback<Uri[]> fileRequest;
-    private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, Consumer<Boolean> result) {}
+    private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {}
     private SummaryTransfer summaryTransfer;
+    private SummaryTransfer deliveredSummary;
+    private final Runnable summaryReview = () -> reviewSummary(null);
     private volatile CourseDraftAttachments.Transfer summaryFiles;
     private int navigation;
     private int load;
@@ -98,8 +99,8 @@ final class CourseAssignmentPane {
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
         feedbackActions = ui.row();
-        feedbackActions.addView(ui.button("重新打开", false, () -> draft.confirmLeave(this::open)));
-        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, () -> draft.confirmLeave(this::login)));
+        feedbackActions.addView(ui.button("重新打开", false, () -> confirmLeave(this::open)));
+        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, () -> confirmLeave(this::login)));
         ui.add(feedback, feedbackActions, 2);
         ui.add(surface, feedback, 0);
         open();
@@ -112,11 +113,17 @@ final class CourseAssignmentPane {
     }
 
     View view() { return surface; }
-    void confirmLeave(Runnable leave) { draft.confirmLeave(leave); }
+    void confirmLeave(Runnable leave) {
+        reviewSummary(() -> draft.confirmLeave(leave, hasSummaryBackup()));
+    }
 
-    void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, Consumer<Boolean> result) {
-        if (summaryTransfer != null) return;
-        summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, result);
+    boolean hasDeliveredSummary() { return deliveredSummary != null; }
+
+    private boolean hasSummaryBackup() { return deliveredSummary != null && deliveredSummary.backedUp(); }
+
+    void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {
+        if (summaryTransfer != null || deliveredSummary != null) return;
+        summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, backedUp, confirmed);
         if (page == null || !seenAssignment) return;
         String current = page.getUrl();
         if (current != null && current(page, current, navigation) && draft.installedIn(page, current)) {
@@ -129,7 +136,9 @@ final class CourseAssignmentPane {
         if (transfer == null) return;
         summaryTransfer = null;
         releaseSummaryFiles();
-        draft.cancelSummary(transfer.id(), transfer.result());
+        draft.cancelSummary(transfer.id(), copied -> {
+            if (copied && !closed && summaryTransfer == null) rememberSummary(transfer);
+        });
         if ("正在准备附件…".contentEquals(message.getText())) feedback.setVisibility(View.GONE);
     }
 
@@ -140,7 +149,9 @@ final class CourseAssignmentPane {
             CourseSyncJob.beginInteractive(host, this, provider);
             if (seenAssignment) CourseReturnReviews.ensurePending(host, itemId, address);
             if (page != null) page.onResume();
+            scheduleSummaryReview();
         } else {
+            main.removeCallbacks(summaryReview);
             if (page != null) page.onPause();
             CourseSyncJob.endInteractive(host, this);
         }
@@ -277,6 +288,7 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                clearDeliveredSummary();
                 releaseSummaryFiles();
                 draft.clearDocument();
                 finishFile(null);
@@ -332,7 +344,7 @@ final class CourseAssignmentPane {
         });
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
-                return draft.beforeUnload(view, url, result);
+                return draft.beforeUnload(view, url, result, hasSummaryBackup());
             }
 
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams options) {
@@ -403,11 +415,46 @@ final class CourseAssignmentPane {
             boolean copied = "true".equals(raw);
             summaryTransfer = null;
             releaseSummaryFiles();
-            if (copied) feedback.setVisibility(View.GONE);
+            if (copied) {
+                feedback.setVisibility(View.GONE);
+                rememberSummary(transfer);
+            }
             else if ("\"attachments\"".equals(raw)) show("附件暂时打不开，原稿仍在事项信息里。", false);
             else show("草稿还在事项信息里。请核对课程平台的答题区。", false);
-            transfer.result().accept(copied);
         });
+    }
+
+    private void rememberSummary(SummaryTransfer transfer) {
+        deliveredSummary = transfer;
+        scheduleSummaryReview();
+    }
+
+    private void scheduleSummaryReview() {
+        main.removeCallbacks(summaryReview);
+        if (interactive && deliveredSummary != null) main.postDelayed(summaryReview, 1200);
+    }
+
+    private void reviewSummary(Runnable after) {
+        var sent = deliveredSummary;
+        var current = page;
+        var url = current == null ? null : current.getUrl();
+        if (sent == null || url == null || !draft.installedIn(current, url)) {
+            if (after != null) after.run();
+            return;
+        }
+        draft.confirmSummary(current, url, sent.id(), confirmed -> {
+            if (confirmed && deliveredSummary == sent) {
+                clearDeliveredSummary();
+                sent.confirmed().run();
+            }
+            if (after != null) after.run();
+            else scheduleSummaryReview();
+        });
+    }
+
+    private void clearDeliveredSummary() {
+        deliveredSummary = null;
+        main.removeCallbacks(summaryReview);
     }
 
     private void releaseSummaryFiles() {
@@ -482,6 +529,7 @@ final class CourseAssignmentPane {
     }
 
     private void releasePage() {
+        clearDeliveredSummary();
         releaseSummaryFiles();
         draft.clearDocument();
         finishFile(null);

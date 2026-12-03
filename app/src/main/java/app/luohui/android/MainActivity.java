@@ -133,6 +133,7 @@ public final class MainActivity extends Activity {
     private Paper ui;
     private Preferences preferences;
     private InboxStore store;
+    private CourseSummaryDrafts courseDrafts;
     private ModelClient model;
     private AndroidSync deviceSync;
     private CourseSync courses;
@@ -205,23 +206,45 @@ public final class MainActivity extends Activity {
     private final class SummaryAnswer {
         final long id;
         final String assignment;
+        final String storageKey;
         final EditText input;
         final LinearLayout attachmentRows;
         final Map<Uri, CourseDraftAttachments.File> files = new LinkedHashMap<>();
         final Map<DragAndDropPermissions, Set<Uri>> dropGrants = new LinkedHashMap<>();
         int generation;
         int readingFiles;
+        CourseSummaryDrafts.Answer lastSaved;
+        boolean localSaveFailed;
+        final Runnable savePending = () -> persist(List.of());
 
         SummaryAnswer(InboxStore.Entry entry) {
             id = entry.id();
             assignment = CourseLinks.assignmentKey(entry.link());
-            input = field("输入答案或拖入附件", "", 4);
+            CourseSummaryDrafts.Saved saved;
+            try { saved = courseDrafts.find(id, assignment); }
+            catch (RuntimeException unavailable) {
+                toast("暂时无法读取本机作答草稿。");
+                saved = new CourseSummaryDrafts.Saved(assignment, new CourseSummaryDrafts.Answer("", List.of()));
+                localSaveFailed = true;
+            }
+            storageKey = saved.key();
+            lastSaved = saved.answer();
+            for (var file : lastSaved.files()) files.put(file.address(), file);
+            input = field("输入答案或拖入附件", lastSaved.text(), 4);
             input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 11));
             input.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
             input.setMaxLines(8);
             input.setOnDragListener((view, event) -> drag(event));
+            input.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence value, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable value) {
+                    main.removeCallbacks(savePending);
+                    main.postDelayed(savePending, 350);
+                }
+            });
             attachmentRows = ui.column();
-            attachmentRows.setVisibility(View.GONE);
+            renderAttachments();
         }
 
         boolean owns(InboxStore.Entry entry) {
@@ -231,6 +254,26 @@ public final class MainActivity extends Activity {
         }
 
         boolean dirty() { return input.length() > 0 || !files.isEmpty() || readingFiles > 0; }
+
+        CourseSummaryDrafts.Answer snapshot() {
+            return new CourseSummaryDrafts.Answer(input.getText().toString(), List.copyOf(files.values()));
+        }
+
+        boolean persist(List<Uri> mayPersist) {
+            main.removeCallbacks(savePending);
+            var value = snapshot();
+            if (!localSaveFailed && value.equals(lastSaved) && mayPersist.isEmpty()) return true;
+            try {
+                courseDrafts.store(id, storageKey, value, mayPersist);
+                lastSaved = value;
+                localSaveFailed = false;
+                return true;
+            } catch (RuntimeException unavailable) {
+                if (!localSaveFailed) toast("暂时无法保存本机作答草稿。");
+                localSaveFailed = true;
+                return false;
+            }
+        }
 
         void pick() {
             if (summaryFilePicker != null) return;
@@ -257,14 +300,14 @@ public final class MainActivity extends Activity {
                 case DragEvent.ACTION_DROP:
                     var selected = CourseDraftAttachments.selected(event.getClipData(), null);
                     if (selected.isEmpty()) return false;
-                    addFiles(selected, requestDragAndDropPermissions(event));
+                    addFiles(selected, requestDragAndDropPermissions(event), true);
                     return true;
                 default:
                     return true;
             }
         }
 
-        void addFiles(List<Uri> selected, DragAndDropPermissions grant) {
+        void addFiles(List<Uri> selected, DragAndDropPermissions grant, boolean mayPersist) {
             if (selected.isEmpty()) {
                 if (grant != null) grant.release();
                 return;
@@ -285,6 +328,7 @@ public final class MainActivity extends Activity {
                         grant.release();
                     }
                     renderAttachments();
+                    persist(mayPersist ? selected : List.of());
                 });
             });
         }
@@ -311,6 +355,7 @@ public final class MainActivity extends Activity {
                 var remove = ui.button("移除", false, () -> {
                     removeFile(file);
                     renderAttachments();
+                    persist(List.of());
                 });
                 remove.setContentDescription("移除 " + file.name());
                 ui.marginButton(row, remove);
@@ -318,14 +363,38 @@ public final class MainActivity extends Activity {
             }
         }
 
-        void clear() {
+        void discard() {
+            clearFields();
+            persist(List.of());
+        }
+
+        boolean confirmed(CourseSummaryDrafts.Answer sent) {
+            if (!sent.equals(snapshot())) return false;
+            try {
+                if (!courseDrafts.retire(storageKey, sent)) return false;
+                lastSaved = new CourseSummaryDrafts.Answer("", List.of());
+                localSaveFailed = false;
+                clearFields();
+                return true;
+            } catch (RuntimeException unavailable) {
+                toast("本机草稿暂时无法清理。");
+                return false;
+            }
+        }
+
+        private void clearFields() {
+            input.setText("");
+            files.clear();
+            release();
+            renderAttachments();
+        }
+
+        void release() {
             generation++;
             readingFiles = 0;
-            input.setText("");
+            main.removeCallbacks(savePending);
             dropGrants.keySet().forEach(DragAndDropPermissions::release);
             dropGrants.clear();
-            files.clear();
-            renderAttachments();
         }
     }
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -378,6 +447,7 @@ public final class MainActivity extends Activity {
         ui = new Paper(this);
         preferences = new Preferences(this);
         store = new InboxStore(this);
+        courseDrafts = new CourseSummaryDrafts(this);
         model = new ModelClient(this);
         deviceSync = AndroidSync.get(this);
         if (deviceSync != null) deviceSync.subscribe(syncChanges);
@@ -492,6 +562,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (summaryAnswer != null) summaryAnswer.persist(List.of());
         resumed = false;
         main.removeCallbacks(deadlineClock);
         if (assignmentPane != null) assignmentPane.foreground(false);
@@ -505,7 +576,8 @@ public final class MainActivity extends Activity {
             summaryFilePicker = null;
             if (picker != null && picker.answer() == summaryAnswer && picker.generation() == summaryAnswer.generation
                     && result == RESULT_OK && data != null) {
-                summaryAnswer.addFiles(CourseDraftAttachments.selected(data.getClipData(), data.getData()), null);
+                summaryAnswer.addFiles(CourseDraftAttachments.selected(data.getClipData(), data.getData()), null,
+                        (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
             }
             return;
         }
@@ -561,7 +633,10 @@ public final class MainActivity extends Activity {
         cancelIntakeRequest();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
         if (assignmentPane != null) assignmentPane.close();
-        if (summaryAnswer != null) summaryAnswer.clear();
+        if (summaryAnswer != null) {
+            summaryAnswer.persist(List.of());
+            summaryAnswer.release();
+        }
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
@@ -571,6 +646,7 @@ public final class MainActivity extends Activity {
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
+        courseDrafts.close();
         store.close();
         super.onDestroy();
     }
@@ -655,13 +731,21 @@ public final class MainActivity extends Activity {
 
     private void confirmAssignmentLeave(Runnable leave) {
         if (summaryLeavePrompt != null) return;
+        if (assignmentPane != null && assignmentPane.hasDeliveredSummary()) {
+            assignmentPane.confirmLeave(leave);
+            return;
+        }
         if (summaryAnswer != null && summaryAnswer.dirty()) {
             var answer = summaryAnswer;
-            var prompt = new AlertDialog.Builder(this).setTitle("作答未保存")
-                    .setMessage("离开后，未保存的答案和附件会丢失。")
+            boolean saved = answer.persist(List.of());
+            String detail = saved ? "离开后可返回这项作业继续编辑本机草稿。" : "本机草稿暂时无法保存。";
+            if (saved && answer.readingFiles > 0) detail = "附件仍在读取。已保存的部分可以继续编辑。";
+            var prompt = new AlertDialog.Builder(this).setTitle("作答未提交")
+                    .setMessage(detail)
                     .setNegativeButton("继续作答", null)
-                    .setPositiveButton("离开", (dialog, which) -> {
-                        answer.clear();
+                    .setPositiveButton("离开", (dialog, which) -> leave.run())
+                    .setNeutralButton("删除草稿", (dialog, which) -> {
+                        answer.discard();
                         leave.run();
                     }).create();
             summaryLeavePrompt = prompt;
@@ -744,7 +828,8 @@ public final class MainActivity extends Activity {
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
         if (summaryAnswer != null && !summaryAnswer.owns(reading ? entry : null)) {
-            summaryAnswer.clear();
+            summaryAnswer.persist(List.of());
+            summaryAnswer.release();
             summaryAnswer = null;
         }
         EditText focusedAnswer = reading && summaryAnswer != null && summaryAnswer.input.hasFocus() ? summaryAnswer.input : null;
@@ -980,18 +1065,15 @@ public final class MainActivity extends Activity {
             toast("正在读取附件。");
             return;
         }
-        String text = answer.input.getText().toString();
-        var files = List.copyOf(answer.files.values());
+        var pending = answer.snapshot();
+        boolean backedUp = answer.persist(List.of());
         var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(answer.input.getWindowToken(), 0);
         answer.input.clearFocus();
         openAssignment(entry);
-        if ((!text.isEmpty() || !files.isEmpty()) && assignmentPane != null && assignmentPane.owns(entry)) {
-            assignmentPane.useSummaryAnswer(text, files, copied -> {
-                if (!copied) return;
-                if (text.contentEquals(answer.input.getText())) answer.input.setText("");
-                for (var file : files) answer.removeFile(file);
-                answer.renderAttachments();
+        if (!pending.empty() && assignmentPane != null && assignmentPane.owns(entry)) {
+            assignmentPane.useSummaryAnswer(pending.text(), pending.files(), backedUp, () -> {
+                if (summaryAnswer == answer && answer.confirmed(pending) && assignmentInformation) render(true);
             });
         }
     }
@@ -1958,7 +2040,7 @@ public final class MainActivity extends Activity {
 
         SummaryAnswer answer = null;
         if (CourseAssignmentPane.supports(entry) && !entry.done() && !entry.submitted()
-                && (assignmentPane == null || summaryAnswer != null && summaryAnswer.dirty())) {
+                && (assignmentPane == null || !assignmentPane.hasDeliveredSummary() && summaryAnswer != null && summaryAnswer.dirty())) {
             if (summaryAnswer == null) summaryAnswer = new SummaryAnswer(entry);
             answer = summaryAnswer;
         }
@@ -2042,6 +2124,7 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("删除这项信息？")
                         .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
                         .setPositiveButton("删除", (dialog, which) -> confirmAssignmentLeave(() -> {
+                            if (summaryAnswer != null && summaryAnswer.owns(entry)) summaryAnswer.discard();
                             store.delete(entry.id());
                             if (updatePosition != null) onBackPressed();
                             else {

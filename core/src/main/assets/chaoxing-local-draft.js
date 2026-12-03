@@ -17,11 +17,14 @@
     let sending = false;
     let replay = null;
     let summaryTransfer = null;
+    let deliveredSummary = null;
+    let confirmedSummary = '';
     let attempt = null;
     const waiting = new Map();
 
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0
-        || draft.textSent || draft.uploaded.size !== 0 || draft.picker != null;
+        || draft.textSent || draft.uploaded.size !== 0 || draft.picker != null
+        || deliveredSummary != null && deliveredSummary.draft === draft && confirmedSummary !== deliveredSummary.id;
     const pending = () => [...drafts.values()].some(changed);
     const connectedDrafts = () => {
         install();
@@ -29,6 +32,7 @@
     };
     const canApply = (draft, text) => !changed(draft) && (!text || !draft.baseline.trim() || draft.baseline === text);
     Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
+    Object.defineProperty(window, 'easyDdlConfirmedSummary_' + token, {value: () => confirmedSummary});
     Object.defineProperty(window, 'easyDdlCancelSummary_' + token, {value: id => {
         if (!summaryTransfer || summaryTransfer.id !== id) return false;
         if (summaryTransfer.result === true) return true;
@@ -46,6 +50,7 @@
         const apply = selected => {
             if (text) draft.input.value = text;
             draft.files.push(...selected);
+            if (id) deliveredSummary = {id, draft};
             showFiles(draft);
             draft.input.scrollIntoView({block: 'nearest'});
         };
@@ -390,6 +395,7 @@
         for (const value of current.sent) {
             const {draft, text, files, markup} = value;
             if (matched) {
+                if (deliveredSummary && deliveredSummary.draft === draft) confirmedSummary = deliveredSummary.id;
                 draft.baseline = text;
                 draft.markup = markup;
                 draft.textSent = false;

@@ -23,6 +23,7 @@ final class CourseAnswerDraft {
     private final String inspect;
     private final String summaryAnswer;
     private final String cancelSummary;
+    private final String confirmedSummary;
     private WebView document;
     private int generation;
     private boolean reading;
@@ -41,6 +42,7 @@ final class CourseAnswerDraft {
         inspect = "typeof " + key + " === 'function' ? " + key + "() : false";
         summaryAnswer = "window.easyDdlSummaryAnswer_" + token;
         cancelSummary = "window.easyDdlCancelSummary_" + token;
+        confirmedSummary = "window.easyDdlConfirmedSummary_" + token;
     }
 
     boolean accepted(String address) {
@@ -94,6 +96,19 @@ final class CourseAnswerDraft {
         });
     }
 
+    void confirmSummary(WebView page, String address, String id, Consumer<Boolean> result) {
+        if (!installedIn(page, address)) {
+            result.accept(false);
+            return;
+        }
+        int requested = generation;
+        String expression = "typeof " + confirmedSummary + " === 'function' && "
+                + confirmedSummary + "() === " + JSONObject.quote(id);
+        page.evaluateJavascript(expression, value -> {
+            if (requested == generation && address.equals(page.getUrl())) result.accept("true".equals(value));
+        });
+    }
+
     void clearDocument() {
         ++generation;
         document = null;
@@ -102,6 +117,10 @@ final class CourseAnswerDraft {
     }
 
     void confirmLeave(Runnable leave) {
+        confirmLeave(leave, false);
+    }
+
+    void confirmLeave(Runnable leave, boolean summaryBackedUp) {
         if (reading || prompt != null) return;
         var page = document;
         if (page == null || !accepted(page.getUrl())) {
@@ -114,24 +133,29 @@ final class CourseAnswerDraft {
             if (requested != generation || host.isFinishing() || host.isDestroyed()) return;
             reading = false;
             if ("false".equals(value)) leave.run();
-            else confirm(leave, () -> {});
+            else confirm(leave, () -> {}, summaryBackedUp);
         });
     }
 
     boolean beforeUnload(WebView page, String address, JsResult result) {
+        return beforeUnload(page, address, result, false);
+    }
+
+    boolean beforeUnload(WebView page, String address, JsResult result, boolean summaryBackedUp) {
         if (page != document || !accepted(address)) return false;
-        confirm(result::confirm, result::cancel);
+        confirm(result::confirm, result::cancel, summaryBackedUp);
         return true;
     }
 
-    private void confirm(Runnable leave, Runnable stay) {
+    private void confirm(Runnable leave, Runnable stay, boolean summaryBackedUp) {
         if (host.isFinishing() || host.isDestroyed() || prompt != null) {
             stay.run();
             return;
         }
         var dialog = new AlertDialog.Builder(host)
                 .setTitle("作答未保存")
-                .setMessage("离开后，未保存的答案和附件会丢失。")
+                .setMessage(summaryBackedUp ? "这台设备保留了事项摘要草稿。此作答页后来新增的内容会丢失。"
+                        : "离开后，未保存的答案和附件会丢失。")
                 .setNegativeButton("继续作答", (source, which) -> { prompt = null; stay.run(); })
                 .setPositiveButton("离开", (source, which) -> { prompt = null; leave.run(); })
                 .setOnCancelListener(source -> stay.run())
