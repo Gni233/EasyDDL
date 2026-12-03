@@ -16,14 +16,29 @@
 
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0 || draft.uncommittedAttachments;
     const pending = () => [...drafts.values()].some(changed);
+    const connectedDrafts = () => {
+        install();
+        return [...drafts.values()].filter(draft => draft.original.isConnected);
+    };
+    const canApply = (draft, text) => !changed(draft) && (!text || !draft.baseline.trim() || draft.baseline === text);
     Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
+    Object.defineProperty(window, 'easyDdlSummaryAnswer_' + token, {value: (address, text) => {
+        if (location.href !== address || typeof text !== 'string' || !text) return false;
+        const connected = connectedDrafts();
+        if (!connected.length) return null;
+        if (connected.length !== 1 || !canApply(connected[0], text)) return false;
+        const draft = connected[0];
+        draft.input.value = text;
+        draft.input.scrollIntoView({block: 'nearest'});
+        report();
+        return true;
+    }});
     if (window.chrome && window.chrome.webview) {
         Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count) => {
-            install();
-            const connected = [...drafts.values()].filter(draft => draft.original.isConnected);
+            const connected = connectedDrafts();
             if (connected.length !== 1) return null;
             const draft = connected[0];
-            if (changed(draft) || text && draft.baseline.trim() && draft.baseline !== text) return false;
+            if (!canApply(draft, text)) return false;
             if (action === 'picker') {
                 if (!draft.bridgePicker) {
                     draft.bridgePicker = document.createElement('input');

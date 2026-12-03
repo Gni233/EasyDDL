@@ -8,9 +8,11 @@ import android.webkit.WebView;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
+import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** Installs the local editor only in a verified document for the selected assignment. */
 final class CourseAnswerDraft {
@@ -19,6 +21,7 @@ final class CourseAnswerDraft {
     private final String assignment;
     private final String script;
     private final String inspect;
+    private final String summaryAnswer;
     private WebView document;
     private int generation;
     private boolean reading;
@@ -35,6 +38,7 @@ final class CourseAnswerDraft {
         script = asset;
         String key = "window.easyDdlDraft_" + token;
         inspect = "typeof " + key + " === 'function' ? " + key + "() : false";
+        summaryAnswer = "window.easyDdlSummaryAnswer_" + token;
     }
 
     boolean accepted(String address) {
@@ -55,6 +59,23 @@ final class CourseAnswerDraft {
         if (script == null || !address.equals(page.getUrl()) || !accepted(address)) return;
         document = page;
         page.evaluateJavascript(script, null);
+    }
+
+    boolean installedIn(WebView page, String address) {
+        return document == page && address.equals(page.getUrl()) && accepted(address);
+    }
+
+    void transferSummary(WebView page, String address, String text, Consumer<String> result) {
+        if (!installedIn(page, address)) {
+            result.accept("false");
+            return;
+        }
+        int requested = generation;
+        String expression = "typeof " + summaryAnswer + " === 'function' ? " + summaryAnswer + "("
+                + JSONObject.quote(address) + "," + JSONObject.quote(text) + ") : null";
+        page.evaluateJavascript(expression, value -> {
+            if (requested == generation && address.equals(page.getUrl())) result.accept(value);
+        });
     }
 
     void clearDocument() {

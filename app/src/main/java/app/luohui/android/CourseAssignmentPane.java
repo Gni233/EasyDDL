@@ -26,6 +26,7 @@ import app.luohui.core.Intake;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.function.Consumer;
 
 /** One official page and its live form, owned by the currently open agenda item. */
 final class CourseAssignmentPane {
@@ -50,6 +51,8 @@ final class CourseAssignmentPane {
     private WebView page;
     private CourseDiscovery entryDiscovery;
     private ValueCallback<Uri[]> fileRequest;
+    private record SummaryTransfer(String text, Consumer<Boolean> result) {}
+    private SummaryTransfer summaryTransfer;
     private int navigation;
     private int load;
     private String loadingAddress;
@@ -107,6 +110,15 @@ final class CourseAssignmentPane {
 
     View view() { return surface; }
     void confirmLeave(Runnable leave) { draft.confirmLeave(leave); }
+
+    void useSummaryAnswer(String text, Consumer<Boolean> result) {
+        summaryTransfer = new SummaryTransfer(text, result);
+        if (page == null || !seenAssignment) return;
+        String current = page.getUrl();
+        if (current != null && current(page, current, navigation) && draft.installedIn(page, current)) {
+            transferSummary(page, current, navigation, summaryTransfer, 0);
+        }
+    }
 
     void foreground(boolean active) {
         if (interactive == active) return;
@@ -347,7 +359,23 @@ final class CourseAssignmentPane {
             signingIn = false;
             feedback.setVisibility(View.GONE);
             draft.install(view, url);
+            if (summaryTransfer != null) transferSummary(view, url, generation, summaryTransfer, 0);
             if (detailScript != null) readDetail(view, url, generation, 0);
+        });
+    }
+
+    private void transferSummary(WebView view, String url, int generation, SummaryTransfer transfer, int attempt) {
+        if (!current(view, url, generation) || summaryTransfer != transfer) return;
+        draft.transferSummary(view, url, transfer.text(), raw -> {
+            if (!current(view, url, generation) || summaryTransfer != transfer) return;
+            if ("null".equals(raw) && attempt < 6) {
+                main.postDelayed(() -> transferSummary(view, url, generation, transfer, attempt + 1), 450);
+                return;
+            }
+            boolean copied = "true".equals(raw);
+            summaryTransfer = null;
+            if (!copied) show("草稿还在事项信息里。请核对课程平台的答题区。", false);
+            transfer.result().accept(copied);
         });
     }
 
@@ -430,6 +458,7 @@ final class CourseAssignmentPane {
         if (!closed && seenAssignment) CourseReturnReviews.ensurePending(host, itemId, address);
         foreground(false);
         closed = true;
+        summaryTransfer = null;
         portal = null;
         if (entryDiscovery != null) entryDiscovery.close();
         entryDiscovery = null;

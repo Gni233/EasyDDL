@@ -133,6 +133,8 @@ public final class MainActivity extends Activity {
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
+    private SummaryAnswer summaryAnswer;
+    private AlertDialog summaryLeavePrompt;
     private boolean assignmentInformation;
     private Provider checkingCourse;
     private int answerLookup;
@@ -192,6 +194,29 @@ public final class MainActivity extends Activity {
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
     private record CompletionAnchor(long opened, long neighbor, int viewportY) {}
     private record IntakePreview(List<String> sections, IntakeExamples examples, Runnable apply) {}
+
+    private final class SummaryAnswer {
+        final long id;
+        final String assignment;
+        final EditText input;
+
+        SummaryAnswer(InboxStore.Entry entry) {
+            id = entry.id();
+            assignment = CourseLinks.assignmentKey(entry.link());
+            input = field("输入答案或拖入附件", "", 4);
+            input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 11));
+            input.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+            input.setMaxLines(8);
+        }
+
+        boolean owns(InboxStore.Entry entry) {
+            if (entry == null || entry.id() != id) return false;
+            String current = CourseLinks.assignmentKey(entry.link());
+            return assignment.equals(current) || CourseLinks.issuedAnswerOf(assignment, current);
+        }
+
+        boolean dirty() { return input.length() > 0; }
+    }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable deadlineClock = new Runnable() {
         @Override public void run() {
@@ -253,7 +278,8 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                int bottom = intakePage() ? Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom) : bars.bottom;
+                boolean composing = intakePage() || summaryAnswer != null && summaryAnswer.input.hasFocus();
+                int bottom = composing ? Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom) : bars.bottom;
                 view.setPadding(bars.left, bars.top, bars.right, bottom);
             }
             return insets;
@@ -296,8 +322,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (assignmentPane != null && (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY))) {
-            assignmentPane.confirmLeave(() -> acceptIntent(intent));
+        if (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY)) {
+            confirmAssignmentLeave(() -> acceptIntent(intent));
         } else acceptIntent(intent);
     }
 
@@ -413,6 +439,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         cancelIntakeRequest();
+        if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
         if (assignmentPane != null) assignmentPane.close();
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
@@ -428,8 +455,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (assignmentPane == null) goBack();
-        else assignmentPane.confirmLeave(this::goBack);
+        confirmAssignmentLeave(this::goBack);
     }
 
     private void goBack() {
@@ -502,8 +528,26 @@ public final class MainActivity extends Activity {
     }
 
     private void switchDetails(long id, Runnable open) {
-        if (assignmentPane != null && openedId != id) assignmentPane.confirmLeave(open);
+        if (openedId != id) confirmAssignmentLeave(open);
         else open.run();
+    }
+
+    private void confirmAssignmentLeave(Runnable leave) {
+        if (summaryLeavePrompt != null) return;
+        if (summaryAnswer != null && summaryAnswer.dirty()) {
+            var answer = summaryAnswer;
+            var prompt = new AlertDialog.Builder(this).setTitle("作答未保存")
+                    .setMessage("离开后，未保存的答案和附件会丢失。")
+                    .setNegativeButton("继续作答", null)
+                    .setPositiveButton("离开", (dialog, which) -> {
+                        answer.input.setText("");
+                        leave.run();
+                    }).create();
+            summaryLeavePrompt = prompt;
+            prompt.setOnDismissListener(dialog -> summaryLeavePrompt = null);
+            prompt.show();
+        } else if (assignmentPane != null) assignmentPane.confirmLeave(leave);
+        else leave.run();
     }
 
     private void showDetails(long id, CompletionAnchor anchor) {
@@ -578,6 +622,8 @@ public final class MainActivity extends Activity {
         todayAxisX = -1;
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
+        if (summaryAnswer != null && !summaryAnswer.owns(reading ? entry : null)) summaryAnswer = null;
+        EditText focusedAnswer = reading && summaryAnswer != null && summaryAnswer.input.hasFocus() ? summaryAnswer.input : null;
         keepAssignmentPane(reading ? entry : null);
         if (assignmentPane == null) root.removeAllViews();
         else {
@@ -690,6 +736,7 @@ public final class MainActivity extends Activity {
             ui.add(root, navigation, 0);
         }
         ScrollView target = scroll;
+        if (focusedAnswer != null && focusedAnswer.isShown()) focusedAnswer.requestFocus();
         root.requestApplyInsets();
         if (anchor != null) restoreCompletedListPosition(target, anchor, oldY);
         else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
@@ -802,6 +849,19 @@ public final class MainActivity extends Activity {
         if (assignmentPane == null) assignmentPane = new CourseAssignmentPane(this, ui, entry);
         assignmentInformation = false;
         render(true);
+    }
+
+    private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer) {
+        String text = answer.input.getText().toString();
+        var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(answer.input.getWindowToken(), 0);
+        answer.input.clearFocus();
+        openAssignment(entry);
+        if (!text.isEmpty() && assignmentPane != null && assignmentPane.owns(entry)) {
+            assignmentPane.useSummaryAnswer(text, copied -> {
+                if (copied && text.contentEquals(answer.input.getText())) answer.input.setText("");
+            });
+        }
     }
 
     private void showAssignmentInformation(boolean visible) {
@@ -1763,9 +1823,18 @@ public final class MainActivity extends Activity {
         if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.deadlineText(Timeline.APP_DEADLINE_CONFLICT, 13, status, false), 6);
         else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, ui.colors.muted(), false), 6);
 
+        SummaryAnswer answer = null;
+        if (CourseAssignmentPane.supports(entry) && !entry.done() && !entry.submitted()
+                && (assignmentPane == null || summaryAnswer != null && summaryAnswer.dirty())) {
+            if (summaryAnswer == null) summaryAnswer = new SummaryAnswer(entry);
+            answer = summaryAnswer;
+        }
         Button primary = null;
         if (CourseAssignmentPane.supports(entry)) {
-            primary = ui.button(ItemActions.label(entry.kind(), entry.link(), entry.submitted()), true, () -> openAssignment(entry));
+            var local = answer;
+            primary = local == null
+                    ? ui.button(ItemActions.label(entry.kind(), entry.link(), entry.submitted()), true, () -> openAssignment(entry))
+                    : ui.button("暂存或提交", true, () -> continueAssignment(entry, local));
         } else if (assignmentPane == null && !entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
@@ -1783,7 +1852,7 @@ public final class MainActivity extends Activity {
         if (primary != null) {
             primaryRow = ui.row();
             ui.weight(primaryRow, primary);
-            ui.add(body, primaryRow, 11);
+            if (answer == null) ui.add(body, primaryRow, 11);
         }
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
@@ -1793,6 +1862,12 @@ public final class MainActivity extends Activity {
                 addWorkSection(body, WorkBrief.Section.ATTACHMENTS, work.attachments());
             }
         }
+        if (answer != null) {
+            ui.add(body, ui.text("作答", 15, ui.colors.ink(), true), 14);
+            if (answer.input.getParent() instanceof ViewGroup previous) previous.removeView(answer.input);
+            ui.add(body, answer.input, 7);
+            ui.add(body, primaryRow, 8);
+        }
         if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && !entry.changed() && entry.title().contains("多元函数")) {
             ui.add(body, ui.button("模拟收到延期", false, this::postDemoChange), 8);
         }
@@ -1800,7 +1875,7 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         Button completionAction = null;
         if (!entry.general().status().sourceClosed() && !entry.submitted()) {
-            completionAction = ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> {
+            completionAction = ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> confirmAssignmentLeave(() -> {
                 store.setDone(entry.id(), !entry.done());
                 if (!entry.done() && updatePosition == null) {
                     var anchor = recoveredView == null && completionAnchor != null && completionAnchor.opened() == entry.id()
@@ -1810,7 +1885,7 @@ public final class MainActivity extends Activity {
                 } else {
                     render(entry.done());
                 }
-            });
+            }));
             ui.weight(actions, completionAction);
         }
         var more = moreButton("更多事项操作", menu -> {
@@ -1825,14 +1900,14 @@ public final class MainActivity extends Activity {
             menu.getMenu().add("删除事项").setOnMenuItemClickListener(item -> {
                 new AlertDialog.Builder(this).setTitle("删除这项信息？")
                         .setMessage("这项信息及其来源原文会从本机移除。").setNegativeButton("取消", null)
-                        .setPositiveButton("删除", (dialog, which) -> {
+                        .setPositiveButton("删除", (dialog, which) -> confirmAssignmentLeave(() -> {
                             store.delete(entry.id());
                             if (updatePosition != null) onBackPressed();
                             else {
                                 openedId = -1;
                                 render(false);
                             }
-                        }).show();
+                        })).show();
                 return true;
             });
         });
