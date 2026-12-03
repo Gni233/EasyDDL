@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 final class ChaoxingConnect {
     static final String HOME = "https://i.chaoxing.com/";
@@ -132,7 +133,8 @@ final class ChaoxingConnect {
     }
 
     synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
-                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) throws IOException {
+                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, LongPredicate submitted,
+                                        Runnable pending) throws IOException {
         Route route = route(link, true);
         if (route == null) throw new IOException("作业入口无法识别。");
         Process existing = workWindows.get(route.href);
@@ -140,15 +142,16 @@ final class ChaoxingConnect {
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href,
                 java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
         workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(directory, route.href, workWindow, details, receipt, status, pending));
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(directory, route.href, workWindow, details, receipt,
+                status, submitted, pending));
         return true;
     }
 
     private void readAssignment(Path directory, String link, Process workWindow, Consumer<WorkDetail> details,
-                                Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, Runnable pending) {
+                                Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, LongPredicate submitted, Runnable pending) {
         boolean needsReceipt = false;
         try {
-            needsReceipt = readAssignmentOutput(directory, link, zone, workWindow, details, receipt, event -> {
+            needsReceipt = readAssignmentOutput(directory, link, zone, workWindow, details, receipt, submitted, event -> {
                 switch (event) {
                     case "WORK_READY" -> status.accept("已在EasyDDL内打开作答窗口。");
                     case "WORK_STALE" -> status.accept("作业入口需要更新。");
@@ -183,17 +186,28 @@ final class ChaoxingConnect {
     }
 
     static boolean readAssignmentOutput(Path directory, String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,
-                                        Consumer<CourseChecks.Receipt> receipt, Consumer<String> event) {
+                                        Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Consumer<String> event) {
         boolean needsReceipt = false;
         var assignment = CourseLinks.assignmentKey(link);
         var provider = Provider.forAssignment(link);
         var prior = provider == null ? null : CourseChecks.detail(directory, provider.core(), link, System.currentTimeMillis(), zone,
                 CourseChecks.Condition.WAITING);
         CourseChecks.Receipt baseline = prior == null || prior.unconfirmedAt() > 0 ? null : prior.receipt();
+        final String submissionStartPrefix = "WORK_SUBMIT_STARTED\t";
         final String submissionEvidencePrefix = "WORK_SUBMISSION_EVIDENCE\t";
         try (var reader = new BufferedReader(new InputStreamReader(workWindow.getInputStream(), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null; ) {
-                if (line.startsWith(submissionEvidencePrefix) && line.length() < 500_000) {
+                if (line.startsWith(submissionStartPrefix) && line.length() < 80) {
+                    var fields = line.substring(submissionStartPrefix.length()).split("\t", -1);
+                    if (provider != null && assignment != null && fields.length == 2
+                            && fields[0].matches("[0-9a-f]{32}") && fields[1].matches("[0-9]{13}")) {
+                        long sentAt = Long.parseLong(fields[1]);
+                        long now = System.currentTimeMillis();
+                        if (sentAt <= now && now - sentAt < 20_000 && submitted.test(sentAt)) {
+                            sendAssignmentCommand(workWindow, "recorded-submission " + fields[0]);
+                        }
+                    }
+                } else if (line.startsWith(submissionEvidencePrefix) && line.length() < 500_000) {
                     var packet = new JSONObject(decode(line.substring(submissionEvidencePrefix.length())));
                     long now = System.currentTimeMillis();
                     var confirmed = confirmedRedirect(link, baseline, packet, now);

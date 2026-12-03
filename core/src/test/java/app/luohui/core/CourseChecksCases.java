@@ -66,6 +66,7 @@ public final class CourseChecksCases {
         openActions(Files.createDirectory(data.resolve("open-actions")), later);
         noticeCoverage(data, later);
         pendingReturns(data, later);
+        pendingSubmissions(data, later);
         System.out.println("PASS assignment verification history, conflicts, status answers, and retention");
     }
 
@@ -92,6 +93,36 @@ public final class CourseChecksCases {
         queue.finish(queue.ordered().get(0), false, now + 5);
         queue.finish(queue.ordered().get(0), true, now + 6);
         require(new PendingCourseReceipts(directory).ordered().isEmpty(), "the exact request is removed after settlement");
+    }
+
+    private static void pendingSubmissions(java.nio.file.Path directory, long now) throws Exception {
+        String exact = WORK + "&answerId=41";
+        String key = CourseLinks.assignmentKey(exact);
+        var ref = new AgendaSelection.Ref(1, "a".repeat(64));
+        var queue = new PendingCourseReceipts(directory);
+        queue.addSubmission(ref, key, now);
+        queue = new PendingCourseReceipts(directory);
+        var first = queue.ordered().getFirst();
+        require(first.submittedOnly() && first.earliest() > now, "a restarted app keeps the pending submission after the grace period");
+        require(!first.accepts(new CourseChecks.Receipt(CourseChecks.Status.PENDING, now + 1))
+                        && !first.accepts(new CourseChecks.Receipt(CourseChecks.Status.SUBMITTED, now - 1)),
+                "a pending row and an older submission cannot settle the request");
+        require(CourseChecks.submittedRowReceipt(PROVIDER, key, List.of(row(WORK, "已提交", now + 1))) == null
+                        && CourseChecks.submittedRowReceipt(PROVIDER, key, List.of(row(exact, "已提交", now + 1),
+                        row(exact, "待提交", now + 2))) == null,
+                "the resuming scanner requires exact, unopposed evidence");
+        var receipt = CourseChecks.submittedRowReceipt(PROVIDER, key, List.of(row(exact, "已提交", now + 1)));
+        require(first.accepts(receipt), "the same explicit answer settles remote submission status");
+        queue.add(ref, key, now + 2, false);
+        require(queue.current(first), "an ordinary return notification cannot replace the stronger request");
+        queue.finish(first, false, now + 3);
+        var retry = new PendingCourseReceipts(directory).ordered().getFirst();
+        require(retry.submittedOnly() && retry.earliest() > now + 3, "failed reads preserve the submission restriction on retry");
+        queue.addSubmission(ref, key, now + 4);
+        queue.finish(retry, true, now + 5);
+        require(queue.ordered().getFirst().work().at() == now + 4, "an earlier read cannot remove a newer submission");
+        queue.finish(queue.ordered().getFirst(), false, now + 31 * 60_000);
+        require(new PendingCourseReceipts(directory).ordered().isEmpty(), "an unconfirmed click does not cause permanent retry");
     }
 
     private static void newlyObservedAnswers(java.nio.file.Path directory, long now) throws Exception {

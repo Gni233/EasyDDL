@@ -11,6 +11,7 @@ internal sealed class WindowsSubmission
     internal readonly Dictionary<string, object> PriorStatus;
     internal readonly long SentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal readonly Dictionary<string, string> Versions;
+    internal readonly TaskCompletionSource<bool> Recorded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     internal readonly TaskCompletionSource<bool> Resolved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     internal ulong Navigation;
     internal bool EvidenceSent;

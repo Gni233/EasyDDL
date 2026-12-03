@@ -68,7 +68,14 @@ internal sealed class WindowsCourseEditor : IDisposable
         if (update.prepareSubmit != null)
         {
             PrepareSubmission(update);
-            await Invoke("submitPrepared", new { id = update.prepareSubmit, ready = submission != null });
+            var prepared = submission;
+            if (prepared != null && prepared.Document != null)
+            {
+                report("WORK_SUBMIT_STARTED\t" + prepared.Id + "\t" + prepared.SentAt);
+                await Task.WhenAny(prepared.Recorded.Task, Task.Delay(200));
+            }
+            if (!disposed && current())
+                await Invoke("submitPrepared", new { id = update.prepareSubmit, ready = prepared != null && submission == prepared });
             return;
         }
         if (update.restore != null)
@@ -162,6 +169,11 @@ internal sealed class WindowsCourseEditor : IDisposable
         checkpointed.Clear();
         submission = new WindowsSubmission(request.prepareSubmit, versions, summarySlot, summarySlot == null ? null : summaryId,
             ChaoxingWorkLinks.ReceiptDocument(view.Source), request.before);
+    }
+
+    internal void SubmissionRecorded(string id)
+    {
+        if (submission != null && submission.Id == id) submission.Recorded.TrySetResult(true);
     }
 
     internal WindowsSubmission TakeSubmission()

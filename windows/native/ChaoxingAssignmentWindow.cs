@@ -193,6 +193,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
             confirmSubmitted(line.Substring(19));
         else if (line.StartsWith("continue-submission ", StringComparison.Ordinal) && continueSubmitted != null)
             continueSubmitted(line.Substring(20));
+        else if (line.StartsWith("recorded-submission ", StringComparison.Ordinal) && editor != null)
+            editor.SubmissionRecorded(line.Substring(20));
     }
 
     private async Task LoadAssignment(string profile, string reference, string assignmentKey, CoreWebView2 view = null)

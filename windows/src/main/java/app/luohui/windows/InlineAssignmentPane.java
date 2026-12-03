@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
@@ -108,7 +109,7 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     boolean select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
-                Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
+                Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Runnable pending) {
         String key = CourseLinks.assignmentKey(link);
         if (key == null) { summary(); return false; }
         var summaryDraft = drafts.get(key);
@@ -129,7 +130,7 @@ final class InlineAssignmentPane extends JPanel {
                 var process = ChaoxingConnect.openInlineAssignment(directory, link, window);
                 session = new Session(key, process);
                 sessions.put(key, session);
-                observe(session, link, detail, receipt, pending);
+                observe(session, link, detail, receipt, submitted, pending);
             } catch (IOException unavailable) {
                 summary();
                 return false;
@@ -277,10 +278,11 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     private void observe(Session session, String link, Consumer<DesktopInbox.WorkDetail> detail,
-                         Consumer<CourseChecks.Receipt> receipt, Runnable pending) {
+                         Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Runnable pending) {
         Thread.ofVirtual().name("easyddl-inline-assignment").start(() -> {
             try {
-                ChaoxingConnect.readAssignmentOutput(directory, link, zone, session.process, detail, receipt, event -> SwingUtilities.invokeLater(() -> {
+                ChaoxingConnect.readAssignmentOutput(directory, link, zone, session.process, detail, receipt, submitted,
+                        event -> SwingUtilities.invokeLater(() -> {
                     if (sessions.get(session.key) != session) return;
                     int delimiter = event.indexOf('\t');
                     String kind = delimiter < 0 ? event : event.substring(0, delimiter);

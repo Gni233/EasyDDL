@@ -483,6 +483,15 @@ public final class CourseChecks {
         return rowReceipt(provider, assignment, rows, CourseBackfill.assignmentKeys(rows));
     }
 
+    public static Receipt submittedRowReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows) {
+        var proof = rowReceipt(provider, assignment, rows);
+        if (proof == null || proof.status() != Status.SUBMITTED) return null;
+        long exactAt = rows.stream().filter(row -> row.submitted() && provider.accepts(row.address())
+                        && (CourseLinks.assignmentMatch(assignment, row.key()) == 2 || CourseLinks.issuedAnswerOf(assignment, row.key())))
+                .mapToLong(CourseBackfill.Work::observedAt).max().orElse(0);
+        return exactAt == 0 ? null : new Receipt(Status.SUBMITTED, exactAt);
+    }
+
     private static Receipt rowReceipt(CourseLinks.Provider provider, String assignment, List<CourseBackfill.Work> rows, Set<String> known) {
         if (CourseLinks.ambiguousAssignment(assignment, known)) return null;
         Status status = null;

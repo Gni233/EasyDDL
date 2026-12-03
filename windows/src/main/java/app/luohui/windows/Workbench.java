@@ -1953,6 +1953,7 @@ public final class Workbench {
         var provider = Provider.forAssignment(link);
         return inlineAssignment.select(link, title(item), work -> rememberWorkDetails(ref, key, provider, work),
                 receipt -> SwingUtilities.invokeLater(() -> apply(() -> saveWorkReceipt(ref, key, provider, receipt))),
+                sentAt -> queueSubmittedReview(ref, key, sentAt),
                 () -> apply(() -> queueReturnReview(ref, key, provider)));
     }
 
@@ -1965,6 +1966,7 @@ public final class Workbench {
                     receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
                 saveWorkReceipt(ref, key, provider, receipt);
             })), message -> SwingUtilities.invokeLater(() -> status.setText(message)),
+                    sentAt -> queueSubmittedReview(ref, key, sentAt),
                     () -> SwingUtilities.invokeLater(() -> apply(() -> queueReturnReview(ref, key, provider))));
             status.setText(opened ? "正在打开作业详情…" : "该作业的作答窗口已打开。");
         } catch (IOException unavailable) {
@@ -5939,6 +5941,17 @@ public final class Workbench {
         refreshCourses(false);
     }
 
+    private boolean queueSubmittedReview(AgendaSelection.Ref ref, String key, long sentAt) {
+        if (ref == null || key == null) return false;
+        try {
+            pendingCourseReceipts.addSubmission(ref, key, sentAt);
+            return true;
+        } catch (IOException unavailable) {
+            SwingUtilities.invokeLater(() -> status.setText("本次提交的后续核对暂时无法保存。"));
+            return false;
+        }
+    }
+
     private String returnReviewClass(Item item, Provider provider, long now) {
         String course = CourseReview.target(provider.core(), item.link(), item.updated(), item.due(), CourseReview.cutoff(now, zone));
         return course != null && course.contains("/") ? course : null;
@@ -5952,12 +5965,15 @@ public final class Workbench {
             var provider = remembered == null ? null : Provider.forAssignment(remembered.link());
             var item = returnedWork(ref, request.key(), provider);
             String course = item == null ? null : returnReviewClass(item, provider, now);
-            if (course == null) {
+            String currentKey = item == null ? null : CourseLinks.assignmentKey(item.link());
+            if (course == null || request.expired(now) || request.submittedOnly()
+                    && CourseLinks.assignmentMatch(request.key(), currentKey) != 2
+                    && !CourseLinks.issuedAnswerOf(request.key(), currentKey)) {
                 pendingCourseReceipts.finish(request, true, now);
                 continue;
             }
             var prior = CourseChecks.detail(inbox.directory(), provider.core(), item.link(), now, zone, null).receipt();
-            if (prior != null && prior.checkedAt() >= request.work().at()
+            if (request.accepts(prior)
                     && (prior.status() != CourseChecks.Status.SUBMITTED || item.submitted())
                     && (!prior.reopens() || !item.submitted())) {
                 pendingCourseReceipts.finish(request, true, now);
@@ -6000,6 +6016,7 @@ public final class Workbench {
 
     private boolean currentReturnReview(ReturnReview run) {
         return returnReview == run && !run.cancelled && frame.isDisplayable() && courseSync.rememberLogin()
+                && pendingCourseReceipts.current(run.request)
                 && run.scope.equals(CourseProgress.scope(inbox.rule(), run.provider.core()));
     }
 
@@ -6007,8 +6024,10 @@ public final class Workbench {
         if (!currentReturnReview(run) || run.received) return;
         var provider = run.provider.core();
         var rows = run.coverage.rows(new CourseBackfill.Target(provider, run.course));
-        var proof = CourseChecks.rowReceipt(provider, run.request.key(), rows);
+        var proof = run.request.submittedOnly() ? CourseChecks.submittedRowReceipt(provider, run.request.key(), rows)
+                : CourseChecks.rowReceipt(provider, run.request.key(), rows);
         if (proof == null) {
+            if (run.request.submittedOnly()) return;
             var item = returnedWork(run.request.work().ref(), run.request.key(), run.provider);
             if (item != null) {
                 long now = System.currentTimeMillis();
@@ -6023,7 +6042,7 @@ public final class Workbench {
             }
             return;
         }
-        if (proof.checkedAt() < run.request.work().at()) return;
+        if (!run.request.accepts(proof)) return;
         if (saveWorkReceipt(run.request.work().ref(), run.request.key(), run.provider, proof)) {
             pendingCourseReceipts.finish(run.request, true, System.currentTimeMillis());
             run.received = true;
