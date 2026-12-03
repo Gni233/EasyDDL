@@ -451,7 +451,8 @@ final class Preferences {
         if (next == null) return false;
         editor.putString("appNotices", AppNotice.encode(next.bindings())).putString("appNoticeNames", new JSONObject(next.names()).toString());
         for (var change : changes) if (change.after() == null) {
-            editor.remove("appNoticeBody." + change.identity()).remove("appNoticeCheck." + change.identity());
+            String body = "appNoticeBody." + change.identity();
+            editor.remove(body).remove(body + ".scope").remove("appNoticeCheck." + change.identity());
         }
         return true;
     }
@@ -464,30 +465,47 @@ final class Preferences {
         }
     }
 
-    long lastNotification(Intake.Source source) {
-        return store.getLong("notification." + source.name(), 0);
+    long lastNotification(Intake.Source source, Intake.Rule rule) {
+        return scopedStamp("notification." + source.name(), NotificationReplay.scope(rule, source));
     }
 
     void recordNotification(Intake.Source source, long timestamp) {
-        store.edit().putLong("notification." + source.name(), timestamp).apply();
+        String key = "notification." + source.name();
+        if (source == Intake.Source.APP) store.edit().putLong(key, timestamp).apply();
+        else saveStamp(key, NotificationReplay.scope(rule(), source), timestamp, true);
     }
 
-    long lastNotificationBody(Intake.Source source) {
-        return store.getLong("notificationBody." + source.name(), 0);
+    long lastNotificationBody(Intake.Source source, Intake.Rule rule) {
+        return scopedStamp("notificationBody." + source.name(), NotificationReplay.scope(rule, source));
     }
 
-    boolean recordNotificationBody(Intake.Source source, long timestamp, boolean readable) {
-        long previous = lastNotificationBody(source);
-        if (timestamp <= 0 || timestamp <= Math.abs(previous)) return false;
-        store.edit().putLong("notificationBody." + source.name(), readable ? timestamp : -timestamp).apply();
-        return previous == 0 || (previous > 0) != readable;
+    boolean recordNotificationBody(Intake.Source source, String scope, long timestamp, boolean readable) {
+        return saveStamp("notificationBody." + source.name(), scope, timestamp, readable);
+    }
+
+    private long scopedStamp(String key, String scope) {
+        synchronized (WEB_SETTINGS) {
+            return !scope.isEmpty() && scope.equals(store.getString(key + ".scope", "")) ? store.getLong(key, 0) : 0;
+        }
+    }
+
+    private boolean saveStamp(String key, String scope, long timestamp, boolean readable) {
+        synchronized (WEB_SETTINGS) {
+            long previous = scopedStamp(key, scope);
+            if (scope.isEmpty() || timestamp <= 0 || timestamp <= Math.abs(previous)) return false;
+            store.edit().putLong(key, readable ? timestamp : -timestamp).putString(key + ".scope", scope).apply();
+            return true;
+        }
     }
 
     boolean appNoticeMissingBody(String identity) {
-        return lastAppNoticeBody(identity) < 0;
+        var binding = appNotices().get(identity);
+        return binding != null && lastAppNoticeBody(appNoticeReview(binding, System.currentTimeMillis())) < 0;
     }
 
-    long lastAppNoticeBody(String identity) { return store.getLong("appNoticeBody." + identity, 0); }
+    long lastAppNoticeBody(NotificationReplay.NamedRequest review) {
+        return review == null ? 0 : scopedStamp("appNoticeBody." + review.named().identity(), review.scope());
+    }
 
     record AppNoticeCheck(long at, long lastSuccessAt, int readable, boolean complete) {}
 
@@ -518,13 +536,8 @@ final class Preferences {
     }
 
     boolean recordAppNoticeBody(AppNotice.Binding binding, long timestamp, boolean hasBody) {
-        String key = "appNoticeBody." + binding.identity();
-        long previous = store.getLong(key, 0);
-        // The signed timestamp keeps a replay of older notifications from masking a newer observation.
-        long observed = hasBody ? timestamp : -timestamp;
-        if (timestamp <= 0 || observed == previous || timestamp < Math.abs(previous) || timestamp == previous) return false;
-        store.edit().putLong(key, observed).apply();
-        return (previous < 0) != (observed < 0);
+        var review = appNoticeReview(binding, timestamp);
+        return review != null && saveStamp("appNoticeBody." + binding.identity(), review.scope(), timestamp, hasBody);
     }
 
     private String homeworkPatternText = "";

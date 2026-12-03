@@ -109,44 +109,50 @@ final class SourceHealthScreen {
         var directory = app.getFilesDir().toPath();
         for (var source : NotificationReplay.SOURCES) {
             if (NotificationReplay.scope(rule, source).isEmpty()) continue;
-            long body = preferences.lastNotificationBody(source);
+            long body = preferences.lastNotificationBody(source, rule);
+            long admitted = preferences.lastNotification(source, rule);
             var check = NotificationReplay.checked(directory, rule, source);
-            if (implicit && body == 0 && check == null && preferences.lastNotification(source) == 0) continue;
+            if (implicit && body == 0 && check == null && admitted == 0) continue;
             long at = check == null ? 0 : check.at();
             var result = check == null ? null : check.outcome();
-            long success = result == NotificationReplay.Outcome.CHECKED ? at : 0;
             int readable = check == null || result == NotificationReplay.Outcome.UNAVAILABLE ? -1 : check.count().readable();
             String label = source == Intake.Source.CHAOXING ? "学习通通知" : source.label;
             var action = source == Intake.Source.CHAOXING ? RecoveryKind.NOTIFICATIONS : RecoveryKind.CHAT;
-            rows.add(notification("notification:" + source.name(), label, action, source.name(), connected, granted, enabled, body, at, success, readable, result));
+            rows.add(notification("notification:" + source.name(), label, action, source.name(), connected, granted, enabled, body, admitted, at, readable, result));
         }
         long now = System.currentTimeMillis();
         for (var binding : preferences.appNotices().values()) {
-            var check = preferences.appNoticeCheck(preferences.appNoticeReview(binding, now));
+            var review = preferences.appNoticeReview(binding, now);
+            var check = preferences.appNoticeCheck(review);
             rows.add(notification(AgendaSource.applicationKey(binding.identity()), binding.label(), RecoveryKind.APP, binding.identity(), connected, granted, enabled,
-                    preferences.lastAppNoticeBody(binding.identity()), check == null ? 0 : check.at(),
-                    check == null ? 0 : check.lastSuccessAt(), check == null ? -1 : check.readable(),
+                    preferences.lastAppNoticeBody(review), 0, check == null ? 0 : check.at(), check == null ? -1 : check.readable(),
                     check == null ? null : check.complete() ? NotificationReplay.Outcome.CHECKED : NotificationReplay.Outcome.PARTIAL));
         }
     }
 
     private static Row notification(String key, String label, RecoveryKind kind, String identity, boolean connected, boolean granted, boolean enabled, long lastBody,
-                                    long lastAttempt, long lastSuccess, int readable, NotificationReplay.Outcome outcome) {
+                                    long admitted, long checkedAt, int readable, NotificationReplay.Outcome outcome) {
+        long directRead = Math.max(lastBody, admitted);
+        long lastAttempt = Math.max(checkedAt, Math.max(Math.abs(lastBody), admitted));
+        boolean readByCheck = outcome == NotificationReplay.Outcome.CHECKED && readable > 0;
+        long lastSuccess = Math.max(directRead, readByCheck ? checkedAt : 0);
         Health health;
         String status;
         if (!granted) { health = Health.ATTENTION; status = "需授权"; }
         else if (!enabled) { health = Health.PAUSED; status = "已暂停"; }
         else if (!connected) { health = Health.ATTENTION; status = "通知等待连接"; }
-        else if (lastBody < 0) { health = Health.ATTENTION; status = "最近通知无正文"; }
-        else if (outcome == NotificationReplay.Outcome.PARTIAL) { health = Health.ATTENTION; status = "部分已读"; }
-        else if (outcome == NotificationReplay.Outcome.UNAVAILABLE) { health = Health.ATTENTION; status = "暂未读到通知"; }
-        else if (outcome == NotificationReplay.Outcome.CHECKED) { health = Health.HEALTHY; status = "正常"; }
+        else if (lastBody < 0 && -lastBody > lastSuccess) { health = Health.ATTENTION; status = "最近通知无正文"; }
+        else if (checkedAt >= directRead && outcome == NotificationReplay.Outcome.PARTIAL) { health = Health.ATTENTION; status = "部分已读"; }
+        else if (checkedAt >= directRead && outcome == NotificationReplay.Outcome.UNAVAILABLE) { health = Health.ATTENTION; status = "暂未读到通知"; }
+        else if (lastSuccess > 0 && lastSuccess >= lastAttempt) { health = Health.HEALTHY; status = "正常"; }
+        else if (outcome == NotificationReplay.Outcome.CHECKED) { health = Health.UNKNOWN; status = "暂无留存正文"; }
         else { health = Health.UNKNOWN; status = "等待通知检查"; }
-        String coverage = readable >= 0 ? "系统保留通知有正文 " + readable + " 条" : lastBody > 0 ? "已看到可读通知" : "";
+        String coverage = health == Health.HEALTHY && directRead > checkedAt ? "最近已读到通知正文"
+                : readable >= 0 ? "系统保留通知有正文 " + readable + " 条" : "";
         String caption = !granted ? "授权后补查" : !enabled ? "开启采集并补查" : !connected ? "重新接入并补查" : "补查通知";
         if (kind == RecoveryKind.NOTIFICATIONS) caption = "查看通知接入";
         return new Row(label, "系统通知", status, coverage, new Connection(key, true, connected, enabled, health, lastAttempt,
-                lastSuccess, outcome == NotificationReplay.Outcome.CHECKED),
+                lastSuccess, health == Health.HEALTHY),
                 health == Health.HEALTHY ? null : new Recovery(kind, identity, caption));
     }
 

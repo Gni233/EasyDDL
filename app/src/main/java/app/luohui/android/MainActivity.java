@@ -2105,8 +2105,8 @@ public final class MainActivity extends Activity {
 
     private String notificationSourceCoverage(Intake.Source source, Intake.Rule rule) {
         if (!rule.usesSource(source)) return "未纳入当前汇入规则";
-        String coverage = SourceCoverage.notificationEvidence(preferences.lastNotificationBody(source),
-                preferences.lastNotification(source), Reminders::date);
+        String coverage = SourceCoverage.notificationEvidence(preferences.lastNotificationBody(source, rule),
+                preferences.lastNotification(source, rule), Reminders::date);
         if (rule.chatRoutes(source).stream().anyMatch(route -> !route.groups(source).isEmpty())) coverage += " · 指定群需通知提供群标识";
         if (source == Intake.Source.QQ && rule.currentQqCourses()) coverage += "\n" + CourseChatGroups.coverage(this);
         var replay = NotificationReplay.checked(getFilesDir().toPath(), rule, source);

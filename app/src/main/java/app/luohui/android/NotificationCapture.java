@@ -224,7 +224,7 @@ public final class NotificationCapture extends NotificationListenerService {
                 }
             } else if (source == Intake.Source.APP && actual == null && named.identity().equals(posted.getPackageName())) {
                 var messages = payloads(posted, source, null);
-                observeAppNoticeBody(preferences, binding, posted, messages, current);
+                if (named.kind() == null) observeAppNoticeBody(preferences, binding, posted, messages, current);
                 retained.addAll(messages);
             }
         }
@@ -265,7 +265,28 @@ public final class NotificationCapture extends NotificationListenerService {
         }
         if (count[0] == 0 && !current.getAsBoolean()) return null;
         var outcome = partial[0] ? NotificationReplay.Outcome.PARTIAL : NotificationReplay.Outcome.CHECKED;
-        return new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1]), refs);
+        var check = new NotificationReplay.Check(named.key(), System.currentTimeMillis(), outcome, new NotificationReplay.Count(count[0], count[1]), refs);
+        if (named.kind() == null && current.getAsBoolean()) {
+            if (named.chatPlatform()) {
+                preferences.withNotificationScope(source, scope, () -> {
+                    if (!current.getAsBoolean()) return;
+                    try {
+                        NotificationReplay.remember(context.getFilesDir().toPath(), source,
+                                new NotificationReplay.Check(scope, check.at(), check.outcome(), check.count()));
+                        InboxStore.changed();
+                    } catch (java.io.IOException unavailable) {
+                        Log.w("Luohui", "Could not save notification replay coverage.");
+                    }
+                });
+            } else if (!named.chat()) {
+                preferences.withAppNotice(binding, () -> {
+                    if (!current.getAsBoolean()) return;
+                    preferences.rememberAppNoticeCheck(preferences.appNoticeReview(binding, check.at()), check.count().readable(), !partial[0]);
+                    InboxStore.changed();
+                });
+            }
+        }
+        return check;
     }
 
     private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit) {
@@ -469,7 +490,7 @@ public final class NotificationCapture extends NotificationListenerService {
         var messages = payloads(posted, source, conversation);
         if ((posted.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
             preferences.withNotificationScope(source, scope, () -> {
-                if (attached.getAsBoolean() && preferences.recordNotificationBody(source, posted.getPostTime(), !messages.isEmpty())) {
+                if (attached.getAsBoolean() && preferences.recordNotificationBody(source, scope, posted.getPostTime(), !messages.isEmpty())) {
                     InboxStore.changed();
                 }
             });
