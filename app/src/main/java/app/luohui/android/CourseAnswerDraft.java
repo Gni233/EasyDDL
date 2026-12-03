@@ -32,7 +32,7 @@ final class CourseAnswerDraft {
     private boolean reading;
     private AlertDialog prompt;
 
-    CourseAnswerDraft(Activity host, Provider provider, String assignment) {
+    CourseAnswerDraft(Activity host, Provider provider, String assignment, String detailScript) {
         this.host = host;
         this.provider = provider;
         this.assignment = assignment;
@@ -40,7 +40,9 @@ final class CourseAnswerDraft {
         String asset;
         try { asset = CourseSync.asset(host, "chaoxing-local-draft.js").replace("__EASYDDL_DRAFT_TOKEN__", token); }
         catch (IOException unavailable) { asset = null; }
-        script = asset;
+        script = asset == null || detailScript == null ? asset
+                : "(() => { const easyDdlReadCourseSubmission = () => { const easyDdlSubmissionStatusOnly = true; return "
+                + detailScript + "; }; " + asset + "; })()";
         String key = "window.easyDdlDraft_" + token;
         inspect = "typeof " + key + " === 'function' ? " + key + "() : false";
         summaryAnswer = "window.easyDdlSummaryAnswer_" + token;

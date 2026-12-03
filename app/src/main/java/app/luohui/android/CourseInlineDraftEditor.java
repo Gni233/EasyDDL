@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 
+import app.luohui.core.CourseChecks;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -60,7 +61,7 @@ final class CourseInlineDraftEditor {
     private Runnable confirmedSummary;
     private Submission submission;
 
-    record Submission(String id, long sentAt, long started, Map<String, String> versions, Runnable summary) {
+    record Submission(String id, CourseChecks.SubmissionStart source, long started, Map<String, String> versions, Runnable summary) {
         boolean departing() { return SystemClock.elapsedRealtime() - started < 7_000; }
         boolean awaiting() { return SystemClock.elapsedRealtime() - started < 20_000; }
     }
@@ -189,7 +190,8 @@ final class CourseInlineDraftEditor {
             }
             if (slots.length() == versions.size()) {
                 var summary = versions.keySet().equals(edits.keySet()) ? confirmedSummary : null;
-                submission = new Submission(id, System.currentTimeMillis(), SystemClock.elapsedRealtime(), Map.copyOf(versions), summary);
+                var click = new CourseChecks.SubmissionStart(System.currentTimeMillis(), address, request.optJSONObject("before"));
+                submission = new Submission(id, click, SystemClock.elapsedRealtime(), Map.copyOf(versions), summary);
             }
         }
         checkpointed.clear();

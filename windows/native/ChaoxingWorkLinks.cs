@@ -279,4 +279,19 @@ internal sealed class ChaoxingWorkLinks
         for (int i = 4; i < Ids.Length; i++) if (!string.IsNullOrWhiteSpace(query[Ids[i]])) return true;
         return false;
     }
+
+    internal static string ReceiptDocument(string source)
+    {
+        Uri work;
+        if (!TryWorkUrl(source, out work)) return null;
+        var query = HttpUtility.ParseQueryString(work.Query);
+        var identity = new List<string>();
+        foreach (string key in Ids)
+        {
+            if (key == "cpi" || query[key] == null) continue;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(query[key], @"\A[A-Za-z0-9_-]{1,100}\z")) return null;
+            identity.Add(key + "=" + query[key]);
+        }
+        return work.GetLeftPart(UriPartial.Path) + "?" + string.Join("&", identity);
+    }
 }

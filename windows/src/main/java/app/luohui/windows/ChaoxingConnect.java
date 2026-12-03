@@ -245,8 +245,10 @@ final class ChaoxingConnect {
         var provider = Provider.forAssignment(link);
         String kind = attempt.optString("kind");
         if (provider == null || !kind.equals("detail") && !kind.equals("list")) return null;
+        var started = new CourseChecks.SubmissionStart(attempt.optLong("sentAt"), attempt.optString("document"),
+                attempt.optJSONObject("before"));
         var returned = CourseChecks.submittedAfterNavigation(provider.core(), CourseLinks.assignmentKey(link), prior,
-                attempt.optJSONObject("proof"), kind.equals("detail"), attempt.optLong("sentAt"), now);
+                attempt.optJSONObject("proof"), kind.equals("detail"), started, now);
         return returned == null ? null : new RedirectedReceipt(id, returned);
     }
 

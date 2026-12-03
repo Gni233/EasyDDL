@@ -98,8 +98,8 @@ final class CourseAssignmentPane {
         var prior = CourseChecks.detail(host.getFilesDir().toPath(), provider, address, System.currentTimeMillis(),
                 ZoneId.systemDefault(), CourseChecks.Condition.WAITING);
         if (prior.unconfirmedAt() == 0) lastReceipt = prior.receipt();
-        draft = new CourseAnswerDraft(host, provider, assignment);
         detailScript = readAsset("chaoxing-work-detail.js");
+        draft = new CourseAnswerDraft(host, provider, assignment, detailScript);
         receiptListScript = readAsset("chaoxing-assignments.js");
 
         surface = ui.column();
@@ -453,7 +453,7 @@ final class CourseAssignmentPane {
             if (!current(view, url, generation) || returnedSubmission != returned) return;
             var proof = CourseDiscovery.object(raw);
             var receipt = CourseChecks.submittedAfterNavigation(provider, assignment, returned.prior(), proof, detail,
-                    returned.submitted().sentAt(), System.currentTimeMillis());
+                    returned.submitted().source(), System.currentTimeMillis());
             if (receipt == null && attempt < 4 && returned.submitted().awaiting()) {
                 main.postDelayed(() -> reviewSubmission(view, url, generation, returned, attempt + 1), 350);
                 return;

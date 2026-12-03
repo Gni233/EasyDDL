@@ -91,7 +91,7 @@
         if (submissionCheckpoint && submissionCheckpoint.id === value.id) submissionCheckpoint.accept(value.ready === true);
     }
 
-    async function prepareSubmit(sent) {
+    async function prepareSubmit(sent, before) {
         const slots = sent.map(({draft}) => slotFor(draft));
         if (slots.some(slot => !slot) || new Set(slots).size !== slots.length) return null;
         const id = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
@@ -102,7 +102,7 @@
             }, 450);
             submissionCheckpoint = {id, accept(result) { clearTimeout(timer); submissionCheckpoint = null; resolve(result); }};
             for (const {draft} of sent) backup(draft, false, id);
-            submissionMessage({prepareSubmit: id, slots});
+            submissionMessage({prepareSubmit: id, slots, before});
         });
         if (!ready) submissionMessage({cancelSubmit: id});
         return ready === null ? false : ready ? id : null;
@@ -702,6 +702,7 @@
         if (attempt) completeAttempt(attempt, 'unknown');
         sending = true;
         let current;
+        let checkpoint = null;
         try {
             const draftsToSend = [...drafts.values()].filter(draft => changed(draft) && draft.original.isConnected);
             const pickers = new Map();
@@ -727,6 +728,12 @@
                 if ([...pickers.values()].includes(picker)) throw new Error('课程平台共用同一个附件入口，暂时无法分别添加这些文件。');
                 pickers.set(draft, picker);
             }
+            const action = actionLabel(control).startsWith('提交') ? 'submit' : 'save';
+            const canCheckpoint = action === 'submit' && (localPort || desktopEditor) && !waiting.has(action);
+            let statusAtClick = null;
+            if (canCheckpoint && typeof easyDdlReadCourseSubmission === 'function') {
+                try { statusAtClick = easyDdlReadCourseSubmission(); } catch { }
+            }
             const before = signals();
             for (const draft of draftsToSend) {
                 current = draft;
@@ -741,8 +748,7 @@
             const sent = draftsToSend.map(draft => ({draft, text: draft.input.value, files: [...draft.files],
                 markup: draft.editor ? draft.editor.body.innerHTML : null}));
             if (!sent.length) return;
-            const action = actionLabel(control).startsWith('提交') ? 'submit' : 'save';
-            const checkpoint = action === 'submit' && (localPort || desktopEditor) && !waiting.has(action) ? await prepareSubmit(sent) : null;
+            if (canCheckpoint) checkpoint = await prepareSubmit(sent, statusAtClick);
             if (checkpoint === false) return;
             if (!control.isConnected || sent.some(value => !stillMatches(value))) {
                 cancelSubmit(checkpoint);
@@ -760,6 +766,7 @@
             observeResult();
         } catch (error) {
             if (attempt) completeAttempt(attempt, 'failed');
+            else cancelSubmit(checkpoint);
             if (current) current.note.textContent = error.message || '暂时无法将草稿交给课程平台。';
         } finally {
             replay = null;

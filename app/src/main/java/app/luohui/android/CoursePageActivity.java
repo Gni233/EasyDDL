@@ -89,7 +89,7 @@ public final class CoursePageActivity extends Activity {
         }
         assignmentKey = CourseLinks.assignmentKey(address);
         if (assignmentKey != null) {
-            draft = new CourseAnswerDraft(this, provider, assignmentKey);
+            draft = new CourseAnswerDraft(this, provider, assignmentKey, null);
             setResult(RESULT_OK, new Intent().putExtra(ADDRESS, address));
             try { detailScript = CourseSync.asset(this, "chaoxing-work-detail.js"); }
             catch (java.io.IOException unavailable) { detailScript = null; }

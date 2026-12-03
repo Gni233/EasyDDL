@@ -1,10 +1,11 @@
 (() => {
     const preview = typeof luohuiWorkPreview !== 'undefined' ? luohuiWorkPreview : null;
+    const statusOnly = typeof easyDdlSubmissionStatusOnly !== 'undefined' && easyDdlSubmissionStatusOnly;
     const root = preview ? preview.root : document;
     const path = preview ? new URL(preview.url).pathname : location.pathname;
     if (!/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(path)) return null;
     const shell = root.querySelector('.detailsHead, .work-detail, .workDetail');
-    const prompts = [...root.querySelectorAll('.questionLi .mark_name, .question-stem')];
+    const prompts = statusOnly ? [] : [...root.querySelectorAll('.questionLi .mark_name, .question-stem')];
     if (!shell && !prompts.length) return null;
 
     const hidden = '[hidden], [aria-hidden="true"], script, style, template, noscript' + (preview ? ', .hidden, .d-none' : '');
@@ -55,6 +56,41 @@
         }
         return [...keys.keys()].some(name => workIds.test(name)) ? identityPage(current) : null;
     };
+
+    const readStatus = () => {
+        const page = deadlineIdentity(new URL(location.href));
+        if (!page || !shell) return null;
+        const labels = new Map([
+            ['已提交', '已提交'], ['已交', '已提交'], ['提交成功', '已提交'], ['待批阅', '已提交'], ['已批阅', '已提交'], ['待互评', '已提交'],
+            ['未交', '待提交'], ['未提交', '待提交'], ['待提交', '待提交'], ['可补交', '可补交'], ['待重做', '待重做'], ['退回重做', '待重做']
+        ]);
+        if (statusOnly) for (const label of ['已截止', '已结束', '不可补交', '逾期未交']) labels.set(label, '已截止');
+        const headers = [...shell.querySelectorAll(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status')];
+        const fields = headers.flatMap(header => [header, ...header.querySelectorAll('p, li, td, .submit-status, .submitStatus, [data-submission-status]')]);
+        const statuses = new Set();
+        let explicitSubmit = false;
+        for (const field of fields.slice(0, 30)) {
+            if (!visible(field)) continue;
+            let transparent = false;
+            for (let node = field; node; node = node.parentElement) {
+                if (getComputedStyle(node).opacity === '0') { transparent = true; break; }
+            }
+            if (transparent) continue;
+            const value = text(field).replace(/\s+/g, ' ').trim();
+            const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value);
+            const submissionField = field.matches('.submit-status, .submitStatus, [data-submission-status]');
+            const result = label ? label[1] : submissionField ? value : '';
+            const status = labels.get(result);
+            if (status) statuses.add(status);
+            if (result === '提交成功') explicitSubmit = true;
+        }
+        if (statuses.size === 0) return null;
+        if (statuses.size > 1) return {page: page.href, conflicting: true};
+        const receipt = {page: page.href, status: [...statuses][0]};
+        if (explicitSubmit) receipt.explicitSubmit = true;
+        return receipt;
+    };
+    if (statusOnly) return preview ? null : readStatus();
 
     const normalize = value => value.normalize('NFKC').replace(/\s+/g, ' ').trim();
     const dateText = value => value.replace(/[年月./]/g, '-').replace(/[日号]/g, ' ').trim();
@@ -173,28 +209,7 @@
         }
     }
     if (preview || !/\/(?:work|homework)\/(?:detail|read|view)\/?$/i.test(path)) return work;
-
-    const header = shell && shell.querySelector(':scope > .infoHead, :scope > div > .infoHead, :scope > .work-status');
-    if (!header || !visible(header)) return work;
-    const labels = new Map([
-        ['已提交', '已提交'], ['已交', '已提交'], ['提交成功', '已提交'], ['待批阅', '已提交'], ['已批阅', '已提交'], ['待互评', '已提交'],
-        ['未交', '待提交'], ['未提交', '待提交'], ['待提交', '待提交'], ['可补交', '可补交'], ['待重做', '待重做'], ['退回重做', '待重做']
-    ]);
-    const statuses = new Set();
-    let explicitSubmit = false;
-    for (const field of [header, ...header.querySelectorAll('p, li, td, .submit-status, .submitStatus, [data-submission-status]')].slice(0, 30)) {
-        if (!visible(field)) continue;
-        const value = text(field).replace(/\s+/g, ' ').trim();
-        const label = /^(?:作业状态|提交状态|提交结果)\s*[:：]?\s*([^\s：:]+)$/.exec(value);
-        const submissionField = field.matches('.submit-status, .submitStatus, [data-submission-status]');
-        const result = label ? label[1] : submissionField ? value : '';
-        const status = labels.get(result);
-        if (status) statuses.add(status);
-        if (result === '提交成功') explicitSubmit = true;
-    }
-    if (statuses.size !== 1) return work;
-    const page = identityPage(new URL(location.href));
-    work.receipt = {page: page.href, status: [...statuses][0]};
-    if (explicitSubmit) work.receipt.explicitSubmit = true;
+    const receipt = readStatus();
+    if (receipt && !receipt.conflicting) work.receipt = receipt;
     return work;
 })()

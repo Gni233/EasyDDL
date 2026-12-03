@@ -209,6 +209,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
         string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         string draftToken = "";
         string draftScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-local-draft.js"), Encoding.UTF8);
+        string editorScript = "(() => { const easyDdlReadCourseSubmission = () => { const easyDdlSubmissionStatusOnly = true; return "
+            + detailScript + "; }; " + draftScript + "; })()";
         var draftStore = string.IsNullOrEmpty(assignmentKey) ? null : new WindowsEditorDraftStore(Path.GetDirectoryName(profile), assignmentKey);
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected && !list.empty) return null;
@@ -469,7 +471,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     draftPage = uri;
                     draftNavigation = null;
                     draftToken = Guid.NewGuid().ToString("N");
-                    await view.ExecuteScriptAsync(draftScript.Replace("__EASYDDL_DRAFT_TOKEN__", draftToken));
+                    await view.ExecuteScriptAsync(editorScript.Replace("__EASYDDL_DRAFT_TOKEN__", draftToken));
                     if (!assignmentCurrent(args.NavigationId, uri)) return;
                     draftNavigation = args.NavigationId;
                     if (draftStore != null)
@@ -731,7 +733,9 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private static void SendSubmissionEvidence(WindowsSubmission attempt, string kind, object proof)
     {
-        var packet = new JavaScriptSerializer().Serialize(new { id = attempt.Id, sentAt = attempt.SentAt, kind, proof });
+        var packet = new JavaScriptSerializer().Serialize(new {
+            id = attempt.Id, sentAt = attempt.SentAt, document = attempt.Document, before = attempt.PriorStatus, kind, proof
+        });
         byte[] contents = Encoding.UTF8.GetBytes(packet);
         if (contents.Length <= 370000)
             Console.WriteLine("WORK_SUBMISSION_EVIDENCE\t" + Convert.ToBase64String(contents));

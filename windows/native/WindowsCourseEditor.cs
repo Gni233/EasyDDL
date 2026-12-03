@@ -160,7 +160,8 @@ internal sealed class WindowsCourseEditor : IDisposable
             if (summaryId != null && edit.origin == summaryStamp) summarySlot = slot;
         }
         checkpointed.Clear();
-        submission = new WindowsSubmission(request.prepareSubmit, versions, summarySlot, summarySlot == null ? null : summaryId);
+        submission = new WindowsSubmission(request.prepareSubmit, versions, summarySlot, summarySlot == null ? null : summaryId,
+            ChaoxingWorkLinks.ReceiptDocument(view.Source), request.before);
     }
 
     internal WindowsSubmission TakeSubmission()
@@ -305,6 +306,7 @@ internal sealed class WindowsCourseEditor : IDisposable
         public string prepareSubmit { get; set; }
         public string cancelSubmit { get; set; }
         public string checkpoint { get; set; }
+        public Dictionary<string, object> before { get; set; }
         public string[] slots { get; set; }
         public string unavailable { get; set; }
         public string edit { get; set; }

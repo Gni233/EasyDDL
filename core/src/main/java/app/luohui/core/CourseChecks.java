@@ -196,27 +196,41 @@ public final class CourseChecks {
         String observed = CourseLinks.assignmentKey(page);
         if (!CourseLinks.fullAssignmentIdentity(observed) || CourseLinks.assignmentMatch(assignment, observed) != 2
                 && !CourseLinks.issuedAnswerOf(assignment, observed)) return null;
-        var status = switch (proof.optString("status")) {
+        var status = receiptStatus(proof.optString("status"));
+        return status == null || status == Status.CLOSED ? null : new Receipt(status, now);
+    }
+
+    private static Status receiptStatus(String label) {
+        return switch (label) {
             case "已提交" -> Status.SUBMITTED;
             case "待提交" -> Status.PENDING;
             case "可补交" -> Status.MAKEUP;
             case "待重做" -> Status.RETRY;
+            case "已截止" -> Status.CLOSED;
             default -> null;
         };
-        return status == null ? null : new Receipt(status, now);
     }
+
+    public record SubmissionStart(long sentAt, String document, JSONObject priorStatus) {}
 
     /** Checks the first course document reached by an explicit submission. */
     public static Receipt submittedAfterNavigation(CourseLinks.Provider provider, String assignment, Receipt prior,
-                                                   JSONObject proof, boolean detail, long sentAt, long now) {
+                                                   JSONObject proof, boolean detail, SubmissionStart started, long now) {
+        long sentAt = started.sentAt();
         if (provider == null || assignment == null || proof == null || sentAt <= 0 || sentAt > now || now - sentAt >= 20_000) return null;
+        var atClick = started.priorStatus();
+        if (matchesSubmissionDocument(provider, assignment, started.document(), atClick)) {
+            if (atClick.optBoolean("conflicting")) return null;
+            var status = receiptStatus(atClick.optString("status"));
+            if (status != null) prior = new Receipt(status, sentAt);
+        }
         boolean freshOpen = prior != null && prior.checkedAt() <= sentAt && sentAt - prior.checkedAt() <= 300_000
                 && (prior.status() == Status.PENDING || prior.reopens());
         Receipt returned;
         if (detail) {
             var status = proof.optJSONObject("receipt");
             boolean explicit = status != null && status.optBoolean("explicitSubmit")
-                    && (prior == null || prior.status() != Status.SUBMITTED);
+                    && (prior == null || prior.status() != Status.SUBMITTED && prior.status() != Status.CLOSED);
             if (!freshOpen && !explicit) return null;
             returned = detailReceipt(provider, assignment, proof, now);
         } else {
@@ -225,6 +239,18 @@ public final class CourseChecks {
             returned = submittedOnReturnedList(provider, assignment, proof, capturedAt, now);
         }
         return returned != null && returned.status() == Status.SUBMITTED && returned.checkedAt() >= sentAt ? returned : null;
+    }
+
+    private static boolean matchesSubmissionDocument(CourseLinks.Provider provider, String assignment, String document, JSONObject sample) {
+        if (sample == null || !provider.accepts(document) || !CourseLinks.studyPage(document)) return false;
+        String page = sample.optString("page");
+        if (!provider.accepts(page) || !CourseLinks.studyPage(page)) return false;
+        String current = CourseLinks.assignmentKey(document);
+        String observed = CourseLinks.assignmentKey(page);
+        return CourseLinks.fullAssignmentIdentity(current) && CourseLinks.fullAssignmentIdentity(observed)
+                && CourseLinks.assignmentMatch(current, observed) == 2
+                && (CourseLinks.assignmentMatch(assignment, current) == 2 || CourseLinks.issuedAnswerOf(assignment, current))
+                && java.net.URI.create(document).getPath().equals(java.net.URI.create(page).getPath());
     }
 
     private static Receipt submittedOnReturnedList(CourseLinks.Provider provider, String assignment, JSONObject page, long capturedAt, long now) {
