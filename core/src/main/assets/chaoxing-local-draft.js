@@ -13,6 +13,7 @@
     let wasDirty = false;
     let sending = false;
     let replay = null;
+    let summaryTransfer = null;
 
     const changed = draft => draft.input.value !== draft.baseline || draft.files.length !== 0 || draft.uncommittedAttachments;
     const pending = () => [...drafts.values()].some(changed);
@@ -22,16 +23,58 @@
     };
     const canApply = (draft, text) => !changed(draft) && (!text || !draft.baseline.trim() || draft.baseline === text);
     Object.defineProperty(window, 'easyDdlDraft_' + token, {value: pending});
-    Object.defineProperty(window, 'easyDdlSummaryAnswer_' + token, {value: (address, text) => {
-        if (location.href !== address || typeof text !== 'string' || !text) return false;
+    Object.defineProperty(window, 'easyDdlCancelSummary_' + token, {value: id => {
+        if (!summaryTransfer || summaryTransfer.id !== id) return false;
+        if (summaryTransfer.result === true) return true;
+        if (summaryTransfer.controller) summaryTransfer.controller.abort();
+        summaryTransfer = null;
+        return false;
+    }});
+    Object.defineProperty(window, 'easyDdlSummaryAnswer_' + token, {value: (address, text, files = [], id) => {
+        if (location.href !== address || typeof text !== 'string' || (!text && !files.length)) return false;
+        if (summaryTransfer && summaryTransfer.id === id) return summaryTransfer.result;
         const connected = connectedDrafts();
         if (!connected.length) return null;
         if (connected.length !== 1 || !canApply(connected[0], text)) return false;
         const draft = connected[0];
-        draft.input.value = text;
-        draft.input.scrollIntoView({block: 'nearest'});
-        report();
-        return true;
+        const apply = selected => {
+            if (text) draft.input.value = text;
+            draft.files.push(...selected);
+            showFiles(draft);
+            draft.input.scrollIntoView({block: 'nearest'});
+        };
+        if (!files.length) {
+            apply([]);
+            if (id) summaryTransfer = {id, result: true};
+            return true;
+        }
+        if (summaryTransfer && summaryTransfer.controller) summaryTransfer.controller.abort();
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const transfer = {id, result: 'loading', controller};
+        summaryTransfer = transfer;
+        (async () => {
+            try {
+                const selected = [];
+                for (const [url, name] of files) {
+                    const response = await fetch(url, {credentials: 'omit', cache: 'no-store', redirect: 'error',
+                        referrerPolicy: 'no-referrer', signal: controller ? controller.signal : undefined});
+                    if (!response.ok) throw new Error('attachment');
+                    const content = await response.blob();
+                    selected.push(new File([content], name, {type: content.type}));
+                }
+                if (summaryTransfer !== transfer || location.href !== address) return;
+                const current = connectedDrafts();
+                if (current.length !== 1 || current[0] !== draft || !canApply(draft, text)) {
+                    transfer.result = false;
+                    return;
+                }
+                apply(selected);
+                transfer.result = true;
+            } catch {
+                transfer.result = 'attachments';
+            }
+        })();
+        return transfer.result;
     }});
     if (window.chrome && window.chrome.webview) {
         Object.defineProperty(window, 'easyDdlNativeDraft_' + token, {value: (action, text, count) => {

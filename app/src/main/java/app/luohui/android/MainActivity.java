@@ -69,6 +69,7 @@ import android.graphics.Insets;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -80,6 +81,8 @@ import android.text.Layout;
 import android.text.TextUtils;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.DragAndDropPermissions;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -106,6 +109,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.List;
@@ -123,6 +127,7 @@ public final class MainActivity extends Activity {
     private static final int DETAIL_WIDTH = 680;
     private static final int WIDE_DETAIL = 720;
     private static final int NAMED_NOTIFICATION_PERMISSION = 24;
+    private static final int PICK_SUMMARY_FILES = 26;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Paper ui;
@@ -134,6 +139,7 @@ public final class MainActivity extends Activity {
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
     private SummaryAnswer summaryAnswer;
+    private SummaryFilePicker summaryFilePicker;
     private AlertDialog summaryLeavePrompt;
     private boolean assignmentInformation;
     private Provider checkingCourse;
@@ -194,11 +200,17 @@ public final class MainActivity extends Activity {
     private record RecoveredView(AgendaSelection selection, AgendaPosition previous, AgendaSelection.Ref previousItem) {}
     private record CompletionAnchor(long opened, long neighbor, int viewportY) {}
     private record IntakePreview(List<String> sections, IntakeExamples examples, Runnable apply) {}
+    private record SummaryFilePicker(SummaryAnswer answer, int generation) {}
 
     private final class SummaryAnswer {
         final long id;
         final String assignment;
         final EditText input;
+        final LinearLayout attachmentRows;
+        final Map<Uri, CourseDraftAttachments.File> files = new LinkedHashMap<>();
+        final Map<DragAndDropPermissions, Set<Uri>> dropGrants = new LinkedHashMap<>();
+        int generation;
+        int readingFiles;
 
         SummaryAnswer(InboxStore.Entry entry) {
             id = entry.id();
@@ -207,6 +219,9 @@ public final class MainActivity extends Activity {
             input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 11));
             input.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
             input.setMaxLines(8);
+            input.setOnDragListener((view, event) -> drag(event));
+            attachmentRows = ui.column();
+            attachmentRows.setVisibility(View.GONE);
         }
 
         boolean owns(InboxStore.Entry entry) {
@@ -215,7 +230,103 @@ public final class MainActivity extends Activity {
             return assignment.equals(current) || CourseLinks.issuedAnswerOf(assignment, current);
         }
 
-        boolean dirty() { return input.length() > 0; }
+        boolean dirty() { return input.length() > 0 || !files.isEmpty() || readingFiles > 0; }
+
+        void pick() {
+            if (summaryFilePicker != null) return;
+            var intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            summaryFilePicker = new SummaryFilePicker(this, generation);
+            if (!openSystemSettings(intent, PICK_SUMMARY_FILES)) {
+                summaryFilePicker = null;
+                toast("系统文件选择器暂不可用。");
+            }
+        }
+
+        private boolean drag(DragEvent event) {
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_STARTED:
+                    return event.getClipDescription() != null;
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    input.setBackground(ui.shape(ui.colors.paper(), ui.colors.accentText(), 11));
+                    return true;
+                case DragEvent.ACTION_DRAG_EXITED:
+                case DragEvent.ACTION_DRAG_ENDED:
+                    input.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 11));
+                    return true;
+                case DragEvent.ACTION_DROP:
+                    var selected = CourseDraftAttachments.selected(event.getClipData(), null);
+                    if (selected.isEmpty()) return false;
+                    addFiles(selected, requestDragAndDropPermissions(event));
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        void addFiles(List<Uri> selected, DragAndDropPermissions grant) {
+            if (selected.isEmpty()) {
+                if (grant != null) grant.release();
+                return;
+            }
+            if (grant != null) dropGrants.put(grant, new LinkedHashSet<>());
+            int requested = generation;
+            readingFiles++;
+            executor.execute(() -> {
+                var described = CourseDraftAttachments.describe(getContentResolver(), selected);
+                main.post(() -> {
+                    if (summaryAnswer != this || generation != requested) return;
+                    readingFiles--;
+                    for (var file : described) {
+                        if (files.putIfAbsent(file.address(), file) == null && grant != null) dropGrants.get(grant).add(file.address());
+                    }
+                    if (grant != null && dropGrants.get(grant).isEmpty()) {
+                        dropGrants.remove(grant);
+                        grant.release();
+                    }
+                    renderAttachments();
+                });
+            });
+        }
+
+        void removeFile(CourseDraftAttachments.File file) {
+            if (!files.remove(file.address(), file)) return;
+            dropGrants.entrySet().removeIf(grant -> {
+                if (!grant.getValue().remove(file.address()) || !grant.getValue().isEmpty()) return false;
+                grant.getKey().release();
+                return true;
+            });
+        }
+
+        void renderAttachments() {
+            attachmentRows.removeAllViews();
+            attachmentRows.setVisibility(files.isEmpty() ? View.GONE : View.VISIBLE);
+            for (var file : files.values()) {
+                var row = ui.row();
+                var name = ui.text(file.name(), 13, ui.colors.ink(), false);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                name.setTooltipText(file.name());
+                ui.weight(row, name);
+                var remove = ui.button("移除", false, () -> {
+                    removeFile(file);
+                    renderAttachments();
+                });
+                remove.setContentDescription("移除 " + file.name());
+                ui.marginButton(row, remove);
+                ui.add(attachmentRows, row, 2);
+            }
+        }
+
+        void clear() {
+            generation++;
+            readingFiles = 0;
+            input.setText("");
+            dropGrants.keySet().forEach(DragAndDropPermissions::release);
+            dropGrants.clear();
+            files.clear();
+            renderAttachments();
+        }
     }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable deadlineClock = new Runnable() {
@@ -389,6 +500,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_SUMMARY_FILES) {
+            var picker = summaryFilePicker;
+            summaryFilePicker = null;
+            if (picker != null && picker.answer() == summaryAnswer && picker.generation() == summaryAnswer.generation
+                    && result == RESULT_OK && data != null) {
+                summaryAnswer.addFiles(CourseDraftAttachments.selected(data.getClipData(), data.getData()), null);
+            }
+            return;
+        }
         if (request == CourseAssignmentPane.PICK_FILE) {
             if (assignmentPane != null) assignmentPane.fileResult(result, data);
             return;
@@ -441,6 +561,7 @@ public final class MainActivity extends Activity {
         cancelIntakeRequest();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
         if (assignmentPane != null) assignmentPane.close();
+        if (summaryAnswer != null) summaryAnswer.clear();
         if (namedNotificationCheck != null) namedNotificationCheck.cancel();
         InboxStore.unsubscribe(changes);
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
@@ -540,7 +661,7 @@ public final class MainActivity extends Activity {
                     .setMessage("离开后，未保存的答案和附件会丢失。")
                     .setNegativeButton("继续作答", null)
                     .setPositiveButton("离开", (dialog, which) -> {
-                        answer.input.setText("");
+                        answer.clear();
                         leave.run();
                     }).create();
             summaryLeavePrompt = prompt;
@@ -622,7 +743,10 @@ public final class MainActivity extends Activity {
         todayAxisX = -1;
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
-        if (summaryAnswer != null && !summaryAnswer.owns(reading ? entry : null)) summaryAnswer = null;
+        if (summaryAnswer != null && !summaryAnswer.owns(reading ? entry : null)) {
+            summaryAnswer.clear();
+            summaryAnswer = null;
+        }
         EditText focusedAnswer = reading && summaryAnswer != null && summaryAnswer.input.hasFocus() ? summaryAnswer.input : null;
         keepAssignmentPane(reading ? entry : null);
         if (assignmentPane == null) root.removeAllViews();
@@ -852,20 +976,29 @@ public final class MainActivity extends Activity {
     }
 
     private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer) {
+        if (answer.readingFiles > 0) {
+            toast("正在读取附件。");
+            return;
+        }
         String text = answer.input.getText().toString();
+        var files = List.copyOf(answer.files.values());
         var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(answer.input.getWindowToken(), 0);
         answer.input.clearFocus();
         openAssignment(entry);
-        if (!text.isEmpty() && assignmentPane != null && assignmentPane.owns(entry)) {
-            assignmentPane.useSummaryAnswer(text, copied -> {
-                if (copied && text.contentEquals(answer.input.getText())) answer.input.setText("");
+        if ((!text.isEmpty() || !files.isEmpty()) && assignmentPane != null && assignmentPane.owns(entry)) {
+            assignmentPane.useSummaryAnswer(text, files, copied -> {
+                if (!copied) return;
+                if (text.contentEquals(answer.input.getText())) answer.input.setText("");
+                for (var file : files) answer.removeFile(file);
+                answer.renderAttachments();
             });
         }
     }
 
     private void showAssignmentInformation(boolean visible) {
         if (assignmentPane == null || assignmentInformation == visible) return;
+        if (visible) assignmentPane.showSummary();
         assignmentInformation = visible;
         render(true);
     }
@@ -1851,7 +1984,13 @@ public final class MainActivity extends Activity {
         LinearLayout primaryRow = null;
         if (primary != null) {
             primaryRow = ui.row();
-            ui.weight(primaryRow, primary);
+            if (answer == null) ui.weight(primaryRow, primary);
+            else {
+                primaryRow.addView(ui.button("附件", false, answer::pick));
+                var action = new LinearLayout.LayoutParams(0, -2, 1);
+                action.leftMargin = ui.dp(8);
+                primaryRow.addView(primary, action);
+            }
             if (answer == null) ui.add(body, primaryRow, 11);
         }
         if (entry.kind() == Intake.Kind.HOMEWORK) {
@@ -1866,6 +2005,8 @@ public final class MainActivity extends Activity {
             ui.add(body, ui.text("作答", 15, ui.colors.ink(), true), 14);
             if (answer.input.getParent() instanceof ViewGroup previous) previous.removeView(answer.input);
             ui.add(body, answer.input, 7);
+            if (answer.attachmentRows.getParent() instanceof ViewGroup previous) previous.removeView(answer.attachmentRows);
+            ui.add(body, answer.attachmentRows, 3);
             ui.add(body, primaryRow, 8);
         }
         if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && !entry.changed() && entry.title().contains("多元函数")) {

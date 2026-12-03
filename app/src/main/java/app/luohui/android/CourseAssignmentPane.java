@@ -26,6 +26,8 @@ import app.luohui.core.Intake;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /** One official page and its live form, owned by the currently open agenda item. */
@@ -51,8 +53,9 @@ final class CourseAssignmentPane {
     private WebView page;
     private CourseDiscovery entryDiscovery;
     private ValueCallback<Uri[]> fileRequest;
-    private record SummaryTransfer(String text, Consumer<Boolean> result) {}
+    private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, Consumer<Boolean> result) {}
     private SummaryTransfer summaryTransfer;
+    private volatile CourseDraftAttachments.Transfer summaryFiles;
     private int navigation;
     private int load;
     private String loadingAddress;
@@ -111,13 +114,23 @@ final class CourseAssignmentPane {
     View view() { return surface; }
     void confirmLeave(Runnable leave) { draft.confirmLeave(leave); }
 
-    void useSummaryAnswer(String text, Consumer<Boolean> result) {
-        summaryTransfer = new SummaryTransfer(text, result);
+    void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, Consumer<Boolean> result) {
+        if (summaryTransfer != null) return;
+        summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, result);
         if (page == null || !seenAssignment) return;
         String current = page.getUrl();
         if (current != null && current(page, current, navigation) && draft.installedIn(page, current)) {
             transferSummary(page, current, navigation, summaryTransfer, 0);
         }
+    }
+
+    void showSummary() {
+        var transfer = summaryTransfer;
+        if (transfer == null) return;
+        summaryTransfer = null;
+        releaseSummaryFiles();
+        draft.cancelSummary(transfer.id(), transfer.result());
+        if ("正在准备附件…".contentEquals(message.getText())) feedback.setVisibility(View.GONE);
     }
 
     void foreground(boolean active) {
@@ -231,6 +244,7 @@ final class CourseAssignmentPane {
         CourseDiscovery.configure(page);
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (CourseDraftAttachments.HOST.equals(request.getUrl().getHost())) return true;
                 String link = request.getUrl().toString();
                 if (!request.isForMainFrame()) {
                     var source = portal;
@@ -248,6 +262,10 @@ final class CourseAssignmentPane {
             }
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (CourseDraftAttachments.HOST.equals(request.getUrl().getHost())) {
+                    var files = summaryFiles;
+                    return files == null ? CourseDraftAttachments.unavailable() : files.respond(request);
+                }
                 var source = portal;
                 if (source == null || request.isForMainFrame() || !"GET".equals(request.getMethod())
                         || !CoursePageActivity.frameDocument(request)) return null;
@@ -259,6 +277,7 @@ final class CourseAssignmentPane {
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!owns(view)) return;
+                releaseSummaryFiles();
                 draft.clearDocument();
                 finishFile(null);
                 ++navigation;
@@ -366,17 +385,35 @@ final class CourseAssignmentPane {
 
     private void transferSummary(WebView view, String url, int generation, SummaryTransfer transfer, int attempt) {
         if (!current(view, url, generation) || summaryTransfer != transfer) return;
-        draft.transferSummary(view, url, transfer.text(), raw -> {
+        if (!transfer.files().isEmpty() && summaryFiles == null && draft.installedIn(view, url)) {
+            summaryFiles = new CourseDraftAttachments.Transfer(host.getContentResolver(), url, transfer.files());
+        }
+        var files = summaryFiles;
+        draft.transferSummary(view, url, transfer.text(), files == null ? "[]" : files.manifest(), transfer.id(), raw -> {
             if (!current(view, url, generation) || summaryTransfer != transfer) return;
+            if ("\"loading\"".equals(raw)) {
+                if (feedback.getVisibility() != View.VISIBLE) show("正在准备附件…", false);
+                main.postDelayed(() -> transferSummary(view, url, generation, transfer, attempt), 450);
+                return;
+            }
             if ("null".equals(raw) && attempt < 6) {
                 main.postDelayed(() -> transferSummary(view, url, generation, transfer, attempt + 1), 450);
                 return;
             }
             boolean copied = "true".equals(raw);
             summaryTransfer = null;
-            if (!copied) show("草稿还在事项信息里。请核对课程平台的答题区。", false);
+            releaseSummaryFiles();
+            if (copied) feedback.setVisibility(View.GONE);
+            else if ("\"attachments\"".equals(raw)) show("附件暂时打不开，原稿仍在事项信息里。", false);
+            else show("草稿还在事项信息里。请核对课程平台的答题区。", false);
             transfer.result().accept(copied);
         });
+    }
+
+    private void releaseSummaryFiles() {
+        var batch = summaryFiles;
+        summaryFiles = null;
+        if (batch != null) batch.revoke();
     }
 
     private boolean owns(WebView view) { return !closed && page == view; }
@@ -445,6 +482,7 @@ final class CourseAssignmentPane {
     }
 
     private void releasePage() {
+        releaseSummaryFiles();
         draft.clearDocument();
         finishFile(null);
         if (page == null) return;

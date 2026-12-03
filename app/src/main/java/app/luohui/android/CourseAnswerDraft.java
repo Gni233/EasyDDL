@@ -22,6 +22,7 @@ final class CourseAnswerDraft {
     private final String script;
     private final String inspect;
     private final String summaryAnswer;
+    private final String cancelSummary;
     private WebView document;
     private int generation;
     private boolean reading;
@@ -39,6 +40,7 @@ final class CourseAnswerDraft {
         String key = "window.easyDdlDraft_" + token;
         inspect = "typeof " + key + " === 'function' ? " + key + "() : false";
         summaryAnswer = "window.easyDdlSummaryAnswer_" + token;
+        cancelSummary = "window.easyDdlCancelSummary_" + token;
     }
 
     boolean accepted(String address) {
@@ -65,16 +67,30 @@ final class CourseAnswerDraft {
         return document == page && address.equals(page.getUrl()) && accepted(address);
     }
 
-    void transferSummary(WebView page, String address, String text, Consumer<String> result) {
+    void transferSummary(WebView page, String address, String text, String manifest, String id, Consumer<String> result) {
         if (!installedIn(page, address)) {
             result.accept("false");
             return;
         }
         int requested = generation;
         String expression = "typeof " + summaryAnswer + " === 'function' ? " + summaryAnswer + "("
-                + JSONObject.quote(address) + "," + JSONObject.quote(text) + ") : null";
+                + JSONObject.quote(address) + "," + JSONObject.quote(text) + "," + manifest + "," + JSONObject.quote(id) + ") : null";
         page.evaluateJavascript(expression, value -> {
             if (requested == generation && address.equals(page.getUrl())) result.accept(value);
+        });
+    }
+
+    void cancelSummary(String id, Consumer<Boolean> result) {
+        var page = document;
+        String address = page == null ? null : page.getUrl();
+        if (address == null || !accepted(address)) {
+            result.accept(false);
+            return;
+        }
+        int requested = generation;
+        String expression = "typeof " + cancelSummary + " === 'function' && " + cancelSummary + "(" + JSONObject.quote(id) + ")";
+        page.evaluateJavascript(expression, value -> {
+            if (requested == generation && address.equals(page.getUrl())) result.accept("true".equals(value));
         });
     }
 
