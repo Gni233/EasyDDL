@@ -59,8 +59,8 @@ final class ChaoxingConnect {
     record Report(Provider provider, String term, int scanned, int total, boolean partial, List<String> unverified) {
         Report {
             if (scanned < 0 || total < scanned || total > 120) throw new IllegalArgumentException("课程覆盖记录无效。");
-            partial |= scanned < total;
             unverified = List.copyOf(unverified);
+            partial |= scanned < total || !unverified.isEmpty();
         }
 
         boolean confirmsCoverage() { return scanned > 0 || total == 0 && !partial; }

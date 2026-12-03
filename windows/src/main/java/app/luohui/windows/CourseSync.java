@@ -11,6 +11,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.EnumMap;
 import java.util.Locale;
@@ -21,9 +22,41 @@ import java.util.concurrent.TimeUnit;
 final class CourseSync {
     private static final long INTERVAL = TimeUnit.MINUTES.toMillis(15);
     private static final long RETRY = TimeUnit.MINUTES.toMillis(5);
+    private static final long RECENT = 30_000;
+
+    record Completion(long at, String scope, String term, int total) {
+        boolean matches(String scopeHash) { return scope.equals(scopeHash); }
+    }
 
     record Snapshot(Provider provider, Report report, long lastCheckedAt, long lastAttemptAt, long nextAttemptAt, State problem, String scopeHash,
-                    String reportScope) {}
+                    String reportScope, Completion completion) {
+        boolean recentlyComplete(String scope, long now) {
+            String current = CourseProgress.hash(scope);
+            return problem == null && report != null && !report.partial() && completion != null
+                    && completion.at == lastAttemptAt && completion.matches(current) && reportScope.equals(current)
+                    && completion.at > now - RECENT && completion.at <= now;
+        }
+
+        String coverage(String scopeHash) {
+            var lines = new ArrayList<String>(3);
+            if (report != null && (report.partial() || completion == null)) {
+                String label = !reportScope.equals(scopeHash) ? "先前范围核对" : problem == null ? "本次核对" : "上次核对";
+                lines.add(label + " " + report.scanned() + " / " + report.total() + " 门" + termSuffix(report.term()));
+            }
+            if (completion != null) {
+                String label = completion.matches(scopeHash) ? "上次完整核对" : "先前范围完整核对";
+                lines.add(label + " " + completion.total + " / " + completion.total + " 门" + termSuffix(completion.term));
+            }
+            if (report != null && !report.unverified().isEmpty()) {
+                lines.add((reportScope.equals(scopeHash) ? "待核对" : "先前范围待核对") + " · "
+                        + String.join("、", report.unverified().stream().limit(3).toList())
+                        + (report.unverified().size() > 3 ? " 等" : ""));
+            }
+            return String.join("\n", lines);
+        }
+
+        private static String termSuffix(String term) { return term.isEmpty() ? "" : " · " + term; }
+    }
 
     private final Path directory;
     private final EnumMap<Provider, Snapshot> snapshots = new EnumMap<>(Provider.class);
@@ -47,10 +80,11 @@ final class CourseSync {
         progress(provider).remember(retryScope, catalog, courses, now);
         var snapshot = snapshot(provider);
         if (snapshot == null) {
-            save(new Snapshot(provider, null, now, now, 0, null, CourseProgress.hash(scope), ""));
+            save(new Snapshot(provider, null, now, now, 0, null, CourseProgress.hash(scope), "", null));
         } else if (snapshot.problem == State.LOGIN) {
             long checkedAt = snapshot.report == null ? now : snapshot.lastCheckedAt;
-            save(new Snapshot(provider, snapshot.report, checkedAt, now, 0, null, CourseProgress.hash(scope), snapshot.reportScope));
+            save(new Snapshot(provider, snapshot.report, checkedAt, now, 0, null, CourseProgress.hash(scope),
+                    snapshot.reportScope, snapshot.completion));
         }
     }
 
@@ -82,7 +116,7 @@ final class CourseSync {
             Provider provider = Provider.forAssignment(item.link());
             if (provider != null) providers.add(provider);
         }
-        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, 0, null, "", ""));
+        if (providers.size() == 1) save(new Snapshot(providers.iterator().next(), null, 0, 0, 0, null, "", "", null));
     }
 
     void record(Report report, String scope, long now) throws IOException {
@@ -90,7 +124,10 @@ final class CourseSync {
         long previousCheck = snapshot == null ? 0 : snapshot.lastCheckedAt;
         long checkedAt = report.confirmsCoverage() ? now : previousCheck;
         String hash = CourseProgress.hash(scope);
-        save(new Snapshot(report.provider(), report, checkedAt, now, now + (report.partial() ? RETRY : INTERVAL), null, hash, hash));
+        var completion = !report.partial() ? new Completion(now, hash, report.term(), report.total())
+                : snapshot == null ? null : snapshot.completion;
+        save(new Snapshot(report.provider(), report, checkedAt, now, now + (report.partial() ? RETRY : INTERVAL),
+                null, hash, hash, completion));
         if (!report.partial()) progress(report.provider()).clear();
     }
 
@@ -98,20 +135,21 @@ final class CourseSync {
         if (problem == State.LOGIN) progress(provider).clear();
         var snapshot = snapshot(provider);
         if (snapshot == null && problem == State.LOGIN) {
-            save(new Snapshot(provider, null, 0, now, now + RETRY, problem, CourseProgress.hash(scope), ""));
+            save(new Snapshot(provider, null, 0, now, now + RETRY, problem, CourseProgress.hash(scope), "", null));
             return;
         }
         if (problem == State.SCANNING || snapshot == null) return;
-        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now, now + RETRY, problem, CourseProgress.hash(scope), snapshot.reportScope));
+        save(new Snapshot(provider, snapshot.report, snapshot.lastCheckedAt, now, now + RETRY, problem, CourseProgress.hash(scope),
+                snapshot.reportScope, snapshot.completion));
     }
 
     void connected(Provider provider, String scope, long now) throws IOException {
         var prior = snapshot(provider);
         if (prior == null) {
-            save(new Snapshot(provider, null, 0, now, now + INTERVAL, null, CourseProgress.hash(scope), ""));
+            save(new Snapshot(provider, null, 0, now, now + INTERVAL, null, CourseProgress.hash(scope), "", null));
         } else if (prior.problem == State.LOGIN) {
             save(new Snapshot(provider, prior.report, prior.lastCheckedAt, now, Math.max(prior.nextAttemptAt, now + RETRY),
-                    null, CourseProgress.hash(scope), prior.reportScope));
+                    null, CourseProgress.hash(scope), prior.reportScope, prior.completion));
         }
     }
 
@@ -132,12 +170,27 @@ final class CourseSync {
                 try { attemptedAt = Math.max(checkedAt, Long.parseLong(attempted)); }
                 catch (NumberFormatException invalid) { /* A damaged optional value cannot erase the saved report. */ }
             }
+            String reportScope = values.getProperty("reportScope", problem.isEmpty() && report != null ? scope : "");
+            var completion = readCompletion(values, attemptedAt);
+            if (completion == null && report != null && !report.partial() && checkedAt > 0 && !reportScope.isEmpty()) {
+                completion = new Completion(checkedAt, reportScope, report.term(), report.total());
+            }
             return new Snapshot(provider, report, checkedAt, attemptedAt,
                     Long.parseLong(values.getProperty("nextAttemptAt", "0")), problem.isEmpty() ? null : State.valueOf(problem),
-                    scope, values.getProperty("reportScope", problem.isEmpty() && report != null ? scope : ""));
+                    scope, reportScope, completion);
         } catch (IOException | IllegalArgumentException | NullPointerException unavailable) {
             return null;
         }
+    }
+
+    private static Completion readCompletion(Properties values, long attemptedAt) {
+        try {
+            long at = Long.parseLong(values.getProperty("completeAt", "0"));
+            int total = Integer.parseInt(values.getProperty("completeTotal", "-1"));
+            String scope = values.getProperty("completeScope", "");
+            if (at <= 0 || at > attemptedAt || total < 0 || total > 120 || scope.isBlank()) return null;
+            return new Completion(at, scope, values.getProperty("completeTerm", ""), total);
+        } catch (NumberFormatException invalid) { return null; }
     }
 
     private void save(Snapshot next) throws IOException {
@@ -150,6 +203,12 @@ final class CourseSync {
         values.setProperty("scope", next.scopeHash);
         if (!next.reportScope.isEmpty()) values.setProperty("reportScope", next.reportScope);
         if (next.problem != null) values.setProperty("problem", next.problem.name());
+        if (next.completion != null) {
+            values.setProperty("completeAt", Long.toString(next.completion.at));
+            values.setProperty("completeTotal", Integer.toString(next.completion.total));
+            values.setProperty("completeScope", next.completion.scope);
+            values.setProperty("completeTerm", next.completion.term);
+        }
         if (next.report != null) {
             values.setProperty("term", next.report.term());
             values.setProperty("scanned", Integer.toString(next.report.scanned()));

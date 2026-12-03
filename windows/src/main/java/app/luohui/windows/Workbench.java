@@ -2917,7 +2917,10 @@ public final class Workbench {
         var saved = courseSync.snapshot(provider);
         var report = saved == null ? null : saved.report();
         String scope = courseScope(provider);
-        boolean current = report != null && CourseProgress.hash(scope).equals(saved.reportScope());
+        String scopeHash = CourseProgress.hash(scope);
+        boolean current = report != null && scopeHash.equals(saved.reportScope());
+        var completion = saved == null ? null : saved.completion();
+        boolean confirmed = completion != null && completion.matches(scopeHash);
         boolean running = courseRun != null && courseRun.provider == provider && !courseRun.cancelled && !courseRun.finished
                 && scope.equals(courseRun.scope);
         var problem = saved == null ? null : saved.problem();
@@ -2929,16 +2932,14 @@ public final class Workbench {
                 : !automatic ? SourceStatisticsWindow.Health.PAUSED
                 : problem != null || current && report.partial() ? SourceStatisticsWindow.Health.ATTENTION
                 : report == null ? SourceStatisticsWindow.Health.FIRST
-                : !current || !report.confirmsCoverage() ? SourceStatisticsWindow.Health.WAITING : SourceStatisticsWindow.Health.HEALTHY;
-        String coverage = report == null ? "" : (current ? "" : "先前范围 · ") + "已检查 " + report.scanned() + " / " + report.total() + " 门"
-                + (report.term().isEmpty() ? "" : " · " + report.term())
-                + (report.unverified().isEmpty() ? "" : "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList()));
-        long success = report == null ? 0 : saved.lastCheckedAt();
+                : !current || !confirmed ? SourceStatisticsWindow.Health.WAITING : SourceStatisticsWindow.Health.HEALTHY;
+        String coverage = saved == null ? "" : saved.coverage(scopeHash);
+        long success = completion == null ? 0 : completion.at();
         long next = courseSync.nextCheck(provider, now, scope);
         var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
         return sourceRow("course:" + provider.name(), provider.label, provider == Provider.UCAS ? "国" : "学", "课程平台",
                 connected, automatic, health, courseStatus(provider).lines().findFirst().orElse(""), success, saved == null ? 0 : saved.lastAttemptAt(),
-                next > now && next < Long.MAX_VALUE ? next : 0, current && report.confirmsCoverage() && !report.partial(), coverage,
+                next > now && next < Long.MAX_VALUE ? next : 0, confirmed, coverage,
                 tracksCourseAssignments(provider) ? "课程作业与提交状态" : "匹配本学期课程群所用的课程目录",
                 "查看课程连接", () -> showSourceCoverage(new SourceCoverage.Query(Set.of(target), false)));
     }
@@ -6269,20 +6270,15 @@ public final class Workbench {
         else if (saved.problem() != null) activity = courseMessage(saved.problem());
         else if (!saved.scopeHash().isEmpty() && !saved.scopeHash().equals(scopeHash)) activity = "汇入范围已更新 · 等待核对";
         else if (saved.report() == null) activity = "等待首次完成课程核对";
+        else if (scopeHash.equals(saved.reportScope()) && saved.report().partial()) activity = "部分课程待核对";
         else activity = "自动检查已开启";
         String text = activity;
-        if (saved != null && saved.lastCheckedAt() > 0) {
-            text += (saved.report() == null ? "\n上次保存进度 · " : "\n上次成功检查 · ") + date(saved.lastCheckedAt());
-        }
-        if (saved != null && saved.report() != null) {
-            var report = saved.report();
-            text += "\n" + (report.term().isEmpty() ? "" : report.term() + " · ") + "已检查 " + report.scanned() + " / " + report.total()
-                    + " 门" + (report.partial() ? " · 部分内容未覆盖" : "")
-                    + (scopeHash.equals(saved.reportScope()) ? "" : "（先前的检查）");
-            if (!report.unverified().isEmpty()) {
-                text += "\n待核对 · " + String.join("、", report.unverified().stream().limit(3).toList())
-                        + (report.unverified().size() > 3 ? " 等" : "");
-            }
+        if (saved != null) {
+            var completion = saved.completion();
+            if (completion != null) text += "\n上次完整检查成功 · " + date(completion.at());
+            else if (saved.report() == null && saved.lastCheckedAt() > 0) text += "\n上次保存进度 · " + date(saved.lastCheckedAt());
+            String coverage = saved.coverage(scopeHash);
+            if (!coverage.isEmpty()) text += "\n" + coverage;
         }
         if (!reviewCourses(provider).isEmpty()) text += "\n核对已收录作业的提交状态";
         else if (inbox.rule().courseCatalogOnly(provider.core())) text += "\n用于匹配已汇入的课程群";
@@ -6898,8 +6894,7 @@ public final class Workbench {
                 else if (chaoxing.assignmentOpen(provider)) record(SourceCheck.BUSY);
                 else if (now < courseRetryAfter || (saved.problem() != null || saved.report() != null && saved.report().partial())
                         && courseSync.nextCheck(provider, now, scope) > now) record(SourceCheck.RETRY);
-                else if (CourseProgress.hash(scope).equals(saved.reportScope()) && saved.lastCheckedAt() > now - 30_000
-                        && saved.lastCheckedAt() <= now) record(SourceCheck.RECENT);
+                else if (saved.recentlyComplete(scope, now)) record(SourceCheck.RECENT);
                 else {
                     launchChaoxing(provider, true);
                     if (courseRun != null) {
