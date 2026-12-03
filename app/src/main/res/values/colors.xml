@@ -1,4 +1,5 @@
 <resources>
+    <color name="easyddl_icon_background">#EFEDE5</color>
     <color name="scroll_thumb">#858585</color>
     <color name="light_navigation_bar">#181818</color>
     <color name="deadline_widget_surface">#FFFFFF</color>

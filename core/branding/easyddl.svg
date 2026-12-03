@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">EasyDDL 图标方案 03：E 字刻度</title>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="#EFEDE5"/>
+  <path d="M37.5 24H91Q97 24 97 30.5Q97 37 91 37H44V57H73Q79 57 79 63.5Q79 70 73 70H44V91H91Q97 91 97 97.5Q97 104 91 104H37.5Q31 104 31 97.5V30.5Q31 24 37.5 24Z" fill="#20211E"/>
+  <circle cx="90" cy="64" r="12" fill="#DFB82F" stroke="#EFEDE5" stroke-width="4"/>
+</svg>

@@ -31,8 +31,8 @@ android {
         applicationId 'app.luohui.android'
         minSdk 26
         targetSdk 35
-        versionCode 208
-        versionName '0.5.97'
+        versionCode 209
+        versionName '0.5.98'
         buildConfigField 'String', 'GITHUB_SYNC_CLIENT', '"' + githubClient + '"'
         buildConfigField 'String', 'GITHUB_SYNC_SLUG', '"' + githubSlug + '"'
     }
