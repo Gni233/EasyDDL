@@ -86,6 +86,9 @@ final class ChaoxingConnect {
     private Process process;
     private boolean background;
     private final Map<String, Process> workWindows = new LinkedHashMap<>();
+    private final Set<Process> unsavedWorkWindows = new java.util.HashSet<>();
+
+    synchronized boolean hasUnsavedAssignment() { return !unsavedWorkWindows.isEmpty(); }
 
     ChaoxingConnect(ZoneId zone) { this.zone = zone; }
 
@@ -125,6 +128,7 @@ final class ChaoxingConnect {
         process = null;
         workWindows.values().forEach(ChaoxingConnect::closeInput);
         workWindows.clear();
+        unsavedWorkWindows.clear();
     }
 
     synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
@@ -149,12 +153,22 @@ final class ChaoxingConnect {
                     case "WORK_STALE" -> status.accept("作业入口需要更新。");
                     case "WORK_ERROR" -> status.accept("作答窗口启动失败，可以重新打开。");
                     case "WORK_INTERRUPTED" -> status.accept("作业详情读取中断，可以重新打开。");
+                    case "WORK_DRAFT_DIRTY", "WORK_DRAFT_CLEAN" -> {
+                        synchronized (this) {
+                            if (workWindows.get(link) != workWindow) return;
+                            if (event.equals("WORK_DRAFT_DIRTY")) unsavedWorkWindows.add(workWindow);
+                            else unsavedWorkWindows.remove(workWindow);
+                        }
+                    }
                 }
             });
         } finally {
             closeInput(workWindow);
             boolean owned;
-            synchronized (this) { owned = workWindows.remove(link, workWindow); }
+            synchronized (this) {
+                owned = workWindows.remove(link, workWindow);
+                unsavedWorkWindows.remove(workWindow);
+            }
             if (owned && needsReceipt) pending.run();
         }
     }

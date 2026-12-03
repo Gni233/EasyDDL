@@ -187,6 +187,9 @@ internal sealed class ChaoxingAssignmentWindow : Form
         }
         string detailScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8);
         string listScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
+        string draftToken = Guid.NewGuid().ToString("N");
+        string draftScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-local-draft.js"), Encoding.UTF8)
+            .Replace("__EASYDDL_DRAFT_TOKEN__", draftToken);
         string statusScript = "(() => { const list = " + listScript + @";
             if (!list || !list.inspected && !list.empty) return null;
             list.rows = list.rows.map(({url, status, title}) => ({url, status, title}));
@@ -196,7 +199,9 @@ internal sealed class ChaoxingAssignmentWindow : Form
         })()";
         view.Settings.AreDevToolsEnabled = false;
         view.Settings.AreHostObjectsAllowed = false;
-        view.Settings.IsWebMessageEnabled = false;
+        view.Settings.IsWebMessageEnabled = true;
+        bool draftDirty = false;
+        Uri draftPage = null;
         bool returning = false;
         bool openedAssignment = false;
         ulong? assignmentNavigation = null;
@@ -205,6 +210,17 @@ internal sealed class ChaoxingAssignmentWindow : Form
         TaskCompletionSource<bool> receiptLoaded = null;
         Func<ulong, Uri, bool> assignmentCurrent = (navigation, page) =>
             !IsDisposed && !returning && assignmentNavigation == navigation && view.Source == page.AbsoluteUri;
+        view.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            if (IsDisposed || returning || draftPage == null || args.Source != draftPage.AbsoluteUri
+                || view.Source != draftPage.AbsoluteUri) return;
+            string status;
+            try { status = args.TryGetWebMessageAsString(); }
+            catch (ArgumentException) { return; }
+            if (status != draftToken + ":dirty" && status != draftToken + ":clean") return;
+            draftDirty = status.EndsWith(":dirty", StringComparison.Ordinal);
+            Console.WriteLine(draftDirty ? "WORK_DRAFT_DIRTY" : "WORK_DRAFT_CLEAN");
+        };
         view.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args) { args.Cancel = true; };
         view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
         {
@@ -300,6 +316,12 @@ internal sealed class ChaoxingAssignmentWindow : Form
             openedAssignment |= workPage;
             try
             {
+                if (workPage)
+                {
+                    draftPage = uri;
+                    await view.ExecuteScriptAsync(draftScript);
+                    if (!assignmentCurrent(args.NavigationId, uri)) return;
+                }
                 for (int attempt = 0; attempt < 6 && assignmentCurrent(args.NavigationId, uri); attempt++)
                 {
                     string detail = await view.ExecuteScriptAsync(workPage ? detailScript : statusScript);
@@ -362,6 +384,8 @@ internal sealed class ChaoxingAssignmentWindow : Form
             if (closeWithoutCheck || !openedAssignment || args.CloseReason != CloseReason.UserClosing) return;
             args.Cancel = true;
             if (returning) return;
+            if (draftDirty && MessageBox.Show(this, "关闭后，未保存的答案和附件会丢失。确定关闭吗？",
+                "作答未保存", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             returning = true;
             Console.WriteLine("WORK_RETURN");
             Hide();

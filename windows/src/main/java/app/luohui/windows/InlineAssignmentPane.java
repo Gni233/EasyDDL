@@ -22,6 +22,7 @@ import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -56,7 +57,9 @@ final class InlineAssignmentPane extends JPanel {
         header.setBackground(Theme.SURFACE);
         header.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 4));
         header.add(caption, BorderLayout.CENTER);
-        header.add(Theme.button("事项摘要", false, event -> summary()), BorderLayout.EAST);
+        header.add(Theme.button("事项摘要", false, event -> {
+            if (confirmLeave()) summary();
+        }), BorderLayout.EAST);
         work.add(header, BorderLayout.NORTH);
         form.setBackground(Theme.SURFACE);
         form.getAccessibleContext().setAccessibleName("官方作答页");
@@ -131,6 +134,21 @@ final class InlineAssignmentPane extends JPanel {
         else resize.stop();
     }
 
+    boolean confirmLeave() {
+        return active == null || !active.dirty || confirm("返回这项作业后可以继续编辑当前草稿。", "离开作答页");
+    }
+
+    boolean confirmExit(boolean separateWindowDirty) {
+        return !separateWindowDirty && sessions.values().stream().noneMatch(session -> session.dirty)
+                || confirm("退出 EasyDDL 会丢失尚未保存的答案和附件。", "退出 EasyDDL");
+    }
+
+    private boolean confirm(String explanation, String leave) {
+        Object[] choices = {"继续作答", leave};
+        return JOptionPane.showOptionDialog(this, explanation, "作答未保存", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.WARNING_MESSAGE, null, choices, choices[0]) == 1;
+    }
+
     void summary() {
         var previous = active;
         active = null;
@@ -148,6 +166,8 @@ final class InlineAssignmentPane extends JPanel {
                         case "WORK_READY" -> { if (active == session) message.accept(""); }
                         case "WORK_LOGIN" -> { if (active == session) message.accept("请在作答区内完成课程平台登录。"); }
                         case "WORK_RETURN" -> pending.run();
+                        case "WORK_DRAFT_DIRTY" -> session.dirty = true;
+                        case "WORK_DRAFT_CLEAN" -> session.dirty = false;
                         case "WORK_STALE" -> {
                             if (active == session) message.accept("作业入口需要更新，可以同步课程后重试。");
                             remove(session);
@@ -178,7 +198,7 @@ final class InlineAssignmentPane extends JPanel {
 
     private void failed(Session session) {
         if (sessions.get(session.key) != session) return;
-        if (active == session) message.accept("内嵌作答已中断，可以在新窗口打开。");
+        if (active == session) message.accept(session.dirty ? "内嵌作答已中断，未保存的草稿已丢失。" : "内嵌作答已中断，可以在新窗口打开。");
         remove(session);
     }
 
@@ -203,5 +223,14 @@ final class InlineAssignmentPane extends JPanel {
         catch (IOException unavailable) { /* The helper may already have exited. */ }
     }
 
-    private record Session(String key, Process process) {}
+    private static final class Session {
+        final String key;
+        final Process process;
+        boolean dirty;
+
+        Session(String key, Process process) {
+            this.key = key;
+            this.process = process;
+        }
+    }
 }

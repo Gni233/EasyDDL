@@ -140,9 +140,7 @@ import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
-import javax.swing.JMenu;
 import javax.swing.JMenuItem;
-import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -216,7 +214,7 @@ public final class Workbench {
     private WorkbenchPages workspace;
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
-    private final JButton moreActions = moreButton(event -> showActions());
+    private final JButton settingsButton = button("设置", false, event -> openSettings());
     private final JPanel dateAxis = panel(PAPER);
     private final JPanel dateSlice = new JPanel(null);
     private final JPanel dateStrip = new JPanel(null) {
@@ -450,7 +448,12 @@ public final class Workbench {
     }
 
     private void build() {
-        frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        frame.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) {
+                if (inlineAssignment.confirmExit(chaoxing.hasUnsavedAssignment())) frame.dispose();
+            }
+        });
         watchGitHubReturn(frame);
         frame.setIconImages(windowIcons());
         frame.setSize(1190, 760);
@@ -495,7 +498,10 @@ public final class Workbench {
 
     private void showWorkspace(WorkbenchPages.Page page, JComponent body) {
         if (workspace.is(page)) return;
-        if (workspace.is(WorkbenchPages.Page.AGENDA)) inlineAssignment.showing(false);
+        if (workspace.is(WorkbenchPages.Page.AGENDA)) {
+            if (!inlineAssignment.confirmLeave()) return;
+            inlineAssignment.showing(false);
+        }
         workspace.show(page, body);
         if (page == WorkbenchPages.Page.AGENDA) inlineAssignment.showing(true);
     }
@@ -514,6 +520,24 @@ public final class Workbench {
         setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
         add(setup, appearanceSettings(), 16);
         add(setup, desktopCardSettings(), 16);
+        var agenda = settingsCard("事项");
+        var sources = row(SURFACE, FlowLayout.LEFT);
+        sources.add(label("按来源查看", 13, INK, false));
+        var channels = Channel.values();
+        var scope = new JComboBox<String>();
+        scope.addItem("全部来源");
+        for (Channel value : channels) scope.addItem(value.label);
+        scope.setSelectedIndex(channel == null ? 0 : channel.ordinal() + 1);
+        scope.addActionListener(event -> {
+            int index = scope.getSelectedIndex();
+            updateReview = null;
+            channel = index <= 0 ? null : channels[index - 1];
+            render(selected);
+        });
+        sources.add(scope);
+        sources.add(button("导入文字或链接", false, event -> importText()));
+        add(agenda, sources, 0);
+        add(setup, agenda, 16);
         add(setup, label("汇入状态", 18, INK, true), 12);
         add(setup, button("来源统计", false, event -> openSourceStatistics()), 8);
         add(setup, deviceSync.sourceActions(), 0);
@@ -677,28 +701,6 @@ public final class Workbench {
 
     private record ChatPanel(JTextArea status, JButton refresh, JButton open) {}
 
-    private void showActions() {
-        var actions = new JPopupMenu();
-        var paste = new JMenuItem("导入文字或链接");
-        paste.addActionListener(event -> importText());
-        var sources = new JMenu("按来源查看");
-        addSourceChoice(sources.getPopupMenu(), null, "全部来源");
-        for (Channel value : Channel.values()) addSourceChoice(sources.getPopupMenu(), value, value.label);
-        var settings = new JMenuItem("设置");
-        settings.addActionListener(event -> openSettings());
-        actions.add(paste);
-        actions.add(sources);
-        actions.add(settings);
-        actions.show(moreActions, 0, moreActions.getHeight());
-    }
-
-    private void addSourceChoice(JPopupMenu choices, Channel value, String title) {
-        var option = new JRadioButtonMenuItem(title, channel == value);
-        option.setFont(font(13, false));
-        option.addActionListener(event -> { updateReview = null; channel = value; render(selected); });
-        choices.add(option);
-    }
-
     private JPanel content() {
         JPanel page = panel(PAPER);
         page.setBorder(BorderFactory.createEmptyBorder(17, 26, 10, 26));
@@ -732,9 +734,7 @@ public final class Workbench {
         queryReturnButton.setVisible(false);
         actions.add(queryReturnButton);
         actions.add(checkAllButton);
-        moreActions.setToolTipText("更多操作");
-        moreActions.getAccessibleContext().setAccessibleName("更多操作");
-        actions.add(moreActions);
+        actions.add(settingsButton);
         recoveredActions.add(label(AgendaSelection.RECOVERED, 15, INK, true));
         recoveredActions.add(button("返回", false, event -> restoreAgendaPosition()));
         recoveredActions.setVisible(false);
@@ -804,11 +804,18 @@ public final class Workbench {
         list.setCellRenderer((widget, item, index, on, focus) -> entryRow(item, on, index >= 0 && index == firstWaitingDate));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
-                updateReview = null;
-                axisSelected = -1;
                 long previous = selected;
                 Item item = list.getSelectedValue();
-                selected = item == null ? -1 : item.id();
+                long next = item == null ? -1 : item.id();
+                if (previous != next && !inlineAssignment.confirmLeave()) {
+                    rendering = true;
+                    try { list.setSelectedValue(inbox.item(previous), false); }
+                    finally { rendering = false; }
+                    return;
+                }
+                updateReview = null;
+                axisSelected = -1;
+                selected = next;
                 if (item != null) rememberOpened(item.id());
                 detail();
                 dateStrip.repaint();
@@ -821,7 +828,7 @@ public final class Workbench {
                 if (SwingUtilities.isLeftMouseButton(event) && index >= 0
                         && list.getCellBounds(index, index).contains(event.getPoint())) {
                     Item item = rows.get(index);
-                    rememberOpened(item.id());
+                    if (item.id() == selected) rememberOpened(item.id());
                 }
             }
         });
@@ -917,8 +924,6 @@ public final class Workbench {
         rendering = false;
         renderUpdateCount();
         renderQueryReturn();
-        selected(moreActions, channel != null);
-        moreActions.getAccessibleContext().setAccessibleName(channel == null ? "更多操作" : "更多操作，已筛选来源");
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
@@ -1180,8 +1185,7 @@ public final class Workbench {
             return;
         }
         if (embeddedAssignment(item)) {
-            openDetails(item.id());
-            openItemLink(item);
+            if (openDetails(item.id())) openItemLink(item);
         }
         else {
             rememberOpened(item.id());
@@ -1553,13 +1557,15 @@ public final class Workbench {
         catch (IOException unavailable) { status.setText("无法记住最近打开的事项。"); }
     }
 
-    private void openDetails(long id) {
+    private boolean openDetails(long id) {
+        if (selected != id && workspace.is(WorkbenchPages.Page.AGENDA) && !inlineAssignment.confirmLeave()) return false;
         showAgendaPage();
         updateReview = null;
         long previous = selected;
         rememberOpened(id);
         render(id);
         if (selected == id && previous != selected) details.reveal();
+        return selected == id;
     }
 
     private void showCompleted(LocalDate date, List<Item> items) {
