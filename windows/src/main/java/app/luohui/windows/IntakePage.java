@@ -1,5 +1,7 @@
 package app.luohui.windows;
 
+import app.luohui.core.AgentMarkdown;
+
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.IntakeConversation;
@@ -72,7 +74,7 @@ final class IntakePage extends JPanel {
     private static final String PREVIEW_REPLY = "已生成规则预览。";
     private final JLabel title = label("", PAGE_TITLE_SIZE, INK, true);
     private final JTextArea hint = note(CAPTION_SIZE, MUTED);
-    private final JToggleButton agentMode = modeToggle("启用Agent");
+    private final JToggleButton agentMode = modeToggle("启用 Agent");
     private final JButton primary = button("处理", true, event -> submit());
     private final JPanel welcome = column(PAPER);
     private final JPanel suggestions = SettingsView.actions(PAPER, FlowLayout.LEFT);
@@ -97,7 +99,7 @@ final class IntakePage extends JPanel {
     private long revision;
     private boolean changing, configured, busy;
 
-    IntakePage(Consumer<Submission> submit, Runnable cancel, Runnable configure) {
+    IntakePage(Consumer<Submission> submit, Runnable cancel, Runnable configure, Runnable startNew) {
         super(new BorderLayout());
         this.submit = submit;
         this.configure = configure;
@@ -141,6 +143,10 @@ final class IntakePage extends JPanel {
         scroll.getViewport().setBackground(PAPER);
         scroll.getVerticalScrollBar().setUnitIncrement(22);
         styleScrollPane(scroll);
+        var header = row(PAPER, FlowLayout.RIGHT);
+        header.setBorder(BorderFactory.createEmptyBorder(4, SPACING_MEDIUM, 0, SPACING_MEDIUM));
+        header.add(quietButton("新会话", event -> startNew.run()));
+        add(header, BorderLayout.NORTH);
         add(scroll, BorderLayout.CENTER);
 
         var card = new Card(SURFACE, COMPOSER_RADIUS, true) {
@@ -398,6 +404,17 @@ final class IntakePage extends JPanel {
         controls();
     }
 
+    void newConversation() {
+        discard();
+        drafts.clear();
+        conversation.clear();
+        notice = "";
+        responseActions.removeAll();
+        responseContent.removeAll();
+        setText("");
+        busy(false);
+    }
+
     private void setText(String value) {
         changing = true;
         editor.setText(value);
@@ -479,19 +496,47 @@ final class IntakePage extends JPanel {
         row.setOpaque(false);
         var bubble = new Card(sent ? RAIL : SURFACE, CARD_RADIUS, false);
         bubble.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
-        var content = note(BODY_SIZE, BODY);
-        content.setText(text);
-        content.setFocusable(true);
-        content.setLineWrap(false);
-        int unwrappedWidth = content.getPreferredSize().width + 12;
-        content.setLineWrap(true);
         int limit = sent ? Math.min(515, columnWidth * 3 / 4) : Math.min(620, columnWidth - 40);
+        var plain = note(BODY_SIZE, BODY);
+        plain.setText(text);
+        plain.setLineWrap(false);
+        int unwrappedWidth = plain.getPreferredSize().width + 12;
+        plain.setLineWrap(true);
         int width = Math.min(limit, Math.max(40, unwrappedWidth));
+        var content = sent ? plain : formattedReply(text);
+        content.setFocusable(true);
         content.setSize(width, Short.MAX_VALUE);
         content.setPreferredSize(new Dimension(width, content.getPreferredSize().height));
         bubble.add(content);
         row.add(bubble, sent ? BorderLayout.EAST : BorderLayout.WEST);
         return row;
+    }
+
+    private static javax.swing.JEditorPane formattedReply(String text) {
+        var view = new javax.swing.JEditorPane();
+        var kit = new javax.swing.text.html.HTMLEditorKit();
+        var css = new javax.swing.text.html.StyleSheet();
+        css.addStyleSheet(kit.getStyleSheet());
+        kit.setStyleSheet(css);
+        var reading = font(BODY_SIZE, false);
+        css.addRule("body {margin: 0; font-family: '" + reading.getFamily() + "'; font-size: " + BODY_SIZE
+                + "pt; color: " + app.luohui.core.CustomAppearance.hex(BODY.getRGB()) + "}");
+        css.addRule("a {color: " + app.luohui.core.CustomAppearance.hex(ACCENT_TEXT.getRGB()) + "}");
+        css.addRule("p {margin-top: 0; margin-bottom: 4px}");
+        view.setEditorKit(kit);
+        view.setText("<html><body>" + AgentMarkdown.html(text) + "</body></html>");
+        view.setCaretPosition(0);
+        view.setEditable(false);
+        view.setOpaque(false);
+        view.setBorder(null);
+        view.addHyperlinkListener(event -> {
+            if (event.getEventType() != javax.swing.event.HyperlinkEvent.EventType.ACTIVATED) return;
+            var link = AgentMarkdown.webLink(event.getDescription());
+            if (link == null || !java.awt.Desktop.isDesktopSupported()) return;
+            try { java.awt.Desktop.getDesktop().browse(link); }
+            catch (java.io.IOException | UnsupportedOperationException unavailable) { java.awt.Toolkit.getDefaultToolkit().beep(); }
+        });
+        return view;
     }
 
     private void fit() {

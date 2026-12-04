@@ -1,5 +1,10 @@
 package app.luohui.android;
 
+import app.luohui.core.CustomAppearance;
+import app.luohui.core.AgentMarkdown;
+import app.luohui.core.CampusLectures;
+import app.luohui.core.UcasLecturePortal;
+
 import app.luohui.core.AgentPrompt;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeConversation;
@@ -182,6 +187,7 @@ public final class MainActivity extends Activity {
     private String intakeMessage = "";
     private boolean intakeNeedsModel;
     private Future<?> intakeRequest;
+    private UcasLectureReader intakeCampus;
     private long intakeGeneration;
     private IntakePreview intakePreview;
     private LinearLayout timeline;
@@ -926,6 +932,9 @@ public final class MainActivity extends Activity {
             heading.setPaddingRelative(ui.dp(SPACING_SMALL), 0, 0, 0);
             ui.heading(heading);
             ui.weight(masthead, heading);
+        } else if (intakeVisible) {
+            masthead.setGravity(Gravity.END);
+            masthead.addView(ui.quietButton("新会话", this::newIntakeConversation));
         } else if (home) {
             addInboxSearch(masthead);
             ui.marginButton(masthead, ui.quietButton("设置", this::openSettingsPage));
@@ -2530,10 +2539,11 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
                 settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
         boolean lime = ui.colors == app.luohui.core.PaperColors.LIME;
-        ui.add(body, ui.actionRow(ui.quietButton(lime ? "外观跟随系统" : "使用黄绿色主题", () -> {
-            changeLimeAppearance(!lime);
-            render(true);
-        })), SPACING_SMALL);
+        boolean custom = CustomAppearance.read(getFilesDir().toPath()) != null;
+        ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance),
+                ui.quietButton(lime || custom ? "外观跟随系统" : "使用黄绿色主题", () -> {
+                    if (changeLimeAppearance(!lime && !custom)) render(true);
+                })), SPACING_SMALL);
         ui.add(body, sourceSection, SPACING_LARGE);
         ui.add(body, rulesSection, SPACING_LARGE);
         ui.add(body, devicesSection, SPACING_LARGE);
@@ -2637,6 +2647,7 @@ public final class MainActivity extends Activity {
         ui.add(provider, ui.actionRow(ui.button("配置兼容模型", false, this::configureModel),
                 ui.quietButton(ModelUsage.LABEL, this::showModelUsage)), SPACING_SMALL);
         ui.add(provider, ui.actionRow(ui.quietButton(AgentPrompt.LABEL, this::editAgentPrompt)), 3);
+        addReplyTone(provider);
         ui.add(modelsSection, provider, SPACING_SMALL);
 
         ui.add(body, settingsHeading("示例数据", 17), SPACING_LARGE);
@@ -2692,6 +2703,51 @@ public final class MainActivity extends Activity {
         }
         ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle(ModelUsage.LABEL).setView(scrollDialog(content))
                 .setPositiveButton("关闭", null).show());
+    }
+
+    private void addReplyTone(LinearLayout parent) {
+        var directory = getFilesDir().toPath();
+        var choices = AgentPrompt.Tone.values();
+        var current = AgentPrompt.tone(directory);
+        var title = ui.text(AgentPrompt.TONE, BODY_SIZE, ui.colors.ink(), true);
+        ui.add(parent, title, SPACING_MEDIUM);
+        var slider = new android.widget.SeekBar(this);
+        slider.setMax(choices.length - 1);
+        slider.setProgress(current.ordinal());
+        slider.setContentDescription(AgentPrompt.TONE + "，" + current.label);
+        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.colors.accentText()));
+        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(ui.colors.accentText()));
+        var tick = new android.graphics.drawable.GradientDrawable();
+        tick.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        tick.setColor(ui.colors.muted());
+        tick.setSize(ui.dp(4), ui.dp(4));
+        slider.setTickMark(tick);
+        ui.add(parent, slider, 0);
+        var names = ui.row();
+        for (var choice : choices) {
+            var label = ui.text(choice.label, CAPTION_SIZE, ui.colors.body(), choice == current);
+            label.setGravity(Gravity.CENTER);
+            label.setMinimumHeight(ui.dp(36));
+            label.setOnClickListener(view -> slider.setProgress(choice.ordinal()));
+            ui.weight(names, label);
+        }
+        ui.add(parent, names, 0);
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar) {}
+            @Override public void onProgressChanged(android.widget.SeekBar bar, int position, boolean user) {
+                slider.setContentDescription(AgentPrompt.TONE + "，" + choices[position].label);
+                for (int index = 0; index < choices.length; index++) {
+                    ((TextView) names.getChildAt(index)).setTextColor(index == position ? ui.colors.accentText() : ui.colors.body());
+                }
+                if (!slider.isPressed()) save(position);
+            }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar) { save(bar.getProgress()); }
+            private void save(int position) {
+                try {
+                    if (AgentPrompt.tone(directory) != choices[position]) AgentPrompt.saveTone(directory, choices[position]);
+                } catch (java.io.IOException unavailable) { toast("暂时无法保存回复风格。"); }
+            }
+        });
     }
 
     private void editAgentPrompt() {
@@ -2885,10 +2941,27 @@ public final class MainActivity extends Activity {
     }
 
     private void cancelIntakeRequest() {
+        if (intakeCampus != null) {
+            intakeCampus.cancel();
+            intakeCampus = null;
+        }
         if (intakeRequest == null) return;
         ++intakeGeneration;
         intakeRequest.cancel(true);
         intakeRequest = null;
+    }
+
+    private void newIntakeConversation() {
+        hideIntakeKeyboard();
+        cancelIntakeRequest();
+        intakeConversation.clear();
+        intakeDraft = "";
+        intakeMessage = "";
+        intakePreview = null;
+        intakeActions = List.of();
+        intakeNeedsModel = false;
+        intakeReplyExpected = false;
+        render(false);
     }
 
     private void hideIntakeKeyboard() {
@@ -2900,7 +2973,8 @@ public final class MainActivity extends Activity {
         var turns = intakeConversation.turns();
         var preview = intakePreview;
         if (turns.isEmpty()) {
-            boolean idle = intakeMessage.isBlank() && preview == null && intakeRequest == null && intakeActions.isEmpty();
+            boolean idle = intakeMessage.isBlank() && preview == null && intakeRequest == null
+                    && intakeCampus == null && intakeActions.isEmpty();
             if (idle) body.setGravity(Gravity.BOTTOM);
             var welcome = ui.text("想汇入或处理什么？", PAGE_TITLE_SIZE, ui.colors.ink(), true);
             ui.heading(welcome);
@@ -2919,8 +2993,8 @@ public final class MainActivity extends Activity {
             if (!turn.reply().isEmpty() && !previewFollows) addIntakeBubble(body, turn.reply(), false, SPACING_MEDIUM);
         }
         if (!intakeMessage.isBlank() && !(preview != null && intakeMessage.equals(INTAKE_PREVIEW_READY))) addIntakeBubble(body, intakeMessage, false, SPACING_MEDIUM);
-        if (intakeRequest != null) {
-            var pending = ui.text("正在处理…", 13, ui.colors.muted(), false);
+        if (intakeRequest != null || intakeCampus != null) {
+            var pending = ui.text(intakeCampus == null ? "正在处理…" : "正在核对讲座与课表…", 13, ui.colors.muted(), false);
             pending.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             ui.add(body, pending, 8);
         }
@@ -2998,7 +3072,19 @@ public final class MainActivity extends Activity {
         var row = ui.row();
         row.setGravity(sent ? Gravity.END : Gravity.START);
         var colors = ui.colors;
-        var bubble = ui.text(text, BODY_SIZE, colors.body(), false);
+        CharSequence content = text;
+        if (!sent) {
+            var rendered = android.text.Html.fromHtml(AgentMarkdown.narrowHtml(text), android.text.Html.FROM_HTML_MODE_COMPACT);
+            int end = rendered.length();
+            while (end > 0 && rendered.charAt(end - 1) == '\n') end--;
+            content = rendered.subSequence(0, end);
+        }
+        var bubble = ui.text(content, BODY_SIZE, colors.body(), false);
+        if (!sent && content instanceof android.text.Spanned rich
+                && rich.getSpans(0, rich.length(), android.text.style.URLSpan.class).length != 0) {
+            bubble.setLinkTextColor(colors.accentText());
+            bubble.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        }
         bubble.setBackground(ui.shape(sent ? colors.rail() : colors.surface(), sent ? colors.rail() : colors.edge(), COMPOSER_RADIUS));
         bubble.setPadding(ui.dp(SPACING_MEDIUM), ui.dp(9), ui.dp(SPACING_MEDIUM), ui.dp(9));
         int screenWidth = getResources().getConfiguration().screenWidthDp;
@@ -3025,7 +3111,7 @@ public final class MainActivity extends Activity {
         input.setMinLines(1);
         input.setMaxLines(4);
         input.setSelection(input.length());
-        boolean busy = intakeRequest != null || applyingIntakePreview;
+        boolean busy = intakeRequest != null || intakeCampus != null || applyingIntakePreview;
         input.setEnabled(!busy);
         ui.add(card, input, 0);
 
@@ -3036,15 +3122,18 @@ public final class MainActivity extends Activity {
         if (!configured) intakeUseModel = false;
         var send = ui.button(busy ? "处理中…" : intakeUseModel ? "发送" : "处理", true,
                 () -> submitIntake(input, intakeUseModel));
-        if (configured) {
-            var useModel = check("启用Agent", intakeUseModel);
-            useModel.setEnabled(!busy);
-            useModel.setOnCheckedChangeListener((button, checked) -> {
-                intakeUseModel = checked;
-                send.setText(checked ? "发送" : "处理");
-            });
-            ui.marginButton(controls, useModel);
-        }
+        var useModel = check("启用 Agent", intakeUseModel);
+        useModel.setEnabled(!busy);
+        useModel.setOnCheckedChangeListener((button, checked) -> {
+            if (checked && !configured) {
+                useModel.setChecked(false);
+                openIntakeModelSettings(true);
+                return;
+            }
+            intakeUseModel = checked;
+            send.setText(checked ? "发送" : "处理");
+        });
+        ui.marginButton(controls, useModel);
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
         send.setMinimumWidth(ui.dp(56));
         ui.marginButton(controls, send);
@@ -3095,10 +3184,15 @@ public final class MainActivity extends Activity {
     }
 
     private void configureIntakeModel() {
+        openIntakeModelSettings(false);
+    }
+
+    private void openIntakeModelSettings(boolean enableAfterSave) {
         hideIntakeKeyboard();
         showModelSettings(() -> {
             if (!intakePage()) return;
             if (!model.configuration().url().isEmpty()) {
+                if (enableAfterSave) intakeUseModel = true;
                 intakeMessage = "";
                 intakeNeedsModel = false;
             }
@@ -3138,7 +3232,7 @@ public final class MainActivity extends Activity {
     }
 
     private void submitIntake(EditText input, boolean remote) {
-        if (intakeRequest != null || applyingIntakePreview) return;
+        if (intakeRequest != null || intakeCampus != null || applyingIntakePreview) return;
         String phrase = input.getText().toString().strip();
         if (phrase.isEmpty() || phrase.length() > 1000 && PastedMessages.intakeBody(phrase) == null) {
             input.setError("请输入 1 至 1000 字的汇入要求。");
@@ -3153,12 +3247,17 @@ public final class MainActivity extends Activity {
         intakeActions = List.of();
         intakePreview = null;
         if (handleIntakeExample(phrase)) return;
-        if (openLocalIntakeAction(phrase, null, () -> {
+        if (IntakeExamples.campusLectureRequest(phrase)) {
+            readCampusLectures(phrase, false);
+            return;
+        }
+        boolean appearanceRequest = CustomAppearance.requested(phrase);
+        if (!appearanceRequest && openLocalIntakeAction(phrase, null, () -> {
             render(true);
             followIntakeEnd();
         })) return;
         try {
-            var proposal = prepareInstruction(phrase, null, null, remote);
+            var proposal = appearanceRequest ? prepareAppearance(phrase, remote) : prepareInstruction(phrase, null, null, remote);
             if (!remote) {
                 var present = proposal.call();
                 render(true);
@@ -3211,54 +3310,110 @@ public final class MainActivity extends Activity {
             catch (android.database.sqlite.SQLiteException unavailable) { intakeReply("这段内容暂时无法保存，可以重试。", List.of()); }
             return true;
         }
-        if (IntakeExamples.campusLectureRequest(phrase)) {
-            intakeReply("用本学期课表和科沿三讲座的起止时间核对撞课。准备好两份日历后，可以直接筛选。", List.of(
-                    new IntakeAction("用日历核对", this::compareCampusLectures),
-                    new IntakeAction("打开 SEP 查课表", () -> openLink(IntakeExamples.CAMPUS_PORTAL)),
-                    new IntakeAction("查看国科大讲座日历", () -> openLink(IntakeExamples.CAMPUS_CALENDAR))));
-            return true;
-        }
         if (IntakeExamples.limeAppearanceRequest(phrase)) {
-            changeLimeAppearance(true);
-            intakeReply("已换成黄绿色主题。", List.of());
+            intakeReply(changeLimeAppearance(true) ? "已换成黄绿色主题。" : "暂时无法保存配色。", List.of());
             return true;
         }
         return false;
     }
 
-    private void compareCampusLectures() {
+    private void readCampusLectures(String phrase, boolean interactive) {
+        if (intakeCampus != null || !intakePage()) return;
+        intakeActions = List.of();
+        intakeCampus = new UcasLectureReader(this, main, interactive, UcasLecturePortal.humanities(phrase), (state, pages) -> {
+            intakeCampus = null;
+            if (!intakePage() || isFinishing() || isDestroyed()) return;
+            if (state == UcasLectureReader.State.LOGIN) {
+                intakeReply("登录国科大选课系统后，我会继续读取讲座和个人课表。", List.of(
+                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(phrase, true))));
+            } else if (state == UcasLectureReader.State.UNAVAILABLE) {
+                intakeReply("暂时没能读到国科大选课系统的页面。", List.of(
+                        new IntakeAction("重试", () -> readCampusLectures(phrase, false)),
+                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(phrase, true))));
+            } else {
+                var checked = UcasLecturePortal.compare(pages, phrase, System.currentTimeMillis());
+                var reviewed = checked.result();
+                if (!CampusLectures.shouldImport(phrase) || reviewed.free().isEmpty()) {
+                    var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
+                    intakeReply(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), List.of());
+                    return;
+                }
+                try {
+                    var saved = store.captureImport(reviewed.toImport(UcasLecturePortal.humanities(phrase)));
+                    long added = saved.stream().filter(InboxStore.Result::added).count();
+                    intakeReply("已新增 " + added + " 场讲座。待核对 " + reviewed.unverified() + " 场。",
+                            List.of(new IntakeAction("查看事项", this::openItemsPage)));
+                } catch (android.database.sqlite.SQLiteException failure) { intakeReply("讲座暂时无法保存，可以重试。", List.of()); }
+            }
+        });
+        render(true);
+        followIntakeEnd();
+        intakeCampus.start();
+    }
+
+    private boolean changeLimeAppearance(boolean enabled) {
+        try { CustomAppearance.clear(getFilesDir().toPath()); }
+        catch (java.io.IOException unavailable) { return false; }
+        getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("lime", enabled).apply();
+        ui = new Paper(this);
+        return true;
+    }
+
+    private CustomAppearance currentAppearance() {
+        var saved = CustomAppearance.read(getFilesDir().toPath());
+        return saved == null ? CustomAppearance.from(ui.colors) : saved;
+    }
+
+    private void editAppearance() {
         var form = dialogContent();
-        var classes = field("本学期课表 · ICS", "", 4);
-        var lectures = field("科沿三讲座 · ICS", "", 4);
-        ui.formField(form, "本学期课表 · ICS", classes, 0);
-        ui.formField(form, "科沿三讲座 · ICS", lectures, SPACING_MEDIUM);
-        var dialog = new AlertDialog.Builder(this).setTitle("核对讲座与课表").setView(scrollDialog(form))
-                .setNegativeButton("取消", null).setPositiveButton("核对", null).show();
+        var values = currentAppearance().values();
+        var fields = new ArrayList<EditText>();
+        for (int index = 0; index < values.size(); index++) {
+            var color = field("#RRGGBB", values.get(index), 1);
+            ui.formField(form, CustomAppearance.LABELS.get(index), color, index == 0 ? 0 : SPACING_MEDIUM);
+            fields.add(color);
+        }
+        var status = ui.text("", CAPTION_SIZE, ui.colors.urgentText(), false);
+        ui.add(form, status, SPACING_SMALL);
+        var dialog = new AlertDialog.Builder(this).setTitle("自定义配色").setView(scrollDialog(form))
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
         ui.styleSettingsDialog(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
             try {
-                var reviewed = app.luohui.core.CampusLectures.compare(classes.getText().toString(), lectures.getText().toString(),
-                        System.currentTimeMillis(), ZoneId.systemDefault());
+                CustomAppearance.parse(fields.get(0).getText().toString(), fields.get(1).getText().toString(),
+                        fields.get(2).getText().toString()).save(getFilesDir().toPath());
                 dialog.dismiss();
-                var actions = reviewed.free().isEmpty() ? List.<IntakeAction>of()
-                        : List.of(new IntakeAction("汇入 " + reviewed.free().size() + " 场讲座", () -> {
-                            try {
-                                var saved = store.captureImport(reviewed.toImport());
-                                long added = saved.stream().filter(InboxStore.Result::added).count();
-                                intakeReply("已新增 " + added + " 场讲座。", List.of(new IntakeAction("查看事项", this::openItemsPage)));
-                            } catch (android.database.sqlite.SQLiteException failure) { intakeReply("讲座暂时无法保存，可以重试。", List.of()); }
-                        }));
-                var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
-                intakeReply(reviewed.summary() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), actions);
-            } catch (java.io.IOException | IllegalArgumentException invalid) {
-                classes.setError(invalid.getMessage() == null ? "日历内容暂时无法读取。" : invalid.getMessage());
+                ui = new Paper(this);
+                render(true);
+            } catch (IllegalArgumentException invalid) {
+                status.setText(invalid.getMessage());
+            } catch (java.io.IOException unavailable) {
+                status.setText("暂时无法保存配色。");
             }
         });
     }
 
-    private void changeLimeAppearance(boolean enabled) {
-        getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("lime", enabled).apply();
-        ui = new Paper(this);
+    private java.util.concurrent.Callable<Runnable> prepareAppearance(String phrase, boolean remote) {
+        var current = currentAppearance();
+        var resolved = current.resolve(phrase);
+        var config = model.configuration();
+        return () -> {
+            var colors = resolved != null || !remote ? resolved : model.appearance(config, current, phrase);
+            return () -> {
+                if (colors == null) {
+                    intakeReply("可以直接指定底色、主色和辅色，比如「主色改成 #D82E43」。", List.of(
+                            new IntakeAction("自定义配色", this::editAppearance)));
+                    return;
+                }
+                try {
+                    colors.save(getFilesDir().toPath());
+                    ui = new Paper(this);
+                    intakeReply("配色已换好。", List.of());
+                } catch (java.io.IOException unavailable) {
+                    intakeReply("暂时无法保存配色。", List.of());
+                }
+            };
+        };
     }
 
     private void showIntakeError(Exception failure) {

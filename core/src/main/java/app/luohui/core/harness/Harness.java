@@ -34,7 +34,7 @@ public final class Harness {
     private final String guidance;
 
     public Harness(Transport transport, String model, Workspace workspace, Transcript transcript, Config config) {
-        this(transport, model, workspace, transcript, config, AgentPrompt.WINDOWS);
+        this(transport, model, workspace, transcript, config, AgentPrompt.withTone(AgentPrompt.WINDOWS, AgentPrompt.Tone.BRISK));
     }
 
     public Harness(Transport transport, String model, Workspace workspace, Transcript transcript, Config config, String guidance) {

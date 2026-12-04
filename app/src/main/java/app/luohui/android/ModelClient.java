@@ -244,9 +244,14 @@ final class ModelClient {
         return SubmissionQuestion.model(settings.model(), question, request -> complete(settings, request));
     }
 
+    app.luohui.core.CustomAppearance appearance(Configuration settings, app.luohui.core.CustomAppearance current, String text)
+            throws Exception {
+        return app.luohui.core.CustomAppearance.reply(complete(settings, current.request(settings.model(), text)));
+    }
+
     private String complete(Configuration settings, JSONObject request) throws Exception {
         URI endpoint = endpoint(settings.url());
-        AgentPrompt.applyToStructuredRequest(request, AgentPrompt.read(context.getFilesDir().toPath(), AgentPrompt.ANDROID));
+        AgentPrompt.applyToStructuredRequest(request, AgentPrompt.effective(context.getFilesDir().toPath(), AgentPrompt.ANDROID));
         String secret;
         synchronized (MODEL_SETTINGS) {
             if (!configuration().equals(settings)) throw ModelConnection.settingsChanged();

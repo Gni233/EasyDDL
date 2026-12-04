@@ -1,5 +1,9 @@
 package app.luohui.windows;
 
+import app.luohui.core.CustomAppearance;
+import app.luohui.core.CampusLectures;
+import app.luohui.core.UcasLecturePortal;
+
 import app.luohui.core.AgentPrompt;
 import app.luohui.core.Intake;
 import app.luohui.core.AnnouncementHistory;
@@ -190,7 +194,9 @@ public final class Workbench {
     private JButton desktopCardToggle;
     private JCheckBox desktopCardPin;
     private JLabel desktopCardState;
-    private final IntakePage intakePage = new IntakePage(this::submitPageDraft, this::cancelIntakeDraft, this::configureIntakeModel);
+    private final IntakePage intakePage = new IntakePage(this::submitPageDraft, this::cancelIntakeDraft, this::configureIntakeModel,
+            this::newIntakeConversation);
+    private SwingWorker<?, ?> intakeWorker;
     private IntakePage.Submission pageSubmission;
     private record AgentSession(DesktopModel.Configuration configuration, IntakePage.Context context, Transcript transcript) {}
     private AgentSession agentSession;
@@ -367,7 +373,7 @@ public final class Workbench {
         Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".luohui") : Path.of(appData, "Luohui");
         Path directory = Path.of(System.getProperty("luohui.data", defaultDirectory.toString()));
         var appearance = DesktopAppearance.read(directory);
-        var palette = appearance.palette();
+        var palette = appearance.palette(directory);
         SwingUtilities.invokeLater(() -> {
             install(palette);
             FileChannel channel = null;
@@ -633,6 +639,7 @@ public final class Workbench {
         tools.add(button(ModelUsage.LABEL, false, event -> showModelUsage(settingsWindow)));
         tools.add(button(AgentPrompt.LABEL, false, event -> editAgentPrompt()));
         add(toolsCard, tools, 0);
+        add(toolsCard, replyToneSettings(), SPACING_MEDIUM);
         add(services, toolsCard, 0);
         return view;
     }
@@ -660,19 +667,52 @@ public final class Workbench {
         var message = label("", 12, MUTED, false);
         var options = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         options.add(choice);
+        options.add(button("自定义配色", false, event -> editAppearance(message)));
         options.add(message);
         add(card, options, 0);
-        Runnable describe = () -> message.setText(choice.getSelectedItem() == appearance ? "" : "下次打开时生效");
+        Runnable describe = () -> {
+            boolean customized = CustomAppearance.read(inbox.directory()) != null;
+            message.setText(customized ? "自定义配色" : choice.getSelectedItem() == appearance ? "" : "下次打开时生效");
+        };
         describe.run();
         choice.addActionListener(event -> {
             try {
                 ((DesktopAppearance) choice.getSelectedItem()).save(inbox.directory());
-                describe.run();
+                message.setText("下次打开时生效");
             } catch (IOException unavailable) {
                 message.setText("无法保存外观设置");
             }
         });
         return card;
+    }
+
+    private CustomAppearance currentAppearance() {
+        var saved = CustomAppearance.read(inbox.directory());
+        return saved == null ? CustomAppearance.from(DesktopAppearance.read(inbox.directory()).palette()) : saved;
+    }
+
+    private void editAppearance(JLabel message) {
+        var form = SettingsView.form();
+        var fields = new ArrayList<JTextField>();
+        var values = currentAppearance().values();
+        for (int index = 0; index < values.size(); index++) {
+            var field = new JTextField(values.get(index), 14);
+            SettingsView.addField(form, CustomAppearance.LABELS.get(index), field);
+            fields.add(field);
+        }
+        var status = label("", CAPTION_SIZE, urgentText, false);
+        add(form, status, SPACING_SMALL);
+        SettingsView.dialog(settingsOwner(), "自定义配色", form, 1, save -> {
+            for (var listener : save.getActionListeners()) save.removeActionListener(listener);
+            save.addActionListener(event -> {
+                try {
+                    CustomAppearance.parse(fields.get(0).getText(), fields.get(1).getText(), fields.get(2).getText()).save(inbox.directory());
+                    message.setText("下次打开时生效");
+                    SwingUtilities.getWindowAncestor(save).dispose();
+                } catch (IllegalArgumentException invalid) { status.setText(invalid.getMessage()); }
+                catch (IOException unavailable) { status.setText("暂时无法保存配色。"); }
+            });
+        }, "取消", "保存");
     }
 
     private JPanel desktopCardSettings() {
@@ -710,6 +750,38 @@ public final class Workbench {
         usage.setFont(font(BODY_SIZE, false));
         add(form, usage, 0);
         SettingsView.dialog(owner, ModelUsage.LABEL, form, -1, "关闭");
+    }
+
+    private JPanel replyToneSettings() {
+        var panel = SettingsView.form();
+        var heading = label(AgentPrompt.TONE, BODY_SIZE, INK, true);
+        add(panel, heading, 0);
+        var choices = AgentPrompt.Tone.values();
+        var tone = new javax.swing.JSlider(0, choices.length - 1, AgentPrompt.tone(inbox.directory()).ordinal());
+        tone.setOpaque(false);
+        tone.setMajorTickSpacing(1);
+        tone.setSnapToTicks(true);
+        tone.setPaintLabels(true);
+        tone.setPaintTicks(true);
+        tone.getAccessibleContext().setAccessibleName(AgentPrompt.TONE);
+        var labels = new java.util.Hashtable<Integer, JLabel>();
+        for (var choice : choices) labels.put(choice.ordinal(), label(choice.label, CAPTION_SIZE, BODY, false));
+        tone.setLabelTable(labels);
+        tone.setUI(new ReplyToneSlider(tone));
+        tone.setMaximumSize(new Dimension(310, 52));
+        add(panel, tone, 4);
+        tone.addChangeListener(event -> {
+            if (tone.getValueIsAdjusting()) return;
+            try {
+                var next = choices[tone.getValue()];
+                if (AgentPrompt.tone(inbox.directory()) != next) {
+                    AgentPrompt.saveTone(inbox.directory(), next);
+                    agentSession = null;
+                    agentConfigurationRevision++;
+                }
+            } catch (IOException unavailable) { status.setText("暂时无法保存回复风格。"); }
+        });
+        return panel;
     }
 
     private void editAgentPrompt() {
@@ -2489,6 +2561,20 @@ public final class Workbench {
         showAgendaPage();
     }
 
+    private void newIntakeConversation() {
+        if (intakeWorker != null) {
+            var pending = intakeWorker;
+            intakeWorker = null;
+            pending.cancel(true);
+            modelBusy = false;
+            if (status.getText().equals("正在理解要求…")) status.setText("");
+        }
+        agentSession = null;
+        intakePage.newConversation();
+        composeDraft(null, null, "");
+        intakePage.fill("");
+    }
+
     private void submitPageDraft(IntakePage.Submission submitted) {
         if (!intakePage.current(submitted)) return;
         if (modelBusy) { intakePage.feedback("上一条要求仍在处理中。", false); return; }
@@ -2514,7 +2600,14 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            if (!submitted.agent()) {
+            if (target == null && scope == null && IntakeExamples.campusLectureRequest(text)) {
+                checkCampusLectures(submitted, text, false);
+            } else if (target == null && scope == null && CustomAppearance.requested(text)) {
+                var current = currentAppearance();
+                var colors = current.resolve(text);
+                if (colors != null || !submitted.agent() || !config.configured()) finishAppearance(colors);
+                else startModelDraft(() -> model.appearance(config, current, text), this::finishAppearance, intakePage::focusEditor);
+            } else if (!submitted.agent()) {
                 submitIntakeDraft(target, scope, text, false, config, () -> composeDraft(target, scope, text));
             } else if (config.configured()) {
                 runAgent(submitted, text, config, null, true);
@@ -2544,13 +2637,6 @@ public final class Workbench {
             catch (IOException unavailable) { intakePage.answer("这段内容暂时无法保存，可以重试。"); }
             return true;
         }
-        if (IntakeExamples.campusLectureRequest(text)) {
-            intakePage.answer("用本学期课表和科沿三讲座的起止时间核对撞课。准备好两份日历后，可以直接筛选。", List.of(
-                    new IntakePage.Shortcut("用日历核对", this::compareCampusLectures),
-                    new IntakePage.Shortcut("打开 SEP 查课表", () -> openLink(IntakeExamples.CAMPUS_PORTAL)),
-                    new IntakePage.Shortcut("查看国科大讲座日历", () -> openLink(IntakeExamples.CAMPUS_CALENDAR))));
-            return true;
-        }
         if (IntakeExamples.limeAppearanceRequest(text)) {
             try {
                 DesktopAppearance.LIME.save(inbox.directory());
@@ -2562,29 +2648,47 @@ public final class Workbench {
         return false;
     }
 
-    private void compareCampusLectures() {
-        var form = SettingsView.form();
-        var classes = area("", 4);
-        var lectures = area("", 4);
-        for (var input : List.of(classes, lectures)) {
-            input.setColumns(36);
-            SettingsView.styleField(input);
+    private void finishAppearance(CustomAppearance colors) {
+        var settings = new IntakePage.Shortcut("自定义配色", () -> openSettings(SettingsView.Group.GENERAL));
+        if (colors == null) {
+            intakePage.answer("可以直接指定底色、主色和辅色，比如「主色改成 #D82E43」。", List.of(settings));
+            return;
         }
-        add(form, wrapped("分别粘贴完整的课表日历和科沿三讲座日历内容。", SURFACE), SPACING_SMALL);
-        add(form, label("本学期课表 · ICS", CAPTION_SIZE, INK, true), SPACING_SMALL);
-        add(form, scroll(classes), SPACING_MEDIUM);
-        add(form, label("科沿三讲座 · ICS", CAPTION_SIZE, INK, true), SPACING_SMALL);
-        add(form, scroll(lectures), 0);
-        if (SettingsView.dialog(frame, "核对讲座与课表", form, 1, "取消", "核对") != 1) return;
         try {
-            var reviewed = app.luohui.core.CampusLectures.compare(classes.getText(), lectures.getText(), System.currentTimeMillis(), zone);
-            var actions = reviewed.free().isEmpty() ? List.<IntakePage.Shortcut>of()
-                    : List.of(new IntakePage.Shortcut("汇入 " + reviewed.free().size() + " 场讲座", () -> apply(() ->
-                            intakePage.answer(capturePasted(reviewed.toImport()), List.of(new IntakePage.Shortcut("查看事项", this::openItems))))));
+            colors.save(inbox.directory());
+            intakePage.answer("配色已保存，下次打开 EasyDDL 就会生效。", List.of(settings));
+        } catch (IOException unavailable) { intakePage.answer("暂时无法保存配色。"); }
+    }
+
+    private void checkCampusLectures(IntakePage.Submission submitted, String phrase, boolean interactive) {
+        if (!intakePage.current(submitted) || modelBusy) return;
+        var previous = pageSubmission;
+        pageSubmission = submitted;
+        try {
+            startModelDraft(() -> WindowsBridge.readLectures(inbox.directory(), interactive, UcasLecturePortal.humanities(phrase)), read -> {
+                if (read.pages() == null) {
+                    var login = new IntakePage.Shortcut("登录国科大选课系统", () -> checkCampusLectures(submitted, phrase, true));
+                    intakePage.answer(read.login() ? "登录国科大选课系统后，我会继续读取讲座和个人课表。" : "暂时没能读到国科大选课系统的页面。",
+                            read.login() ? List.of(login) : List.of(login,
+                                    new IntakePage.Shortcut("重试", () -> checkCampusLectures(submitted, phrase, false))));
+                    return;
+                }
+                finishCampusLectures(phrase, UcasLecturePortal.compare(read.pages(), phrase, System.currentTimeMillis()));
+            }, () -> {});
+        } finally { pageSubmission = previous; }
+    }
+
+    private void finishCampusLectures(String phrase, CampusLectures.Check checked) {
+        var reviewed = checked.result();
+        if (CampusLectures.shouldImport(phrase) && !reviewed.free().isEmpty()) {
+            apply(() -> {
+                String saved = capturePasted(reviewed.toImport(UcasLecturePortal.humanities(phrase)));
+                intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
+                        List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
+            });
+        } else {
             var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
-            intakePage.answer(reviewed.summary() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), actions);
-        } catch (IOException | IllegalArgumentException invalid) {
-            intakePage.answer(invalid.getMessage() == null ? "日历内容暂时无法读取。" : invalid.getMessage());
+            intakePage.answer(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)));
         }
     }
 
@@ -4518,14 +4622,16 @@ public final class Workbench {
         if (submitted != null) intakePage.busy(true);
         modelBusy = true;
         status.setText("正在理解要求…");
-        new SwingWorker<T, Void>() {
+        var worker = new SwingWorker<T, Void>() {
             @Override protected T doInBackground() throws Exception {
                 return read.call();
             }
 
             @Override protected void done() {
+                if (isCancelled()) return;
                 modelBusy = false;
                 if (submitted != null) {
+                    if (intakeWorker == this) intakeWorker = null;
                     intakePage.busy(false);
                     if (status.getText().equals("正在理解要求…")) status.setText("");
                 }
@@ -4562,7 +4668,9 @@ public final class Workbench {
                     pageSubmission = previous;
                 }
             }
-        }.execute();
+        };
+        if (submitted != null) intakeWorker = worker;
+        worker.execute();
     }
 
     private void presentPlan(InstructionPlan plan) {

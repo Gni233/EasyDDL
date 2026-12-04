@@ -26,12 +26,13 @@ public final class IntakeExamples {
 
     public static boolean campusLectureRequest(String text) {
         String query = Intake.normalize(text);
-        return query.contains("科沿三") && query.contains("讲座") && (query.contains("课表") || query.contains("撞课"));
+        return query.contains("讲座") && (query.contains("科沿三") || query.contains("科沿3") || query.contains("科学前沿")
+                || query.contains("人文讲座")) && (query.contains("课表") || query.contains("撞课") || query.contains("时间不冲突"));
     }
 
     public static boolean limeAppearanceRequest(String text) {
         String phrase = Intake.normalize(text);
-        return phrase.contains("黄绿") && (phrase.contains("界面") || phrase.contains("主题"))
+        return !phrase.contains("#") && phrase.contains("黄绿") && (phrase.contains("界面") || phrase.contains("主题"))
                 && phrase.matches(".*(?:改成|改为|换成|切换|设为|启用|使用).*")
                 && !phrase.matches(".*(?:不要|不用|别|不想).*");
     }

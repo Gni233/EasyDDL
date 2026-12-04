@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.PaperColors;
+import app.luohui.core.UcasLecturePortal;
 
 import java.awt.Color;
 import java.io.IOException;
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 final class WindowsBridge {
     enum ChatOpen { STARTED, NOT_FOUND, FAILED }
+    record CampusRead(boolean login, UcasLecturePortal.Page pages) {}
 
     private WindowsBridge() {}
 
@@ -28,6 +30,34 @@ final class WindowsBridge {
         boolean dark = new Color(PaperColors.DARK.paper()).equals(Theme.PAPER);
         process.environment().put("EASYDDL_APPEARANCE", dark ? "dark" : "light");
         return process.start();
+    }
+
+    static CampusRead readLectures(Path directory, boolean interactive, boolean humanities) throws InterruptedException {
+        Process process = null;
+        try {
+            var reader = start("ucas-lectures", directory.resolve("chaoxing-webview").toString(), interactive ? "login" : "background",
+                    humanities ? "humanities" : "science");
+            process = reader;
+            var read = new FutureTask<>(() -> {
+                try (var output = reader.getInputStream()) {
+                    return new String(output.readNBytes(2_900_000), StandardCharsets.US_ASCII).lines().toList();
+                }
+            });
+            Thread.ofVirtual().start(read);
+            var lines = read.get(interactive ? 190 : 30, TimeUnit.SECONDS);
+            if (!lines.isEmpty() && lines.getFirst().equals("CAMPUS_LOGIN")) return new CampusRead(true, null);
+            if (lines.size() == 3 && lines.getFirst().equals("CAMPUS_OK")) {
+                var base64 = java.util.Base64.getDecoder();
+                return new CampusRead(false, new UcasLecturePortal.Page(
+                        new String(base64.decode(lines.get(1)), StandardCharsets.UTF_8),
+                        new String(base64.decode(lines.get(2)), StandardCharsets.UTF_8)));
+            }
+        } catch (IOException | java.util.concurrent.TimeoutException | ExecutionException | IllegalArgumentException unavailable) {
+            // The caller can offer an interactive login or retry without using an unverified page.
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
+        return new CampusRead(false, null);
     }
 
     static ChatOpen openChat(DesktopInbox.Channel chat) throws IOException, InterruptedException {

@@ -22,7 +22,7 @@ final class HarnessRunner {
             }
             return model.toolRequest(config, request);
         };
-        String guidance = AgentPrompt.read(inbox.directory(), AgentPrompt.WINDOWS);
+        String guidance = AgentPrompt.effective(inbox.directory(), AgentPrompt.WINDOWS);
         var harness = new Harness(transport, config.model(), workspace, transcript, Harness.Config.defaults(), guidance);
         return harness.run(message);
     }

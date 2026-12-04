@@ -23,6 +23,19 @@ public final class VisualPaletteCases {
             require(contrast(palette.urgentText(), palette.urgentSurface()) >= 4.5, "An urgent deadline must remain readable");
         }
         require(contrast(PaperColors.LIME.muted(), PaperColors.LIME.selected()) >= 4.5, "lime captions stay readable");
+        var current = CustomAppearance.from(PaperColors.LIGHT);
+        var warm = current.resolve("把界面换成红黄色系");
+        require(warm.primary() == 0xffd82e43 && warm.secondary() == 0xffffcc28, "red-yellow theme maps to distinct colors");
+        var exact = warm.resolve("主色改成 #0AE，底色 #757575，辅色 #A943FE");
+        require(exact.values().equals(List.of("#757575", "#00AAEE", "#A943FE")), "accept short and full HEX values for each role");
+        require(exact.resolve("把主色换成 #F00").secondary() == exact.secondary(), "leave fields the user did not request");
+        require(!CustomAppearance.requested("汇入本学期作业和讲座"), "ordinary intake does not change appearance");
+        for (int color : new int[]{0xff000000, 0xff757575, 0xffffcc28, 0xff542aff, 0xffffffff}) {
+            var selected = new CustomAppearance(color, 0xffe83462, 0xff0a0a0a).palette();
+            require(contrast(selected.body(), selected.surface()) >= 4.5 && contrast(selected.muted(), selected.selected()) >= 4.5,
+                    "custom colors preserve contrast on extreme and mid-tone backgrounds");
+            require(selected.futureMark() == PaperColors.LIGHT.futureMark(), "custom colors preserve the yellow deadline marker");
+        }
         require(VisualMetrics.timelineDateScale(35, 180, 0, 800) < VisualMetrics.timelineDateScale(125, 180, 0, 800)
                         && VisualMetrics.timelineDateScale(125, 180, 0, 800) < VisualMetrics.timelineDateScale(180, 180, 0, 800)
                         && VisualMetrics.timelineDateScale(180, 180, 0, 800) > VisualMetrics.timelineDateScale(610, 180, 0, 800),

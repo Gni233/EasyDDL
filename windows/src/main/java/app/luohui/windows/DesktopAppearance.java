@@ -1,6 +1,7 @@
 package app.luohui.windows;
 
 import app.luohui.core.PaperColors;
+import app.luohui.core.CustomAppearance;
 
 import java.awt.Dialog;
 import java.awt.Frame;
@@ -50,6 +51,7 @@ enum DesktopAppearance {
             } catch (AtomicMoveNotSupportedException unavailable) {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
             }
+            CustomAppearance.clear(directory);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -59,6 +61,11 @@ enum DesktopAppearance {
         if (this == LIME) return PaperColors.LIME;
         boolean dark = this == DARK || this == SYSTEM && systemUsesDarkApps();
         return dark ? PaperColors.DARK : PaperColors.LIGHT;
+    }
+
+    PaperColors.Palette palette(Path directory) {
+        var custom = CustomAppearance.read(directory);
+        return custom == null ? palette() : custom.palette();
     }
 
     static void installWindowTheme(PaperColors.Palette palette) {
@@ -74,7 +81,7 @@ enum DesktopAppearance {
     private static void styleWindow(Window window) {
         if (!(window instanceof Frame || window instanceof Dialog)
                 || Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"))) return;
-        AssignmentHost.styleCaption(window, windowPalette == PaperColors.DARK, windowPalette.surface(), windowPalette.ink());
+        AssignmentHost.styleCaption(window, CustomAppearance.from(windowPalette).dark(), windowPalette.surface(), windowPalette.ink());
     }
 
     private static boolean systemUsesDarkApps() {

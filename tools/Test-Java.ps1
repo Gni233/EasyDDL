@@ -45,7 +45,7 @@ try {
     $compilerInputs = Join-Path $stage 'sources.txt'
     $quotedPaths = @($mainSources + $testSources | ForEach-Object { '"' + $_.FullName.Replace('\', '/') + '"' })
     [IO.File]::WriteAllLines($compilerInputs, [string[]] $quotedPaths, [Text.UTF8Encoding]::new($false))
-    $libraries = @($dependencies.JsonJar, $dependencies.HtmlJar) -join [IO.Path]::PathSeparator
+    $libraries = @($dependencies.JsonJar, $dependencies.HtmlJar, $dependencies.MarkdownJar, $dependencies.TablesJar) -join [IO.Path]::PathSeparator
     & $javac --release 21 -encoding UTF-8 -cp $libraries -d $classes "@$compilerInputs"
     if ($LASTEXITCODE -ne 0) { throw 'Java regression compilation failed.' }
     $windowsResources = Join-Path $classes 'app/luohui/windows'

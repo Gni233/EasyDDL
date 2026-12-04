@@ -1,0 +1,6 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/deadline_widget_single"
+    style="@style/DeadlineWidgetRow">
+    <TextView android:id="@+id/deadline_widget_item_title" style="@style/DeadlineWidgetItemTitle" />
+    <TextView android:id="@+id/deadline_widget_item_time" style="@style/DeadlineWidgetTime" />
+</LinearLayout>

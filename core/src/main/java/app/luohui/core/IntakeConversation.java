@@ -13,6 +13,7 @@ public final class IntakeConversation {
     public List<Turn> turns() { return List.copyOf(turns); }
 
     public boolean isEmpty() { return turns.isEmpty(); }
+    public void clear() { turns.clear(); }
 
     public String latestMessage() { return isEmpty() ? "" : turns.get(turns.size() - 1).message(); }
 

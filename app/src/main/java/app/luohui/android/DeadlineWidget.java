@@ -35,10 +35,6 @@ public final class DeadlineWidget extends AppWidgetProvider {
     private static final Pattern EVIDENCE_KEY = Pattern.compile("[0-9a-f]{64}");
     private static final ScheduledExecutorService UPDATES = Executors.newSingleThreadScheduledExecutor();
     private static final AtomicBoolean REFRESH_QUEUED = new AtomicBoolean();
-    private static final int[] ROWS = {R.id.deadline_widget_first, R.id.deadline_widget_second, R.id.deadline_widget_third};
-    private static final int[] DIVIDERS = {R.id.deadline_widget_divider_first, R.id.deadline_widget_divider_second};
-    private static final int[] TITLES = {R.id.deadline_widget_title_first, R.id.deadline_widget_title_second, R.id.deadline_widget_title_third};
-    private static final int[] TIMES = {R.id.deadline_widget_time_first, R.id.deadline_widget_time_second, R.id.deadline_widget_time_third};
 
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
@@ -104,6 +100,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
                 int heightDp = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
                 manager.updateAppWidget(id, render(context, id, DeadlineWidgetConfig.preset(context, id), heightDp, rows, now, zone));
             }
+            manager.notifyAppWidgetViewDataChanged(ids, R.id.deadline_widget_list);
             scheduleBoundaryRefresh(context, rows, now, zone);
         } catch (RuntimeException unavailable) {
             Log.w("Luohui", "Desktop deadline widget update failed: " + unavailable.getClass().getSimpleName());
@@ -151,23 +148,30 @@ public final class DeadlineWidget extends AppWidgetProvider {
         }
         view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
         view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
-        int count = featured ? 0 : Math.min(rows.size(), preset.rowLimit(heightDp));
-        for (int index = 0; index < DIVIDERS.length; index++) {
-            view.setViewVisibility(DIVIDERS[index], count > index + 1 ? View.VISIBLE : View.GONE);
+        boolean list = preset == DeadlineWidgetConfig.Preset.LIST && !rows.isEmpty();
+        boolean single = !list && !featured && !rows.isEmpty();
+        view.setViewVisibility(R.id.deadline_widget_list, list ? View.VISIBLE : View.GONE);
+        view.setViewVisibility(R.id.deadline_widget_single, single ? View.VISIBLE : View.GONE);
+        if (list) {
+            view.setRemoteAdapter(R.id.deadline_widget_list, new Intent(context, DeadlineWidgetRows.class));
+            view.setPendingIntentTemplate(R.id.deadline_widget_list,
+                    PendingIntent.getActivity(context, 0, openIntent(context), PendingIntent.FLAG_MUTABLE));
         }
-        for (int index = 0; index < ROWS.length; index++) {
-            boolean visible = index < count;
-            view.setViewVisibility(ROWS[index], visible ? View.VISIBLE : View.GONE);
-            var row = visible ? rows.get(index) : null;
-            view.setOnClickPendingIntent(ROWS[index], row == null ? null : openItem(context, row.ref()));
-            if (row != null) {
-                view.setTextViewText(TITLES[index], row.title());
-                view.setTextViewText(TIMES[index], row.deadlineLabel());
-                view.setTextColor(TIMES[index], context.getColor(row.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_muted));
-                view.setContentDescription(ROWS[index], context.getString(R.string.deadline_widget_row_description, row.title(), row.deadlineLabel()));
-            }
+        if (single) {
+            var row = rows.get(0);
+            bindRow(context, view, row);
+            view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
         }
         return view;
+    }
+
+    static void bindRow(Context context, RemoteViews view, WidgetAgenda.Row row) {
+        view.setTextViewText(R.id.deadline_widget_item_title, row.title());
+        view.setTextViewText(R.id.deadline_widget_item_time, row.deadlineLabel());
+        view.setTextColor(R.id.deadline_widget_item_time,
+                context.getColor(row.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_muted));
+        view.setContentDescription(R.id.deadline_widget_single,
+                context.getString(R.string.deadline_widget_row_description, row.title(), row.deadlineLabel()));
     }
 
     private static void scheduleBoundaryRefresh(Context context, List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
@@ -190,11 +194,19 @@ public final class DeadlineWidget extends AppWidgetProvider {
     }
 
     static PendingIntent openItem(Context context, AgendaSelection.Ref ref) {
-        var intent = new Intent(context, MainActivity.class).setAction(OPEN)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (ref != null) intent.setData(new Uri.Builder().scheme(SCHEME).authority("item").appendPath(Long.toString(ref.id()))
-                .appendPath(ref.evidenceKey()).build());
+        var intent = openIntent(context);
+        if (ref != null) intent.setData(itemUri(ref));
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static Intent openIntent(Context context) {
+        return new Intent(context, MainActivity.class).setAction(OPEN)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+    }
+
+    static Uri itemUri(AgendaSelection.Ref ref) {
+        return new Uri.Builder().scheme(SCHEME).authority("item").appendPath(Long.toString(ref.id()))
+                .appendPath(ref.evidenceKey()).build();
     }
 
     static AgendaSelection.Ref reference(Intent intent) {

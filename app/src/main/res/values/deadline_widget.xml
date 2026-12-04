@@ -24,18 +24,6 @@
         <item name="android:gravity">center_vertical</item>
         <item name="android:orientation">horizontal</item>
         <item name="android:background">?android:attr/selectableItemBackground</item>
-        <item name="android:visibility">gone</item>
-    </style>
-
-    <style name="DeadlineWidgetDivider">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">1dp</item>
-        <item name="android:layout_marginStart">8dp</item>
-        <item name="android:layout_marginEnd">8dp</item>
-        <item name="android:background">@color/deadline_widget_edge</item>
-        <item name="android:alpha">0.5</item>
-        <item name="android:importantForAccessibility">no</item>
-        <item name="android:visibility">gone</item>
     </style>
     <style name="DeadlineWidgetItemTitle">
         <item name="android:layout_width">0dp</item>

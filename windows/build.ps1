@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.156'
+$version = '0.5.157'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -78,6 +78,10 @@ $javaDependencies = Resolve-EasyDdlJavaDependencies $cache $JsonJar
 $JsonJar = $javaDependencies.JsonJar
 $jsonName = $javaDependencies.JsonName
 $htmlJar = $javaDependencies.HtmlJar
+$markdownJar = $javaDependencies.MarkdownJar
+$markdownName = $javaDependencies.MarkdownName
+$tablesJar = $javaDependencies.TablesJar
+$tablesName = $javaDependencies.TablesName
 $htmlName = $javaDependencies.HtmlName
 $webviewVersion = '1.0.3800.47'
 $webviewName = "microsoft.web.webview2.$webviewVersion.nupkg"
@@ -112,7 +116,7 @@ try {
 
     $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
     $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
-    & $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar" -d $classes @sources
+    & $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar;$markdownJar;$tablesJar" -d $classes @sources
     if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
     $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
     Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
@@ -122,11 +126,13 @@ try {
 
     $assembly = Join-Path $inputDir 'luohui.jar'
     $manifest = Join-Path $work 'JarManifest.mf'
-    Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName", '')
+    Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName $markdownName $tablesName", '')
     & $jar --create --file $assembly --manifest $manifest -C $classes .
     if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
     Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
     Copy-Item -LiteralPath $htmlJar -Destination (Join-Path $inputDir $htmlName)
+    Copy-Item -LiteralPath $markdownJar -Destination (Join-Path $inputDir $markdownName)
+    Copy-Item -LiteralPath $tablesJar -Destination (Join-Path $inputDir $tablesName)
 
     $icoPath = Join-Path $work 'luohui.ico'
     & $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath

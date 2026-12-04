@@ -1,6 +1,7 @@
 package app.luohui.core.harness;
 
 import app.luohui.core.AgentPrompt;
+import app.luohui.core.AgentMarkdown;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -25,6 +26,7 @@ public final class HarnessCases {
         connectionFailureDoesNotRetry();
         transcriptRoundTrips();
         customPromptIsUsedAfterSaving();
+        markdownRepliesRenderWithoutLoadingImages();
         System.out.println("PASS harness cases");
     }
 
@@ -34,8 +36,11 @@ public final class HarnessCases {
             require(AgentPrompt.read(data, AgentPrompt.WINDOWS).equals(AgentPrompt.WINDOWS), "default guidance is available");
             var defaultSystem = new JSONObject().put("role", "system").put("content", "使用既定的 JSON 结构");
             var defaultRequest = new JSONObject().put("messages", new JSONArray().put(defaultSystem));
-            AgentPrompt.applyToStructuredRequest(defaultRequest, AgentPrompt.read(data, AgentPrompt.ANDROID));
+            AgentPrompt.applyToStructuredRequest(defaultRequest, AgentPrompt.effective(data, AgentPrompt.ANDROID));
             require(defaultSystem.getString("content").contains("65/100"), "the Android default request uses a liveliness of 65");
+            AgentPrompt.saveTone(data, AgentPrompt.Tone.DEFAULT);
+            require(AgentPrompt.effective(data, AgentPrompt.WINDOWS).equals(AgentPrompt.WINDOWS),
+                    "neutral tone adds no style guidance");
             String guidance = "先给结论。\n使用简短的中文。";
             AgentPrompt.save(data, guidance, AgentPrompt.WINDOWS);
             String saved = AgentPrompt.read(data, AgentPrompt.WINDOWS);
@@ -54,11 +59,38 @@ public final class HarnessCases {
             require(system.getString("content").startsWith(guidance) && system.getString("content").endsWith("使用既定的 JSON 结构"),
                     "structured clients must retain the app format instructions");
             require(user.getString("content").equals("英文作业"), "custom guidance must not change the user message");
+            AgentPrompt.saveTone(data, AgentPrompt.Tone.TOOL);
+            require(AgentPrompt.effective(data, AgentPrompt.WINDOWS).startsWith(guidance)
+                            && AgentPrompt.effective(data, AgentPrompt.WINDOWS).contains("用表格"),
+                    "tool tone applies in addition to the editable prompt");
+            AgentPrompt.saveTone(data, AgentPrompt.Tone.BRISK);
+            require(AgentPrompt.effective(data, AgentPrompt.ANDROID).contains("65/100"), "brisk mode restores the chosen level");
         } finally {
             AgentPrompt.save(data, AgentPrompt.WINDOWS, AgentPrompt.WINDOWS);
             require(AgentPrompt.read(data, AgentPrompt.ANDROID).equals(AgentPrompt.ANDROID), "restore uses the current platform default");
+            Files.deleteIfExists(data.resolve("agent-tone.txt"));
             Files.delete(data);
         }
+    }
+
+    private static void markdownRepliesRenderWithoutLoadingImages() {
+        String text = """
+                在 **12 月 6 日** 截止。
+
+                | 学科 | 截止 |
+                | --- | --- |
+                | 英语 | `17:00` |
+
+                ![图片](https://example.test/pixel) [学校](https://example.test/) [执行](javascript:alert)
+                """;
+        String wide = AgentMarkdown.html(text);
+        String narrow = AgentMarkdown.narrowHtml(text);
+        require(wide.contains("<strong>12 月 6 日</strong>") && wide.contains("<table>") && wide.contains("<tt>17:00</tt>"),
+                "desktop replies render bold, tables, and code");
+        require(narrow.contains("<strong>学科</strong>") && narrow.contains("英语") && !narrow.contains("<table>"),
+                "the compact layout preserves table labels and values");
+        require(!wide.contains("<img") && !wide.contains("javascript:") && wide.contains("href=\"https://example.test/\""),
+                "images never trigger automatic downloads and only web links are retained");
     }
 
     private static void nativeToolThenFinal() throws Exception {

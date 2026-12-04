@@ -102,6 +102,33 @@ public final class CalendarIntakeCases {
                 "touching intervals do not overlap, and unknown durations stay unverified");
         require(CampusLectures.compare(classes.replace("DTEND:20261205T150000Z\n", ""), lectures, time, zone).free().isEmpty(),
                 "an incomplete timetable cannot establish availability");
+        StringBuilder grid = new StringBuilder("<table><tr><th>节次</th>");
+        for (char day : "一二三四五六日".toCharArray()) grid.append("<th>星期").append(day).append("</th>");
+        grid.append("</tr>");
+        for (int section = 1; section <= 12; section++) {
+            grid.append("<tr><th>").append(section).append("</th>");
+            for (int day = 1; day <= 7; day++) grid.append(section == 10 && day == 6 ? "<td>数学</td>" : "<td></td>");
+            grid.append("</tr>");
+        }
+        grid.append("</table>");
+        String listing = """
+                <table>
+                <tr><th>主题</th><th>讲座名称</th><th>报告人</th><th>讲座时间</th></tr>
+                <tr><td>科学前沿进展名家系列讲座III</td><td>可参加场次</td><td>教师</td><td>2026-12-05 16:00~17:00</td></tr>
+                <tr><td>科学前沿进展名家系列讲座III</td><td>可能占用场次</td><td>教师</td><td>2026-12-05 19:00--20:00</td></tr>
+                <tr><td>科学前沿进展名家系列讲座II</td><td>其他系列</td><td>教师</td><td>2026-12-05 16:00~17:00</td></tr>
+                <tr><td>科学前沿进展名家系列讲座Ⅲ</td><td>结束待定</td><td>教师</td><td>2026-12-05 18:00</td></tr>
+                </table>
+                """;
+        var portal = UcasLecturePortal.compare(new UcasLecturePortal.Page(grid.toString(), listing), "汇入不撞课的科沿三讲座", time);
+        require(portal.timetableAvailable() && portal.listingsAvailable() && portal.result().free().size() == 1
+                        && portal.result().free().getFirst().candidate().title().equals("可参加场次") && portal.result().unverified() == 2,
+                "the official tables keep known free slots, exclude another series, and flag a pending time and a potential class");
+        require(UcasLecturePortal.compare(new UcasLecturePortal.Page("<table></table>", listing), "汇入不撞课的科沿三讲座", time)
+                .result().free().isEmpty(), "an unrecognized timetable never counts as available");
+        require(UcasLecturePortal.lectures(true).endsWith("/subject/humanityLecture")
+                        && UcasLecturePortal.onSite("https://xkcts.ucas.ac.cn:8443/main", UcasLecturePortal.SCHEDULE)
+                        .equals("https://xkcts.ucas.ac.cn:8443/course/personSchedule"), "retain the selected official school host through sign-in");
     }
 
     private static void pendingAddress(InstructionPlan.Snapshot empty, InstructionPlan.Snapshot previous) throws Exception {

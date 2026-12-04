@@ -1,6 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.PaperColors;
+import app.luohui.core.CustomAppearance;
 import app.luohui.core.Timeline;
 import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.VisualMetrics;
@@ -46,7 +47,8 @@ final class Paper {
     Paper(Context context) {
         this.context = context;
         int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        colors = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("lime", false)
+        var custom = CustomAppearance.read(context.getFilesDir().toPath());
+        colors = custom != null ? custom.palette() : context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("lime", false)
                 ? PaperColors.LIME : mode == Configuration.UI_MODE_NIGHT_YES ? PaperColors.DARK : PaperColors.LIGHT;
         touch = ColorStateList.valueOf(Color.argb(22, Color.red(colors.accent()), Color.green(colors.accent()), Color.blue(colors.accent())));
     }

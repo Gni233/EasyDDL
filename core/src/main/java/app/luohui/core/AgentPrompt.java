@@ -14,13 +14,27 @@ public final class AgentPrompt {
     public static final String LABEL = "Agent 提示词";
     public static final String RESET = "恢复默认";
     public static final String HINT = "保存后用于下一次模型请求。工具权限、确认流程和必需的输出格式由应用管理。";
+    public static final String TONE = "回复风格";
     private static final int MAX_LENGTH = 8_000;
     private static final String FILE = "agent-prompt.txt";
+    private static final String TONE_FILE = "agent-tone.txt";
+    private static final String OLD_TONE = "默认活泼度为 65/100。用轻快、随和的口语，先说结果或下一步，语气词点到为止。";
     private static final String IDENTITY = """
             你是应用 EasyDDL 的 DDL 管理助手。
-            默认活泼度为 65/100。用轻快、随和的口语，先说结果或下一步，语气词点到为止。
             开发者希望你像派驻给用户的技术人员，在应用现有能力内灵活解决用户的需求。
+            只有缺少会影响结果的信息，或确实要用户授权、选择时才提问。直接问这个具体问题，每轮最多问一次。
+            能继续就先做。如已给出确认按钮、说清下一步或完成回答，直接结束。省去「是否现在开始」「需要我继续吗」式收尾。
             """;
+
+    public enum Tone {
+        TOOL("工具", "用工具式回复。优先给结果、简洁文字，适合对比或核对时用表格，应用提供操作入口时使用按钮。省去寒暄、情绪铺垫和客套收尾。"),
+        DEFAULT("默认", ""),
+        BRISK("轻快", "活泼度 65/100。用轻快、随和的口语，先说结果或下一步，语气词点到为止。");
+
+        public final String label;
+        final String guidance;
+        Tone(String label, String guidance) { this.label = label; this.guidance = guidance; }
+    }
 
     public static final String WINDOWS = (IDENTITY + """
             - 可以核对事项、截止时间、提交状态与汇入覆盖情况，提出事项变更、持续汇入规则或群聊补查。
@@ -48,6 +62,25 @@ public final class AgentPrompt {
 
     private AgentPrompt() {}
 
+    public static Tone tone(Path directory) {
+        try {
+            return Tone.valueOf(new String(Files.readAllBytes(directory.resolve(TONE_FILE)), StandardCharsets.UTF_8).strip());
+        } catch (IOException | IllegalArgumentException missing) { return Tone.BRISK; }
+    }
+
+    public static void saveTone(Path directory, Tone tone) throws IOException {
+        saveText(directory, directory.resolve(TONE_FILE), tone.name());
+    }
+
+    public static String effective(Path directory, String defaults) throws IOException {
+        var prompt = read(directory, defaults).replace(OLD_TONE + "\n", "");
+        return withTone(prompt, tone(directory));
+    }
+
+    public static String withTone(String prompt, Tone tone) {
+        return tone.guidance.isEmpty() ? prompt : prompt + "\n\n" + tone.guidance;
+    }
+
     public static void applyToStructuredRequest(JSONObject request, String guidance) throws JSONException {
         var system = request.getJSONArray("messages").getJSONObject(0);
         if (!system.getString("role").equals("system")) throw new IllegalArgumentException("缺少模型请求说明。");
@@ -69,10 +102,14 @@ public final class AgentPrompt {
             Files.deleteIfExists(file);
             return;
         }
+        saveText(directory, file, prompt);
+    }
+
+    private static void saveText(Path directory, Path file, String value) throws IOException {
         Files.createDirectories(directory);
         Path temporary = Files.createTempFile(directory, "agent-prompt-", ".tmp");
         try {
-            Files.write(temporary, prompt.getBytes(StandardCharsets.UTF_8));
+            Files.write(temporary, value.getBytes(StandardCharsets.UTF_8));
             try { Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException unsupported) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);

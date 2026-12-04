@@ -68,6 +68,9 @@ internal static class LuohuiBridge
             }
             if (args.Length == 2 && args[0] == "chat-open" && (args[1] == "QQ" || args[1] == "WECHAT"))
                 return ChatClientLaunch.Open(args[1]);
+            if (args.Length == 4 && args[0] == "ucas-lectures" && (args[2] == "background" || args[2] == "login")
+                && (args[3] == "science" || args[3] == "humanities"))
+                return UcasLectureWindow.Open(args[1], args[2] == "login", args[3] == "humanities");
             if (args.Length >= 5 && args.Length <= 9 && args[0] == "chaoxing" && (args[4] == "interactive" || args[4] == "background")
                 && (args.Length < 7 || args.Length == 7 && (args[6] == "catalog" || args[6] == "homework")
                     || args.Length == 8 && (args[6] == "review" || args[6] == "homework")
