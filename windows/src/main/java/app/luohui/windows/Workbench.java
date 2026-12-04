@@ -1168,8 +1168,7 @@ public final class Workbench {
             int index = list.getSelectedIndex();
             var entry = index < 0 ? null : entryAt.apply(index);
             if (entry == null) return;
-            var window = SwingUtilities.getWindowAncestor(body);
-            if (window != null) window.dispose();
+            closeDialog(body);
             openItemEntry(refAt.apply(index), entry, fromQuery);
         });
         actions.add(open);
@@ -2271,7 +2270,7 @@ public final class Workbench {
             return;
         }
         var context = new IntakePage.Context(target, scope);
-        intakePage.open(context, target != null ? target.title() : item != null ? title(item) : "你想怎么收？", initial);
+        intakePage.open(context, target != null ? target.title() : item != null ? title(item) : "想汇入或处理什么？", initial);
         refreshIntakeGuidance(context);
         refreshIntakeModel();
         showIntakePage();
@@ -2287,7 +2286,6 @@ public final class Workbench {
         }
         var previous = inbox.recentlyDiscussed();
         var discussed = discussedItem(previous);
-        boolean example = intakePage.text().equals(InstructionPlan.INTAKE_EXAMPLE);
         var tools = new ArrayList<IntakePage.Shortcut>();
         tools.add(new IntakePage.Shortcut("事项规则", () -> {
             String current = intakePage.text();
@@ -2316,7 +2314,7 @@ public final class Workbench {
                 composeDraft(null, previous.ref(), current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
             }
         }));
-        intakePage.guidance(discussed == null ? idleIntakeHint(example) : AgendaItemQuery.DISCUSSION_HINT, tools);
+        intakePage.guidance(discussed == null ? "" : AgendaItemQuery.DISCUSSION_HINT, tools);
         var feedback = InstructionPlan.readyForSuggestions(intakePage.text())
                 ? IntakeFeedback.suggestion(inbox.directory(), inbox.rule(), applicationNotices.bindings(), System.currentTimeMillis()) : null;
         if (feedback == null) intakePage.suggestion(null, null, null);
@@ -2614,11 +2612,6 @@ public final class Workbench {
             return;
         }
         applyIntakePlan(plan, null, IntakeConnections.Course.NONE);
-    }
-
-    private String idleIntakeHint(boolean example) {
-        if (example) return InstructionPlan.APPROVAL_EXAMPLE;
-        return inbox.openedItem(System.currentTimeMillis()) == null ? "例如：最近有什么变化？" : AgendaItemQuery.HINT;
     }
 
     private void askAboutItem(String text, AgendaSelection.Ref ref, long now, boolean remote,
@@ -3250,7 +3243,7 @@ public final class Workbench {
             var named = routes.stream().filter(route -> namedChatRoute(chat, route)).toList();
             if (recovering && !notifications.running() && toastScope(rule, chat.source) && routes.contains(rule.forSource(chat.source))) {
                 actions.add(button("接入系统通知", false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> {
                         if (!sourceRecoveryTargets().contains(target) || !toastScope(inbox.rule(), chat.source)) return;
                         var source = SourceCoverage.Named.chatNotifications(chat.source);
@@ -3263,7 +3256,7 @@ public final class Workbench {
                 actions.add(button("补查保留通知", false, event -> recheckRetained(chat, summary, (JButton) event.getSource())));
             } else if (!toastScope(rule, chat.source) && named.isEmpty()) {
                 actions.add(button("补收聊天历史", false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> requestChatHistory(chat, recovering ? routes.getFirst() : null,
                             recovering ? chat.label + "群聊" : null));
                 }));
@@ -3276,18 +3269,18 @@ public final class Workbench {
             }
             if (recovery != ChatRecovery.NONE) {
                 actions.add(button(recovery.caption(chat), false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> openChatClient(chat));
                 }));
             }
             actions.add(button("查看同步设置", false, event -> {
-                SwingUtilities.getWindowAncestor(body).dispose();
+                closeDialog(body);
                 SwingUtilities.invokeLater(() -> manageChat(chat));
             }));
             add(card, actions, 0);
             for (var route : named) {
                 add(card, scopedChatButton(chat, route, () -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> requestChatHistory(chat, route, recovering ? chat.label + "群聊" : null));
                 }), 5);
             }
@@ -3326,7 +3319,7 @@ public final class Workbench {
                     });
             if (!enabled && inbox.rule().courseCatalogOnly(provider.core())) {
                 add(card, button("连接课程目录", false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> launchChaoxing(provider, false));
                 }), 4);
             }
@@ -3342,7 +3335,7 @@ public final class Workbench {
                         this::date, waiting)), waiting.isEmpty() ? "管理网页源" : PendingWebAddress.FILL,
                         waiting.isEmpty() ? this::manageFeeds : () -> editSourceAddress(false));
                 if (!waiting.isEmpty()) add(card, button(PendingWebAddress.CANCEL, false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> {
                         var snapshot = inbox.ruleSnapshot();
                         var selected = choosePendingWebAddress(snapshot);
@@ -3355,7 +3348,7 @@ public final class Workbench {
                 var card = addCoverage(body, "日历", String.join("\n", SourceCoverage.calendars(rule, sources, schedule, this::date, waiting)),
                         waiting ? InstructionPlan.CALENDAR_ADDRESS : "管理网页与日历", waiting ? () -> editSourceAddress(true) : this::manageFeeds);
                 if (waiting) add(card, button(InstructionPlan.CANCEL_CALENDAR_ADDRESS, false, event -> {
-                    SwingUtilities.getWindowAncestor(body).dispose();
+                    closeDialog(body);
                     SwingUtilities.invokeLater(() -> cancelPendingCalendar());
                 }), 5);
             }
@@ -3367,6 +3360,11 @@ public final class Workbench {
         pane.setPreferredSize(new Dimension(565, height));
         var request = IntakeProbe.Request.from(query);
         boolean canProbe = !recovering && (request.source() != null || query.targets().isEmpty() || query.diagnosing());
+        if (!recovering && replyingInIntake()) {
+            intakePage.answer("这是当前的来源检查情况。", body, canProbe
+                    ? List.of(new IntakePage.Shortcut(IntakeProbe.ACTION, () -> editIntakeProbe(request, null))) : List.of());
+            return;
+        }
         String[] buttons = canProbe ? new String[]{IntakeProbe.ACTION, "关闭"} : new String[]{"关闭"};
         int choice = JOptionPane.showOptionDialog(frame, pane, SourceCoverage.HEADING, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                 null, buttons, "关闭");
@@ -3728,6 +3726,14 @@ public final class Workbench {
         });
     }
 
+    private boolean replyingInIntake() {
+        return pageSubmission != null && intakePage.current(pageSubmission) && workspace.is(WorkbenchPages.Page.INTAKE);
+    }
+
+    private static void closeDialog(Component content) {
+        if (SwingUtilities.getWindowAncestor(content) instanceof JDialog dialog) dialog.dispose();
+    }
+
     private void showSubmissionAnswers(SubmissionQuestion question) {
         if (question == null) { error(SubmissionQuestion.ASK_NAME); return; }
         var body = column(PAPER);
@@ -3752,6 +3758,10 @@ public final class Workbench {
                             })), 0);
                 }
             }
+        }
+        if (replyingInIntake()) {
+            intakePage.answer("查到的提交状态", body, List.of());
+            return;
         }
         var pane = scroll(body);
         pane.setPreferredSize(new Dimension(475, Math.min(455, 142 * matches.size())));
@@ -3794,6 +3804,24 @@ public final class Workbench {
         var answers = question.answer(facts, zone, entry, check);
         var message = itemAnswerText(facts, answers);
         var sections = answers.stream().map(AgendaItemQuery.Answer::section).filter(java.util.Objects::nonNull).distinct().toList();
+        if (replyingInIntake()) {
+            var links = new ArrayList<IntakePage.Shortcut>();
+            links.add(new IntakePage.Shortcut("查看详情", () -> {
+                if (fromQuery) leaveAgenda(facts.ref());
+                openAnswerDetails(facts.ref(), null);
+            }));
+            for (var section : sections) {
+                links.add(new IntakePage.Shortcut("查看" + section.label, () -> {
+                    if (fromQuery) leaveAgenda(facts.ref());
+                    openAnswerDetails(facts.ref(), section);
+                }));
+            }
+            var supporting = column(PAPER);
+            if (asksCourse) fillAnswerActions(supporting, facts.ref(), entry, check, now, fromQuery);
+            if (question.asksTimeBasis()) fillTimeProofActions(supporting, question, facts, answers);
+            intakePage.answer(message, supporting, links);
+            return;
+        }
         var actions = new ArrayList<>(List.of("继续问", "查看详情", "关闭"));
         sections.forEach(section -> actions.add("查看" + section.label));
         var text = wrapped(message, PAPER);
@@ -3864,8 +3892,7 @@ public final class Workbench {
         var action = courseAnswerAction(ref, check, now);
         if (action != null) add(pane, action, 0);
         if (entry != null) add(pane, button(entry.label(), false, event -> {
-            var window = SwingUtilities.getWindowAncestor(pane);
-            if (window != null) window.dispose();
+            closeDialog(pane);
             openItemEntry(ref, entry, fromQuery);
         }), 6);
     }
@@ -4326,8 +4353,9 @@ public final class Workbench {
         renderQueryReturn();
         var body = column(PAPER);
         String summary = (prior != null && template.anchor(today).equals(query) ? template : query).summary() + " · " + results.size() + " 项";
-        if (query.alternatives().isEmpty()) add(body, label(summary, 13, INK, false), 8);
-        else {
+        boolean inline = replyingInIntake();
+        if (!inline && query.alternatives().isEmpty()) add(body, label(summary, 13, INK, false), 8);
+        else if (!inline) {
             var description = wrapped(summary, PAPER);
             description.setColumns(48);
             add(body, description, 8);
@@ -4376,6 +4404,31 @@ public final class Workbench {
             actions.add(button(AgendaHabits.SAVE, false, event -> suggestAgendaDefault(habit, (JButton) event.getSource())));
             add(body, actions, 8);
         } else add(body, save, 8);
+        if (inline) {
+            var links = new ArrayList<IntakePage.Shortcut>();
+            if (!results.isEmpty()) links.add(new IntakePage.Shortcut("查看详情", () -> {
+                int index = matches.getSelectedIndex();
+                if (index < 0) return;
+                var ref = refs.get(results.get(index).fact().id());
+                if (ref == null) error(AgendaItemQuery.UNAVAILABLE);
+                else {
+                    leaveAgenda(ref);
+                    openAnswerDetails(ref, null);
+                }
+            }));
+            if (plan.hasRuleChanges()) {
+                var expected = pageSubmission;
+                links.add(new IntakePage.Shortcut("预览规则", () -> {
+                    if (!intakePage.current(expected)) return;
+                    var previous = pageSubmission;
+                    pageSubmission = expected;
+                    try { confirmPlan(plan); }
+                    finally { pageSubmission = previous; }
+                }));
+            }
+            intakePage.answer(summary, body, links);
+            return;
+        }
         var buttons = new ArrayList<String>();
         if (!results.isEmpty()) buttons.add("查看详情");
         if (plan.hasRuleChanges()) buttons.add("预览规则");

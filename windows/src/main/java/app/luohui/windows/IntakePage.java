@@ -2,9 +2,11 @@ package app.luohui.windows;
 
 import app.luohui.core.AgendaSelection;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.IntakeConversation;
 import app.luohui.core.IntakeFeedback;
 import app.luohui.core.InstructionPlan;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -12,7 +14,6 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.ComponentAdapter;
@@ -28,7 +29,9 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -46,139 +49,145 @@ final class IntakePage extends JPanel {
     }
 
     private record DraftKey(AgendaSelection.Ref ref, boolean deadline) {}
+    private record Draft(String text, IntakeConversation conversation) {}
     record Submission(Context context, String text, boolean remote, boolean agent, long revision) {}
     record Shortcut(String label, Runnable action) {}
 
     private final Consumer<Submission> submit;
-    private final JTextArea editor = new JTextArea(5, 37) {
+    private final JTextArea editor = new JTextArea(3, 38) {
         @Override protected void paintComponent(Graphics canvas) {
             super.paintComponent(canvas);
             if (getDocument().getLength() != 0) return;
-            var g = (Graphics2D) canvas.create();
-            g.setColor(MUTED);
-            g.setFont(getFont());
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            String placeholder = context != null && context.target() != null ? "写下新的截止时间"
-                    : context != null && context.scope() != null ? "继续问这项事项" : "写下你的汇入要求";
-            var insets = getInsets();
-            int width = getWidth() - insets.left - insets.right;
-            if (width > 0) {
-                var text = new java.text.AttributedString(placeholder);
-                text.addAttribute(java.awt.font.TextAttribute.FONT, getFont());
-                var lines = new java.awt.font.LineBreakMeasurer(text.getIterator(), g.getFontRenderContext());
-                float y = insets.top;
-                while (lines.getPosition() < placeholder.length()) {
-                    var line = lines.nextLayout(width);
-                    y += line.getAscent();
-                    line.draw(g, insets.left, y);
-                    y += line.getDescent() + line.getLeading();
-                }
-            }
-            g.dispose();
+            var g = inputGraphics(canvas);
+            try {
+                g.setColor(MUTED);
+                g.setFont(getFont());
+                String placeholder = context != null && context.target() != null ? "写下新的截止时间"
+                        : context != null && context.scope() != null ? "继续问这项事项" : "输入你想汇入或处理的内容";
+                var insets = getInsets();
+                g.drawString(placeholder, insets.left, insets.top + g.getFontMetrics().getAscent());
+            } finally { g.dispose(); }
         }
     };
     private final JLabel title = label("", 24, INK, true);
-    private final JTextArea hint = note();
-    private final JTextArea feedback = note();
-    private final JLabel mode = label("", 12, MUTED, false);
+    private final JTextArea hint = note(13, MUTED);
+    private final JLabel mode = label("", 11, MUTED, false);
     private final JCheckBox agentMode = new JCheckBox("事项助手");
-    private final JPanel shortcuts = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
-    private final JPanel suggestion = column(PAPER);
-    private final JPanel setup = row(PAPER, FlowLayout.LEFT);
-    private final JButton primary = button("本地处理", true, event -> submit(true));
+    private final JButton primary = button("发送", true, event -> submit(true));
     private final JButton local = button("本地处理", false, event -> submit(false));
-    private final WidthPanel composer = new WidthPanel();
-    private final WidthPanel review = new WidthPanel();
+    private final JPanel welcome = column(PAPER);
+    private final JPanel suggestions = row(PAPER, FlowLayout.LEFT);
+    private final JPanel suggestion = column(PAPER);
+    private final JPanel messages = column(PAPER);
+    private final JPanel responseActions = row(PAPER, FlowLayout.LEFT);
+    private final JPanel responseContent = column(PAPER);
+    private final JPanel review = column(PAPER);
     private final JPanel examples = new JPanel(new BorderLayout());
+    private final Column composer = new Column();
+    private final Column history = new Column();
     private final Desk desk = new Desk();
     private final JScrollPane scroll = new JScrollPane(desk);
-    private final LinkedHashMap<DraftKey, String> drafts = new LinkedHashMap<>();
+    private final LinkedHashMap<DraftKey, Draft> drafts = new LinkedHashMap<>();
+    private final Runnable configure;
     private Context context;
+    private IntakeConversation conversation = new IntakeConversation();
+    private Submission active;
+    private List<Shortcut> shortcuts = List.of();
+    private String notice = "";
+    private int columnWidth = 640;
     private long revision;
-    private boolean changing, configured, busy, sideBySide;
-    private boolean arranged;
-    private Runnable deferred;
+    private boolean changing, configured, busy;
 
     IntakePage(Consumer<Submission> submit, Runnable cancel, Runnable configure) {
         super(new BorderLayout());
         this.submit = submit;
+        this.configure = configure;
         setBackground(PAPER);
-        editor.setFont(font(16, false));
+        editor.setFont(font(15, false));
         editor.setForeground(INK);
         editor.setCaretColor(INK);
         editor.setSelectionColor(SELECTED);
         editor.setBackground(SURFACE);
         editor.setLineWrap(true);
         editor.setWrapStyleWord(true);
-        editor.setBorder(BorderFactory.createEmptyBorder(12, 0, 13, 0));
+        editor.setBorder(BorderFactory.createEmptyBorder(5, 0, 6, 0));
         editor.getAccessibleContext().setAccessibleName("汇入要求");
-        editor.registerKeyboardAction(event -> submit(true),
-                KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK), JComponent.WHEN_FOCUSED);
+        for (int modifiers : new int[]{0, InputEvent.CTRL_DOWN_MASK}) {
+            editor.registerKeyboardAction(event -> submit(true), KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, modifiers), JComponent.WHEN_FOCUSED);
+        }
+        editor.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK), "insert-break");
+        registerKeyboardAction(event -> { if (!busy) cancel.run(); }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         editor.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { edited(); }
             @Override public void removeUpdate(DocumentEvent event) { edited(); }
             @Override public void changedUpdate(DocumentEvent event) { edited(); }
         });
 
-        Theme.add(composer, title, 15);
-        var card = new Card();
+        Theme.add(welcome, title, 9);
+        Theme.add(welcome, hint, 12);
+        Theme.add(welcome, suggestions, 9);
+        Theme.add(welcome, suggestion, 12);
+        Theme.add(history, welcome, 0);
+        Theme.add(history, messages, 0);
+        Theme.add(history, responseContent, 0);
+        Theme.add(history, responseActions, 0);
+        Theme.add(history, review, 0);
+        Theme.add(history, examples, 0);
+        desk.add(history, track());
+        var spacer = new JPanel();
+        spacer.setOpaque(false);
+        var fill = track();
+        fill.gridy = 1;
+        fill.weighty = 1;
+        desk.add(spacer, fill);
+        scroll.setBorder(null);
+        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.getViewport().setBackground(PAPER);
+        scroll.getVerticalScrollBar().setUnitIncrement(22);
+        styleScrollPane(scroll);
+        add(scroll, BorderLayout.CENTER);
+
+        var card = new Card(SURFACE);
         var prompt = new JScrollPane(editor);
         prompt.setBorder(null);
         prompt.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         prompt.getViewport().setBackground(SURFACE);
         styleScrollPane(prompt);
         card.add(prompt, BorderLayout.CENTER);
-        var toolbar = row(SURFACE, FlowLayout.RIGHT);
-        toolbar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, EDGE));
-        toolbar.add(button("取消", false, event -> cancel.run()));
-        toolbar.add(local);
-        toolbar.add(primary);
+        var toolbar = new JPanel(new BorderLayout());
+        toolbar.setOpaque(false);
+        var options = row(SURFACE, FlowLayout.LEFT);
+        var more = moreButton(event -> showOptions((JButton) event.getSource()));
+        more.getAccessibleContext().setAccessibleName("更多汇入操作");
+        options.add(more);
+        options.add(agentMode);
+        toolbar.add(options, BorderLayout.WEST);
+        var send = row(SURFACE, FlowLayout.RIGHT);
+        send.add(local);
+        send.add(primary);
+        toolbar.add(send, BorderLayout.EAST);
         card.add(toolbar, BorderLayout.SOUTH);
-        Theme.add(composer, card, 10);
-        var tools = new JPanel(new BorderLayout());
-        tools.setOpaque(false);
-        shortcuts.setOpaque(false);
-        tools.add(shortcuts, BorderLayout.CENTER);
-        mode.setBorder(BorderFactory.createEmptyBorder(0, 5, 0, 3));
         agentMode.setOpaque(false);
         agentMode.setFont(font(12, false));
         agentMode.setForeground(MUTED);
-        agentMode.setFocusable(false);
-        agentMode.setVisible(false);
         agentMode.setToolTipText("向所配置的模型服务发送处理所需的事项摘要。");
         agentMode.addActionListener(event -> controls());
-        var modes = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        modes.setOpaque(false);
-        modes.add(agentMode);
-        modes.add(mode);
-        tools.add(modes, BorderLayout.EAST);
-        Theme.add(composer, tools, 5);
-        Theme.add(composer, hint, 4);
-        feedback.setForeground(ACCENT_TEXT);
-        Theme.add(composer, feedback, 4);
-        setup.add(button("配置模型", false, event -> configure.run()));
-        Theme.add(composer, setup, 0);
-        Theme.add(composer, suggestion, 0);
-        examples.setOpaque(false);
-        examples.setVisible(false);
-        Theme.add(composer, examples, 0);
-        feedback.setVisible(false);
-        setup.setVisible(false);
-        suggestion.setVisible(false);
-        review.setVisible(false);
-
-        desk.setBackground(PAPER);
-        scroll.setBorder(null);
-        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.getViewport().setBackground(PAPER);
-        scroll.getVerticalScrollBar().setUnitIncrement(22);
-        styleScrollPane(scroll);
-        scroll.getViewport().addComponentListener(new ComponentAdapter() {
-            @Override public void componentResized(ComponentEvent event) { arrange(); }
+        Theme.add(composer, card, 5);
+        Theme.add(composer, mode, 0);
+        var dock = new JPanel(new GridBagLayout());
+        dock.setBackground(PAPER);
+        dock.setBorder(BorderFactory.createEmptyBorder(5, 0, WorkbenchPages.SCROLL_CLEARANCE + 4, 0));
+        dock.add(composer, track());
+        add(dock, BorderLayout.SOUTH);
+        addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { fit(); }
         });
-        add(scroll, BorderLayout.CENTER);
+        scroll.getViewport().addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { fit(); }
+        });
         presentation(false);
-        arrange();
+        redraw();
     }
 
     Context context() { return context; }
@@ -186,42 +195,49 @@ final class IntakePage extends JPanel {
 
     void open(Context next, String display, String initial) {
         boolean same = context != null && context.key().equals(next.key());
-        boolean explicit = initial != null && !initial.isEmpty();
-        boolean replace = !same || explicit && !initial.equals(text());
-        if (replace) {
+        boolean explicit = initial != null && !initial.isEmpty() && (!same || !initial.equals(text()));
+        if (!same) {
             remember();
-            var value = explicit ? initial : drafts.getOrDefault(next.key(), next.general() ? InstructionPlan.INTAKE_EXAMPLE : "");
-            changing = true;
-            editor.setText(value);
-            editor.setCaretPosition(editor.getDocument().getLength());
-            changing = false;
+            var draft = drafts.get(next.key());
+            conversation = draft == null ? new IntakeConversation() : draft.conversation();
+            setText(draft == null ? next.general() ? InstructionPlan.INTAKE_EXAMPLE : "" : draft.text());
         }
-        if (replace || !Objects.equals(context, next)) {
+        if (explicit) setText(initial);
+        if (!same || explicit || !Objects.equals(context, next)) {
             revision++;
-            deferred = null;
+            active = null;
+            notice = "";
             clearReview();
-            feedback("", false);
+            responseActions.removeAll();
+            responseContent.removeAll();
         }
         context = next;
         title.setText(display);
         title.setToolTipText(next.general() ? null : display);
         editor.repaint();
         controls();
+        redraw();
+        followEnd();
     }
 
     private void remember() {
         if (context == null) return;
         drafts.remove(context.key());
-        drafts.put(context.key(), text());
+        drafts.put(context.key(), new Draft(text(), conversation));
         if (drafts.size() > 8) drafts.pollFirstEntry();
     }
 
     void guidance(String message, List<Shortcut> actions) {
+        this.shortcuts = List.copyOf(actions);
         hint(message);
-        shortcuts.removeAll();
-        for (var action : actions) shortcuts.add(button(action.label(), false, event -> action.action().run()));
-        shortcuts.revalidate();
-        shortcuts.repaint();
+        suggestions.removeAll();
+        if (context != null && context.general()) {
+            for (String example : List.of("这周还有哪些作业？", "看看汇入状态", "设置作业提醒")) {
+                suggestions.add(button(example, false, event -> fill(example.equals("设置作业提醒") ? "所有作业提前 24 小时提醒" : example)));
+            }
+        }
+        suggestions.setVisible(suggestions.getComponentCount() > 0);
+        suggestions.revalidate();
     }
 
     void hint(String message) {
@@ -233,7 +249,7 @@ final class IntakePage extends JPanel {
         suggestion.removeAll();
         suggestion.setVisible(message != null && InstructionPlan.readyForSuggestions(text()));
         if (message == null) return;
-        var summary = note();
+        var summary = note(12, MUTED);
         summary.setText(message);
         Theme.add(suggestion, summary, 3);
         var options = row(PAPER, FlowLayout.LEFT);
@@ -242,38 +258,55 @@ final class IntakePage extends JPanel {
         Theme.add(suggestion, options, 0);
     }
 
+    private void showOptions(JButton anchor) {
+        var menu = new JPopupMenu();
+        for (var shortcut : shortcuts) {
+            var item = new JMenuItem(shortcut.label());
+            item.putClientProperty("html.disable", true);
+            item.addActionListener(event -> shortcut.action().run());
+            menu.add(item);
+        }
+        var modelSettings = new JMenuItem("配置模型");
+        modelSettings.addActionListener(event -> configure.run());
+        menu.add(modelSettings);
+        menu.show(anchor, 0, -menu.getPreferredSize().height);
+    }
+
     void presentation(boolean configured) {
-        boolean newlyConfigured = configured && !this.configured;
         this.configured = configured;
         local.setVisible(configured);
         agentMode.setVisible(configured);
         if (!configured) agentMode.setSelected(false);
-        mode.setText(configured ? "模型已配置" : "本地处理可用");
-        if (newlyConfigured && setup.isVisible()) feedback("", false);
         controls();
     }
 
     void feedback(String message, boolean offerSetup) {
-        if (message == null) message = "暂时无法处理这条要求。";
-        feedback.setText(message);
-        feedback.setVisible(!message.isBlank());
-        setup.setVisible(offerSetup);
-        mode.setVisible(!offerSetup);
+        answer(message == null ? "暂时无法处理这条要求。" : message, offerSetup
+                ? List.of(new Shortcut("配置模型", configure)) : List.of());
     }
 
-    void answer(String message) {
-        String value = message == null ? "" : message;
-        feedback.setText(value);
-        feedback.setVisible(!value.isBlank());
-        setup.setVisible(false);
-        mode.setVisible(true);
-        arrange();
+    void answer(String message) { answer(message, List.of()); }
+
+    void answer(String message, List<Shortcut> actions) { answer(message, null, actions); }
+
+    void answer(String message, Component content, List<Shortcut> actions) {
+        if (message == null || message.isBlank()) return;
+        if (active == null) notice = message;
+        else conversation.reply(message);
+        responseActions.removeAll();
+        responseContent.removeAll();
+        if (content != null) Theme.add(responseContent, content, 6);
+        for (var action : actions) responseActions.add(button(action.label(), false, event -> action.action().run()));
+        redraw();
+        followEnd();
     }
 
     void busy(boolean active) {
         busy = active;
         editor.setEditable(!active);
         controls();
+        redraw();
+        if (active) followEnd();
     }
 
     void fill(String value) {
@@ -283,8 +316,10 @@ final class IntakePage extends JPanel {
     }
 
     void focusEditor() {
-        SwingUtilities.invokeLater(() -> { if (isShowing()) editor.requestFocusInWindow(); });
+        SwingUtilities.invokeLater(() -> { if (editor.isShowing()) editor.requestFocusInWindow(); });
     }
+
+    private Runnable deferred;
 
     void resume() {
         var ready = deferred;
@@ -300,138 +335,184 @@ final class IntakePage extends JPanel {
     }
 
     boolean current(Submission expected) {
-        return expected != null && expected.revision() == revision && Objects.equals(expected.context(), context);
+        return expected != null && expected == active && expected.revision() == revision && Objects.equals(expected.context(), context);
     }
 
     void review(Submission expected, String heading, Component evidence, Component recent, Runnable apply) {
         if (!current(expected)) return;
-        review.removeAll();
-        var card = new Card();
-        var header = new JPanel(new BorderLayout(8, 0));
-        header.setOpaque(false);
-        var caption = label("规则预览", 17, INK, true);
+        clearReview();
+        responseActions.removeAll();
+        responseContent.removeAll();
+        conversation.reply("已生成规则预览。");
+        var card = new Card(SURFACE);
+        var caption = label("规则预览", 15, INK, true);
         caption.setToolTipText(heading);
-        header.add(caption, BorderLayout.CENTER);
-        header.add(label("待确认", 11, ACCENT_TEXT, true), BorderLayout.EAST);
-        card.add(header, BorderLayout.NORTH);
+        card.add(caption, BorderLayout.NORTH);
         card.add(evidence, BorderLayout.CENTER);
         var actions = row(SURFACE, FlowLayout.RIGHT);
-        actions.add(button("继续调整", false, event -> { clearReview(); focusEditor(); }));
+        actions.add(button("继续调整", false, event -> {
+            clearReview();
+            fill(expected.text());
+        }));
         actions.add(button("应用规则", true, event -> { if (current(expected)) apply.run(); }));
         card.add(actions, BorderLayout.SOUTH);
-        Theme.add(review, card, 0);
+        Theme.add(review, card, 8);
         review.setVisible(true);
-        examples.removeAll();
         if (recent != null) examples.add(recent, BorderLayout.CENTER);
         examples.setVisible(recent != null);
-        feedback("", false);
-        arrange();
-        review.revalidate();
-        SwingUtilities.invokeLater(() -> { if (!sideBySide && review.isShowing()) review.scrollRectToVisible(new Rectangle(review.getSize())); });
+        redraw();
+        SwingUtilities.invokeLater(() -> review.scrollRectToVisible(new Rectangle(0, 0, review.getWidth(), Math.min(320, review.getHeight()))));
     }
 
     void applied(Submission expected, String message) {
         if (!current(expected)) return;
-        var active = context;
-        discard();
-        context = active;
-        controls();
-        feedback(message, false);
+        clearReview();
+        answer(message);
+        active = null;
+        focusEditor();
     }
 
     void staleReview(String message) {
         clearReview();
-        feedback(message, false);
+        answer(message);
     }
 
     void discard() {
-        if (context != null) drafts.remove(context.key());
-        changing = true;
-        editor.setText("");
-        changing = false;
+        if (context != null) {
+            setText("");
+            remember();
+        }
         context = null;
+        active = null;
         revision++;
         deferred = null;
         clearReview();
-        feedback("", false);
         controls();
+    }
+
+    private void setText(String value) {
+        changing = true;
+        editor.setText(value);
+        editor.setCaretPosition(editor.getDocument().getLength());
+        changing = false;
     }
 
     private void edited() {
         if (changing) return;
         revision++;
+        active = null;
         deferred = null;
         clearReview();
-        feedback("", false);
         if (!text().isBlank()) suggestion.setVisible(false);
         controls();
     }
 
     private void controls() {
         boolean enabled = !busy && context != null && !text().isBlank();
-        primary.setText(busy ? "处理中…" : !configured ? "本地处理" : agentMode.isSelected() ? "询问助手" : "继续");
-        mode.setText(!configured ? "本地处理可用" : agentMode.isSelected() ? "会向模型发送事项摘要" : "模型已配置");
+        primary.setText(busy ? "处理中…" : "发送");
+        mode.setText(!configured ? "本地处理" : agentMode.isSelected() ? "会向模型发送事项摘要" : "模型已配置");
         primary.setEnabled(enabled);
         local.setEnabled(enabled);
+        agentMode.setEnabled(!busy);
     }
 
     private void submit(boolean preferModel) {
         if (!primary.isEnabled()) return;
+        String message = text().strip();
+        int limit = context.target() == null ? 1000 : 200;
+        if (message.length() > limit) { feedback("请输入 1 至 " + limit + " 字的要求。", false); return; }
         clearReview();
-        feedback("", false);
-        boolean agent = preferModel && configured && agentMode.isSelected();
-        submit.accept(new Submission(context, text(), preferModel && configured, agent, revision));
+        responseActions.removeAll();
+        responseContent.removeAll();
+        notice = "";
+        conversation.send(message);
+        setText("");
+        active = new Submission(context, message, preferModel && configured, preferModel && configured && agentMode.isSelected(), ++revision);
+        controls();
+        redraw();
+        followEnd();
+        submit.accept(active);
     }
 
     private void clearReview() {
-        if (!review.isVisible()) return;
         review.removeAll();
         review.setVisible(false);
         examples.removeAll();
         examples.setVisible(false);
-        arrange();
-    }
-
-    private void arrange() {
-        int width = Math.max(300, scroll.getViewport().getWidth() - 60);
-        boolean split = review.isVisible() && width >= 920;
-        int reviewWidth = split ? Math.min(410, width / 2 - 12) : Math.min(720, width);
-        int composeWidth = split ? Math.min(700, width - reviewWidth - 20) : Math.min(720, width);
-        composer.width(composeWidth);
-        review.width(reviewWidth);
-        if (arranged && sideBySide == split) {
-            desk.revalidate();
-            desk.repaint();
-            return;
-        }
-        arranged = true;
-        sideBySide = split;
-        desk.removeAll();
-        var primary = new GridBagConstraints();
-        primary.gridx = 0;
-        primary.gridy = 0;
-        primary.anchor = GridBagConstraints.NORTH;
-        desk.add(composer, primary);
-        var trailing = new GridBagConstraints();
-        trailing.gridx = split ? 1 : 0;
-        trailing.gridy = split ? 0 : 1;
-        trailing.anchor = GridBagConstraints.NORTH;
-        trailing.insets = new Insets(split ? title.getPreferredSize().height + 15 : 15, split ? 20 : 0, 0, 0);
-        desk.add(review, trailing);
-        var filler = new GridBagConstraints();
-        filler.gridy = 2;
-        filler.weighty = 1;
-        var spacer = new JPanel();
-        spacer.setOpaque(false);
-        desk.add(spacer, filler);
         desk.revalidate();
         desk.repaint();
     }
 
-    private static JTextArea note() {
+    private void redraw() {
+        welcome.setVisible(conversation.isEmpty());
+        messages.removeAll();
+        for (var turn : conversation.turns()) {
+            Theme.add(messages, userBubble(turn.message()), 10);
+            if (!turn.reply().isEmpty()) Theme.add(messages, reply(turn.reply()), 18);
+        }
+        if (!notice.isBlank()) Theme.add(messages, reply(notice), 10);
+        if (busy) Theme.add(messages, label("正在处理…", 12, MUTED, false), 12);
+        desk.revalidate();
+        desk.repaint();
+    }
+
+    private Component userBubble(String text) {
+        var trailing = new JPanel(new BorderLayout());
+        trailing.setOpaque(false);
+        var bubble = new Card(RAIL);
+        bubble.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
+        var content = note(14, INK);
+        content.setText(text);
+        content.setLineWrap(false);
+        int unwrappedWidth = content.getPreferredSize().width + 12;
+        content.setLineWrap(true);
+        int limit = Math.max(150, Math.min(515, columnWidth * 3 / 4));
+        int width = Math.min(limit, Math.max(40, unwrappedWidth));
+        content.setSize(width, Short.MAX_VALUE);
+        content.setPreferredSize(new Dimension(width, content.getPreferredSize().height));
+        bubble.add(content);
+        trailing.add(bubble, BorderLayout.EAST);
+        return trailing;
+    }
+
+    private JTextArea reply(String text) {
+        var content = note(14, INK);
+        content.setText(text);
+        content.setFocusable(true);
+        content.setBorder(BorderFactory.createEmptyBorder(1, 2, 1, 2));
+        content.setSize(columnWidth - 4, Short.MAX_VALUE);
+        content.setMaximumSize(new Dimension(columnWidth, content.getPreferredSize().height));
+        return content;
+    }
+
+    private void fit() {
+        int available = scroll.getViewport().getWidth();
+        if (available <= 0) return;
+        int width = Math.max(250, Math.min(720, available - 44));
+        if (columnWidth == width) return;
+        columnWidth = width;
+        for (var column : List.of(history, composer)) column.revalidate();
+        redraw();
+        revalidate();
+    }
+
+    private void followEnd() {
+        SwingUtilities.invokeLater(() -> {
+            var vertical = scroll.getVerticalScrollBar();
+            vertical.setValue(vertical.getMaximum());
+        });
+    }
+
+    private static GridBagConstraints track() {
+        var layout = new GridBagConstraints();
+        layout.anchor = GridBagConstraints.NORTH;
+        return layout;
+    }
+
+    private static JTextArea note(int size, Color ink) {
         var view = new JTextArea();
-        view.setFont(font(12, false));
-        view.setForeground(MUTED);
+        view.setFont(font(size, false));
+        view.setForeground(ink);
         view.setOpaque(false);
         view.setEditable(false);
         view.setFocusable(false);
@@ -441,44 +522,42 @@ final class IntakePage extends JPanel {
         return view;
     }
 
+    private final class Column extends JPanel {
+        Column() {
+            setLayout(new javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS));
+            setBackground(PAPER);
+        }
+
+        @Override public Dimension getPreferredSize() {
+            return new Dimension(columnWidth, super.getPreferredSize().height);
+        }
+    }
+
     private static final class Card extends JPanel {
-        Card() {
-            super(new BorderLayout(0, 8));
+        private final Color color;
+        Card(Color color) {
+            super(new BorderLayout(0, 7));
+            this.color = color;
             setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(16, 18, 11, 18));
+            setBorder(BorderFactory.createEmptyBorder(11, 14, 9, 14));
         }
         @Override protected void paintComponent(Graphics canvas) {
             var g = (Graphics2D) canvas.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(SURFACE);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 18, 18);
+            g.setColor(color);
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), 17, 17);
             g.setColor(EDGE);
-            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 18, 18);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 17, 17);
             g.dispose();
             super.paintComponent(canvas);
-        }
-    }
-
-    private static final class WidthPanel extends JPanel {
-        private int width = 700;
-        WidthPanel() {
-            setLayout(new javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS));
-            setOpaque(false);
-        }
-        void width(int size) {
-            if (width == size) return;
-            width = size;
-            revalidate();
-        }
-        @Override public Dimension getPreferredSize() {
-            return new Dimension(width, super.getPreferredSize().height);
         }
     }
 
     private static final class Desk extends JPanel implements Scrollable {
         Desk() {
             super(new GridBagLayout());
-            setBorder(BorderFactory.createEmptyBorder(28, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
+            setBackground(PAPER);
+            setBorder(BorderFactory.createEmptyBorder(36, 0, 10, 0));
         }
         @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
