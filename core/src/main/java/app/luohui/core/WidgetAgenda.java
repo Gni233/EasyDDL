@@ -3,6 +3,8 @@ package app.luohui.core;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -51,6 +53,21 @@ public final class WidgetAgenda {
             if (rows.size() == ITEM_LIMIT) break;
         }
         return Collections.unmodifiableList(rows);
+    }
+
+    public static String countdown(List<Row> rows, long now, ZoneId zone) {
+        if (rows.isEmpty()) return "";
+        var deadline = rows.get(0).deadline();
+        Long at = deadline.exactTime();
+        if (at == null) {
+            long days = ChronoUnit.DAYS.between(Instant.ofEpochMilli(now).atZone(zone).toLocalDate(), deadline.day());
+            return days < 0 ? "" : days == 0 ? "今天" : days + "天";
+        }
+        if (at < now) return "";
+        long hours = TimeUnit.MILLISECONDS.toHours(at - now);
+        if (hours == 0) return "不到1小时";
+        if (hours < 24) return hours + "小时";
+        return hours / 24 + "天" + hours % 24 + "小时";
     }
 
     private static Row row(Candidate candidate, LocalDate today, long now, ZoneId zone) {

@@ -1,5 +1,6 @@
 package app.luohui.android;
 
+import app.luohui.core.AgentPrompt;
 import app.luohui.core.Intake;
 import app.luohui.core.IntakeConversation;
 import app.luohui.core.ChatGroups;
@@ -65,7 +66,6 @@ import app.luohui.core.ItemRules;
 import app.luohui.core.CourseRoster;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -194,7 +194,6 @@ public final class MainActivity extends Activity {
     private Timeline.Layout dateLayout;
     private int todayCellLeft = -1;
     private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
-    private ValueAnimator dateHeightAnimation;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private Map<String, String> openCourseActions = Map.of();
@@ -202,6 +201,7 @@ public final class MainActivity extends Activity {
     private CourseRoster itemRoster;
     private Button allDates;
     private Paper.PhoneNav sourceNav;
+    private Paper.PhoneNav activeNav;
     private Button queryReturnButton;
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
@@ -431,11 +431,6 @@ public final class MainActivity extends Activity {
                 if (entry != null) refreshDeadlineCard(entry, now, deadlineStatus(entry, point(entry)));
             }
             main.postDelayed(this, 60_000 - now % 60_000);
-        }
-    };
-    private final Runnable dateRowsRefresh = () -> {
-        if (dateLayout != null && dateScroll != null && !dateScroll.touching()) {
-            updateDateRows(dateScroll.getScrollX(), dateScroll.getWidth(), true);
         }
     };
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
@@ -694,7 +689,6 @@ public final class MainActivity extends Activity {
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
         courses.unobserve(courseStateChanged);
         main.removeCallbacks(courseAnswersChanged);
-        holdDateHeight();
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
@@ -817,8 +811,9 @@ public final class MainActivity extends Activity {
     }
 
     private void navigate() {
+        var previous = activeNav;
         render(false);
-        if (scroll.getVisibility() == View.VISIBLE && scroll.getChildCount() > 0) ui.reveal(scroll.getChildAt(0), 4);
+        if (activeNav != null && !activeNav.sameDestination(previous)) activeNav.arrive();
     }
 
     private AgendaPosition agendaPosition() {
@@ -894,6 +889,7 @@ public final class MainActivity extends Activity {
             }
         }
         sourceNav = null;
+        activeNav = null;
         bottomNavigation = null;
         nearestDeadline = null;
         detailDeadlineCard = null;
@@ -902,7 +898,6 @@ public final class MainActivity extends Activity {
         dateTail = null;
         dateLayout = null;
         dateBranchRightEdges = Map.of();
-        holdDateHeight();
 
         LinearLayout masthead = ui.row();
         masthead.setBackgroundColor(home ? ui.colors.paper() : ui.colors.surface());
@@ -991,10 +986,13 @@ public final class MainActivity extends Activity {
         if (openedId < 0 && recoveredView == null) {
             var navigation = ui.row();
             navigation.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(2));
-            ui.weight(navigation, ui.new PhoneNav("事项", R.drawable.nav_items, home, this::openItemsPage));
-            ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, intakeVisible, this::openIntakePage));
+            var itemsNav = ui.new PhoneNav("事项", R.drawable.nav_items, home, this::openItemsPage);
+            var intakeNav = ui.new PhoneNav("汇入", R.drawable.nav_intake, intakeVisible, this::openIntakePage);
+            ui.weight(navigation, itemsNav);
+            ui.weight(navigation, intakeNav);
             sourceNav = ui.new PhoneNav("来源", R.drawable.nav_sources, sourcesVisible, this::openSourcesPage);
             ui.weight(navigation, sourceNav);
+            activeNav = home ? itemsNav : intakeVisible ? intakeNav : sourcesVisible ? sourceNav : null;
             renderUpdateCount();
             var footer = ui.column();
             footer.setBackgroundColor(ui.colors.surface());
@@ -1267,9 +1265,6 @@ public final class MainActivity extends Activity {
     private void restoreCompletedListPosition(ScrollView target, CompletionAnchor anchor, int oldY) {
         root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                // The horizontal offset can change the date strip height during its first layout.
-                if (scroll == target && dateScroll != null && dateScroll.getVisibility() == View.VISIBLE
-                        && dateScroll.getHeight() != dateScroll.getLayoutParams().height) return false;
                 root.getViewTreeObserver().removeOnPreDrawListener(this);
                 if (scroll == target) {
                     View neighbor = timeline == null ? null : timeline.findViewWithTag(anchor.neighbor());
@@ -1304,8 +1299,7 @@ public final class MainActivity extends Activity {
         ui.add(body, summary, 0);
         LinearLayout axis = ui.row();
         axis.setPadding(0, ui.dp(3), 0, ui.dp(6));
-        dateScroll = new TimelineScrollView(this, this::todayScrollPosition, this::axisDayWidth, this::holdDateHeight,
-                this::scheduleDateRows, width -> {
+        dateScroll = new TimelineScrollView(this, this::todayScrollPosition, this::axisDayWidth, width -> {
                     if (dateTail != null && dateLayout != null) dateTail.getLayoutParams().width = dateLayout.tail(width, dateBranchRightEdges);
                 }, () -> {
                     if (pendingAxisPosition != null) pendingAxisPosition.run();
@@ -1315,13 +1309,6 @@ public final class MainActivity extends Activity {
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (dateScroll != view || pendingAxisPosition != null) return;
             axisScroll = x;
-            if (x != oldX) {
-                holdDateHeight();
-                scheduleDateRows();
-            }
-        });
-        dateScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (right - left != oldRight - oldLeft) scheduleDateRows();
         });
         dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip, new HorizontalScrollView.LayoutParams(-2, 0));
@@ -1337,10 +1324,8 @@ public final class MainActivity extends Activity {
         EditText search = field("搜索事项", query, 1);
         search.setSingleLine(true);
         search.setBackground(ui.fieldSurface(ui.colors.surface(), BUTTON_RADIUS));
-        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
-        search.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(ui.colors.muted()));
-        search.setCompoundDrawablePadding(ui.dp(SPACING_SMALL));
         search.setContentDescription("搜索事项");
+        search.setVisibility(query.isBlank() ? View.INVISIBLE : View.VISIBLE);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
@@ -1353,6 +1338,25 @@ public final class MainActivity extends Activity {
         search.setPaddingRelative(ui.dp(SPACING_MEDIUM), 0, ui.dp(SPACING_MEDIUM), 0);
         search.setMinimumHeight(ui.dp(48));
         ui.weight(toolbar, search);
+        var magnifier = new android.widget.ImageButton(this);
+        magnifier.setImageResource(R.drawable.ic_search);
+        magnifier.setColorFilter(ui.colors.muted());
+        magnifier.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, BUTTON_RADIUS));
+        magnifier.setContentDescription(query.isBlank() ? "搜索事项" : "关闭搜索");
+        magnifier.setOnClickListener(view -> {
+            var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+            if (search.getVisibility() == View.VISIBLE) {
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
+                search.setText("");
+                search.setVisibility(View.INVISIBLE);
+                magnifier.setContentDescription("搜索事项");
+            } else {
+                search.setVisibility(View.VISIBLE);
+                if (search.requestFocus() && keyboard != null) keyboard.showSoftInput(search, 0);
+                magnifier.setContentDescription("关闭搜索");
+            }
+        });
+        toolbar.addView(magnifier, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         addQueryReturn(toolbar);
     }
 
@@ -1542,23 +1546,6 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception unavailable) { main.post(() -> toast(instructionError(unavailable))); }
         });
-    }
-
-    private void showSourceFilter() {
-        Intake.Source[] sources = Intake.Source.values();
-        String[] names = new String[sources.length + 1];
-        names[0] = "全部来源";
-        for (int index = 0; index < sources.length; index++) names[index + 1] = sourceName(sources[index]);
-        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle("筛选来源")
-                .setSingleChoiceItems(names, source == null ? 0 : source.ordinal() + 1, (dialog, position) -> {
-                    dialog.dismiss();
-                    Intake.Source next = position == 0 ? null : sources[position - 1];
-                    if (next == source) return;
-                    source = next;
-                    axisScroll = -1;
-                    itemLimit = 60;
-                    render(true);
-                }).setNegativeButton("取消", null).show());
     }
 
     private void renderTimeline() {
@@ -1769,7 +1756,6 @@ public final class MainActivity extends Activity {
         boolean positionChanged = !newStrip && !days.equals(previousDays);
         var previousLayout = dateLayout;
         previousDays = days;
-        holdDateHeight();
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
@@ -1785,6 +1771,9 @@ public final class MainActivity extends Activity {
         var stripSize = dateStrip.getLayoutParams();
         stripSize.height = height;
         dateStrip.setLayoutParams(stripSize);
+        var viewportSize = dateScroll.getLayoutParams();
+        viewportSize.height = height;
+        dateScroll.setLayoutParams(viewportSize);
         int end = 0;
         for (Timeline.Slot slot : layout.slots()) {
             Timeline.Day day = slot.day();
@@ -1814,10 +1803,6 @@ public final class MainActivity extends Activity {
         }
         dateBranchRightEdges = Map.copyOf(branchRightEdges);
         TimelineScrollView view = dateScroll;
-        int widthHint = view.getWidth() > 0 ? view.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(36);
-        int initialOffset = oldX < 0 ? layout.scrollStart(widthHint, dayFilter == null) : positionChanged
-                ? layout.scrollAfterChange(previousLayout, oldX, widthHint, dayFilter == null) : oldX;
-        updateDateRows(initialOffset, widthHint, false);
         // The previous offset can only be applied after the new strip has an actual scroll range.
         pendingAxisPosition = () -> {
             int viewport = view.getWidth();
@@ -1827,7 +1812,6 @@ public final class MainActivity extends Activity {
             view.position(offset);
             axisScroll = view.getScrollX();
             pendingAxisPosition = null;
-            updateDateRows(axisScroll, viewport, false);
         };
     }
 
@@ -1846,61 +1830,11 @@ public final class MainActivity extends Activity {
         return Math.max(ui.dp(AXIS_DAY), ui.dp(AXIS_DOT + 7) + (int) Math.ceil(measure.measureText("12月28日")));
     }
 
-    private void scheduleDateRows() {
-        main.removeCallbacks(dateRowsRefresh);
-        if (dateScroll != null && !dateScroll.touching()) main.postDelayed(dateRowsRefresh, 160);
-    }
-
-    private void holdDateHeight() {
-        main.removeCallbacks(dateRowsRefresh);
-        if (dateHeightAnimation == null) return;
-        dateHeightAnimation.cancel();
-        dateHeightAnimation = null;
-    }
-
     private int todayScrollPosition() {
         var view = dateScroll;
         if (view == null || dateLayout == null || todayCellLeft < 0 || view.getWidth() <= 0) return -1;
         int centered = todayCellLeft + dateLayout.cellWidth() / 2 - view.getWidth() / 2;
         return Math.min(view.maxPosition(), Math.max(dateLayout.recentStart(), centered));
-    }
-
-    private void updateDateRows(int offset, int width, boolean animate) {
-        if (width <= 0 || dateScroll == null || dateLayout == null) return;
-        var view = dateScroll;
-        var strip = dateStrip;
-        var rows = dateLayout.visibleRows(offset, width, dateBranchRightEdges);
-        int rowHeight = axisRowHeight();
-        int height = ui.dp(48 + (rows.upperRows() + rows.lowerRows()) * rowHeight);
-        // Reveal only the rows visible in the viewport while keeping the horizontal coordinates stable.
-        float translation = ui.dp((rows.upperRows() - dateLayout.upperRows()) * rowHeight);
-        int priorHeight = view.getLayoutParams().height;
-        float priorTranslation = strip.getTranslationY();
-        if (height == priorHeight && translation == priorTranslation) return;
-        holdDateHeight();
-        if (!animate || !view.isLaidOut() || !ValueAnimator.areAnimatorsEnabled()) {
-            applyDateHeight(view, strip, height, translation);
-            return;
-        }
-        var animation = ValueAnimator.ofFloat(0f, 1f);
-        dateHeightAnimation = animation;
-        animation.setDuration(MOTION_MILLIS);
-        animation.setInterpolator(elapsed -> (float) app.luohui.core.VisualMetrics.revealProgress(elapsed));
-        animation.addUpdateListener(frame -> {
-            if (view != dateScroll || strip != dateStrip) return;
-            float fraction = (float) frame.getAnimatedValue();
-            applyDateHeight(view, strip, Math.round(priorHeight + (height - priorHeight) * fraction),
-                    priorTranslation + (translation - priorTranslation) * fraction);
-        });
-        animation.start();
-    }
-
-    private void applyDateHeight(TimelineScrollView view, FrameLayout strip, int height, float translation) {
-        strip.setTranslationY(translation);
-        var size = view.getLayoutParams();
-        if (size.height == height) return;
-        size.height = height;
-        view.setLayoutParams(size);
     }
 
     private void addAxisView(View view, int x, int y, int width, int height) {
@@ -2229,18 +2163,18 @@ public final class MainActivity extends Activity {
         } else if (assignmentPane == null && entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, ui.colors.muted(), false), 8);
         }
-        LinearLayout primaryRow = null;
         if (primary != null) {
-            primaryRow = ui.row();
+            var primaryRow = ui.row();
             ui.weight(primaryRow, primary);
             ui.add(body, primaryRow, 11);
         }
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
             if (work != null) {
-                addWorkSection(body, WorkBrief.Section.OVERVIEW, work.brief().displayOverview(entry.title()));
-                addWorkSection(body, WorkBrief.Section.PROMPTS, work.prompts());
-                addWorkAttachments(body, entry, work.brief());
+                var brief = work.brief();
+                addWorkSection(body, WorkBrief.Section.OVERVIEW, brief.displayOverview(entry.title()));
+                addWorkSection(body, WorkBrief.Section.PROMPTS, brief.displayPrompts());
+                addWorkAttachments(body, entry, brief);
             }
             if (missingAssignmentContent(entry)) {
                 ui.add(body, ui.text(assignmentContentLoading ? "正在读取作业正文…" : "暂未读到作业正文。",
@@ -2316,13 +2250,11 @@ public final class MainActivity extends Activity {
         more.setMinWidth(ui.dp(48));
         more.setMinimumWidth(ui.dp(48));
         var moreLayout = new LinearLayout.LayoutParams(-2, -2);
-        moreLayout.setMarginStart(ui.dp(8));
+        moreLayout.setMarginStart(completionAction == null ? 0 : ui.dp(8));
         actions.addView(more, moreLayout);
-        var lastActions = ui.column();
-        ui.add(lastActions, actions, 0);
-        ui.add(body, lastActions, 14);
         if (CourseAssignmentPane.supports(entry) && (entry.done() || entry.submitted())) addDraftArchive(body, entry);
-        return new DetailActions(primaryRow, primary, lastActions, actions, completionAction, more, addOriginals(body, entry));
+        ui.add(body, actions, 14);
+        return new DetailActions(primary, completionAction, more, addOriginals(body, entry));
     }
 
     private void addDraftArchive(LinearLayout body, InboxStore.Entry entry) {
@@ -2423,10 +2355,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class DetailActions {
-        private final LinearLayout primaryRow;
         private final Button primary;
-        private final LinearLayout lastActions;
-        private final LinearLayout actions;
         private final Button completion;
         private final Button more;
         private final Button disclosure;
@@ -2435,12 +2364,8 @@ public final class MainActivity extends Activity {
         private boolean compact;
         private boolean wide;
 
-        DetailActions(LinearLayout primaryRow, Button primary, LinearLayout lastActions, LinearLayout actions,
-                      Button completion, Button more, Button disclosure) {
-            this.primaryRow = primaryRow;
+        DetailActions(Button primary, Button completion, Button more, Button disclosure) {
             this.primary = primary;
-            this.lastActions = lastActions;
-            this.actions = actions;
             this.completion = completion;
             this.more = more;
             this.disclosure = disclosure;
@@ -2459,23 +2384,11 @@ public final class MainActivity extends Activity {
                     disclosure.setBackground(wide ? ui.touchSurface(android.graphics.Color.TRANSPARENT, 8) : originalBackground);
                 }
             }
-            boolean fits = wide && naturalWidth(more) + naturalWidth(completion) + naturalWidth(primary) <= contentWidth;
+            boolean fits = wide && Math.max(naturalWidth(primary), naturalWidth(more) + naturalWidth(completion)) <= contentWidth;
             if (compact == fits) return;
             compact = fits;
-            var focused = actions.findFocus();
-            if (primary != null) {
-                buttonWidth(primary);
-                ((ViewGroup) actions.getParent()).removeView(actions);
-                if (compact) {
-                    var layout = new LinearLayout.LayoutParams(-2, -2);
-                    layout.setMarginStart(ui.dp(8));
-                    primaryRow.addView(actions, layout);
-                } else ui.add(lastActions, actions, 0);
-                lastActions.setVisibility(compact ? View.GONE : View.VISIBLE);
-            }
+            if (primary != null) buttonWidth(primary);
             if (completion != null) buttonWidth(completion);
-            ((LinearLayout.LayoutParams) more.getLayoutParams()).setMarginStart(compact && completion == null ? 0 : ui.dp(8));
-            if (focused != null) focused.requestFocus();
         }
 
         private void buttonWidth(Button button) {
@@ -2529,12 +2442,15 @@ public final class MainActivity extends Activity {
 
     private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var heading = ui.text(section.label, SECTION_SIZE, ui.colors.ink(), true);
-        heading.setTag(section);
-        ui.add(body, heading, SPACING_LARGE);
-        var content = ui.text(text, BODY_SIZE, ui.colors.ink(), false);
+        var content = ui.text(text, BODY_SIZE, ui.colors.body(), false);
         content.setTextIsSelectable(true);
-        ui.add(body, content, 4);
+        if (section == WorkBrief.Section.PROMPTS) content.setTag(section);
+        else {
+            var heading = ui.text(section.label, SECTION_SIZE, ui.colors.ink(), true);
+            heading.setTag(section);
+            ui.add(body, heading, SPACING_LARGE);
+        }
+        ui.add(body, content, section == WorkBrief.Section.PROMPTS ? SPACING_SMALL : 4);
     }
 
     private Button addOriginals(LinearLayout body, InboxStore.Entry entry) {
@@ -2573,7 +2489,7 @@ public final class MainActivity extends Activity {
             String origin = evidence.context().isEmpty() ? label : label + " · " + evidence.context();
             ui.add(card, ui.text(origin, 13, ui.colors.accentText(), true), 0);
             ui.add(card, ui.text(Reminders.date(evidence.timestamp()), 12, ui.colors.muted(), false), 3);
-            TextView quote = ui.text(evidence.body(), 14, ui.colors.ink(), false);
+            TextView quote = ui.text(evidence.body(), 14, ui.colors.body(), false);
             quote.setTextIsSelectable(true);
             ui.add(card, quote, 7);
             if (evidence.link() != null && !evidence.link().equals(entry.link())) {
@@ -2712,14 +2628,11 @@ public final class MainActivity extends Activity {
                 CAPTION_SIZE, ui.colors.muted(), false), 4);
         ui.add(provider, ui.actionRow(ui.button("配置兼容模型", false, this::configureModel),
                 ui.quietButton(ModelUsage.LABEL, this::showModelUsage)), SPACING_SMALL);
+        ui.add(provider, ui.actionRow(ui.quietButton(AgentPrompt.LABEL, this::editAgentPrompt)), 3);
         ui.add(modelsSection, provider, SPACING_SMALL);
 
-        ui.add(body, settingsHeading("工具与示例", 17), SPACING_LARGE);
+        ui.add(body, settingsHeading("示例数据", 17), SPACING_LARGE);
         var tools = ui.panel(ui.colors.surface());
-        ui.add(tools, ui.actionRow(ui.quietButton("导入文字或链接", () -> importDialog("", "")),
-                ui.quietButton("按来源查看", this::showSourceFilter)), 0);
-        ui.line(tools, SPACING_SMALL);
-        ui.add(tools, settingsHeading("示例数据", BODY_SIZE), SPACING_MEDIUM);
         ui.add(tools, ui.actionRow(ui.button("体验示例", false, this::loadDemo), ui.quietButton("清除示例", () -> {
             store.deleteDemo();
             toast("示例已清除");
@@ -2771,6 +2684,35 @@ public final class MainActivity extends Activity {
         }
         ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle(ModelUsage.LABEL).setView(scrollDialog(content))
                 .setPositiveButton("关闭", null).show());
+    }
+
+    private void editAgentPrompt() {
+        String defaults = AgentPrompt.ANDROID;
+        var directory = getFilesDir().toPath();
+        String current;
+        try { current = AgentPrompt.read(directory, defaults); }
+        catch (java.io.IOException unavailable) { toast("无法读取提示词。"); return; }
+        var form = dialogContent();
+        var editor = field(AgentPrompt.LABEL, current, 7);
+        editor.setMaxLines(12);
+        editor.setSelection(0);
+        ui.add(form, ui.text(AgentPrompt.HINT, CAPTION_SIZE, ui.colors.muted(), false), 0);
+        ui.add(form, editor, SPACING_SMALL);
+        var dialog = new AlertDialog.Builder(this).setTitle(AgentPrompt.LABEL).setView(scrollDialog(form))
+                .setNegativeButton("取消", null).setNeutralButton(AgentPrompt.RESET, null)
+                .setPositiveButton("保存", null).show();
+        ui.styleSettingsDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            editor.setText(defaults);
+            editor.setSelection(0);
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                AgentPrompt.save(directory, editor.getText().toString(), defaults);
+                dialog.dismiss();
+            } catch (IllegalArgumentException invalid) { editor.setError(invalid.getMessage()); }
+            catch (java.io.IOException unavailable) { editor.setError("无法保存提示词。"); }
+        });
     }
 
     private void addUsagePeriod(LinearLayout content, String period, ModelUsage.Summary usage) {
@@ -3047,7 +2989,7 @@ public final class MainActivity extends Activity {
         var row = ui.row();
         row.setGravity(sent ? Gravity.END : Gravity.START);
         var colors = ui.colors;
-        var bubble = ui.text(text, BODY_SIZE, colors.ink(), false);
+        var bubble = ui.text(text, BODY_SIZE, colors.body(), false);
         bubble.setBackground(ui.shape(sent ? colors.rail() : colors.surface(), sent ? colors.rail() : colors.edge(), COMPOSER_RADIUS));
         bubble.setPadding(ui.dp(SPACING_MEDIUM), ui.dp(9), ui.dp(SPACING_MEDIUM), ui.dp(9));
         int screenWidth = getResources().getConfiguration().screenWidthDp;
@@ -3081,12 +3023,12 @@ public final class MainActivity extends Activity {
         boolean configured = !model.configuration().url().isEmpty();
         var controls = ui.row();
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.addView(moreButton("更多汇入操作", menu -> intakeOptions(menu, input)));
+        controls.addView(moreButton("更多汇入操作", this::intakeOptions));
         if (!configured) intakeUseModel = false;
         var send = ui.button(busy ? "处理中…" : intakeUseModel ? "发送" : "处理", true,
                 () -> submitIntake(input, intakeUseModel));
         if (configured) {
-            var useModel = check("使用模型", intakeUseModel);
+            var useModel = check("启用Agent", intakeUseModel);
             useModel.setEnabled(!busy);
             useModel.setOnCheckedChangeListener((button, checked) -> {
                 intakeUseModel = checked;
@@ -3124,14 +3066,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void intakeOptions(PopupMenu menu, EditText input) {
-        menu.getMenu().add("事项规则").setOnMenuItemClickListener(item -> {
-            String current = input.getText().toString();
-            String prefixed = InstructionPlan.withItemsPrefix(current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
-            if (prefixed.length() > 1000) input.setError("这段要求已达到长度上限。");
-            else fillIntake(prefixed);
-            return true;
-        });
+    private void intakeOptions(PopupMenu menu) {
         menu.getMenu().add("记忆").setOnMenuItemClickListener(item -> { instructionMemory(() -> render(true)); return true; });
         menu.getMenu().add("填入示例").setOnMenuItemClickListener(item -> { fillIntake(InstructionPlan.INTAKE_EXAMPLE); return true; });
         menu.getMenu().add("导入文字或链接").setOnMenuItemClickListener(item -> {
@@ -3315,17 +3250,6 @@ public final class MainActivity extends Activity {
                     "可直接说「汇入钉钉的审批通知」。复杂范围由模型协助理解。";
             var hint = ui.text(discussed != null ? AgendaItemQuery.DISCUSSION_HINT : openedItem() != null ? AgendaItemQuery.HINT : idleHint,
                     12, ui.colors.muted(), false);
-            var itemHint = ui.button("事项规则", false, () -> {
-                String current = input.getText().toString();
-                String text = InstructionPlan.withItemsPrefix(current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
-                if (text.length() > 1000) { input.setError("这段要求已达到长度上限。"); return; }
-                input.setText(text);
-                input.setSelection(input.length());
-                input.requestFocus();
-                hint.setText(AppNotice.itemRuleExample(preferences.appNotices()));
-            });
-            itemHint.setContentDescription("汇入 · 事项规则");
-            options.addView(itemHint);
             var resume = discussed == null ? null : ui.button(AgendaItemQuery.resumeLabel(title(discussed)), false, view -> {
                 if (!previous.equals(preferences.recentlyDiscussed()) || discussedItem(previous) == null) {
                     view.setVisibility(View.GONE);

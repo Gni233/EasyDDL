@@ -1,5 +1,6 @@
 package app.luohui.windows;
 
+import app.luohui.core.AgentPrompt;
 import app.luohui.core.Intake;
 import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
@@ -148,8 +149,6 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JPopupMenu;
-import javax.swing.JMenuItem;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -220,6 +219,7 @@ public final class Workbench {
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
     };
     private final SearchField search = new SearchField();
+    private final JButton searchToggle = searchButton();
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
@@ -245,16 +245,11 @@ public final class Workbench {
     private Map<String, String> previousAxisCourseActions = Map.of();
     private JButton todayNode;
     private LocalDate previousTimelineToday;
-    private Timeline.Rows dateRows;
-    private final TimelineHeightMotion dateHeightMotion = new TimelineHeightMotion(this::applyDateHeight);
-    private Integer dateAxisTarget;
+    private final Theme.WheelFocus agendaWheel = new Theme.WheelFocus();
     private int datePulseX = -1;
     private boolean rapidDatePulse;
     private long datePulseStart;
     private final Timer datePulse = new Timer(15, event -> tickDatePulse());
-    private final Timer dateRowsRefresh = new Timer(65, event -> {
-        if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition(), true);
-    });
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
     private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
@@ -490,6 +485,7 @@ public final class Workbench {
                 inlineAssignment.showing(workspace.is(WorkbenchPages.Page.AGENDA));
         });
         watchGitHubReturn(frame);
+        agendaWheel.watch(frame);
         frame.setIconImages(windowIcons());
         frame.setSize(1190, 760);
         frame.setMinimumSize(new Dimension(840, 575));
@@ -500,7 +496,7 @@ public final class Workbench {
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
         frame.getRootPane().registerKeyboardAction(event -> {
             showAgendaPage();
-            search.requestFocusInWindow();
+            if (workspace.is(WorkbenchPages.Page.AGENDA) && inboxActions.isShowing()) setSearchVisible(true);
         }, KeyStroke.getKeyStroke(KeyEvent.VK_F,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
     }
@@ -537,6 +533,7 @@ public final class Workbench {
             if (!inlineAssignment.confirmLeave()) return;
             inlineAssignment.showing(false);
         }
+        agendaWheel.clear();
         workspace.show(page, body);
         if (page == WorkbenchPages.Page.AGENDA) inlineAssignment.showing(true);
     }
@@ -576,26 +573,6 @@ public final class Workbench {
         var services = view.group(SettingsView.Group.SERVICES);
         add(general, appearanceSettings(), SPACING_SMALL);
         add(general, desktopCardSettings(), SPACING_SMALL);
-        var agenda = settingsCard("事项");
-        var sources = SettingsView.actions(SURFACE, FlowLayout.LEFT);
-        sources.add(label("按来源查看", 13, INK, false));
-        var channels = Channel.values();
-        var scope = new JComboBox<String>();
-        SettingsView.styleCombo(scope);
-        scope.getAccessibleContext().setAccessibleName("按来源查看事项");
-        scope.addItem("全部来源");
-        for (Channel value : channels) scope.addItem(value.label);
-        scope.setSelectedIndex(channel == null ? 0 : channel.ordinal() + 1);
-        scope.addActionListener(event -> {
-            int index = scope.getSelectedIndex();
-            updateReview = null;
-            channel = index <= 0 ? null : channels[index - 1];
-            render(selected);
-        });
-        sources.add(scope);
-        sources.add(button("导入文字或链接", false, event -> importText()));
-        add(agenda, sources, 0);
-        add(general, agenda, SPACING_SMALL);
         var examples = settingsCard("示例数据");
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));
@@ -686,6 +663,7 @@ public final class Workbench {
         var tools = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         tools.add(button("配置模型", false, event -> configureModel(settingsWindow)));
         tools.add(button(ModelUsage.LABEL, false, event -> showModelUsage(settingsWindow)));
+        tools.add(button(AgentPrompt.LABEL, false, event -> editAgentPrompt()));
         add(toolsCard, tools, 0);
         add(services, toolsCard, 0);
         return view;
@@ -730,7 +708,7 @@ public final class Workbench {
     }
 
     private JPanel desktopCardSettings() {
-        var card = settingsCard("桌面卡片");
+        var card = settingsCard(DesktopDeadlineCard.TITLE);
         var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         desktopCardToggle = button("", false, event -> desktopDeadlineCard.toggle());
         desktopCardPin = new JCheckBox("尝试固定到桌面");
@@ -749,7 +727,7 @@ public final class Workbench {
     private void updateDesktopCardSettings() {
         if (desktopCardToggle == null) return;
         boolean enabled = desktopDeadlineCard.enabled();
-        desktopCardToggle.setText(enabled ? "收起桌面卡片" : "添加桌面卡片");
+        desktopCardToggle.setText(enabled ? "关闭卡片" : "添加到桌面");
         desktopCardPin.setSelected(desktopDeadlineCard.pin());
         desktopCardPin.setEnabled(enabled);
         String message = desktopDeadlineCard.message();
@@ -766,6 +744,39 @@ public final class Workbench {
         SettingsView.dialog(owner, ModelUsage.LABEL, form, -1, "关闭");
     }
 
+    private void editAgentPrompt() {
+        var form = SettingsView.form();
+        try {
+            String defaults = AgentPrompt.WINDOWS;
+            var editor = area(AgentPrompt.read(inbox.directory(), defaults), 13);
+            editor.setColumns(38);
+            editor.setCaretPosition(0);
+            editor.getAccessibleContext().setAccessibleName(AgentPrompt.LABEL);
+            SettingsView.styleField(editor);
+            add(form, wrapped(AgentPrompt.HINT, SURFACE), SPACING_SMALL);
+            add(form, scroll(editor), SPACING_SMALL);
+            var actions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+            actions.add(quietButton(AgentPrompt.RESET, event -> {
+                editor.setText(defaults);
+                editor.setCaretPosition(0);
+                editor.requestFocusInWindow();
+            }));
+            add(form, actions, 0);
+            while (SettingsView.dialog(settingsWindow, AgentPrompt.LABEL, form, 1, "取消", "保存") == 1) {
+                try {
+                    AgentPrompt.save(inbox.directory(), editor.getText(), defaults);
+                    return;
+                } catch (IllegalArgumentException invalid) {
+                    JOptionPane.showMessageDialog(settingsWindow, invalid.getMessage());
+                } catch (IOException unavailable) {
+                    JOptionPane.showMessageDialog(settingsWindow, "无法保存提示词，请检查应用数据目录。");
+                }
+            }
+        } catch (IOException unavailable) {
+            JOptionPane.showMessageDialog(settingsWindow, "无法读取提示词。");
+        }
+    }
+
     private static JPanel settingsCard(String title) {
         return SettingsView.card(title);
     }
@@ -779,11 +790,9 @@ public final class Workbench {
         JPanel top = panel(PAPER);
         top.setLayout(new BorderLayout() {
             @Override public void layoutContainer(Container target) {
-                var left = getLayoutComponent(WEST);
                 var right = getLayoutComponent(EAST);
-                if (inboxActions.isVisible() && left != null && right != null) {
-                    int leftWidth = left.isVisible() ? left.getPreferredSize().width : 0;
-                    int other = leftWidth + right.getPreferredSize().width - search.getPreferredSize().width;
+                if (inboxActions.isVisible() && search.isVisible() && right != null) {
+                    int other = right.getPreferredSize().width - search.getPreferredSize().width;
                     search.fitWidth(target.getWidth() - other - 8);
                 }
                 super.layoutContainer(target);
@@ -797,7 +806,11 @@ public final class Workbench {
         add(context, status, 0);
         top.add(context, BorderLayout.CENTER);
         JPanel actions = inboxActions;
+        search.setVisible(false);
         actions.add(search);
+        actions.add(searchToggle);
+        search.registerKeyboardAction(event -> setSearchVisible(false), KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                JComponent.WHEN_FOCUSED);
         queryReturnButton.setVisible(false);
         actions.add(queryReturnButton);
         actions.add(checkAllButton);
@@ -842,17 +855,8 @@ public final class Workbench {
         }
         dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
         dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
-        dateRowsRefresh.setRepeats(false);
-        dateScroll.getHorizontalScrollBar().addAdjustmentListener(new java.awt.event.AdjustmentListener() {
-            private int offset;
-            @Override public void adjustmentValueChanged(java.awt.event.AdjustmentEvent event) {
-                if (offset == event.getValue()) return;
-                offset = event.getValue();
-                dateRowsRefresh.restart();
-            }
-        });
         styleScrollPane(dateScroll);
-        installWheelNavigation(dateScroll, true, this::todayOffset, this::dateArrived);
+        installWheelNavigation(dateScroll, true, this::todayOffset, this::dateArrived, agendaWheel);
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
@@ -863,7 +867,6 @@ public final class Workbench {
                 if (width == dateScroll.getViewport().getWidth()) return;
                 width = dateScroll.getViewport().getWidth();
                 resizeTimelineTail();
-                dateRowsRefresh.restart();
             }
         });
         dateAxis.add(dateScroll, BorderLayout.CENTER);
@@ -925,7 +928,7 @@ public final class Workbench {
         list.addMouseListener(rowPointer);
         list.addMouseMotionListener(rowPointer);
         JScrollPane detailScroll = scroll(details);
-        installWheelNavigation(detailScroll, false);
+        installWheelNavigation(detailScroll, agendaWheel);
         detailScroll.setBorder(null);
         detailScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         detailScroll.getViewport().setBackground(SURFACE);
@@ -942,7 +945,7 @@ public final class Workbench {
             }
         });
         JScrollPane timeline = scroll(list);
-        installWheelNavigation(timeline, false);
+        installWheelNavigation(timeline, agendaWheel);
         timeline.setBorder(null);
         timeline.setBackground(PAPER);
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
@@ -1105,7 +1108,6 @@ public final class Workbench {
             if (!frame.isDisplayable() || recoveredView != expectedRecovery || updateReview != expectedReview
                     || !java.util.Objects.equals(dayFilter, expectedDay) || channel != expectedChannel
                     || selected != expectedItem || !search.getText().equals(expectedSearch)) return;
-            if (dateLayout != null) updateDateRows(previous.axis().x, null, false);
             restoreViewport(dateScroll.getViewport(), previous.axis());
             restoreViewport((javax.swing.JViewport) list.getParent(), previous.list());
             restoreViewport((javax.swing.JViewport) details.getParent(), previous.detail());
@@ -1502,8 +1504,6 @@ public final class Workbench {
         dateTail = null;
         dateLayout = null;
         dateBranchRightEdges = Map.of();
-        dateRows = null;
-        dateHeightMotion.stop();
         datePulse.stop();
         datePulseX = -1;
         if (days.isEmpty()) {
@@ -1514,6 +1514,7 @@ public final class Workbench {
             var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, DateCell.WIDTH);
             int axisY = 24 + layout.upperRows() * DateCell.ROW;
             int height = axisY + 24 + layout.lowerRows() * DateCell.ROW;
+            dateHeight = height + 17;
             int end = 0;
             for (Timeline.Slot slot : layout.slots()) {
                 Timeline.Day day = slot.day();
@@ -1542,9 +1543,7 @@ public final class Workbench {
                 }
             }
             dateBranchRightEdges = Map.copyOf(rightEdges);
-            int viewport = dateViewportWidth();
-            int initialOffset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll, viewport, dayFilter == null) : scroll;
-            updateDateRows(initialOffset, previousAxis, false);
+            resizeTimelineTail();
             SwingUtilities.invokeLater(() -> {
                 if (dateLayout != layout) return;
                 resizeTimelineTail();
@@ -1552,8 +1551,7 @@ public final class Workbench {
                 int offset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll,
                         dateScroll.getViewport().getWidth(), dayFilter == null) : scroll;
                 dateScroll.getHorizontalScrollBar().setValue(offset);
-                updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), previousAxis, false);
-                if (previousAxis == null) alignDateAxis(null);
+                alignDateAxis(previousAxis);
             });
         }
         dateStrip.revalidate();
@@ -1573,43 +1571,18 @@ public final class Workbench {
         var focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
         boolean focusOnAxis = focus == dateScroll
                 || focus != null && SwingUtilities.isDescendingFrom(focus, dateScroll);
-        var previousAxis = axisPosition();
-        var bar = dateScroll.getHorizontalScrollBar();
-        bar.setValue(target);
-        updateDateRows(bar.getValue(), previousAxis, true);
+        dateScroll.getHorizontalScrollBar().setValue(target);
         if (focusOnAxis && (!todayNode.isEnabled() || !todayNode.requestFocusInWindow())) dateScroll.requestFocusInWindow();
     }
 
     private Integer axisPosition() {
-        return dateRows == null ? null : 24 + dateHeightMotion.height().above() - dateScroll.getViewport().getViewPosition().y;
-    }
-
-    private int dateViewportWidth() {
-        // A vertical scrollbar may appear after the height changes. Use the same width across that change.
-        int width = dateScroll.getWidth() - dateScroll.getInsets().left - dateScroll.getInsets().right;
-        return width > 0 ? width : frame.getWidth() - 32;
-    }
-
-    private void updateDateRows(int offset, Integer previousAxis, boolean animate) {
-        var rows = dateLayout.visibleRows(offset, dateViewportWidth(), dateBranchRightEdges);
-        if (rows.equals(dateRows)) return;
-        dateRows = rows;
-        dateAxisTarget = previousAxis;
-        dateHeightMotion.moveTo(new TimelineHeightMotion.Height(rows.upperRows() * DateCell.ROW,
-                rows.lowerRows() * DateCell.ROW), animate && dateScroll.isShowing() && motionEnabled());
-    }
-
-    private void applyDateHeight(TimelineHeightMotion.Height height) {
-        if (dateLayout == null) return;
-        dateHeight = 65 + height.above() + height.below();
-        resizeTimeline();
-        resizeTimelineTail();
-        alignDateAxis(dateAxisTarget);
+        return dateLayout == null ? null : 24 + dateLayout.upperRows() * DateCell.ROW
+                - dateScroll.getViewport().getViewPosition().y;
     }
 
     private void alignDateAxis(Integer previousAxis) {
         var viewport = dateScroll.getViewport();
-        int axisY = 24 + dateHeightMotion.height().above();
+        int axisY = 24 + dateLayout.upperRows() * DateCell.ROW;
         int target = previousAxis == null ? viewport.getHeight() * 2 / 3 : previousAxis;
         if (viewport.getHeight() > 0) restoreViewport(viewport, new Point(viewport.getViewPosition().x, Math.max(0, axisY - target)));
     }
@@ -1623,13 +1596,12 @@ public final class Workbench {
     }
 
     private void resizeTimelineTail() {
-        if (dateTail == null || dateRows == null) return;
+        if (dateTail == null || dateLayout == null) return;
         int width = dateLayout.tail(dateScroll.getViewport().getWidth(), dateBranchRightEdges);
         int height = dateTail.getHeight();
-        int hiddenAbove = dateLayout.upperRows() * DateCell.ROW - dateHeightMotion.height().above();
         dateTail.setSize(width, height);
-        dateStrip.setBounds(0, -hiddenAbove, dateLayout.width() + width, height);
-        var size = new Dimension(dateStrip.getWidth(), dateHeight - 17);
+        dateStrip.setBounds(0, 0, dateLayout.width() + width, height);
+        var size = dateStrip.getSize();
         if (!dateSlice.getPreferredSize().equals(size)) {
             dateSlice.setPreferredSize(size);
             if (dateScroll.getViewport().getWidth() > 0) dateScroll.getViewport().setViewSize(size);
@@ -1663,9 +1635,15 @@ public final class Workbench {
         return Math.min(1, (System.nanoTime() - datePulseStart) / (rapidDatePulse ? 110_000_000.0 : 210_000_000.0));
     }
 
+    private float dateLabelScale(int marker) {
+        if (datePulseX != marker || !motionEnabled()) return 1f;
+        double pulse = Math.sin(Math.PI * datePulseProgress());
+        return 1f + (float) ((rapidDatePulse ? .07 : .15) * pulse);
+    }
+
     private void repaintDatePulse() {
         if (dateLayout == null || datePulseX < 0) return;
-        dateStrip.repaint(datePulseX - 20, 24 + dateLayout.upperRows() * DateCell.ROW - 20, 40, 40);
+        dateStrip.repaint(datePulseX - 20, 24 + dateLayout.upperRows() * DateCell.ROW - 24, DateCell.WIDTH + 20, 44);
     }
 
     private void paintDatePulse(Graphics canvas) {
@@ -1753,7 +1731,7 @@ public final class Workbench {
                 graphics.setColor(on ? SELECTED : RAIL);
                 graphics.fillRoundRect(4, 2, getWidth() - 8, getHeight() - 4, arc, arc);
                 if (focus) {
-                    graphics.setColor(ACCENT_TEXT);
+                    graphics.setColor(MUTED);
                     graphics.drawRoundRect(4, 2, getWidth() - 9, getHeight() - 5, arc, arc);
                 }
                 graphics.dispose();
@@ -1768,7 +1746,7 @@ public final class Workbench {
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
         if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
-        add(meta, label(fullTitle, SECTION_SIZE, INK, on), 2);
+        add(meta, label(fullTitle, SECTION_SIZE, on ? INK : BODY, on), 2);
         var deadline = displayedDeadline(item);
         if (deadline != null) {
             var timing = DeadlinePresentation.row(deadline, now, zone, stateColor == Timeline.DeadlineStatus.URGENT);
@@ -1901,33 +1879,31 @@ public final class Workbench {
             if (item.sample() && !item.amended() && item.title().contains("多元函数")) {
                 actions.add(button("模拟收到延期", false, event -> changeSample()));
             }
-            if (!item.general().status().sourceClosed() && !item.submitted()) actions.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            for (Component button : actions.getComponents()) button.setFont(font(CAPTION_SIZE, false));
+            if (actions.getComponentCount() != 0) add(pane, actions, SPACING_LARGE);
+            var management = detailActions();
+            if (!item.general().status().sourceClosed() && !item.submitted()) {
+                management.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+            }
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
-                var menu = new JPopupMenu();
+                var menu = roundedMenu();
                 if (!item.done() && !item.submitted() && DeadlineEdit.eligible(item.kind(), item.general())) {
-                    var correction = new JMenuItem("校正截止时间");
-                    correction.addActionListener(choice -> {
+                    menu.add(menuAction("校正截止时间", choice -> {
                         var target = inbox.deadlineTarget(item.id());
                         if (target != null) draft(target);
                         else error(AgendaSelection.STALE);
-                    });
-                    menu.add(correction);
+                    }));
                 }
-                var remove = new JMenuItem("删除事项");
                 if (courseAssignment && !item.sample()) {
-                    var independent = new JMenuItem("在独立作答窗口打开");
-                    independent.addActionListener(choice -> openWork(item.id(), item.link()));
-                    menu.add(independent);
+                    menu.add(menuAction("在独立作答窗口打开", choice -> openWork(item.id(), item.link())));
                 }
-                remove.addActionListener(choice -> delete(item));
-                menu.add(remove);
-                menu.show(anchor, 0, anchor.getHeight());
+                menu.add(menuAction("删除事项", choice -> delete(item)));
+                menu.show(anchor, 0, anchor.getHeight() + 4);
             });
             more.getAccessibleContext().setAccessibleName("更多事项操作");
-            actions.add(more);
-            for (Component button : actions.getComponents()) button.setFont(font(CAPTION_SIZE, false));
-            add(pane, actions, SPACING_LARGE);
+            management.add(more);
+            for (Component button : management.getComponents()) button.setFont(font(CAPTION_SIZE, false));
             if (item.kind() == Kind.HOMEWORK) addWorkDetail(pane, item);
             if (missingWorkContent(item)) {
                 add(pane, label(workContentRead == null ? "暂未读到作业正文。" : "正在读取作业正文…", 12, MUTED, false), 6);
@@ -1942,6 +1918,7 @@ public final class Workbench {
                 var archive = inlineAssignment.archivedDraft(item.link());
                 if (archive != null) add(pane, archive, 8);
             }
+            add(pane, management, SPACING_MEDIUM);
             addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);
@@ -2108,7 +2085,7 @@ public final class Workbench {
         if (work == null) return;
         var brief = work.brief();
         addWorkSection(pane, WorkBrief.Section.OVERVIEW, brief.displayOverview(item.title()));
-        addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
+        addWorkSection(pane, WorkBrief.Section.PROMPTS, brief.displayPrompts());
         for (var image : brief.images()) {
             add(pane, courseMedia.image(image, () -> inlineAssignment.preview("作业图片", image.href())), 6);
         }
@@ -2219,11 +2196,14 @@ public final class Workbench {
 
     private void addWorkSection(JPanel pane, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var heading = label(section.label, SECTION_SIZE, INK, true);
-        workSections.put(section, heading);
-        add(pane, heading, SPACING_SMALL);
         var paragraph = wrapped(text, SURFACE);
         paragraph.setFont(font(BODY_SIZE, false));
+        if (section == WorkBrief.Section.PROMPTS) workSections.put(section, paragraph);
+        else {
+            var heading = label(section.label, SECTION_SIZE, INK, true);
+            workSections.put(section, heading);
+            add(pane, heading, SPACING_SMALL);
+        }
         add(pane, paragraph, SPACING_LARGE);
     }
 
@@ -2475,16 +2455,6 @@ public final class Workbench {
         var previous = inbox.recentlyDiscussed();
         var discussed = discussedItem(previous);
         var tools = new ArrayList<IntakePage.Shortcut>();
-        tools.add(new IntakePage.Shortcut("事项规则", () -> {
-            String current = intakePage.text();
-            String text = InstructionPlan.withItemsPrefix(current.equals(InstructionPlan.INTAKE_EXAMPLE) ? "" : current);
-            if (text.length() > 1000) {
-                intakePage.feedback("这段要求已达到长度上限。", false);
-                return;
-            }
-            intakePage.fill(text);
-            intakePage.hint(AppNotice.itemRuleExample(applicationNotices.bindings()));
-        }));
         tools.add(new IntakePage.Shortcut("记忆", () -> instructionMemory(() -> refreshIntakeGuidance(context))));
         tools.add(new IntakePage.Shortcut("填入示例", () -> {
             if (!intakePage.text().isBlank()) {
@@ -7411,6 +7381,41 @@ public final class Workbench {
         }.execute();
     }
 
+    private JButton searchButton() {
+        var toggle = quietButton("", event -> setSearchVisible(!search.isVisible()));
+        toggle.setIcon(new javax.swing.Icon() {
+            @Override public int getIconWidth() { return 16; }
+            @Override public int getIconHeight() { return 16; }
+            @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setStroke(new java.awt.BasicStroke(1.4f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));
+                g.setColor(search.isVisible() || toggle.getModel().isRollover() ? INK : MUTED);
+                g.drawOval(x + 1, y + 1, 10, 10);
+                g.drawLine(x + 10, y + 10, x + 14, y + 14);
+                g.dispose();
+            }
+        });
+        toggle.getAccessibleContext().setAccessibleName("搜索事项");
+        toggle.setToolTipText("搜索事项 (Ctrl+F)");
+        return toggle;
+    }
+
+    private void setSearchVisible(boolean visible) {
+        if (!visible) search.setText("");
+        search.setVisible(visible);
+        String action = visible ? "关闭搜索" : "搜索事项";
+        searchToggle.getAccessibleContext().setAccessibleName(action);
+        searchToggle.setToolTipText(visible ? "关闭搜索 (Esc)" : "搜索事项 (Ctrl+F)");
+        inboxActions.revalidate();
+        if (visible) SwingUtilities.invokeLater(() -> {
+            if (!search.isShowing()) return;
+            frame.validate();
+            search.requestFocusInWindow();
+        });
+        else searchToggle.requestFocusInWindow();
+    }
+
     private JButton checkButton() {
         var button = button("检查全部", false, event -> checkAllSources());
         var icon = new javax.swing.Icon() {
@@ -7967,6 +7972,7 @@ public final class Workbench {
     static JTextArea wrapped(String text, java.awt.Color back) {
         JTextArea plain = area("", 0);
         plain.setEditable(false);
+        plain.setForeground(BODY);
         if (plain.getCaret() instanceof javax.swing.text.DefaultCaret caret)
             caret.setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
         plain.setText(text);
@@ -8032,7 +8038,7 @@ public final class Workbench {
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 g.setColor(getBackground());
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
-                g.setColor(hasFocus() ? ACCENT_TEXT : EDGE);
+                g.setColor(hasFocus() ? MUTED : EDGE);
                 g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
                 super.paintComponent(g);
                 if (!getText().isEmpty()) return;
@@ -8203,7 +8209,10 @@ public final class Workbench {
                 g.setColor(today ? INK : getForeground());
                 g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
             } else paintDeadlineMark(g, tone, x - radius, 21 - radius, radius * 2);
-            g.setFont(font(13, today || active));
+            var textFont = font(13, today || active);
+            float scale = dateLabelScale(getParent().getX() + getX() + x);
+            if (scale > 1f) textFont = textFont.deriveFont(textFont.getSize2D() * scale);
+            g.setFont(textFont);
             g.setColor(today || active ? INK : MUTED);
             g.drawString(label, x + 8, 17);
             g.dispose();

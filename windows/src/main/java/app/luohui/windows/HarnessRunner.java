@@ -1,5 +1,6 @@
 package app.luohui.windows;
 
+import app.luohui.core.AgentPrompt;
 import app.luohui.core.harness.Harness;
 import app.luohui.core.harness.Transcript;
 import app.luohui.core.harness.Transport;
@@ -21,7 +22,8 @@ final class HarnessRunner {
             }
             return model.toolRequest(config, request);
         };
-        var harness = new Harness(transport, config.model(), workspace, transcript, Harness.Config.defaults());
+        String guidance = AgentPrompt.read(inbox.directory(), AgentPrompt.WINDOWS);
+        var harness = new Harness(transport, config.model(), workspace, transcript, Harness.Config.defaults(), guidance);
         return harness.run(message);
     }
 }

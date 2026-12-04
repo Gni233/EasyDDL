@@ -474,7 +474,7 @@ final class IntakePage extends JPanel {
         row.setOpaque(false);
         var bubble = new Card(sent ? RAIL : SURFACE, CARD_RADIUS, false);
         bubble.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
-        var content = note(BODY_SIZE, INK);
+        var content = note(BODY_SIZE, BODY);
         content.setText(text);
         content.setFocusable(true);
         content.setLineWrap(false);

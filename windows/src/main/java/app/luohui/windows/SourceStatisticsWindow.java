@@ -364,7 +364,7 @@ final class SourceStatisticsWindow {
         long success = source.connection.lastSuccessAt();
         var status = success > 0 ? "上次成功 · " + when(success)
                 : "尚无成功检查";
-        add(captions, label(status, CAPTION_SIZE, MUTED, false), 2);
+        add(captions, label(status, CAPTION_SIZE, BODY, false), 2);
         String coverage = source.coverage.lines().findFirst().orElse("");
         if (source.deadlines != null) coverage = CourseDeadlineReview.caption(source.deadlines.count);
         if (!coverage.isBlank()) add(captions, label(coverage, CAPTION_SIZE, MUTED, false), 0);

@@ -136,6 +136,9 @@ public final class DeadlineBasisCases {
         var redundant = new WorkBrief(TITLE + "\n题量: 1 满分: 100\n作答时间:12-02 20:33至12-06 17:00\n请写出证明。",
                 "第 1 题\n请写出证明。", "");
         check(redundant.displayOverview(TITLE).isEmpty(), "omit platform metadata and instructions already shown with the question");
+        var questions = new WorkBrief("", "作业题目\n1. (简答题)\n写出推导过程。\n\n2. （计算题，10分）给出结果。", "");
+        check(questions.displayPrompts().equals("写出推导过程。\n\n2. 给出结果。"), "omit standalone labels and preserve the actual problems");
+        check(!new WorkBrief("", "1. (简答题)", "").hasAssignmentContent(TITLE), "a bare question label does not count as the body");
         String teacherNote = "满分: 100，请附源代码。\n  作答时间：请以老师发的通知为准。";
         var withNotes = new WorkBrief("题量:1 满分:100\n" + teacherNote, "第 1 题", "");
         check(withNotes.displayOverview(TITLE).equals(teacherNote), "keep teacher instructions even on lines beginning with platform field labels");

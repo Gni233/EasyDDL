@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.widget.RemoteViews;
@@ -47,6 +48,14 @@ public final class DeadlineWidget extends AppWidgetProvider {
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         refreshFromBroadcast(context);
+    }
+
+    @Override public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int id, Bundle options) {
+        refreshFromBroadcast(context);
+    }
+
+    @Override public void onDeleted(Context context, int[] ids) {
+        DeadlineWidgetConfig.removePresets(context, ids);
     }
 
     @Override public void onDisabled(Context context) {
@@ -90,7 +99,10 @@ public final class DeadlineWidget extends AppWidgetProvider {
             var zone = ZoneId.systemDefault();
             long now = System.currentTimeMillis();
             var rows = rows(context, now, zone);
-            manager.updateAppWidget(ids, render(context, rows));
+            for (int id : ids) {
+                int heightDp = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
+                manager.updateAppWidget(id, render(context, id, DeadlineWidgetConfig.preset(context, id), heightDp, rows, now, zone));
+            }
             scheduleBoundaryRefresh(context, rows, now, zone);
         } catch (RuntimeException unavailable) {
             Log.w("Luohui", "Desktop deadline widget update failed: " + unavailable.getClass().getSimpleName());
@@ -119,14 +131,28 @@ public final class DeadlineWidget extends AppWidgetProvider {
         return WidgetAgenda.nextThree(candidates, now, zone);
     }
 
-    static RemoteViews render(Context context, List<WidgetAgenda.Row> rows) {
+    static RemoteViews render(Context context, int widgetId, DeadlineWidgetConfig.Preset preset, int heightDp,
+                              List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
         var view = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
         var openAgenda = openItem(context, null);
         view.setOnClickPendingIntent(R.id.deadline_widget_heading, openAgenda);
+        view.setOnClickPendingIntent(R.id.deadline_widget_settings, DeadlineWidgetConfig.open(context, widgetId));
+        String countdown = WidgetAgenda.countdown(rows, now, zone);
+        boolean featured = preset.featured(heightDp) && !rows.isEmpty();
+        view.setTextViewText(R.id.deadline_widget_countdown, countdown);
+        view.setViewVisibility(R.id.deadline_widget_countdown, featured || countdown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        view.setViewVisibility(R.id.deadline_widget_countdown_panel, featured ? View.VISIBLE : View.GONE);
+        if (featured) {
+            var first = rows.get(0);
+            view.setTextViewText(R.id.deadline_widget_featured_time, countdown.isEmpty() ? first.deadlineLabel() : countdown);
+            view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
+            view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
+        }
         view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
         view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
+        int count = featured ? 0 : Math.min(rows.size(), preset.rowLimit(heightDp));
         for (int index = 0; index < ROWS.length; index++) {
-            boolean visible = index < rows.size();
+            boolean visible = index < count;
             view.setViewVisibility(ROWS[index], visible ? View.VISIBLE : View.GONE);
             var row = visible ? rows.get(index) : null;
             view.setOnClickPendingIntent(ROWS[index], row == null ? null : openItem(context, row.ref()));
@@ -142,6 +168,11 @@ public final class DeadlineWidget extends AppWidgetProvider {
 
     private static void scheduleBoundaryRefresh(Context context, List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
         long next = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        if (!rows.isEmpty()) {
+            Long first = rows.get(0).deadline().exactTime();
+            long hour = TimeUnit.HOURS.toMillis(1);
+            if (first != null && first - now >= hour) next = Math.min(next, now + (first - now) % hour + 1_000);
+        }
         for (var row : rows) {
             Long deadline = row.deadline().exactTime();
             if (deadline != null && deadline >= now) next = Math.min(next, deadline + 1_000);

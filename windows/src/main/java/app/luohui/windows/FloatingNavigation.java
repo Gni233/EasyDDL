@@ -30,7 +30,7 @@ import javax.swing.event.MouseInputAdapter;
 final class FloatingNavigation extends JPanel {
     private static final int WIDTH = 224;
     private static final int MAX_WIDTH = 330;
-    private static final int HEIGHT = 84;
+    private static final int HEIGHT = 110;
     private static final int BUTTON_GAP = 64;
     private static final int GROWTH = 16;
     private static final int SURFACE_HEIGHT = 55;
@@ -41,7 +41,6 @@ final class FloatingNavigation extends JPanel {
     private static final double MAGNET_RADIUS = 106;
     private static final double RESPONSE = 19;
     private static final Font CAPTION = Theme.font(11, false);
-    private static final Font SELECTED_CAPTION = Theme.font(11, true);
     private static final Font BADGE = Theme.font(9, true);
     private static final BasicStroke GLYPH_STROKE = new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
     private static final BasicStroke BADGE_STROKE = new BasicStroke(2f);
@@ -102,19 +101,12 @@ final class FloatingNavigation extends JPanel {
         sources.badge(count);
         String summary = count == 0 ? "汇入状态" : "汇入状态 · " + count + " 条未读更新";
         sources.getAccessibleContext().setAccessibleDescription(summary);
-        sources.setToolTipText(summary);
         sources.repaint();
     }
 
     @Override public Dimension getPreferredSize() { return new Dimension(MAX_WIDTH, HEIGHT); }
 
     @Override public void doLayout() {
-        int targetWidth = Math.min(BUTTON_GAP, getWidth() / destinations.size());
-        int x = (getWidth() - targetWidth * destinations.size()) / 2;
-        for (var button : destinations.values()) {
-            button.setBounds(x, 0, targetWidth, getHeight());
-            x += targetWidth;
-        }
         refreshGeometry();
     }
 
@@ -146,7 +138,7 @@ final class FloatingNavigation extends JPanel {
         });
     }
 
-    boolean animationsEnabled() {
+    private boolean animationsEnabled() {
         return windowsMotion && !Boolean.getBoolean("luohui.reduceMotion")
                 && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
     }
@@ -202,17 +194,24 @@ final class FloatingNavigation extends JPanel {
     }
 
     private void refreshGeometry() {
+        int gutter = Math.min(24, getWidth() / 4);
+        int available = (getWidth() - gutter) / destinations.size();
+        int baseWidth = Math.min(BUTTON_GAP, available);
+        int growth = Math.min(GROWTH, available - baseWidth);
         double row = 0;
-        for (var button : destinations.values()) row += button.visualWidth();
+        for (var button : destinations.values()) row += baseWidth + growth * button.progress();
         double bias = 4 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
-        double width = Math.min(getWidth(), row + 24);
+        double width = row + gutter;
         double x = Math.clamp((getWidth() - width) / 2.0 + bias, 0, getWidth() - width);
         surface.setRoundRect(x, getHeight() - SURFACE_HEIGHT - 6, width, SURFACE_HEIGHT, SURFACE_RADIUS * 2, SURFACE_RADIUS * 2);
-        double center = x + (width - row) / 2;
+        double start = x + gutter / 2.0;
         for (var button : destinations.values()) {
-            double span = button.visualWidth();
-            button.shapeAt(center + span / 2 - button.getX());
-            center += span;
+            double span = baseWidth + growth * button.progress();
+            int left = (int) Math.round(start);
+            int right = (int) Math.round(start + span);
+            button.setBounds(left, 0, right - left, getHeight());
+            button.shapeAt(start + span / 2 - left);
+            start += span;
         }
     }
 
@@ -277,7 +276,6 @@ final class FloatingNavigation extends JPanel {
             setRequestFocusEnabled(false);
             setRolloverEnabled(true);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            setToolTipText(destination.title);
             addActionListener(event -> action.run());
         }
 
@@ -296,12 +294,10 @@ final class FloatingNavigation extends JPanel {
 
         double progress() { return Math.max(0, Math.min(1, magnification)); }
 
-        double visualWidth() { return getWidth() + GROWTH * progress(); }
-
         void shapeAt(double centerX) {
             double progress = progress();
-            double diameter = Math.min(31 + 15 * progress, getWidth());
-            double centerY = getHeight() - 37 - 10 * progress;
+            double diameter = Math.min(40 + 12 * progress, Math.max(0, getWidth() - 10));
+            double centerY = getHeight() - 34 - 7 * progress;
             circle.setFrame(centerX - diameter / 2, centerY - diameter / 2, diameter, diameter);
             focusRing.setFrame(circle.x - 3, circle.y - 3, diameter + 6, diameter + 6);
             placeBadge();
@@ -345,7 +341,7 @@ final class FloatingNavigation extends JPanel {
                 }
             }
             if (hasFocus()) {
-                g.setColor(Theme.ACCENT_TEXT);
+                g.setColor(Theme.MUTED);
                 g.setStroke(GLYPH_STROKE);
                 g.draw(focusRing);
             }
@@ -359,9 +355,17 @@ final class FloatingNavigation extends JPanel {
                 g.draw(glyph);
                 g.setTransform(transform);
             }
-            g.setColor(model.isSelected() || model.isRollover() ? Theme.INK : Theme.MUTED);
-            g.setFont(model.isSelected() ? SELECTED_CAPTION : CAPTION);
-            g.drawString(getText(), (float) (circle.getCenterX() - g.getFontMetrics().stringWidth(getText()) / 2.0), getHeight() - 12);
+            if (model.isRollover() || hasFocus() && Double.isNaN(pointerX)) {
+                g.setFont(CAPTION);
+                var metrics = g.getFontMetrics();
+                int textWidth = metrics.stringWidth(getText());
+                int height = metrics.getHeight() + 4;
+                double x = circle.getCenterX() - textWidth / 2.0 - 7;
+                double y = Math.max(0, circle.y - height - 5);
+                Theme.paintRounded(g, x, y, textWidth + 14, height, 7, Theme.SURFACE, Theme.EDGE);
+                g.setColor(Theme.INK);
+                g.drawString(getText(), (float) (x + 7), (float) (y + 2 + metrics.getAscent()));
+            }
             if (!badgeText.isEmpty()) {
                 g.setFont(BADGE);
                 g.setColor(Theme.SURFACE);

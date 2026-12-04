@@ -1,13 +1,22 @@
 <resources>
-    <string name="deadline_widget_title">最近 DDL</string>
-    <string name="deadline_widget_description">桌面查看最近三条截止事项</string>
+    <string name="deadline_widget_title">最近DDL</string>
+    <string name="deadline_widget_description">在桌面查看截止倒计时和即将到期的事项</string>
+    <string name="deadline_widget_settings">设置卡片样式</string>
+    <string name="deadline_widget_save">保存</string>
+    <string name="deadline_widget_countdown_preset">倒计时</string>
+    <string name="deadline_widget_countdown_description">突出显示最近一项的剩余时间。</string>
+    <string name="deadline_widget_single_preset">最近一项</string>
+    <string name="deadline_widget_single_description">只显示最早到期的事项和截止时间。</string>
+    <string name="deadline_widget_list_preset">截止列表</string>
+    <string name="deadline_widget_list_description">按卡片高度显示最多三项。</string>
+    <string name="deadline_widget_resize_hint">长按桌面上的卡片，拖动边框调整尺寸。</string>
     <string name="deadline_widget_empty">暂无即将截止的事项</string>
     <string name="deadline_widget_row_description">%1$s，%2$s 截止</string>
     <string name="deadline_widget_setup">添加桌面小组件</string>
     <string name="deadline_widget_view_setup">查看桌面小组件添加方式</string>
     <string name="deadline_widget_add_to_home">添加到桌面</string>
     <string name="deadline_widget_awaiting_pin">请在桌面确认添加</string>
-    <string name="deadline_widget_manual">长按桌面，打开小组件，选择 EasyDDL 的「最近 DDL」。\n\n鸿蒙 4.2 平板可在桌面双指捏合，打开「服务卡片」，滑到底部选择「窗口小工具」，再添加「最近 DDL」。</string>
+    <string name="deadline_widget_manual">长按桌面，打开小组件，选择 EasyDDL 的「最近DDL」。\n\n鸿蒙 4.2 平板可在桌面双指捏合，打开「服务卡片」，滑到底部选择「窗口小工具」，再添加「最近DDL」。\n\n点卡片右上角可选样式。长按卡片后拖动边框可调整大小。</string>
 
     <style name="DeadlineWidgetRow">
         <item name="android:layout_width">match_parent</item>

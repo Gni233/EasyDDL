@@ -1,8 +1,10 @@
 package app.luohui.core.harness;
 
+import app.luohui.core.AgentPrompt;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -22,7 +24,37 @@ public final class HarnessCases {
         concurrentCallsEndWithValidHistory();
         connectionFailureDoesNotRetry();
         transcriptRoundTrips();
+        customPromptIsUsedAfterSaving();
         System.out.println("PASS harness cases");
+    }
+
+    private static void customPromptIsUsedAfterSaving() throws Exception {
+        var data = Files.createTempDirectory("easyddl-prompt-test-");
+        try {
+            require(AgentPrompt.read(data, AgentPrompt.WINDOWS).equals(AgentPrompt.WINDOWS), "default guidance is available");
+            String guidance = "先给结论。\n使用简短的中文。";
+            AgentPrompt.save(data, guidance, AgentPrompt.WINDOWS);
+            String saved = AgentPrompt.read(data, AgentPrompt.WINDOWS);
+            var transport = new Scripted(new Transport.ToolsUnsupported(), plainAnswer("{\"final\":\"这里是结论。\"}", 10));
+            new Harness(transport, "test-model", new FakeWorkspace(), new Transcript(), Harness.Config.defaults(), saved)
+                    .run("查一下作业");
+            for (var request : transport.requests) {
+                String system = request.getJSONArray("messages").getJSONObject(0).getString("content");
+                require(system.startsWith(guidance) && system.contains("由用户确认"),
+                        "both transport modes must use guidance and retain the confirmation rule");
+            }
+            var user = new JSONObject().put("role", "user").put("content", "英文作业");
+            var system = new JSONObject().put("role", "system").put("content", "使用既定的 JSON 结构");
+            var structured = new JSONObject().put("messages", new JSONArray().put(system).put(user));
+            AgentPrompt.applyToStructuredRequest(structured, saved);
+            require(system.getString("content").startsWith(guidance) && system.getString("content").endsWith("使用既定的 JSON 结构"),
+                    "structured clients must retain the app format instructions");
+            require(user.getString("content").equals("英文作业"), "custom guidance must not change the user message");
+        } finally {
+            AgentPrompt.save(data, AgentPrompt.WINDOWS, AgentPrompt.WINDOWS);
+            require(AgentPrompt.read(data, AgentPrompt.ANDROID).equals(AgentPrompt.ANDROID), "restore uses the current platform default");
+            Files.delete(data);
+        }
     }
 
     private static void nativeToolThenFinal() throws Exception {

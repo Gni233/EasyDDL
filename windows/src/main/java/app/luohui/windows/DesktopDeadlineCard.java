@@ -4,6 +4,8 @@ import app.luohui.core.AgendaSelection;
 import app.luohui.core.WidgetAgenda;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -13,8 +15,12 @@ import javax.swing.Timer;
 import javax.swing.WindowConstants;
 import java.awt.BorderLayout;
 import java.awt.Canvas;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
 import java.awt.Point;
@@ -25,11 +31,13 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -38,7 +46,9 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class DesktopDeadlineCard {
+    static final String TITLE = "最近DDL";
     private static final int WIDTH = 314;
+    private static final int CORNER_RADIUS = 14;
     private static final String FILE = "desktop-deadlines.properties";
 
     private final JFrame agenda;
@@ -51,6 +61,17 @@ final class DesktopDeadlineCard {
     private JFrame window;
     private Canvas nativeAnchor;
     private JPanel rows;
+    private JLabel countdown;
+    private JButton close;
+    private final MouseAdapter closeVisibility = new MouseAdapter() {
+        @Override public void mouseEntered(MouseEvent event) {
+            if (window != null) close.setVisible(true);
+        }
+
+        @Override public void mouseExited(MouseEvent event) {
+            if (window != null && !window.getBounds().contains(event.getLocationOnScreen())) close.setVisible(false);
+        }
+    };
     private List<WidgetAgenda.Row> shown;
     private List<DesktopCardPlacement.Screen> screens = List.of();
     private boolean dragging;
@@ -80,7 +101,7 @@ final class DesktopDeadlineCard {
         var next = new Settings(!enabled(), pin(), settings.anchor());
         if (!save(next)) {
             settings = next;
-            problem = enabled() ? "卡片仅本次显示，无法保存设置" : "卡片已收起，无法保存设置";
+            problem = enabled() ? "卡片仅本次显示，无法保存设置" : "卡片已关闭，无法保存设置";
         }
         if (enabled()) start();
         else stop();
@@ -117,6 +138,9 @@ final class DesktopDeadlineCard {
     void refresh() {
         if (window == null) return;
         var current = entries.get();
+        String remaining = WidgetAgenda.countdown(current, System.currentTimeMillis(), ZoneId.systemDefault());
+        if (!remaining.equals(countdown.getText())) countdown.setText(remaining);
+        countdown.setVisible(!remaining.isEmpty());
         if (current.equals(shown)) return;
         var focused = window.getFocusOwner();
         Object ref = focused instanceof JButton button ? button.getClientProperty("agenda.ref") : null;
@@ -134,15 +158,20 @@ final class DesktopDeadlineCard {
             rows.add(button);
             if (Objects.equals(ref, entry.ref())) button.requestFocusInWindow();
         }
+        for (var row : rows.getComponents()) trackHover(row);
         shown = current;
         window.setSize(WIDTH, current.isEmpty() ? 108 : 48 + 38 * current.size());
+        if (window.getGraphicsConfiguration().getDevice().isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
+            int arc = CORNER_RADIUS * 2;
+            window.setShape(new RoundRectangle2D.Double(0, 0, window.getWidth(), window.getHeight(), arc, arc));
+        }
         if (window.isVisible() && !dragging) place(activeScreens());
         rows.revalidate();
         rows.repaint();
     }
 
     private void build() {
-        JFrame card = new JFrame("EasyDDL 桌面卡片");
+        JFrame card = new JFrame(TITLE);
         window = card;
         card.setName("desktop-deadline-card");
         card.setUndecorated(true);
@@ -152,22 +181,40 @@ final class DesktopDeadlineCard {
         card.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) { if (window == card) toggle(); }
         });
-        var surface = new JPanel(new BorderLayout(0, 4));
-        surface.setBackground(Theme.SURFACE);
-        surface.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(Theme.EDGE),
-                BorderFactory.createEmptyBorder(9, 10, 7, 10)));
+        var surface = new JPanel(new BorderLayout(0, 4)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                Theme.paintRounded(canvas, 0, 0, getWidth(), getHeight(),
+                        card.getShape() == null ? 0 : CORNER_RADIUS, Theme.SURFACE, Theme.EDGE);
+            }
+        };
+        surface.setBorder(BorderFactory.createEmptyBorder(10, 11, 8, 11));
 
         var header = new JPanel(new BorderLayout());
         header.setOpaque(false);
-        var title = Theme.label("最近截止", 15, Theme.INK, true);
-        title.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
-        header.add(title, BorderLayout.CENTER);
-        var hide = Theme.button("收起", false, event -> toggle());
-        hide.setFont(Theme.font(12, false));
-        hide.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 9));
-        hide.getAccessibleContext().setAccessibleName("收起桌面卡片");
-        header.add(hide, BorderLayout.EAST);
-        addDragTo(card, header, title);
+        var heading = new JPanel();
+        heading.setOpaque(false);
+        heading.setLayout(new BoxLayout(heading, BoxLayout.X_AXIS));
+        heading.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
+        var title = Theme.label(TITLE, 15, Theme.INK, true);
+        countdown = Theme.label("", 12, Theme.MUTED, false);
+        heading.add(title);
+        heading.add(Box.createHorizontalStrut(9));
+        heading.add(countdown);
+        header.add(heading, BorderLayout.CENTER);
+
+        close = Theme.quietButton("×", event -> toggle());
+        close.setFont(Theme.font(16, false));
+        close.setBorder(BorderFactory.createEmptyBorder(2, 8, 2, 8));
+        close.setRequestFocusEnabled(false);
+        close.getAccessibleContext().setAccessibleName("关闭最近DDL");
+        close.setToolTipText("关闭卡片");
+        var closeSlot = new JPanel(new BorderLayout());
+        closeSlot.setOpaque(false);
+        closeSlot.setPreferredSize(close.getPreferredSize());
+        closeSlot.add(close);
+        close.setVisible(false);
+        header.add(closeSlot, BorderLayout.EAST);
+        addDragTo(card, header, heading, title, countdown);
         surface.add(header, BorderLayout.NORTH);
 
         rows = new JPanel(new GridLayout(0, 1, 0, 2));
@@ -181,6 +228,7 @@ final class DesktopDeadlineCard {
         nativeAnchor.setPreferredSize(new Dimension(1, 1));
         surface.add(nativeAnchor, BorderLayout.SOUTH);
         card.setContentPane(surface);
+        trackHover(surface);
         shown = null;
         refresh();
         var available = activeScreens();
@@ -202,7 +250,14 @@ final class DesktopDeadlineCard {
         return button;
     }
 
-    private void addDragTo(JFrame card, JPanel header, JLabel title) {
+    private void trackHover(Component component) {
+        component.addMouseListener(closeVisibility);
+        if (component instanceof Container group) {
+            for (var child : group.getComponents()) trackHover(child);
+        }
+    }
+
+    private void addDragTo(JFrame card, Component... handles) {
         var drag = new MouseAdapter() {
             private Point start;
             private Point previousLocation;
@@ -233,7 +288,7 @@ final class DesktopDeadlineCard {
                 screens = available;
             }
         };
-        for (var handle : List.of(header, title)) {
+        for (var handle : handles) {
             handle.setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
             handle.addMouseListener(drag);
             handle.addMouseMotionListener(drag);

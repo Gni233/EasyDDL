@@ -8,15 +8,72 @@
     android:paddingEnd="12dp"
     android:paddingBottom="5dp">
 
-    <TextView
+    <LinearLayout
         android:id="@+id/deadline_widget_heading"
         android:layout_width="match_parent"
         android:layout_height="24dp"
         android:gravity="center_vertical"
-        android:text="@string/deadline_widget_title"
-        android:textColor="@color/deadline_widget_ink"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:text="@string/deadline_widget_title"
+            android:textColor="@color/deadline_widget_ink"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/deadline_widget_countdown"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/deadline_widget_muted"
+            android:textSize="12sp"
+            android:visibility="invisible" />
+
+        <ImageButton
+            android:id="@+id/deadline_widget_settings"
+            android:layout_width="28dp"
+            android:layout_height="24dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/deadline_widget_settings"
+            android:padding="4dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/deadline_widget_options" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/deadline_widget_countdown_panel"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/deadline_widget_featured_time"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:textColor="@color/deadline_widget_ink"
+            android:textSize="21sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/deadline_widget_featured_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/deadline_widget_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/deadline_widget_empty"

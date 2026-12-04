@@ -21,7 +21,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static final String ITEMS_PREFIX = "事项规则：";
     public static final String TRY_EXAMPLE = "用示例汇入";
-    public static final String INTAKE_EXAMPLE = "汇入国科大在线、微信和QQ本学期所有作业通知，标题采用“学科:章次\\内容”；所有作业提前 24 小时和2小时都提醒一次。";
+    public static final String INTAKE_EXAMPLE = "汇入国科大在线、微信和QQ本学期所有作业通知，标题采用“学科:章次/内容”；所有作业提前 24 小时和2小时都提醒一次。";
     public static final String APPROVAL_EXAMPLE = "已安装钉钉时，也可说「汇入钉钉的审批通知」。";
     public static final String CALENDAR_ADDRESS = "填写日历地址";
     public static final String CALENDAR_WAITING = "日历待填写 HTTPS 地址";

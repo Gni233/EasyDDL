@@ -28,8 +28,11 @@ public final class HomeworkIntakeExampleCases {
         var items = local.items();
         var chapter = homework("离散数学第8章 关系与函数");
         var noChapter = homework("关系与函数");
-        require(items.apply(chapter).title().equals("离散数学:第8章\\关系与函数")
+        require(items.apply(chapter).title().equals("离散数学:第8章/关系与函数")
                 && items.apply(noChapter).title().equals("离散数学:关系与函数"), "format chapter only when supplied by the title");
+        require(ItemRules.local("作业标题采用“学科:章次\\内容”", ItemRules.empty()).apply(chapter)
+                .title().equals("离散数学:第8章\\关系与函数"), "stored and explicitly requested backslash formats still work");
+        require(items.apply(homework("第8章")).title().equals("离散数学:第8章"), "no trailing slash for a chapter-only title");
         titleFacts(items);
         require(items.reminderLeads(chapter, 60).equals(List.of(1440, 120)), "retain both distinct reminder leads");
         require(ItemRules.response(items.json().toString()).equals(items), "item rules survive storage");
@@ -76,7 +79,7 @@ public final class HomeworkIntakeExampleCases {
         var facts = HomeworkTitle.resolve("课程:离散数学", null, List.of(original));
         var item = new ItemRules.Facts(Intake.Kind.HOMEWORK, facts.title(), facts.course(),
                 Set.of(ItemRules.Source.WECHAT), null, Map.of(), facts.chapter());
-        require(rules.apply(item).title().equals("离散数学:第八章\\关系与函数，证明题")
+        require(rules.apply(item).title().equals("离散数学:第八章/关系与函数，证明题")
                 && rules.reminderLeads(item, 60).equals(List.of(1440, 120)), "previously captured chat item uses explicit fields and both saved reminders");
         var conflicting = new HomeworkTitle.Original(Intake.Source.QQ, "通知群", "学科：计算机组成原理\n章次：第二章");
         var rejected = HomeworkTitle.resolve(captured.title(), null, List.of(original, conflicting));

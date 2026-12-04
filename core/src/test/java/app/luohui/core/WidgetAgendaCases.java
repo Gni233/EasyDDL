@@ -18,6 +18,7 @@ public final class WidgetAgendaCases {
         showsOnlyThreeOpenDefiniteDeadlines();
         compactRowsUseTheWidgetZone();
         tiesAndDuplicateReferencesStayDeterministic();
+        countdownUsesNearestConfirmedDeadline();
         System.out.println("PASS widgets: confirmed open deadlines only, exact/day ordering, local zone, replay and compact labels");
     }
 
@@ -79,6 +80,20 @@ public final class WidgetAgendaCases {
         var later = candidate(8, Intake.Kind.HOMEWORK, new HomeworkDates.Date(TODAY.plusDays(4), null, false));
         var future = WidgetAgenda.nextThree(List.of(later), NOW, SHANGHAI).getFirst();
         require(!future.urgent() && future.deadlineLabel().equals("12月7日"), "later date-only entries remain compact and non-urgent");
+    }
+
+    private static void countdownUsesNearestConfirmedDeadline() {
+        var next = candidate(1, Intake.Kind.HOMEWORK, exact("2026-12-05T06:00:00Z"));
+        var later = candidate(2, Intake.Kind.HOMEWORK, exact("2026-12-06T08:00:00Z"));
+        var candidates = List.of(later, next);
+        require(WidgetAgenda.countdown(WidgetAgenda.nextThree(candidates, NOW, SHANGHAI), NOW, SHANGHAI).equals("2天4小时"),
+                "show the nearest exact deadline by full days and hours");
+        long nearlyDue = next.deadline().time() - 30 * 60_000L;
+        require(WidgetAgenda.countdown(WidgetAgenda.nextThree(candidates, nearlyDue, SHANGHAI), nearlyDue, SHANGHAI).equals("不到1小时"),
+                "the final partial hour remains visible");
+        var dateOnly = List.of(candidate(3, Intake.Kind.HOMEWORK, new HomeworkDates.Date(TODAY.plusDays(2), null, false)));
+        require(WidgetAgenda.countdown(WidgetAgenda.nextThree(dateOnly, NOW, SHANGHAI), NOW, SHANGHAI).equals("2天")
+                && WidgetAgenda.countdown(List.of(), NOW, SHANGHAI).isEmpty(), "no invented time or empty countdown");
     }
 
     private static WidgetAgenda.Candidate candidate(long id, Intake.Kind kind, HomeworkDates.Date deadline) {

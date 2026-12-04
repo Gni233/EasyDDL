@@ -21,7 +21,11 @@ public record WorkBrief(String overview, String prompts, String attachments) {
             + "作答时长\\s*[:：]\\s*\\d+\\s*(?:分钟|小时|秒)|"
             + "(?:提交状态|作业状态)\\s*[:：]\\s*(?:未交|未提交|已提交|待批阅|已批阅)|"
             + COUNT_OR_MARKS + "(?:[\\s,，、]+" + COUNT_OR_MARKS + ")*|"
-            + "作业要求[:：]?|作业说明[:：]?|未交|未提交|已提交|待批阅|已批阅|" + DATE_WINDOW + ")$");
+            + "作业要求[:：]?|作业说明[:：]?|作业题目[:：]?|未交|未提交|已提交|待批阅|已批阅|" + DATE_WINDOW + ")$");
+    private static final Pattern QUESTION_LABEL = Pattern.compile(
+            "^(?:([0-9]{1,3}[.．、])\\h*)?[（(]\\h*(?:简答|问答|单选|多选|选择|判断|填空|计算|综合|论述|证明|作文|主观|客观)题"
+            + "(?:\\h*[,，]\\h*[0-9]+(?:[.．][0-9]+)?\\h*分)?\\h*[）)]\\h*");
+    private static final Pattern QUESTION_HEADING = Pattern.compile("^作业题目[:：]?$");
     private static final Pattern LINE = Pattern.compile("\\R");
     private static final Pattern PARAGRAPH = Pattern.compile("\\R\\h*\\R+");
     private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s]+");
@@ -31,23 +35,37 @@ public record WorkBrief(String overview, String prompts, String attachments) {
     public java.util.List<WorkAttachments.Image> images() { return WorkAttachments.images(attachments); }
 
     public boolean hasAssignmentContent(String title) {
-        return !prompts.isBlank() || !images().isEmpty() || !displayOverview(title).isEmpty();
+        return !displayPrompts().isEmpty() || !images().isEmpty() || !displayOverview(title).isEmpty();
     }
 
     public String displayOverview(String title) {
         String taskTitle = SPACE.matcher(java.util.Objects.toString(title, "")).replaceAll(" ").strip();
-        var questionLines = LINE.splitAsStream(prompts).map(line -> SPACE.matcher(line).replaceAll(" ").strip())
+        var questionLines = LINE.splitAsStream(displayPrompts()).map(line -> SPACE.matcher(line).replaceAll(" ").strip())
                 .filter(line -> !line.isEmpty()).collect(java.util.stream.Collectors.toSet());
-        return LINE.splitAsStream(overview).filter(line -> {
+        return LINE.splitAsStream(overview).map(WorkBrief::withoutQuestionLabel).filter(line -> {
             String normalized = SPACE.matcher(line).replaceAll(" ").strip();
             return !normalized.equals(taskTitle) && !METADATA.matcher(normalized).matches() && !questionLines.contains(normalized);
         }).collect(java.util.stream.Collectors.joining("\n")).replaceAll("\n{3,}", "\n\n").strip();
     }
 
+    public String displayPrompts() {
+        return LINE.splitAsStream(prompts).map(WorkBrief::withoutQuestionLabel)
+                .collect(java.util.stream.Collectors.joining("\n")).replaceAll("\n{3,}", "\n\n").strip();
+    }
+
+    private static String withoutQuestionLabel(String line) {
+        String readable = line.stripLeading();
+        if (QUESTION_HEADING.matcher(readable.stripTrailing()).matches()) return "";
+        var label = QUESTION_LABEL.matcher(readable);
+        if (!label.find()) return line;
+        String body = readable.substring(label.end());
+        return body.isBlank() || label.group(1) == null ? body : label.group(1) + " " + body;
+    }
+
     public String excerpt(Section section, String title) {
         var entries = switch (section) {
             case OVERVIEW -> LINE.splitAsStream(displayOverview(title));
-            case PROMPTS -> PARAGRAPH.splitAsStream(prompts).map(String::strip);
+            case PROMPTS -> PARAGRAPH.splitAsStream(displayPrompts()).map(String::strip);
             case ATTACHMENTS -> files().stream().map(WorkAttachments.File::name);
         };
         int shown = section == Section.ATTACHMENTS ? 4 : 2;

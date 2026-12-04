@@ -16,8 +16,6 @@ final class TimelineScrollView extends HorizontalScrollView {
 
     private final IntSupplier today;
     private final IntSupplier dayWidth;
-    private final Runnable holdHeight;
-    private final Runnable settleHeight;
     private final IntConsumer measured;
     private final Runnable layoutReady;
     private final TimelineDetent detent = new TimelineDetent();
@@ -26,13 +24,11 @@ final class TimelineScrollView extends HorizontalScrollView {
     private long wheelAt;
     private int wheelTarget;
 
-    TimelineScrollView(Context context, IntSupplier today, IntSupplier dayWidth, Runnable holdHeight,
-                       Runnable settleHeight, IntConsumer measured, Runnable layoutReady) {
+    TimelineScrollView(Context context, IntSupplier today, IntSupplier dayWidth,
+                       IntConsumer measured, Runnable layoutReady) {
         super(context);
         this.today = today;
         this.dayWidth = dayWidth;
-        this.holdHeight = holdHeight;
-        this.settleHeight = settleHeight;
         this.measured = measured;
         this.layoutReady = layoutReady;
     }
@@ -57,7 +53,6 @@ final class TimelineScrollView extends HorizontalScrollView {
         boolean handled = super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || !handled) {
             touching = false;
-            settleHeight.run();
         }
         return handled;
     }
@@ -80,7 +75,6 @@ final class TimelineScrollView extends HorizontalScrollView {
         wheelTarget = limited((int) Math.max(0, Math.min(maxPosition(), requested)));
         // Android settles an isolated step and merges rapid requests into the current burst.
         smoothScrollTo(wheelTarget, 0);
-        settleHeight.run();
         return true;
     }
 
@@ -89,14 +83,11 @@ final class TimelineScrollView extends HorizontalScrollView {
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             if (key == KeyEvent.KEYCODE_MOVE_HOME && today.getAsInt() >= 0) {
                 position(today.getAsInt());
-                settleHeight.run();
                 return true;
             }
             if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) beginGesture();
         }
-        boolean handled = super.dispatchKeyEvent(event);
-        if (handled) settleHeight.run();
-        return handled;
+        return super.dispatchKeyEvent(event);
     }
 
     @Override public boolean performAccessibilityAction(int action, android.os.Bundle arguments) {
@@ -107,9 +98,7 @@ final class TimelineScrollView extends HorizontalScrollView {
             return super.performAccessibilityAction(action, arguments);
         }
         beginGesture();
-        boolean handled = super.performAccessibilityAction(action, arguments);
-        settleHeight.run();
-        return handled;
+        return super.performAccessibilityAction(action, arguments);
     }
 
     @Override protected void onOverScrolled(int x, int y, boolean clampedX, boolean clampedY) {
@@ -126,8 +115,6 @@ final class TimelineScrollView extends HorizontalScrollView {
         super.fling(velocityX);
     }
 
-    boolean touching() { return touching; }
-
     void position(int x) {
         guarded = false;
         wheelAt = 0;
@@ -143,7 +130,6 @@ final class TimelineScrollView extends HorizontalScrollView {
     private void beginGesture() {
         guarded = true;
         detent.begin(getScrollX(), today.getAsInt());
-        holdHeight.run();
     }
 
     private int limited(int requested) {

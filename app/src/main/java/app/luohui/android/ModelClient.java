@@ -1,5 +1,6 @@
 package app.luohui.android;
 
+import app.luohui.core.AgentPrompt;
 import app.luohui.core.ModelConnection;
 import app.luohui.core.ModelUsage;
 import app.luohui.core.HomeworkPatterns;
@@ -14,6 +15,7 @@ import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.ScopeAdjustment;
+import org.json.JSONObject;
 import java.time.ZoneId;
 
 import android.content.Context;
@@ -183,12 +185,12 @@ final class ModelClient {
     InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return InstructionPlan.model(settings.model(), instruction, before, previous, request -> complete(settings, request.toString()));
+        return InstructionPlan.model(settings.model(), instruction, before, previous, request -> complete(settings, request));
     }
 
     InstructionPlan adjustScope(InstructionPlan.Snapshot before, ScopeAdjustment.Target target, String text) throws Exception {
         var settings = configuration();
-        return ScopeAdjustment.model(settings.model(), before, target, text, request -> complete(settings, request.toString()));
+        return ScopeAdjustment.model(settings.model(), before, target, text, request -> complete(settings, request));
     }
 
     app.luohui.core.Intake.Scope appNoticeScope(String requirement, app.luohui.core.Intake.Scope existing,
@@ -196,60 +198,61 @@ final class ModelClient {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return AppNotice.modelScope(settings.model(), requirement, existing, memory,
-                request -> complete(settings, request.toString()));
+                request -> complete(settings, request));
     }
 
     List<AppNotice.Request> applicationIntake(ApplicationIntake.Input input) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return input.model(settings.model(), request -> complete(settings, request.toString()));
+        return input.model(settings.model(), request -> complete(settings, request));
     }
 
     AgendaQuery applicationQuery(AppAgenda.Request query, java.time.LocalDate today,
                                  app.luohui.core.InstructionMemory memory) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return query.model(settings.model(), today, memory, request -> complete(settings, request.toString()));
+        return query.model(settings.model(), today, memory, request -> complete(settings, request));
     }
 
     DeadlineEdit deadline(String instruction, long now, ZoneId zone) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return DeadlineEdit.model(settings.model(), instruction, now, zone, request -> complete(settings, request.toString()));
+        return DeadlineEdit.model(settings.model(), instruction, now, zone, request -> complete(settings, request));
     }
 
     AgendaAction itemAction(AgendaItemAction action) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return action.model(settings.model(), request -> complete(settings, request.toString()));
+        return action.model(settings.model(), request -> complete(settings, request));
     }
 
     AgendaItemQuery itemQuestion(String question, List<AgendaItemQuery.Field> previousFields) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return AgendaItemQuery.modelFollowUp(settings.model(), question, previousFields, request -> complete(settings, request.toString()));
+        return AgendaItemQuery.modelFollowUp(settings.model(), question, previousFields, request -> complete(settings, request));
     }
 
     app.luohui.core.DuplicateQuestion duplicateQuestion(String text, boolean scoped) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return app.luohui.core.DuplicateQuestion.model(settings.model(), text, scoped, request -> complete(settings, request.toString()));
+        return app.luohui.core.DuplicateQuestion.model(settings.model(), text, scoped, request -> complete(settings, request));
     }
 
     SubmissionQuestion submissionQuestion(String question) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return SubmissionQuestion.model(settings.model(), question, request -> complete(settings, request.toString()));
+        return SubmissionQuestion.model(settings.model(), question, request -> complete(settings, request));
     }
 
-    private String complete(Configuration settings, String request) throws Exception {
+    private String complete(Configuration settings, JSONObject request) throws Exception {
         URI endpoint = endpoint(settings.url());
+        AgentPrompt.applyToStructuredRequest(request, AgentPrompt.read(context.getFilesDir().toPath(), AgentPrompt.ANDROID));
         String secret;
         synchronized (MODEL_SETTINGS) {
             if (!configuration().equals(settings)) throw ModelConnection.settingsChanged();
             secret = readSecret();
         }
-        return complete(endpoint, request, secret, 10_000, 30_000);
+        return complete(endpoint, request.toString(), secret, 10_000, 30_000);
     }
 
     private String readSecret() throws ModelConnection.Failure {

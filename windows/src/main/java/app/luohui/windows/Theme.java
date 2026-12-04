@@ -6,6 +6,8 @@ import app.luohui.core.PaperColors;
 import app.luohui.core.Timeline;
 
 import java.awt.AlphaComposite;
+import java.awt.AWTEvent;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -17,12 +19,20 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.Insets;
+import java.awt.Point;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
+import java.awt.Window;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
+import java.awt.event.AWTEventListener;
+import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.awt.event.MouseWheelListener;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -58,8 +68,9 @@ final class Theme {
     static final List<Integer> WINDOWS_ICON_SIZES =
             List.of(16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 160, 192, 256);
     static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, AXIS_LINE, HISTORY_LINE;
-    static Color INK, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
+    static Color INK, BODY, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
     private static Color onAccent, pastCaption;
+    private static final BasicStroke DEADLINE_EDGE = new BasicStroke(1f);
     static Color urgentSurface, urgentText;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_OUTLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
@@ -101,6 +112,7 @@ final class Theme {
         AXIS_LINE = new Color(palette.axis());
         HISTORY_LINE = new Color(palette.past());
         INK = new Color(palette.ink());
+        BODY = new Color(palette.body());
         MUTED = new Color(palette.muted());
         ACCENT = new Color(palette.accent());
         ACCENT_TEXT = new Color(palette.accentText());
@@ -141,7 +153,7 @@ final class Theme {
         }
         UIManager.put("Button.disabledText", MUTED);
         UIManager.put("Button.select", SELECTED);
-        UIManager.put("Button.focus", ACCENT_TEXT);
+        UIManager.put("Button.focus", MUTED);
         UIManager.put("ComboBox.disabledForeground", MUTED);
         UIManager.put("ComboBox.disabledBackground", RAIL);
         UIManager.put("MenuItem.disabledForeground", MUTED);
@@ -164,13 +176,20 @@ final class Theme {
     static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
 
     static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, int x, int y, int diameter) {
-        graphics.setColor(deadlineMark(status));
-        graphics.fillOval(x, y, diameter, diameter);
-        Color outline = DEADLINE_OUTLINES.get(status);
+        var g = (Graphics2D) graphics.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        var outline = DEADLINE_OUTLINES.get(status);
+        double inset = outline == null ? 0 : .75;
+        var circle = new Ellipse2D.Double(x + inset, y + inset, diameter - 2 * inset, diameter - 2 * inset);
+        g.setColor(deadlineMark(status));
+        g.fill(circle);
         if (outline != null) {
-            graphics.setColor(outline);
-            graphics.drawOval(x, y, diameter - 1, diameter - 1);
+            g.setStroke(DEADLINE_EDGE);
+            g.setColor(outline);
+            g.draw(circle);
         }
+        g.dispose();
     }
 
     static JLabel label(String value, int size, Color color, boolean bold) {
@@ -194,10 +213,7 @@ final class Theme {
                 @Override public int getIconHeight() { return 7; }
 
                 @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
-                    var graphics = (Graphics2D) canvas.create();
-                    graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    paintDeadlineMark(graphics, DeadlineCaption.this.status, x, y, getIconWidth());
-                    graphics.dispose();
+                    paintDeadlineMark((Graphics2D) canvas, DeadlineCaption.this.status, x, y, getIconWidth());
                 }
             });
             color(status);
@@ -288,7 +304,7 @@ final class Theme {
                 var model = getModel();
                 var fill = isSelected() ? SELECTED : model.isRollover() ? RAIL : null;
                 if (model.isArmed() && model.isPressed()) fill = SELECTED;
-                paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, fill, hasFocus() ? ACCENT_TEXT : null);
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, fill, hasFocus() ? MUTED : null);
                 super.paintComponent(canvas);
             }
         };
@@ -319,7 +335,7 @@ final class Theme {
         var item = new JMenuItem(text) {
             @Override protected void paintComponent(Graphics canvas) {
                 if (getModel().isArmed() || hasFocus()) {
-                    paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, SELECTED, hasFocus() ? ACCENT_TEXT : null);
+                    paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, SELECTED, hasFocus() ? MUTED : null);
                 }
                 super.paintComponent(canvas);
             }
@@ -397,7 +413,7 @@ final class Theme {
             Color fill = motion.isRunning() ? visible : fill();
             visible = fill;
             boolean quiet = Boolean.TRUE.equals(getClientProperty("quietBorder"));
-            Color outline = hasFocus() ? ACCENT_TEXT : quiet || primary && isEnabled() ? null : EDGE;
+            Color outline = hasFocus() ? MUTED : quiet || primary && isEnabled() ? null : EDGE;
             paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, fill, outline);
             super.paintComponent(canvas);
         }
@@ -459,6 +475,7 @@ final class Theme {
 
     static JButton moreButton(ActionListener action) {
         JButton button = button("", false, action);
+        button.setRequestFocusEnabled(false);
         button.setIcon(new Icon() {
             @Override public int getIconWidth() { return 12; }
             @Override public int getIconHeight() { return 12; }
@@ -502,19 +519,24 @@ final class Theme {
     }
 
     static void installWheelNavigation(JScrollPane pane, boolean dateAxis) {
-        installWheelNavigation(pane, dateAxis, null, null);
+        installWheelNavigation(pane, dateAxis, null, null, null);
+    }
+
+    static void installWheelNavigation(JScrollPane pane, WheelFocus focus) {
+        installWheelNavigation(pane, false, null, null, focus);
     }
 
     static void installWheelNavigation(JScrollPane pane, boolean dateAxis, java.util.function.IntSupplier today,
-                                       java.util.function.BiConsumer<Integer, Boolean> arrived) {
+                                       java.util.function.BiConsumer<Integer, Boolean> arrived, WheelFocus focus) {
         var horizontal = new WheelPosition(pane.getHorizontalScrollBar(), today, arrived);
         var vertical = new WheelPosition(pane.getVerticalScrollBar(), null, null);
         pane.setWheelScrollingEnabled(false);
-        pane.addMouseWheelListener(event -> {
-            if (event.isControlDown() || event.isAltDown() || event.isMetaDown()) return;
+        MouseWheelListener navigate = event -> {
             double rotation = event.getPreciseWheelRotation();
             if (!Double.isFinite(rotation) || rotation == 0) return;
-            boolean overVerticalBar = vertical.bar.isVisible() && vertical.bar.getBounds().contains(event.getPoint());
+            Point local = event.getLocationOnScreen();
+            SwingUtilities.convertPointFromScreen(local, pane);
+            boolean overVerticalBar = vertical.bar.isVisible() && vertical.bar.getBounds().contains(local);
             var position = event.isShiftDown() || !vertical.bar.isVisible() || dateAxis && !overVerticalBar ? horizontal : vertical;
             var bar = position.bar;
             if (!bar.isVisible() || !bar.isEnabled() || bar.getValueIsAdjusting()) return;
@@ -530,7 +552,55 @@ final class Theme {
                 (position == horizontal ? vertical : horizontal).stop();
                 event.consume();
             }
+        };
+        pane.addMouseWheelListener(event -> {
+            if (event.isControlDown() || event.isAltDown() || event.isMetaDown()) return;
+            if (focus == null) navigate.mouseWheelMoved(event);
+            else focus.route(pane, navigate, event);
         });
+    }
+
+    /** Layout changes keep the wheel on its original pane until the pointer moves. */
+    static final class WheelFocus {
+        private Point pointer;
+        private JScrollPane target;
+        private MouseWheelListener navigation;
+
+        void watch(Window window) {
+            var toolkit = window.getToolkit();
+            AWTEventListener motion = event -> {
+                if (pointer == null) return;
+                var mouse = (MouseEvent) event;
+                if (!pointer.equals(mouse.getLocationOnScreen())) clear();
+            };
+            toolkit.addAWTEventListener(motion, AWTEvent.MOUSE_MOTION_EVENT_MASK);
+            var lifecycle = new WindowAdapter() {
+                @Override public void windowLostFocus(WindowEvent event) { clear(); }
+                @Override public void windowClosed(WindowEvent event) {
+                    toolkit.removeAWTEventListener(motion);
+                    clear();
+                }
+            };
+            window.addWindowFocusListener(lifecycle);
+            window.addWindowListener(lifecycle);
+        }
+
+        void route(JScrollPane pane, MouseWheelListener navigate, MouseWheelEvent event) {
+            Point current = event.getLocationOnScreen();
+            if (!current.equals(pointer) || target == null || !target.isShowing()) {
+                pointer = current;
+                target = pane;
+                navigation = navigate;
+            }
+            navigation.mouseWheelMoved(event);
+            if (target != pane) event.consume();
+        }
+
+        void clear() {
+            pointer = null;
+            target = null;
+            navigation = null;
+        }
     }
 
     private static final class WheelPosition {

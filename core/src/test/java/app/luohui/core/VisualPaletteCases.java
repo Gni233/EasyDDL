@@ -5,10 +5,15 @@ import java.util.List;
 public final class VisualPaletteCases {
     public static void main(String[] args) {
         for (var palette : List.of(PaperColors.LIGHT, PaperColors.DARK)) {
+            require(neutral(palette.ink()) && neutral(palette.body()) && neutral(palette.muted()),
+                    "The three reading roles must be neutral grays");
             for (int base : new int[]{palette.paper(), palette.surface(), palette.rail(), palette.panel(), palette.selected()}) {
                 require(neutral(base), "Navigation and reading surfaces must stay neutral");
-                require(contrast(palette.ink(), base) >= 4.5, "Reading text needs contrast on every surface");
-                require(contrast(palette.muted(), base) >= 4.5, "Small secondary text needs contrast on every surface");
+                double heading = contrast(palette.ink(), base);
+                double body = contrast(palette.body(), base);
+                double supporting = contrast(palette.muted(), base);
+                require(heading > body && body > supporting && supporting >= 4.5,
+                        "Headings, body, and secondary text need distinct contrast on every surface");
                 require(contrast(palette.accentText(), base) >= 3, "The keyboard focus indicator must stay visible");
                 int yellow = palette.deadlineMark(Timeline.DeadlineStatus.FUTURE);
                 int outline = palette.deadlineMarkOutline(Timeline.DeadlineStatus.FUTURE);

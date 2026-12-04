@@ -3,7 +3,7 @@ package app.luohui.windows;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
-import java.util.EnumMap;
+import java.util.EnumSet;
 import javax.swing.JComponent;
 import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
@@ -14,7 +14,7 @@ final class WorkbenchPages extends JLayeredPane {
 
     enum Page { AGENDA, INTAKE, SOURCES }
 
-    private final EnumMap<Page, Theme.RevealPanel> pages = new EnumMap<>(Page.class);
+    private final EnumSet<Page> installed = EnumSet.noneOf(Page.class);
     private final CardLayout layout = new CardLayout();
     private final JPanel workspace = new JPanel(layout);
     private final FloatingNavigation navigation;
@@ -43,11 +43,9 @@ final class WorkbenchPages extends JLayeredPane {
 
     void show(Page page, JComponent content) {
         if (page == current) return;
-        if (!pages.containsKey(page)) install(page, content);
-        pages.get(current).settle();
+        if (!installed.contains(page)) install(page, content);
         current = page;
         layout.show(workspace, page.name());
-        if (navigation.animationsEnabled()) pages.get(page).reveal(.78f, app.luohui.core.VisualMetrics.MOTION_MILLIS);
         navigation.select(switch (page) {
             case AGENDA -> FloatingNavigation.Destination.ITEMS;
             case INTAKE -> FloatingNavigation.Destination.INTAKE;
@@ -56,11 +54,10 @@ final class WorkbenchPages extends JLayeredPane {
     }
 
     private void install(Page page, JComponent content) {
-        var view = new Theme.RevealPanel();
-        view.setLayout(new BorderLayout());
+        var view = new JPanel(new BorderLayout());
         view.setBackground(Theme.PAPER);
         view.add(content);
-        pages.put(page, view);
+        installed.add(page);
         workspace.add(view, page.name());
     }
 }

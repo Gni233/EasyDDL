@@ -296,6 +296,7 @@ final class Paper {
 
     final class PhoneNav extends LinearLayout {
         private final String label;
+        private final View indicator = new View(context);
         private final TextView badge = text("", 10, colors.onAccent(), true);
 
         PhoneNav(String label, int icon, boolean active, Runnable click) {
@@ -303,7 +304,7 @@ final class Paper {
             this.label = label;
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
-            setMinimumHeight(dp(58));
+            setMinimumHeight(dp(54));
             setPadding(dp(4), dp(4), dp(4), dp(4));
             setBackground(touchSurface(Color.TRANSPARENT, BUTTON_RADIUS));
             setSelected(active);
@@ -316,11 +317,10 @@ final class Paper {
             glyph.setImageResource(icon);
             glyph.setColorFilter(color);
             if (active) {
-                var indicator = new View(context);
                 indicator.setBackground(shape(colors.selected(), colors.selected(), 14));
-                iconArea.addView(indicator, new FrameLayout.LayoutParams(dp(50), dp(28), Gravity.CENTER));
+                iconArea.addView(indicator, new FrameLayout.LayoutParams(dp(50), dp(36), Gravity.CENTER));
             }
-            iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(27), dp(27), Gravity.CENTER));
             badge.setGravity(Gravity.CENTER);
             badge.setIncludeFontPadding(false);
             badge.setPadding(dp(4), 0, dp(4), 0);
@@ -328,11 +328,7 @@ final class Paper {
             badge.setMinHeight(dp(16));
             badge.setBackground(shape(colors.accent(), colors.accent(), 20));
             iconArea.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
-            addView(iconArea, new LayoutParams(dp(59), dp(30)));
-            var name = text(label, CAPTION_SIZE, color, active);
-            name.setGravity(Gravity.CENTER);
-            name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(name);
+            addView(iconArea, new LayoutParams(dp(59), dp(38)));
             count(0);
         }
 
@@ -341,6 +337,10 @@ final class Paper {
             badge.setVisibility(count > 0 ? VISIBLE : GONE);
             setContentDescription(count > 0 ? label + "，未读 " + count + " 项" : label);
         }
+
+        boolean sameDestination(PhoneNav other) { return other != null && label.equals(other.label); }
+
+        void arrive() { reveal(indicator, 0); }
 
         @Override public CharSequence getAccessibilityClassName() { return Button.class.getName(); }
     }

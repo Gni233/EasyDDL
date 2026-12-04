@@ -24,7 +24,6 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     public static final String REMOVE_ACTION = "移除一条";
     private static final Set<String> FIELDS = Set.of("kind", "source", "contains", "timing", "title", "priority", "deadlineMarker", "reminderMinutes", "reminderOffsets", "application", "originalText");
     private static final Pattern SLOT = Pattern.compile("\\{(course|title|source|date|kind|chapter|content)\\}");
-    private static final String CHAPTER_TITLE = "{course}:{chapter}\\{content}";
     private static final int LIMIT = 12;
     private static final String GUIDANCE = """
             Translate the user's requested recurring item behavior into the app's supported rules.
@@ -40,7 +39,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             Convert hours to minutes. For multiple advance alerts use reminderOffsets (up to 8 distinct positive integer minute values, 1 to 10080)
             instead of reminderMinutes. An omitted reminder setting has no effect.
             Homework titles may use {chapter} and {content} to format a supplied chapter and the remaining original title.
-            For 作业标题采用“学科:章次\\内容” use {"kind":"HOMEWORK","title":"{course}:{chapter}\\\\{content}"}.
+            For 作业标题采用“学科:章次/内容” use {"kind":"HOMEWORK","title":"{course}:{chapter}/{content}"}. Preserve the requested separator.
             For 所有作业提前24小时和2小时都提醒一次 use {"kind":"HOMEWORK","reminderOffsets":[1440,120]}.
             Use only these fields. Later matching rules override earlier rules for the same action. Use at most 12 rules.
             For 所有标题采用学科：作业的格式 in the context of assignments use {"kind":"HOMEWORK","title":"{course}：{title}"}.
@@ -581,14 +580,15 @@ public record ItemRules(List<ItemRules.Rule> rules) {
             if (match.find()) {
                 String inline = match.group();
                 String rest = (title.substring(0, match.start()) + title.substring(match.end()))
-                        .replaceAll("^[\\s:：·\\\\()（）\\-]+|[\\s:：·\\\\()（）\\-]+$", "");
+                        .replaceAll("^[\\s:：·/\\\\()（）\\-]+|[\\s:：·/\\\\()（）\\-]+$", "");
                 if (!match.find()) {
-                    chapter = inline;
-                    if (rest.isBlank()) template = template.replace("{chapter}\\", "");
-                    else content = rest;
+                    if (!rest.isBlank()) {
+                        chapter = inline;
+                        content = rest;
+                    }
                 }
             } else chapter = item.chapter;
-            if (chapter.isEmpty()) template = template.replace("{chapter}\\", "");
+            if (chapter.isEmpty()) template = template.replace("{chapter}\\", "").replace("{chapter}/", "");
         }
         var slots = SLOT.matcher(template);
         var result = new StringBuffer();
@@ -744,7 +744,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
 
     private static final Pattern LOCAL_CLEAR = Pattern.compile("(?:清除|清空|删除|重置)(?:所有|全部)?事项规则[。!]?");
     private static final Pattern LOCAL_TITLE = Pattern.compile("(?:(?:我想|请)?把)?(?:所有|全部)?(作业)?标题(?:都)?(?:采用|使用|改为|改成|设为|用)?[「“\"']?"
-            + "(?:学科|课程):(?:(章次\\\\内容)|作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
+            + "(?:学科|课程):(?:(章次([/\\\\])内容)|作业|原始标题|标题)[」”\"']?(?:的格式|格式)?[。!！]?$");
     private static final Pattern LOCAL_MARKER = Pattern.compile("^(?:请|以后|今后)?\\s*(?:所有|全部)?\\s*"
             + "(?:(QQ|微信|学习通|国科大在线|网页|手动导入)\\s*的?\\s*)?(作业|报名(?:通知|事项)?|资料(?:事项)?|其他(?:主题)?事项)\\s*(?:中|里)\\s*"
             + "(「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")\\s*(?:后面|之后|后)\\s*(?:就是|是|为)\\s*截止(?:日期|时间|时刻)[。.!！]?$",
@@ -765,7 +765,7 @@ public record ItemRules(List<ItemRules.Rule> rules) {
         if (LOCAL_CLEAR.matcher(value).matches()) return empty();
         var title = LOCAL_TITLE.matcher(value);
         if (title.matches()) {
-            String template = title.group(2) == null ? "{course}：{title}" : CHAPTER_TITLE;
+            String template = title.group(3) == null ? "{course}：{title}" : "{course}:{chapter}" + title.group(3) + "{content}";
             return current.append(new Rule(Intake.Kind.HOMEWORK, null, "", null, template, null, "", null));
         }
         var marker = LOCAL_MARKER.matcher(instruction.strip());
