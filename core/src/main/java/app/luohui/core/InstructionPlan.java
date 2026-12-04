@@ -408,11 +408,6 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return PREFIX.matcher(input).find() ? input : ITEMS_PREFIX + input;
     }
 
-    public static boolean explicitRuleRequest(String input) {
-        String text = input.strip();
-        return PREFIX.matcher(text).find() || text.startsWith("汇入") || IntakeConnections.courseAddition(text) != IntakeConnections.Course.NONE;
-    }
-
     public static boolean readyForSuggestions(String input) {
         return input.isBlank() || input.equals(INTAKE_EXAMPLE);
     }

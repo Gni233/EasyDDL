@@ -412,7 +412,9 @@ final class IntakePage extends JPanel {
 
     private void controls() {
         boolean enabled = !busy && context != null && !text().isBlank();
-        primary.setText(busy ? "处理中…" : agentEnabled() ? "发送" : "处理");
+        String action = agentEnabled() ? "发送" : "处理";
+        if (busy) action = active != null && active.agent() ? "发送中…" : "处理中…";
+        primary.setText(action);
         primary.setEnabled(enabled);
         agentMode.setEnabled(!busy);
         agentMode.setToolTipText(configured ? "向所配置的模型服务发送处理所需的事项摘要。" : "配置模型以启用 Agent");

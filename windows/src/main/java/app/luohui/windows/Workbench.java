@@ -2554,9 +2554,13 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            boolean useModel = submitted.agent() && config.configured();
-            if (useModel && !InstructionPlan.explicitRuleRequest(text)) runAgent(submitted, text, config, null, true);
-            else submitIntakeDraft(target, scope, text, useModel, config, () -> composeDraft(target, scope, text));
+            if (!submitted.agent()) {
+                submitIntakeDraft(target, scope, text, false, config, () -> composeDraft(target, scope, text));
+            } else if (config.configured()) {
+                runAgent(submitted, text, config, null, true);
+            } else {
+                intakePage.feedback("模型配置已变化，请重新配置后发送。", true);
+            }
         } catch (IllegalArgumentException invalid) {
             intakePage.feedback(invalid.getMessage(), !config.configured() && invalid instanceof ModelConnection.SetupRequired);
         } finally {
@@ -2581,8 +2585,11 @@ public final class Workbench {
                 return;
             }
             agentSession = new AgentSession(config, submitted.context(), conversation);
-            if (proposal != null && proposal.tool().equals("propose_rule_plan")) {
-                planInstruction(text, inbox.ruleSnapshot(), true, config, () -> composeDraft(submitted.context().target(), submitted.context().scope(), text));
+            boolean requestsRulePreview = proposal != null && proposal.tool().equals("propose_rule_plan");
+            boolean finishedExample = proposal == null && result.stopReason().equals("final") && text.equals(InstructionPlan.INTAKE_EXAMPLE);
+            if (requestsRulePreview || finishedExample) {
+                var context = submitted.context();
+                planInstruction(text, inbox.ruleSnapshot(), true, config, () -> composeDraft(context.target(), context.scope(), text));
             } else presentAgentResult(result);
         }, () -> {});
     }
