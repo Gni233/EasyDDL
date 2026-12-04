@@ -200,6 +200,22 @@ public final class DeadlineBasisCases {
         check(legacy.files().getFirst().metadata().equals("DOCX") && legacy.files().getFirst().href().isEmpty()
                         && WorkAttachments.prefer(legacy.attachments(), work.attachments()).equals(work.attachments()),
                 "cached filename-only attachments still display and can be enriched");
+        String embedId = "example123";
+        var embedded = new org.json.JSONObject().put("attachmentsScanned", true).put("files", new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("name", "课件.docx").put("size", "23.06 KB").put("embedId", embedId))
+                .put(new org.json.JSONObject().put("name", "fake.pdf").put("embedId", embedId + "?extra=1")));
+        var inspected = CoursePreviews.readDetail(embedded, "", ZONE).work();
+        check(WorkAttachments.scanned(inspected.attachments()) && inspected.files().getFirst().embedId().equals(embedId)
+                        && inspected.files().getLast().embedId().isEmpty(),
+                "record the official iframe file and reject malformed file identities");
+        check(!WorkAttachments.scanned(work.attachments()) && !WorkAttachments.scanned("")
+                        && WorkAttachments.prefer(work.attachments(), inspected.attachments()).equals(inspected.attachments()),
+                "upgrade cached links and empty attachment fields after a full scan");
+        var empty = CoursePreviews.readDetail(new org.json.JSONObject().put("attachmentsScanned", true)
+                .put("files", new org.json.JSONArray()), "", ZONE).work();
+        check(WorkAttachments.scanned(empty.attachments()) && !CoursePreviews.available(empty, TITLE)
+                        && WorkAttachments.read(WorkAttachments.prefer(legacy.attachments(), empty.attachments())).size() == 2,
+                "remember a verified empty scan and retain filenames cached earlier");
     }
 
     private static void persistDispatchedCoursePreviews() throws Exception {

@@ -11,6 +11,7 @@ import android.webkit.WebViewClient;
 
 import app.luohui.core.CourseLinks;
 import app.luohui.core.CoursePreviews;
+import app.luohui.core.WorkAttachments;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -107,7 +108,8 @@ final class CourseContentReader implements AutoCloseable {
             if (page == null || checked != generation || !url.equals(page.getUrl())) return;
             var detail = CoursePreviews.readAssignmentContent(CourseDiscovery.object(raw), reference, url, ZoneId.systemDefault());
             var best = detail != null && CoursePreviews.available(detail.work(), title) ? detail : previous;
-            if (best != null && !best.work().prompts().isBlank() || attempt >= 8) finish(best);
+            if (best != null && !best.work().prompts().isBlank() && WorkAttachments.scanned(best.work().attachments())
+                    || attempt >= 8) finish(best);
             else main.postDelayed(() -> poll(url, checked, attempt + 1, best), 450);
         });
     }

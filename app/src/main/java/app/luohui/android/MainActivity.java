@@ -1113,9 +1113,11 @@ public final class MainActivity extends Activity {
         render(true);
     }
 
-    private void openOriginalAssignment(InboxStore.Entry entry) {
+    private void openOriginalAssignment(InboxStore.Entry entry) { openOriginalAssignment(entry, ""); }
+
+    private void openOriginalAssignment(InboxStore.Entry entry, String attachment) {
         var intent = new Intent(this, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, entry.link())
-                .putExtra(CoursePageActivity.ORIGINAL_EDITOR, true);
+                .putExtra(CoursePageActivity.ORIGINAL_EDITOR, true).putExtra(CoursePageActivity.ATTACHMENT_ID, attachment);
         startActivityForResult(intent, LinkRouter.COURSE_WORK);
     }
 
@@ -1127,8 +1129,8 @@ public final class MainActivity extends Activity {
 
     private void loadAssignmentContent(InboxStore.Entry entry) {
         var cached = CourseAssignmentPane.supports(entry) ? store.workDetail(entry) : null;
-        boolean legacyFiles = cached != null && WorkAttachments.legacy(cached.attachments());
-        String address = missingAssignmentContent(entry) || legacyFiles ? entry.link() : null;
+        boolean uncheckedFiles = cached != null && !WorkAttachments.scanned(cached.attachments());
+        String address = missingAssignmentContent(entry) || uncheckedFiles ? entry.link() : null;
         if (java.util.Objects.equals(assignmentContentAddress, address)) return;
         stopAssignmentContent();
         assignmentContentAddress = address;
@@ -2457,7 +2459,9 @@ public final class MainActivity extends Activity {
                 download.setContentDescription("下载 " + file.name());
                 ui.marginButton(card, download);
             } else if (CourseAssignmentPane.supports(entry)) {
-                ui.marginButton(card, ui.button("平台查看", false, () -> openOriginalAssignment(entry)));
+                var open = ui.button("平台查看", false, () -> openOriginalAssignment(entry, file.embedId()));
+                open.setContentDescription("平台查看 " + file.name());
+                ui.marginButton(card, open);
             }
             ui.add(body, card, 5);
         }

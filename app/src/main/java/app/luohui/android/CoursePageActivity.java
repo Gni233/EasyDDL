@@ -29,6 +29,7 @@ import android.widget.Toast;
 import java.io.ByteArrayInputStream;
 
 public final class CoursePageActivity extends Activity {
+    static final String ATTACHMENT_ID = "courseAttachmentId";
     static final String ORIGINAL_EDITOR = "originalCourseEditor";
     static final String ADDRESS = "courseAddress";
     static final String CONNECT = "courseProvider";
@@ -52,6 +53,7 @@ public final class CoursePageActivity extends Activity {
     private boolean returnReviewRemembered;
     private CourseAnswerDraft draft;
     private String detailScript;
+    private String attachmentId;
     private String lastWorkDetail;
     private int pageGeneration;
     private boolean campusHandoffQueued;
@@ -89,6 +91,8 @@ public final class CoursePageActivity extends Activity {
                     .putExtra(CONNECT, provider.name()).putExtra(RECOVERY_SCOPE, recoveryScope));
         }
         assignmentKey = CourseLinks.assignmentKey(address);
+        String attachment = getIntent().getStringExtra(ATTACHMENT_ID);
+        if (app.luohui.core.WorkAttachments.validEmbedId(attachment)) attachmentId = attachment;
         if (assignmentKey != null) {
             if (!getIntent().getBooleanExtra(ORIGINAL_EDITOR, false)) {
                 draft = new CourseAnswerDraft(this, provider, assignmentKey, null);
@@ -211,6 +215,9 @@ public final class CoursePageActivity extends Activity {
                 if (recoveryScope == null && notice == null) importPage(false);
                 if (assignmentKey != null && detailScript != null && provider.accepts(url)
                         && CourseLinks.assignmentMatch(assignmentKey, CourseLinks.assignmentKey(url)) > 0) readWorkDetail(url, pageGeneration, 0);
+                if (attachmentId != null && detailScript != null && app.luohui.core.CoursePreviews.assignmentContentPage(address, url)) {
+                    openAttachment(url, pageGeneration, 0);
+                }
                 if (connecting) discoverAfterLogin(url, 0);
                 if (refreshEntry && discovery == null) startDiscovery(false);
             }
@@ -395,6 +402,17 @@ public final class CoursePageActivity extends Activity {
             page.destroy();
         }
         super.onDestroy();
+    }
+
+    private void openAttachment(String url, int generation, int attempt) {
+        if (page == null || pageGeneration != generation || !url.equals(page.getUrl()) || attachmentId == null) return;
+        String script = "(() => { const easyDdlOpenAttachment = " + org.json.JSONObject.quote(attachmentId)
+                + "; return " + detailScript + "; })()";
+        page.evaluateJavascript(script, result -> {
+            if (page == null || pageGeneration != generation || !url.equals(page.getUrl())) return;
+            if ("true".equals(result)) attachmentId = null;
+            else if (attempt < 6) page.postDelayed(() -> openAttachment(url, generation, attempt + 1), 350);
+        });
     }
 
     private void readWorkDetail(String url, int generation, int attempt) {

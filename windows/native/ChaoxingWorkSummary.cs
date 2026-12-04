@@ -98,8 +98,9 @@ internal static class ChaoxingWorkSummary
                     if (detail != null)
                     {
                         work = value;
-                        object prompts;
-                        if (detail.TryGetValue("prompts", out prompts) && !string.IsNullOrWhiteSpace(prompts as string)) break;
+                        object prompts, scanned;
+                        if (detail.TryGetValue("prompts", out prompts) && !string.IsNullOrWhiteSpace(prompts as string)
+                            && detail.TryGetValue("attachmentsScanned", out scanned) && true.Equals(scanned)) break;
                     }
                     await Task.Delay(350);
                 }

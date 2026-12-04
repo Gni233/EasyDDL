@@ -141,22 +141,23 @@ final class ChaoxingConnect {
         unsavedWorkWindows.clear();
     }
 
-    synchronized boolean openAssignment(Path directory, String link, Consumer<WorkDetail> details,
+    synchronized boolean openAssignment(Path directory, String link, String attachment, Consumer<WorkDetail> details,
                                         Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, LongPredicate submitted,
                                         Runnable pending) throws IOException {
         Route route = route(link, true);
         if (route == null) throw new IOException("作业入口无法识别。");
-        Process existing = workWindows.get(route.href);
+        String windowKey = attachment.isEmpty() ? route.href : route.href + "#" + attachment;
+        Process existing = workWindows.get(windowKey);
         if (existing != null && existing.isAlive()) return false;
         Process workWindow = WindowsBridge.start("assignment", directory.resolve("chaoxing-webview").toString(), route.href,
-                java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
-        workWindows.put(route.href, workWindow);
-        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(directory, route.href, workWindow, details, receipt,
+                java.util.Objects.toString(CourseLinks.assignmentKey(link), ""), attachment);
+        workWindows.put(windowKey, workWindow);
+        Thread.ofVirtual().name("luohui-assignment").start(() -> readAssignment(directory, route.href, windowKey, workWindow, details, receipt,
                 status, submitted, pending));
         return true;
     }
 
-    private void readAssignment(Path directory, String link, Process workWindow, Consumer<WorkDetail> details,
+    private void readAssignment(Path directory, String link, String windowKey, Process workWindow, Consumer<WorkDetail> details,
                                 Consumer<CourseChecks.Receipt> receipt, Consumer<String> status, LongPredicate submitted, Runnable pending) {
         boolean needsReceipt = false;
         try {
@@ -168,7 +169,7 @@ final class ChaoxingConnect {
                     case "WORK_INTERRUPTED" -> status.accept("作业详情读取中断，可以重新打开。");
                     case "WORK_DRAFT_DIRTY", "WORK_DRAFT_CLEAN" -> {
                         synchronized (this) {
-                            if (workWindows.get(link) != workWindow) return;
+                            if (workWindows.get(windowKey) != workWindow) return;
                             if (event.equals("WORK_DRAFT_DIRTY")) unsavedWorkWindows.add(workWindow);
                             else unsavedWorkWindows.remove(workWindow);
                         }
@@ -179,7 +180,7 @@ final class ChaoxingConnect {
             closeInput(workWindow);
             boolean owned;
             synchronized (this) {
-                owned = workWindows.remove(link, workWindow);
+                owned = workWindows.remove(windowKey, workWindow);
                 unsavedWorkWindows.remove(workWindow);
             }
             if (owned && needsReceipt) pending.run();

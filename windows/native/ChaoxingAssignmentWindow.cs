@@ -24,6 +24,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
     private WindowsCourseEditor editor;
     private Action<string> confirmSubmitted;
     private Action<string> continueSubmitted;
+    private string requestedAttachment = "";
 
     internal static int OpenEmbedded(string profile, string reference, IntPtr parent, uint owner, string assignmentKey)
     {
@@ -132,16 +133,17 @@ internal sealed class ChaoxingAssignmentWindow : Form
     [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
-    internal static int Open(string profile, string reference, string assignmentKey)
+    internal static int Open(string profile, string reference, string assignmentKey, string attachment)
     {
         Application.EnableVisualStyles();
-        using (var window = new ChaoxingAssignmentWindow(profile, reference, assignmentKey)) Application.Run(window);
+        using (var window = new ChaoxingAssignmentWindow(profile, reference, assignmentKey, attachment)) Application.Run(window);
         return 0;
     }
 
-    private ChaoxingAssignmentWindow(string profile, string reference, string assignmentKey) : this()
+    private ChaoxingAssignmentWindow(string profile, string reference, string assignmentKey, string attachment) : this()
     {
-        Text = "EasyDDL · 作业详情";
+        requestedAttachment = attachment ?? "";
+        Text = requestedAttachment.Length == 0 ? "EasyDDL · 作业详情" : "EasyDDL · 作业附件";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(670, 480);
         Size = new Size(1100, 790);
@@ -518,6 +520,21 @@ internal sealed class ChaoxingAssignmentWindow : Form
                         }
                         if (!assignmentCurrent(args.NavigationId, uri)) return;
                         releaseSubmission();
+                    }
+                    if (requestedAttachment.Length != 0)
+                    {
+                        string script = "(() => { const easyDdlOpenAttachment = " + new JavaScriptSerializer().Serialize(requestedAttachment)
+                            + "; return " + detailScript + "; })()";
+                        for (int probe = 0; probe < 7 && assignmentCurrent(args.NavigationId, uri); probe++)
+                        {
+                            if (await view.ExecuteScriptAsync(script) == "true")
+                            {
+                                requestedAttachment = "";
+                                break;
+                            }
+                            await Task.Delay(350);
+                        }
+                        if (!assignmentCurrent(args.NavigationId, uri)) return;
                     }
                     draftPage = uri;
                     draftNavigation = null;

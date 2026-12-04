@@ -82,8 +82,9 @@ internal static class LuohuiBridge
                     args.Length >= 6 ? args[5] : "", args.Length == 7 && args[6] == "catalog",
                     args.Length == 8 && args[6] == "review", args.Length >= 8 && args[7].Length > 0 ? args[7].Split(',') : new string[0],
                     args.Length == 9 ? args[8].Split(',') : new string[0]);
-            if (args.Length == 4 && args[0] == "assignment")
-                return ChaoxingAssignmentWindow.Open(args[1], args[2], args[3]);
+            if (args.Length >= 4 && args[0] == "assignment" && (args.Length == 4 || args.Length == 5
+                && (args[4].Length == 0 || Regex.IsMatch(args[4], @"\A[A-Za-z0-9_-]{8,96}\z"))))
+                return ChaoxingAssignmentWindow.Open(args[1], args[2], args[3], args.Length == 5 ? args[4] : "");
             if (args.Length == 3 && args[0] == "assignment-content")
                 return ChaoxingWorkSummary.Read(args[1], args[2]);
             if (args.Length == 6 && args[0] == "assignment-inline")

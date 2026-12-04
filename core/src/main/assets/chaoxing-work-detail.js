@@ -1,5 +1,6 @@
 (() => {
     const preview = typeof luohuiWorkPreview !== 'undefined' ? luohuiWorkPreview : null;
+    const openAttachment = typeof easyDdlOpenAttachment === 'string' ? easyDdlOpenAttachment : '';
     const statusOnly = typeof easyDdlSubmissionStatusOnly !== 'undefined' && easyDdlSubmissionStatusOnly;
     const root = preview ? preview.root : document;
     const path = preview ? new URL(preview.url).pathname : location.pathname;
@@ -27,6 +28,26 @@
         const excluded = element.closest('[aria-hidden="true"]');
         return (!excluded || excluded === heading) && displayed(element);
     };
+    const content = [...new Set([shell, ...prompts].filter(Boolean))];
+    const visibleIn = container => container === shell ? visible : element => promptVisible(element, container);
+    const frameInfo = (frame, address) => {
+        let src;
+        try { src = new URL(frame.getAttribute('src'), address); } catch { return null; }
+        const name = frame.getAttribute('filename').trim().slice(0, 240);
+        const objectId = frame.getAttribute('objectid');
+        return src.origin === address.origin && src.pathname === '/ananas/common-modules/attachment/insertCloud.html'
+            && name && /^[A-Za-z0-9_-]{8,96}$/.test(objectId) ? {name, objectId} : null;
+    };
+    const frames = container => [...container.querySelectorAll('iframe.attach-iframe[filename][objectid]')].filter(visibleIn(container));
+    const address = new URL(preview ? preview.url : location.href);
+    if (openAttachment) {
+        const match = [...new Set(content.flatMap(frames))].find(frame => frameInfo(frame, address)?.objectId === openAttachment);
+        const widget = match?.contentDocument?.querySelector('.attach');
+        if (!widget || widget.getAttribute('data') !== openAttachment) return false;
+        match.scrollIntoView({block:'center'});
+        widget.click();
+        return true;
+    }
     const detachedText = (element, visibleNode) => {
         let value = '';
         for (const node of element.childNodes) {
@@ -209,10 +230,26 @@
     const files = new Map();
     const fileName = /\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|7z|txt|csv|png|jpe?g|webp|mp[34]|wav|py|java|cpp|c|h)$/i;
     const fileSize = /(?:^|\s)([0-9]+(?:\.[0-9]+)?\s*(?:bytes?|[KMGT]i?B|B))(?:\s|$)/i;
-    const address = new URL(preview ? preview.url : location.href);
-    for (const container of new Set([shell, ...prompts].filter(Boolean))) {
+    let pendingFrames = false;
+    for (const container of content) {
+        const visibleNode = visibleIn(container);
+        for (const frame of frames(container)) {
+            const file = frameInfo(frame, address);
+            if (!file) continue;
+            const {name, objectId} = file;
+            const embed = preview ? null : frame.contentDocument;
+            const attachment = embed?.querySelector('.attach');
+            if (!preview && !attachment) pendingFrames = true;
+            const rawSize = attachment?.querySelector('.dataSize')?.textContent.trim() || '';
+            const shortSize = /^(\d+(?:\.\d+)?)([KMGT])$/i.exec(rawSize);
+            const size = shortSize ? shortSize[1] + ' ' + shortSize[2].toUpperCase() + 'B'
+                : (rawSize.match(fileSize) || [])[1] || '';
+            const existing = files.get(name);
+            if (!existing || !existing.size && size) files.set(name, {name, size, href:'', embedId:objectId});
+            if (files.size >= 24) break;
+        }
+        if (files.size >= 24) break;
         for (const link of container.querySelectorAll('a[href]')) {
-            const visibleNode = container === shell ? visible : element => promptVisible(element, container);
             if (!visibleNode(link)) continue;
             const label = text(link, visibleNode);
             let url = null;
@@ -240,7 +277,8 @@
         if (files.size >= 24) break;
     }
     const attachments = [...files.keys()].join('\n').slice(0, 3000);
-    const work = {overview, prompts: sections, attachments, files: [...files.values()]};
+    const work = {overview, prompts: sections, attachments, files: [...files.values()],
+        attachmentsScanned: !preview && document.readyState === 'complete' && !pendingFrames};
     const deadline = readDeadline();
     if (deadline) {
         const page = deadlineIdentity(new URL(preview ? preview.url : location.href));

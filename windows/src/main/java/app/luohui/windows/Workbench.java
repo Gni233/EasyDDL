@@ -84,6 +84,7 @@ import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Point;
+import java.awt.MouseInfo;
 import java.awt.Rectangle;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -1960,7 +1961,9 @@ public final class Workbench {
                 download.getAccessibleContext().setAccessibleDescription(file.name());
                 card.add(download, BorderLayout.EAST);
             } else if (embeddedAssignment(item)) {
-                card.add(button("平台查看", false, event -> openWork(item.id(), item.link())), BorderLayout.EAST);
+                var open = button("平台查看", false, event -> openWork(item.id(), item.link(), file.embedId()));
+                open.getAccessibleContext().setAccessibleDescription(file.name());
+                card.add(open, BorderLayout.EAST);
             }
             add(pane, card, 5);
         }
@@ -1971,9 +1974,9 @@ public final class Workbench {
     }
 
     private void loadWorkContent(Item item) {
-        boolean legacyFiles = embeddedAssignment(item) && item.workDetail() != null
-                && WorkAttachments.legacy(item.workDetail().attachments());
-        String address = missingWorkContent(item) || legacyFiles ? item.link() : null;
+        boolean uncheckedFiles = embeddedAssignment(item) && item.workDetail() != null
+                && !WorkAttachments.scanned(item.workDetail().attachments());
+        String address = missingWorkContent(item) || uncheckedFiles ? item.link() : null;
         if (java.util.Objects.equals(workContentAddress, address)) return;
         stopWorkContent();
         workContentAddress = address;
@@ -2042,12 +2045,14 @@ public final class Workbench {
                 () -> apply(() -> queueReturnReview(ref, key, provider)), action);
     }
 
-    private void openWork(long id, String link) {
+    private void openWork(long id, String link) { openWork(id, link, ""); }
+
+    private void openWork(long id, String link, String attachment) {
         var ref = inbox.itemRef(id);
         var provider = Provider.forAssignment(link);
         String key = CourseLinks.assignmentKey(link);
         try {
-            boolean opened = chaoxing.openAssignment(inbox.directory(), link, work -> rememberWorkDetails(ref, key, provider, work),
+            boolean opened = chaoxing.openAssignment(inbox.directory(), link, attachment, work -> rememberWorkDetails(ref, key, provider, work),
                     receipt -> SwingUtilities.invokeLater(() -> apply(() -> {
                 saveWorkReceipt(ref, key, provider, receipt);
             })), message -> SwingUtilities.invokeLater(() -> status.setText(message)),
@@ -7377,10 +7382,12 @@ public final class Workbench {
             tray.addMouseListener(new MouseAdapter() {
                 @Override public void mouseReleased(MouseEvent event) {
                     if (event.isPopupTrigger() || SwingUtilities.isRightMouseButton(event)) {
+                        var info = MouseInfo.getPointerInfo();
+                        Point anchor = info == null ? event.getPoint() : info.getLocation();
                         SwingUtilities.invokeLater(() -> {
                             if (tray == null || !frame.isDisplayable()) return;
                             if (trayMenu != null) trayMenu.dispose();
-                            trayMenu = new TrayMenu(event.getPoint(), Workbench.this::restoreMainWindow, () -> {
+                            trayMenu = new TrayMenu(anchor, Workbench.this::restoreMainWindow, () -> {
                                 restoreMainWindow();
                                 requestExit();
                             });
