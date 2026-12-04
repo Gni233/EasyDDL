@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
+import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.GraphicsEnvironment;
 import java.awt.datatransfer.DataFlavor;
@@ -48,6 +49,12 @@ final class AssignmentDraftForm extends JPanel {
         }
     };
     private final JPanel attachments = column(SURFACE);
+    private final JScrollPane attachmentScroll = new JScrollPane(attachments) {
+        @Override public Dimension getPreferredSize() {
+            int height = getParent() == null ? 0 : Math.max(0, getParent().getHeight() - 48);
+            return new Dimension(0, Math.min(Math.min(height, 72), attachments.getPreferredSize().height));
+        }
+    };
     private final LinkedHashSet<Path> files = new LinkedHashSet<>();
     private final JButton addFile;
     private final JButton save;
@@ -63,9 +70,8 @@ final class AssignmentDraftForm extends JPanel {
     AssignmentDraftForm() {
         super(new BorderLayout(0, 8));
         setBackground(SURFACE);
-        setBorder(BorderFactory.createEmptyBorder(0, 0, 3, 0));
-        var contents = column(SURFACE);
-        Theme.add(contents, label("作答", 15, INK, true), 6);
+        setBorder(BorderFactory.createEmptyBorder(15, 14, 12, 14));
+        add(label("作答", 15, INK, true), BorderLayout.NORTH);
         answer.getAccessibleContext().setAccessibleName("输入答案");
         answer.getAccessibleContext().setAccessibleDescription(HINT);
         answer.setFont(font(14, false));
@@ -83,19 +89,30 @@ final class AssignmentDraftForm extends JPanel {
         box.setBorder(BorderFactory.createLineBorder(EDGE));
         box.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         styleScrollPane(box);
-        Theme.add(contents, box, 7);
-        Theme.add(contents, attachments, 4);
-        var actions = row(SURFACE, FlowLayout.LEFT);
+        attachmentScroll.setBorder(null);
+        attachmentScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        attachmentScroll.setVisible(false);
+        styleScrollPane(attachmentScroll);
+        var editing = new JPanel(new BorderLayout(0, 5));
+        editing.setBackground(SURFACE);
+        editing.add(box, BorderLayout.CENTER);
+        editing.add(attachmentScroll, BorderLayout.SOUTH);
+        add(editing, BorderLayout.CENTER);
         addFile = button("添加附件", false, event -> chooseFiles());
         save = button("暂存", false, event -> send("save"));
         submit = button("提交", true, event -> send("submit"));
         platform = button("打开平台页面", false, event -> { if (openPlatform != null) openPlatform.run(); });
-        actions.add(addFile);
-        actions.add(save);
-        actions.add(submit);
-        actions.add(platform);
-        Theme.add(contents, actions, 0);
-        add(contents, BorderLayout.CENTER);
+        var tools = row(SURFACE, FlowLayout.RIGHT);
+        tools.add(addFile);
+        tools.add(platform);
+        var sending = row(SURFACE, FlowLayout.RIGHT);
+        sending.add(save);
+        sending.add(submit);
+        var footer = new JPanel(new BorderLayout(0, 5));
+        footer.setBackground(SURFACE);
+        footer.add(tools, BorderLayout.NORTH);
+        footer.add(sending, BorderLayout.SOUTH);
+        add(footer, BorderLayout.SOUTH);
         if (!GraphicsEnvironment.isHeadless()) {
             new DropTarget(answer, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
                 @Override public void dragOver(DropTargetDragEvent event) {
@@ -185,6 +202,7 @@ final class AssignmentDraftForm extends JPanel {
 
     private void showFiles() {
         attachments.removeAll();
+        attachmentScroll.setVisible(!files.isEmpty());
         for (var file : files) {
             var line = new JPanel(new BorderLayout(8, 0));
             line.setBackground(SURFACE);

@@ -2188,7 +2188,7 @@ public final class MainActivity extends Activity {
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
             if (work != null) {
-                addWorkSection(body, WorkBrief.Section.OVERVIEW, work.overview());
+                addWorkSection(body, WorkBrief.Section.OVERVIEW, work.brief().displayOverview(entry.title()));
                 addWorkSection(body, WorkBrief.Section.PROMPTS, work.prompts());
                 addWorkAttachments(body, entry, work.brief());
             }

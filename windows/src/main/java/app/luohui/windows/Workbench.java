@@ -256,6 +256,7 @@ public final class Workbench {
     private int dateHeight = 70;
     private final DetailViewport details = new DetailViewport();
     private InlineAssignmentPane inlineAssignment;
+    private AssignmentSummaryPane assignmentSummary;
     private final CourseMediaPane courseMedia;
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
     private Process workContentRead;
@@ -866,7 +867,8 @@ public final class Workbench {
         timeline.setBorder(null);
         timeline.setBackground(PAPER);
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        inlineAssignment = new InlineAssignmentPane(detailScroll, inbox.directory(), zone, text -> status.setText(text.isEmpty() ? " " : text));
+        assignmentSummary = new AssignmentSummaryPane(detailScroll);
+        inlineAssignment = new InlineAssignmentPane(assignmentSummary, inbox.directory(), zone, text -> status.setText(text.isEmpty() ? " " : text));
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, timeline, inlineAssignment);
         split.setUI(new BasicSplitPaneUI() {
             @Override public BasicSplitPaneDivider createDefaultDivider() {
@@ -877,8 +879,10 @@ public final class Workbench {
         });
         split.setBorder(null);
         split.setDividerSize(10);
-        split.setResizeWeight(0.38);
-        split.setDividerLocation(420);
+        timeline.setMinimumSize(new Dimension(156, 0));
+        inlineAssignment.setMinimumSize(new Dimension(320, 0));
+        split.setResizeWeight(0.3);
+        split.setDividerLocation(330);
         page.add(split);
         return page;
     }
@@ -1660,6 +1664,7 @@ public final class Workbench {
         workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
+        AssignmentDraftForm answer = null;
         pane.setBorder(BorderFactory.createEmptyBorder(16, DETAIL_PADDING, WorkbenchPages.SCROLL_CLEARANCE, DETAIL_PADDING));
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
@@ -1778,9 +1783,9 @@ public final class Workbench {
                     && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
-            if (localAssignment) add(pane, inlineAssignment.localDraft(item.link(), action -> {
+            if (localAssignment) answer = inlineAssignment.localDraft(item.link(), action -> {
                 if (!openInlineAssignment(item, action)) status.setText("暂时无法连接课程平台，草稿仍保留。");
-            }, () -> openWork(item.id(), item.link())), 12);
+            }, () -> openWork(item.id(), item.link()));
             if (!localAssignment && embeddedAssignment(item)) {
                 var archive = inlineAssignment.archivedDraft(item.link());
                 if (archive != null) add(pane, archive, 8);
@@ -1788,6 +1793,7 @@ public final class Workbench {
             addOriginals(pane, item, course);
         }
         details.add(pane, BorderLayout.NORTH);
+        assignmentSummary.showAnswer(answer);
         if (changedItem && details.getParent() instanceof javax.swing.JViewport viewport) {
             viewport.setViewPosition(new Point());
         }
@@ -1939,9 +1945,9 @@ public final class Workbench {
     private void addWorkDetail(JPanel pane, Item item) {
         var work = item.workDetail();
         if (work == null) return;
-        addWorkSection(pane, WorkBrief.Section.OVERVIEW, work.overview());
-        addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
         var brief = work.brief();
+        addWorkSection(pane, WorkBrief.Section.OVERVIEW, brief.displayOverview(item.title()));
+        addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
         for (var image : brief.images()) {
             add(pane, courseMedia.image(image, () -> inlineAssignment.preview("作业图片", image.href())), 6);
         }

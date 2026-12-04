@@ -133,6 +133,12 @@ public final class DeadlineBasisCases {
         check(!new WorkBrief(details.getString("overview"), "", "").hasAssignmentContent(TITLE)
                         && new WorkBrief("请写出证明。", "", "").hasAssignmentContent(TITLE),
                 "metadata-only legacy caches need a read but an assignment with instructions alone is complete");
+        var redundant = new WorkBrief(TITLE + "\n题量: 1 满分: 100\n作答时间:12-02 20:33至12-06 17:00\n请写出证明。",
+                "第 1 题\n请写出证明。", "");
+        check(redundant.displayOverview(TITLE).isEmpty(), "omit platform metadata and instructions already shown with the question");
+        String teacherNote = "满分: 100，请附源代码。\n  作答时间：请以老师发的通知为准。";
+        var withNotes = new WorkBrief("题量:1 满分:100\n" + teacherNote, "第 1 题", "");
+        check(withNotes.displayOverview(TITLE).equals(teacherNote), "keep teacher instructions even on lines beginning with platform field labels");
     }
 
     private static void prioritizeDeadlinePreviews() {
