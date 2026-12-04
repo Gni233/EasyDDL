@@ -7474,6 +7474,7 @@ public final class Workbench {
         if (!SystemTray.isSupported()) return;
         try {
             var actions = new PopupMenu();
+            actions.setFont(font(13, false));
             var open = new MenuItem("打开 EasyDDL");
             open.addActionListener(event -> SwingUtilities.invokeLater(this::restoreMainWindow));
             var exit = new MenuItem("退出 EasyDDL");
