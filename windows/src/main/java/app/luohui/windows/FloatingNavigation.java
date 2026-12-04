@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -24,8 +25,10 @@ import javax.swing.event.MouseInputAdapter;
 
 final class FloatingNavigation extends JPanel {
     private static final int WIDTH = 224;
+    private static final int MAX_WIDTH = 330;
     private static final int HEIGHT = 84;
     private static final int BUTTON_GAP = 64;
+    private static final int GROWTH = 25;
     private static final int SURFACE_HEIGHT = 55;
     private static final double MAGNET_RADIUS = 106;
     private static final double RESPONSE = 19;
@@ -88,13 +91,16 @@ final class FloatingNavigation extends JPanel {
         sources.repaint();
     }
 
-    @Override public Dimension getPreferredSize() { return new Dimension(WIDTH, HEIGHT); }
+    @Override public Dimension getPreferredSize() { return new Dimension(MAX_WIDTH, HEIGHT); }
 
     @Override public void doLayout() {
-        int middle = getWidth() / 2;
-        destinations.forEach((destination, button) ->
-                button.setBounds(middle + (destination.ordinal() - 1) * BUTTON_GAP - BUTTON_GAP / 2,
-                        0, BUTTON_GAP, getHeight()));
+        var surface = surface();
+        int x = (int) Math.round(surface.getX()) + 12;
+        for (var button : destinations.values()) {
+            int width = button.animatedWidth();
+            button.setBounds(x, 0, width, getHeight());
+            x += width;
+        }
     }
 
     @Override public void addNotify() {
@@ -132,7 +138,7 @@ final class FloatingNavigation extends JPanel {
 
     private void follow(MouseEvent event) {
         var position = SwingUtilities.convertPoint(event.getComponent(), event.getPoint(), this);
-        // Child transitions share the same pointer. Fixed button centers avoid motion feeding back into hit testing.
+        // Use the same pointer coordinates as the mouse crosses the buttons and the surface.
         pointerX = contains(position.x, position.y) ? position.x : Double.NaN;
         animate();
     }
@@ -158,10 +164,12 @@ final class FloatingNavigation extends JPanel {
         previousFrame = now;
         boolean moving = false;
         for (var button : destinations.values()) {
-            double distance = Math.abs(pointerX - button.getX() - button.getWidth() / 2.0);
+            double restCenter = getWidth() / 2.0 + (button.destination.ordinal() - 1) * BUTTON_GAP;
+            double distance = Math.abs(pointerX - restCenter);
             double proximity = Double.isNaN(distance) ? 0 : Math.max(0, 1 - distance / MAGNET_RADIUS);
             moving |= button.approach(proximity * proximity * (3 - 2 * proximity), seconds);
         }
+        doLayout();
         repaint();
         if (!moving) timer.stop();
     }
@@ -174,12 +182,16 @@ final class FloatingNavigation extends JPanel {
     private void stopAnimation() {
         timer.stop();
         destinations.values().forEach(button -> { button.magnification = 0; button.velocity = 0; });
+        doLayout();
         repaint();
     }
 
     private RoundRectangle2D surface() {
-        return new RoundRectangle2D.Double((getWidth() - WIDTH) / 2.0 + 4, getHeight() - SURFACE_HEIGHT - 3,
-                WIDTH - 8, SURFACE_HEIGHT, 25, 25);
+        int width = WIDTH - 8;
+        for (var button : destinations.values()) width += button.animatedWidth() - BUTTON_GAP;
+        double bias = 9 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
+        double left = Math.max(0, Math.min(getWidth() - width, (getWidth() - width) / 2.0 + bias));
+        return new RoundRectangle2D.Double(left, getHeight() - SURFACE_HEIGHT - 3, width, SURFACE_HEIGHT, 25, 25);
     }
 
     @Override public boolean contains(int x, int y) {
@@ -220,6 +232,7 @@ final class FloatingNavigation extends JPanel {
             setFocusPainted(false);
             setRequestFocusEnabled(false);
             setRolloverEnabled(true);
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             setToolTipText(destination.title);
             addActionListener(event -> action.run());
         }
@@ -237,8 +250,12 @@ final class FloatingNavigation extends JPanel {
             return false;
         }
 
+        double progress() { return Math.max(0, Math.min(1, magnification)); }
+
+        int animatedWidth() { return BUTTON_GAP + (int) Math.round(GROWTH * progress()); }
+
         private Ellipse2D circle() {
-            double progress = Math.max(0, Math.min(1, magnification));
+            double progress = progress();
             double diameter = 31 + 18 * progress;
             double centerY = getHeight() - 36 - 13 * progress;
             return new Ellipse2D.Double((getWidth() - diameter) / 2, centerY - diameter / 2, diameter, diameter);

@@ -22,12 +22,15 @@ import app.luohui.core.GitHubSyncSession;
 import java.net.URI;
 
 final class SyncSettings {
+    static final String CARD_TAG = "cross-device-sync";
+
     private SyncSettings() {}
 
     static void add(Activity activity, Paper ui, LinearLayout body, AndroidSync sync) {
         var state = sync.view();
         boolean repositoryAccessRequired = state.status() != null && state.status().repositoryAccessRequired();
         var card = ui.panel(ui.colors.surface());
+        card.setTag(CARD_TAG);
         ui.add(card, ui.text("跨设备同步", 17, ui.colors.accentText(), true), 0);
         ui.add(card, ui.text(caption(state), 13, ui.colors.muted(), false), 4);
         String note = state.error();
@@ -87,7 +90,7 @@ final class SyncSettings {
         if (state.busy()) return state.activity();
         if (state.status() == null) return "同步设置暂不可用";
         return switch (state.status().phase()) {
-            case SIGN_IN -> state.status().hasRecoveryKey() ? "同步已断开" : "使用 GitHub 私有仓库加密同步事项";
+            case SIGN_IN -> state.status().hasRecoveryKey() ? "同步已断开" : "使用 GitHub 私有仓库加密同步已收录事项和规则";
             case INSTALL_APP -> state.status().lastSuccess() == 0 ? "GitHub 已登录 · 待安装同步应用"
                     : "同步暂停 · 待重新安装同步应用";
             case FINISH_SETUP -> "GitHub 已登录，等待仓库连接";

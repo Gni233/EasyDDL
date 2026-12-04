@@ -17,6 +17,7 @@ import app.luohui.core.AgendaHabits;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.WorkAttachments;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
@@ -2428,7 +2429,7 @@ final class DesktopInbox {
     static WorkDetail combineWorkDetail(WorkDetail first, WorkDetail other) {
         if (first == null || other == null) return first == null ? other : first;
         return new WorkDetail(first.overview.isEmpty() ? other.overview : first.overview,
-                first.prompts.isEmpty() ? other.prompts : first.prompts, first.attachments.isEmpty() ? other.attachments : first.attachments,
+                first.prompts.isEmpty() ? other.prompts : first.prompts, WorkAttachments.prefer(first.attachments, other.attachments),
                 first.deadline == null ? other.deadline : first.deadline);
     }
 

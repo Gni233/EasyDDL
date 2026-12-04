@@ -71,7 +71,7 @@ public final class CoursePreviews {
         String prompts = work.optString("prompts", "").strip();
         String attachments = work.optString("attachments", "").strip();
         if (overview.length() > 3000 || prompts.length() > 18_000 || attachments.length() > 3000) return null;
-        return new WorkBrief(overview, prompts, attachments);
+        return new WorkBrief(overview, prompts, WorkAttachments.fromPage(work, attachments));
     }
 
     public static Detail read(JSONObject result, String expectedKey, ZoneId zone) {
@@ -85,7 +85,7 @@ public final class CoursePreviews {
     public static Detail readDetail(JSONObject result, String expectedKey, ZoneId zone) {
         if (result == null) return null;
         var work = new WorkBrief(detailText(result, "overview", 3000), detailText(result, "prompts", 18_000),
-                detailText(result, "attachments", 3000));
+                WorkAttachments.fromPage(result, detailText(result, "attachments", 3000)));
         return new Detail(work, exactDeadline(result, expectedKey, zone));
     }
 

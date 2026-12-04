@@ -22,6 +22,8 @@ public record WorkBrief(String overview, String prompts, String attachments) {
     private static final Pattern PARAGRAPH = Pattern.compile("\\R\\h*\\R+");
     private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s]+");
 
+    public java.util.List<WorkAttachments.File> files() { return WorkAttachments.read(attachments); }
+
     public boolean hasAssignmentContent(String title) {
         return !prompts.isBlank() || !excerpt(Section.OVERVIEW, title).isEmpty();
     }
@@ -31,7 +33,7 @@ public record WorkBrief(String overview, String prompts, String attachments) {
             case OVERVIEW -> LINE.splitAsStream(overview).map(String::strip)
                     .filter(line -> !line.equals(title) && !METADATA.matcher(line).matches());
             case PROMPTS -> PARAGRAPH.splitAsStream(prompts).map(String::strip);
-            case ATTACHMENTS -> LINE.splitAsStream(attachments).map(String::strip);
+            case ATTACHMENTS -> files().stream().map(WorkAttachments.File::name);
         };
         int shown = section == Section.ATTACHMENTS ? 4 : 2;
         int width = section == Section.ATTACHMENTS ? 90 : 110;

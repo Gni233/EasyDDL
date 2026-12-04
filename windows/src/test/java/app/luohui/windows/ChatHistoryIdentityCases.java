@@ -22,6 +22,12 @@ public final class ChatHistoryIdentityCases {
     private static final String SIBLING = "工程制图讨论旁听群";
 
     public static void main(String[] args) throws Exception {
+        var today = LocalDate.of(2026, 12, 4);
+        require(ChatHistory.homeworkStart(today, null).equals(LocalDate.of(2026, 8, 4)), "first import uses four months");
+        require(ChatHistory.homeworkStart(today, today.minusDays(5)).equals(today.minusDays(7)), "completed import keeps two days of overlap");
+        require(ChatHistory.homeworkStart(today, today.minusMonths(5)).equals(today.minusMonths(4)), "retained coverage respects the four-month window");
+        require(ChatHistory.homeworkStart(today, today.plusDays(1)).equals(today.minusMonths(4)), "future checkpoints are ignored");
+
         var file = Files.createTempDirectory("chat-window-proof-").resolve("inbox.properties");
         var inbox = new DesktopInbox(file, ZONE);
         var chat = InstructionPlan.local("汇入微信群「" + GROUP + "」的作业", inbox.ruleSnapshot());

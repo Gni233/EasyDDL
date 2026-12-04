@@ -114,6 +114,19 @@ final class CourseAnswerDraft {
         });
     }
 
+    void sendSummary(WebView page, String address, String id, String action, Consumer<Boolean> result) {
+        if (!installedIn(page, address)) {
+            result.accept(false);
+            return;
+        }
+        int requested = generation;
+        String send = "window.easyDdlSendAnswer_" + token;
+        page.evaluateJavascript("typeof " + send + " === 'function' && " + send + "(" + JSONObject.quote(address)
+                + "," + JSONObject.quote(id) + "," + JSONObject.quote(action) + ")", value -> {
+            if (requested == generation && address.equals(page.getUrl())) result.accept("true".equals(value));
+        });
+    }
+
     void cancelSummary(String id, Consumer<Boolean> result) {
         var page = document;
         String address = page == null ? null : page.getUrl();

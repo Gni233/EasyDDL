@@ -342,7 +342,17 @@ internal sealed class ChaoxingAssignmentWindow : Form
                 bool accepted = await TransferDraft(view, "window.easyDdlNativeDraft_" + draftToken, draft,
                     () => assignmentCurrent(navigation, page));
                 if (!accepted && transferredDraft == draft.id) transferredDraft = null;
-                if (!IsDisposed) Console.WriteLine((accepted ? "WORK_NATIVE_DRAFT_READY" : "WORK_NATIVE_DRAFT_UNAVAILABLE") + "\t" + draft.id);
+                if (IsDisposed) return;
+                if (!accepted) Console.WriteLine("WORK_NATIVE_DRAFT_UNAVAILABLE\t" + draft.id);
+                else if (draft.action == "save" || draft.action == "submit")
+                {
+                    var json = new JavaScriptSerializer();
+                    string expression = "window.easyDdlSendAnswer_" + draftToken + "(" + json.Serialize(page.AbsoluteUri)
+                        + "," + json.Serialize(draft.id) + "," + json.Serialize(draft.action) + ")";
+                    bool sent = inlineVisible && assignmentCurrent(navigation, page)
+                        && await view.ExecuteScriptAsync(expression) == "true";
+                    if (!sent && !IsDisposed) Console.WriteLine("WORK_NATIVE_DRAFT_ACTION_UNAVAILABLE\t" + draft.id);
+                }
             };
         }
         view.WebMessageReceived += async delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args)
@@ -511,26 +521,29 @@ internal sealed class ChaoxingAssignmentWindow : Form
                     }
                     draftPage = uri;
                     draftNavigation = null;
-                    draftToken = Guid.NewGuid().ToString("N");
-                    await view.ExecuteScriptAsync(editorScript.Replace("__EASYDDL_DRAFT_TOKEN__", draftToken));
-                    if (!assignmentCurrent(args.NavigationId, uri)) return;
-                    draftNavigation = args.NavigationId;
-                    if (draftStore != null)
+                    if (inline != null)
                     {
-                        try
+                        draftToken = Guid.NewGuid().ToString("N");
+                        await view.ExecuteScriptAsync(editorScript.Replace("__EASYDDL_DRAFT_TOKEN__", draftToken));
+                        if (!assignmentCurrent(args.NavigationId, uri)) return;
+                        draftNavigation = args.NavigationId;
+                        if (draftStore != null)
                         {
-                            ulong navigation = args.NavigationId;
-                            editor = new WindowsCourseEditor(draftStore, view, draftToken,
-                                () => assignmentCurrent(navigation, uri), ReportEditor);
-                            await editor.Offer();
+                            try
+                            {
+                                ulong navigation = args.NavigationId;
+                                editor = new WindowsCourseEditor(draftStore, view, draftToken,
+                                    () => assignmentCurrent(navigation, uri), ReportEditor);
+                                await editor.Offer();
+                            }
+                            catch (Exception unavailable)
+                            {
+                                if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
+                                ReportEditor("WORK_EDITOR_SAVE_FAILED");
+                            }
                         }
-                        catch (Exception unavailable)
-                        {
-                            if (!WindowsCourseEditor.IsRecoverable(unavailable)) throw;
-                            ReportEditor("WORK_EDITOR_SAVE_FAILED");
-                        }
+                        if (flushDraft != null) await flushDraft();
                     }
-                    if (flushDraft != null) await flushDraft();
                 }
                 for (int attempt = 0; attempt < 6 && assignmentCurrent(args.NavigationId, uri); attempt++)
                 {
@@ -698,6 +711,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
 
     private sealed class NativeDraft
     {
+        public string action { get; set; }
         public NativeDraft() { }
         public string id { get; set; }
         public string text { get; set; }

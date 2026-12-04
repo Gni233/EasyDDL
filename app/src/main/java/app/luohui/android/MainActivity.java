@@ -20,6 +20,7 @@ import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.SubmissionQuestion;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.WorkAttachments;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaSelection;
@@ -141,6 +142,7 @@ public final class MainActivity extends Activity {
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
+    private AlertDialog notificationIntro;
     private CourseContentReader assignmentContent;
     private String assignmentContentAddress;
     private boolean assignmentContentLoading;
@@ -565,6 +567,21 @@ public final class MainActivity extends Activity {
         Reminders.restore(this);
         CourseSyncJob.schedule(this);
         if (deviceSync != null) deviceSync.restore();
+        showNotificationIntro();
+    }
+
+    private void showNotificationIntro() {
+        if (isFinishing() || preferences.notificationIntroShown() || !Intent.ACTION_MAIN.equals(getIntent().getAction())) return;
+        var dialog = new AlertDialog.Builder(this).setTitle("安卓如何汇入群消息")
+                .setMessage("EasyDDL 读取 QQ 和微信发出的系统通知。没有推送、只显示「收到一条新消息」或多条消息合并成摘要时，可能漏收。通知缺少群聊信息时，指定群聊可能无法识别。图片、语音和附件的内容需要查看原消息。\n\n"
+                        + "手机只能补查系统仍保留的通知。已清除的消息可以分享或粘贴进 EasyDDL。\n\n"
+                        + "建议安卓搭配 Windows 使用。两端在「设置 → 跨设备同步」连接同一个 GitHub 账号。电脑从系统通知或群聊历史收录的作业会加密同步到手机，包括标题、截止时间和处理状态。")
+                .setPositiveButton("知道了", null);
+        if (deviceSync != null) dialog.setNegativeButton("设置同步", (window, option) -> openSyncSettings());
+        notificationIntro = dialog.create();
+        notificationIntro.setOnDismissListener(window -> notificationIntro = null);
+        notificationIntro.show();
+        preferences.markNotificationIntroShown();
     }
 
     @Override protected void onPause() {
@@ -642,6 +659,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         cancelIntakeRequest();
+        if (notificationIntro != null) notificationIntro.dismiss();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
         if (assignmentPane != null) assignmentPane.close();
         if (summaryAnswer != null) {
@@ -768,13 +786,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showDetails(long id, CompletionAnchor anchor) {
-        boolean changed = openedId != id || settingsOpen;
         openedId = id;
         completionAnchor = anchor;
         settingsOpen = false;
         rememberOpened(id);
-        if (changed) navigate();
-        else render(false);
+        render(false);
     }
 
     private void navigate() {
@@ -991,6 +1007,13 @@ public final class MainActivity extends Activity {
         navigate();
     }
 
+    private void openSyncSettings() {
+        openSettingsPage();
+        var card = root.findViewWithTag(SyncSettings.CARD_TAG);
+        if (card != null) card.post(() -> card.requestRectangleOnScreen(
+                new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), true));
+    }
+
     private void showSourceHealth(LinearLayout body) {
         SourceHealthScreen.add(ui, body, SourceHealthScreen.read(this), store.updateCount(), IntakeCheckAll.checking(), sourceCheckFeedback,
                 new SourceHealthScreen.Actions(this::checkAllSources, () -> {
@@ -1090,6 +1113,12 @@ public final class MainActivity extends Activity {
         render(true);
     }
 
+    private void openOriginalAssignment(InboxStore.Entry entry) {
+        var intent = new Intent(this, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, entry.link())
+                .putExtra(CoursePageActivity.ORIGINAL_EDITOR, true);
+        startActivityForResult(intent, LinkRouter.COURSE_WORK);
+    }
+
     private boolean missingAssignmentContent(InboxStore.Entry entry) {
         if (!CourseAssignmentPane.supports(entry)) return false;
         var detail = store.workDetail(entry);
@@ -1097,7 +1126,9 @@ public final class MainActivity extends Activity {
     }
 
     private void loadAssignmentContent(InboxStore.Entry entry) {
-        String address = missingAssignmentContent(entry) ? entry.link() : null;
+        var cached = CourseAssignmentPane.supports(entry) ? store.workDetail(entry) : null;
+        boolean legacyFiles = cached != null && WorkAttachments.legacy(cached.attachments());
+        String address = missingAssignmentContent(entry) || legacyFiles ? entry.link() : null;
         if (java.util.Objects.equals(assignmentContentAddress, address)) return;
         stopAssignmentContent();
         assignmentContentAddress = address;
@@ -1127,19 +1158,31 @@ public final class MainActivity extends Activity {
         assignmentContentLoading = false;
     }
 
-    private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer) {
+    private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer, String action) {
         if (answer.readingFiles > 0) {
             toast("正在读取附件。");
             return;
         }
         var pending = answer.snapshot();
+        if (pending.empty()) {
+            toast("请先输入答案或添加附件。");
+            return;
+        }
+        if (action.equals("submit")) {
+            new AlertDialog.Builder(this).setTitle("提交作业").setMessage("提交这份作业？")
+                    .setNegativeButton("取消", null).setPositiveButton("提交", (dialog, which) ->
+                            sendAssignment(entry, answer, pending, action)).show();
+        } else sendAssignment(entry, answer, pending, action);
+    }
+
+    private void sendAssignment(InboxStore.Entry entry, SummaryAnswer answer, CourseSummaryDrafts.Answer pending, String action) {
         boolean backedUp = answer.persist(List.of());
         var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
         if (keyboard != null) keyboard.hideSoftInputFromWindow(answer.input.getWindowToken(), 0);
         answer.input.clearFocus();
         openAssignment(entry);
         if (!pending.empty() && assignmentPane != null && assignmentPane.owns(entry)) {
-            assignmentPane.useSummaryAnswer(pending.text(), pending.files(), backedUp, () -> {
+            assignmentPane.useSummaryAnswer(pending.text(), pending.files(), backedUp, action, () -> {
                 if (summaryAnswer == answer && answer.confirmed(pending) && assignmentInformation) render(true);
             });
         }
@@ -2113,10 +2156,7 @@ public final class MainActivity extends Activity {
         }
         Button primary = null;
         if (CourseAssignmentPane.supports(entry)) {
-            var local = answer;
-            primary = local == null
-                    ? ui.button(ItemActions.label(entry.kind(), entry.link(), entry.submitted()), true, () -> openAssignment(entry))
-                    : ui.button("暂存或提交", true, () -> continueAssignment(entry, local));
+            if (answer == null) primary = ui.button("打开平台页面", false, () -> openOriginalAssignment(entry));
         } else if (assignmentPane == null && !entry.general().status().sourceClosed() && entry.link() != null) {
             var shortcut = entry.kind() == Intake.Kind.EVENT ? itemEntry(entry, entryEvidence(entry)) : null;
             String action = shortcut == null ? ItemActions.label(entry.kind(), entry.link(), entry.submitted()) : shortcut.label();
@@ -2133,28 +2173,19 @@ public final class MainActivity extends Activity {
         LinearLayout primaryRow = null;
         if (primary != null) {
             primaryRow = ui.row();
-            if (answer == null) ui.weight(primaryRow, primary);
-            else {
-                primaryRow.addView(ui.button("附件", false, answer::pick));
-                var action = new LinearLayout.LayoutParams(0, -2, 1);
-                action.leftMargin = ui.dp(8);
-                primaryRow.addView(primary, action);
-            }
-            if (answer == null) ui.add(body, primaryRow, 11);
+            ui.weight(primaryRow, primary);
+            ui.add(body, primaryRow, 11);
         }
         if (entry.kind() == Intake.Kind.HOMEWORK) {
             var work = store.workDetail(entry);
             if (work != null) {
                 addWorkSection(body, WorkBrief.Section.OVERVIEW, work.overview());
                 addWorkSection(body, WorkBrief.Section.PROMPTS, work.prompts());
-                addWorkSection(body, WorkBrief.Section.ATTACHMENTS, work.attachments());
+                addWorkAttachments(body, entry, work.brief());
             }
             if (missingAssignmentContent(entry)) {
                 ui.add(body, ui.text(assignmentContentLoading ? "正在读取作业正文…" : "暂未读到作业正文。",
                         12, ui.colors.muted(), false), 6);
-                if (!assignmentContentLoading && answer != null) {
-                    ui.add(body, ui.button("查看课程原页", false, () -> openAssignment(entry)), 8);
-                }
             }
         }
         if (answer != null) {
@@ -2163,7 +2194,13 @@ public final class MainActivity extends Activity {
             ui.add(body, answer.input, 7);
             if (answer.attachmentRows.getParent() instanceof ViewGroup previous) previous.removeView(answer.attachmentRows);
             ui.add(body, answer.attachmentRows, 3);
-            ui.add(body, primaryRow, 8);
+            var local = answer;
+            var actions = ui.row();
+            actions.addView(ui.button("附件", false, local::pick));
+            ui.marginButton(actions, ui.button("暂存", false, () -> continueAssignment(entry, local, "save")));
+            ui.marginButton(actions, ui.button("提交", true, () -> continueAssignment(entry, local, "submit")));
+            ui.add(body, actions, 8);
+            ui.add(body, ui.button("打开平台页面", false, () -> openOriginalAssignment(entry)), 2);
         }
         if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK && !entry.changed() && entry.title().contains("多元函数")) {
             ui.add(body, ui.button("模拟收到延期", false, this::postDemoChange), 8);
@@ -2394,6 +2431,35 @@ public final class MainActivity extends Activity {
             int unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
             button.measure(unspecified, unspecified);
             return button.getMeasuredWidth() + (button == more ? 0 : ui.dp(8));
+        }
+    }
+
+    private void addWorkAttachments(LinearLayout body, InboxStore.Entry entry, WorkBrief work) {
+        var files = work.files();
+        if (files.isEmpty()) return;
+        var header = ui.row();
+        ui.weight(header, ui.text("附件", 14, ui.colors.ink(), true));
+        header.addView(ui.text(files.size() + " 个文件", 12, ui.colors.muted(), false));
+        ui.add(body, header, 8);
+        for (var file : files) {
+            var card = ui.row();
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackground(ui.shape(ui.colors.paper(), ui.colors.edge(), 10));
+            card.setPadding(ui.dp(12), ui.dp(7), ui.dp(8), ui.dp(7));
+            var info = ui.column();
+            ui.add(info, ui.text(file.name(), 14, ui.colors.ink(), true), 0);
+            if (!file.metadata().isEmpty()) ui.add(info, ui.text(file.metadata(), 11, ui.colors.muted(), false), 2);
+            ui.weight(card, info);
+            if (!file.href().isEmpty()) {
+                var download = ui.button("下载", false, () -> {
+                    if (!LinkRouter.external(this, file.href())) toast("无法打开附件链接。");
+                });
+                download.setContentDescription("下载 " + file.name());
+                ui.marginButton(card, download);
+            } else if (CourseAssignmentPane.supports(entry)) {
+                ui.marginButton(card, ui.button("平台查看", false, () -> openOriginalAssignment(entry)));
+            }
+            ui.add(body, card, 5);
         }
     }
 

@@ -42,6 +42,7 @@ import app.luohui.core.DeadlineFollowUp;
 import app.luohui.core.AgendaItemAction;
 import app.luohui.core.AgendaItemQuery;
 import app.luohui.core.WorkBrief;
+import app.luohui.core.WorkAttachments;
 import app.luohui.core.CoursePreviews;
 import app.luohui.core.AgendaReference;
 import app.luohui.core.ItemRules;
@@ -118,7 +119,7 @@ final class InboxStore extends SQLiteOpenHelper {
         WorkDetail fillFrom(WorkDetail other) {
             if (other == null) return this;
             return new WorkDetail(overview.isEmpty() ? other.overview : overview, prompts.isEmpty() ? other.prompts : prompts,
-                    attachments.isEmpty() ? other.attachments : attachments, deadline == null ? other.deadline : deadline);
+                    WorkAttachments.prefer(attachments, other.attachments), deadline == null ? other.deadline : deadline);
         }
 
         WorkDetail withoutDeadline() { return deadline == null ? this : new WorkDetail(overview, prompts, attachments, null); }
@@ -3184,7 +3185,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private void saveWorkDetail(String key, WorkBrief brief, Long deadline, Long onlyId, boolean selectedContent) {
         String summary = trim(brief.overview(), 3000);
         String questions = trim(brief.prompts(), 18_000);
-        String files = trim(brief.attachments(), 3000);
+        String files = trim(brief.attachments(), WorkAttachments.LIMIT);
         if (deadline == null && summary.isEmpty() && questions.isEmpty() && files.isEmpty()) return;
         var database = getWritableDatabase();
         var zone = ZoneId.systemDefault();
@@ -3210,7 +3211,9 @@ final class InboxStore extends SQLiteOpenHelper {
                         ? old.brief().hasAssignmentContent(entry.title()) : CoursePreviews.available(old.brief(), entry.title()));
                 boolean hasContent = selectedContent ? incoming.brief().hasAssignmentContent(entry.title())
                         : CoursePreviews.available(incoming.brief(), entry.title());
-                if (onlyId != null && incomingDeadline == null && (cachedBrief || !hasContent)) continue;
+                boolean updatedFiles = !files.isBlank() && (old == null
+                        || !WorkAttachments.prefer(old.attachments(), files).equals(old.attachments()));
+                if (onlyId != null && incomingDeadline == null && (cachedBrief || !hasContent) && !updatedFiles) continue;
                 var detail = cachedBrief ? new WorkDetail(old.overview(), old.prompts(), old.attachments(), incomingDeadline).fillFrom(incoming)
                         : incoming.fillFrom(old);
                 boolean detailChanged = !detail.equals(old);

@@ -206,11 +206,41 @@
         const graphics = images ? `\n含 ${images} 张图片，可在作答页查看。` : '';
         return (words + graphics).trim();
     }).filter(Boolean).join('\n\n').slice(0, 18000);
-    const attachments = [...new Set([shell, ...prompts].filter(Boolean).flatMap(container =>
-        [...container.querySelectorAll('a[href]')].filter(link => visible(link) &&
-            (link.hasAttribute('download') || /附件|下载|\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|txt)$/i.test(text(link))))
-            .map(link => text(link)).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
-    const work = {overview, prompts: sections, attachments};
+    const files = new Map();
+    const fileName = /\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|7z|txt|csv|png|jpe?g|webp|mp[34]|wav|py|java|cpp|c|h)$/i;
+    const fileSize = /(?:^|\s)([0-9]+(?:\.[0-9]+)?\s*(?:bytes?|[KMGT]i?B|B))(?:\s|$)/i;
+    const address = new URL(preview ? preview.url : location.href);
+    for (const container of new Set([shell, ...prompts].filter(Boolean))) {
+        for (const link of container.querySelectorAll('a[href]')) {
+            const visibleNode = container === shell ? visible : element => promptVisible(element, container);
+            if (!visibleNode(link)) continue;
+            const label = text(link, visibleNode);
+            let url = null;
+            try { url = new URL(link.getAttribute('href'), address); } catch { }
+            let pathName = url && url.pathname.split('/').pop() || '';
+            try { pathName = decodeURIComponent(pathName); } catch { }
+            const download = (link.getAttribute('download') || '').trim();
+            const labelled = /^(?:附件|下载)(?:[\s：:]|$)/.test(label);
+            if (!link.hasAttribute('download') && !fileName.test(label) && !fileName.test(pathName) && !labelled) continue;
+            const name = (download || (fileName.test(label) ? label : fileName.test(pathName) ? pathName : label)).slice(0, 240);
+            if (!name || /^(?:附件|下载)$/.test(name) || !/[^\s]/.test(name)) continue;
+            const metadata = link.closest('[data-file-size], .file-item, .attachment-item') || link;
+            const sizeNode = metadata.querySelector('[data-file-size], .file-size') || metadata;
+            const value = sizeNode.getAttribute('data-file-size') || sizeNode.getAttribute('data-size') || text(sizeNode, visibleNode);
+            const bytes = /^\d{1,14}$/.test(value) && Number(value) > 0 ? Number(value) : 0;
+            const size = bytes ? (bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? +(bytes / 1024).toFixed(1) + ' KB'
+                : +(bytes / 1048576).toFixed(1) + ' MB') : (value.match(fileSize) || [])[1] || '';
+            const href = url && url.protocol === 'https:' && !url.username && !url.password && !url.port
+                && (url.origin !== address.origin || url.pathname !== address.pathname || url.search !== address.search)
+                ? url.href : '';
+            const existing = files.get(name);
+            if (!existing || !existing.href && href) files.set(name, {name, size, href});
+            if (files.size >= 24) break;
+        }
+        if (files.size >= 24) break;
+    }
+    const attachments = [...files.keys()].join('\n').slice(0, 3000);
+    const work = {overview, prompts: sections, attachments, files: [...files.values()]};
     const deadline = readDeadline();
     if (deadline) {
         const page = deadlineIdentity(new URL(preview ? preview.url : location.href));

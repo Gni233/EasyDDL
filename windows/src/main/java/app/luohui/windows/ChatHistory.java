@@ -410,11 +410,7 @@ final class ChatHistory {
         boolean foregroundOnly = sameScope && saved.foregroundOnly();
         boolean retainsCoverage = samePlan && !saved.newHomeworkShapes(rule, learned);
         LocalDate covered = retainsCoverage ? saved.coveredThrough() : null;
-        LocalDate begin = homeworkSince;
-        if (homework && automatic && covered != null && !covered.isAfter(today) && covered.minusDays(2).isAfter(begin)) {
-            begin = covered.minusDays(2);
-        }
-        String searchSince = homework ? begin.toString() : "all";
+        String searchSince = homework ? homeworkStart(today, covered).toString() : "all";
         Pass pass = retainsCoverage && saved.plan().terms().equals(terms) ? saved.pass() : null;
         if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
             pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(terms.size(), FIRST_DEPTH));
@@ -563,6 +559,13 @@ final class ChatHistory {
 
     static String searchDates(List<Query> terms, String homeworkStart) {
         return terms.stream().map(term -> term.homework() ? homeworkStart : "all").collect(java.util.stream.Collectors.joining(","));
+    }
+
+    static LocalDate homeworkStart(LocalDate today, LocalDate covered) {
+        var cutoff = today.minusMonths(4);
+        if (covered == null || covered.isAfter(today)) return cutoff;
+        var overlap = covered.minusDays(2);
+        return overlap.isAfter(cutoff) ? overlap : cutoff;
     }
 
     private static List<String> courseRequests(CourseRoster roster, List<String> groups) {

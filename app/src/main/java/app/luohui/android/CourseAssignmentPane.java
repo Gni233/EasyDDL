@@ -59,7 +59,7 @@ final class CourseAssignmentPane {
     private CourseDiscovery entryDiscovery;
     private CourseDiscovery submissionDiscovery;
     private ValueCallback<Uri[]> fileRequest;
-    private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {}
+    private record SummaryTransfer(String id, String text, List<CourseDraftAttachments.File> files, boolean backedUp, String action, Runnable confirmed) {}
     private SummaryTransfer summaryTransfer;
     private SummaryTransfer deliveredSummary;
     private final Runnable summaryReview = () -> reviewSummary(null);
@@ -140,11 +140,17 @@ final class CourseAssignmentPane {
 
     private boolean hasSummaryBackup() { return deliveredSummary != null && deliveredSummary.backedUp(); }
 
-    void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, boolean backedUp, Runnable confirmed) {
-        if (summaryTransfer != null || deliveredSummary != null) return;
+    void useSummaryAnswer(String text, List<CourseDraftAttachments.File> files, boolean backedUp, String action, Runnable confirmed) {
+        if (summaryTransfer != null || deliveredSummary != null) {
+            show("请在平台作答区确认所选操作。", false);
+            return;
+        }
         inline.associateSummary(text, files, confirmed);
-        if (inline.hasEdits()) return;
-        summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, backedUp, confirmed);
+        if (inline.hasEdits()) {
+            show("作答区已有草稿，请核对后确认所选操作。", false);
+            return;
+        }
+        summaryTransfer = new SummaryTransfer(UUID.randomUUID().toString(), text, files, backedUp, action, confirmed);
         if (page == null || !seenAssignment) return;
         String current = page.getUrl();
         if (current != null && current(page, current, navigation) && inline.attachedTo(page)) {
@@ -549,6 +555,10 @@ final class CourseAssignmentPane {
             if (copied) {
                 feedback.setVisibility(View.GONE);
                 rememberSummary(transfer);
+                if (interactive) draft.sendSummary(view, url, transfer.id(), transfer.action(), sent -> {
+                    if (!sent && current(view, url, generation)) show("请在平台作答区确认所选操作，草稿仍保留。", false);
+                });
+                else show("请在平台作答区确认所选操作，草稿仍保留。", false);
             }
             else if ("\"attachments\"".equals(raw)) show("附件暂时打不开，原稿仍在事项信息里。", false);
             else show("草稿还在事项信息里。请核对课程平台的答题区。", false);

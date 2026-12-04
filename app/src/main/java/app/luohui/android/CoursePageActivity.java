@@ -29,6 +29,7 @@ import android.widget.Toast;
 import java.io.ByteArrayInputStream;
 
 public final class CoursePageActivity extends Activity {
+    static final String ORIGINAL_EDITOR = "originalCourseEditor";
     static final String ADDRESS = "courseAddress";
     static final String CONNECT = "courseProvider";
     static final String RECOVERY_SCOPE = "courseRecoveryScope";
@@ -89,7 +90,9 @@ public final class CoursePageActivity extends Activity {
         }
         assignmentKey = CourseLinks.assignmentKey(address);
         if (assignmentKey != null) {
-            draft = new CourseAnswerDraft(this, provider, assignmentKey, null);
+            if (!getIntent().getBooleanExtra(ORIGINAL_EDITOR, false)) {
+                draft = new CourseAnswerDraft(this, provider, assignmentKey, null);
+            }
             setResult(RESULT_OK, new Intent().putExtra(ADDRESS, address));
             try { detailScript = CourseSync.asset(this, "chaoxing-work-detail.js"); }
             catch (java.io.IOException unavailable) { detailScript = null; }
@@ -100,7 +103,7 @@ public final class CoursePageActivity extends Activity {
         root.setBackgroundColor(ui.colors.paper());
         var bar = ui.row();
         bar.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        bar.addView(ui.button("返回", false, assignmentKey == null ? this::onBackPressed : () -> draft.confirmLeave(this::finish)));
+        bar.addView(ui.button("返回", false, draft == null ? this::onBackPressed : () -> draft.confirmLeave(this::finish)));
         heading = ui.text("课程平台", 16, ui.colors.ink(), true);
         heading.setPadding(ui.dp(11), 0, 0, 0);
         heading.setSingleLine(true);

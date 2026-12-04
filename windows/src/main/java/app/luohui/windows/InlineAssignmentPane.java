@@ -114,7 +114,7 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     boolean select(String link, String title, Consumer<DesktopInbox.WorkDetail> detail,
-                Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Runnable pending) {
+                Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Runnable pending, String action) {
         String key = CourseLinks.assignmentKey(link);
         if (key == null) { summary(); return false; }
         var summaryDraft = drafts.get(key);
@@ -149,7 +149,7 @@ final class InlineAssignmentPane extends JPanel {
             session.transfer = transfer;
             var draft = transfer.value();
             String json = new org.json.JSONObject().put("id", transfer.id()).put("text", draft.text())
-                    .put("files", new org.json.JSONArray(draft.files())).toString();
+                    .put("files", new org.json.JSONArray(draft.files())).put("action", action).toString();
             send(session, "draft " + java.util.Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8)));
         }
         resize.restart();
@@ -164,10 +164,10 @@ final class InlineAssignmentPane extends JPanel {
                 && !entry.getValue().loading() && !pendingWrites.containsKey(entry.getKey()));
     }
 
-    AssignmentDraftForm localDraft(String link, Runnable action) {
+    AssignmentDraftForm localDraft(String link, java.util.function.Consumer<String> action, Runnable original) {
         String key = CourseLinks.assignmentKey(link);
         var draft = drafts.computeIfAbsent(key, this::openDraft);
-        draft.action(action);
+        draft.actions(action, original);
         return draft;
     }
 
@@ -411,9 +411,9 @@ final class InlineAssignmentPane extends JPanel {
                         case "WORK_EDITOR_ATTACHMENT_UNAVAILABLE" -> {
                             if (active == session) message.accept("这个附件暂时无法保留到下次打开。");
                         }
-                        case "WORK_NATIVE_DRAFT_READY" -> {
+                        case "WORK_NATIVE_DRAFT_ACTION_UNAVAILABLE" -> {
                             if (session.transfer != null && session.transfer.id().equals(id) && active == session) {
-                                message.accept("草稿已带入，请在作答页确认暂存或提交。");
+                                message.accept("请在平台作答区确认所选操作，草稿仍保留。");
                             }
                         }
                         case "WORK_NATIVE_DRAFT_UNAVAILABLE" -> {

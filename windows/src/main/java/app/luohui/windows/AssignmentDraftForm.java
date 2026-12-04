@@ -50,8 +50,11 @@ final class AssignmentDraftForm extends JPanel {
     private final JPanel attachments = column(SURFACE);
     private final LinkedHashSet<Path> files = new LinkedHashSet<>();
     private final JButton addFile;
-    private final JButton send;
-    private Runnable finish;
+    private final JButton save;
+    private final JButton submit;
+    private final JButton platform;
+    private java.util.function.Consumer<String> finish;
+    private Runnable openPlatform;
     private Runnable changed;
     private boolean loading;
     private boolean restoring;
@@ -84,11 +87,14 @@ final class AssignmentDraftForm extends JPanel {
         Theme.add(contents, attachments, 4);
         var actions = row(SURFACE, FlowLayout.LEFT);
         addFile = button("添加附件", false, event -> chooseFiles());
-        send = button("暂存或提交", true, event -> { if (finish != null) finish.run(); });
+        save = button("暂存", false, event -> send("save"));
+        submit = button("提交", true, event -> send("submit"));
+        platform = button("打开平台页面", false, event -> { if (openPlatform != null) openPlatform.run(); });
         actions.add(addFile);
-        actions.add(send);
+        actions.add(save);
+        actions.add(submit);
+        actions.add(platform);
         Theme.add(contents, actions, 0);
-        Theme.add(contents, label("暂存或提交时打开课程平台确认。", 12, MUTED, false), 0);
         add(contents, BorderLayout.CENTER);
         if (!GraphicsEnvironment.isHeadless()) {
             new DropTarget(answer, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
@@ -112,7 +118,21 @@ final class AssignmentDraftForm extends JPanel {
         }
     }
 
-    void action(Runnable action) { finish = action; }
+    void actions(java.util.function.Consumer<String> action, Runnable original) {
+        finish = action;
+        openPlatform = original;
+    }
+
+    private void send(String action) {
+        if (finish == null) return;
+        if (!dirty()) {
+            javax.swing.JOptionPane.showMessageDialog(this, "请先输入答案或添加附件。");
+            return;
+        }
+        if (action.equals("submit") && javax.swing.JOptionPane.showConfirmDialog(this, "提交这份作业？",
+                "提交作业", javax.swing.JOptionPane.OK_CANCEL_OPTION) != javax.swing.JOptionPane.OK_OPTION) return;
+        finish.accept(action);
+    }
     void onChange(Runnable action) { changed = action; }
     long revision() { return revision; }
     boolean loading() { return loading; }
@@ -121,7 +141,9 @@ final class AssignmentDraftForm extends JPanel {
         loading = busy;
         answer.setEditable(!busy);
         addFile.setEnabled(!busy);
-        send.setEnabled(!busy);
+        save.setEnabled(!busy);
+        submit.setEnabled(!busy);
+        platform.setEnabled(!busy);
     }
 
     boolean dirty() { return !answer.getText().isEmpty() || !files.isEmpty(); }

@@ -22,6 +22,7 @@ public final class DeadlineBasisCases {
     public static void main(String[] args) throws Exception {
         prioritizeDeadlinePreviews();
         rotateCoursesWithUnresolvedDeadlines();
+        attachmentCards();
         persistDispatchedCoursePreviews();
         readSelectedAssignmentContent();
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
@@ -180,6 +181,25 @@ public final class DeadlineBasisCases {
                 "the course without a prior attempt goes ahead even if the first course has another untried gap");
         check(CourseDeadlineReview.previewCourses(provider, gaps, attempts, FIRST + 1, gap -> !again.equals(gap.assignment())).equals(List.of("18/21")),
                 "a course whose only eligible assignment is cooling down waits for another run");
+    }
+
+    private static void attachmentCards() throws Exception {
+        String url = "https://mooc.mooc.ucas.edu.cn/resource/lab.zip";
+        var raw = new org.json.JSONObject().put("attachments", "lab.zip").put("files", new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("name", "lab.zip").put("size", "840 KB").put("href", url))
+                .put(new org.json.JSONObject().put("name", "lab.zip").put("href", "https://elsewhere.example/bad.zip"))
+                .put(new org.json.JSONObject().put("name", "manual.pdf").put("size", "unknown").put("href", "javascript:alert(1)")));
+        var work = CoursePreviews.readDetail(raw, "", ZONE).work();
+        check(work.files().size() == 2 && work.files().get(0).href().equals(url)
+                        && work.files().get(0).metadata().equals("ZIP · 840 KB")
+                        && work.files().get(1).href().isEmpty() && work.files().get(1).metadata().equals("PDF"),
+                "attachment cards retain names and official links without accepting script or unrelated addresses");
+        check(work.excerpt(WorkBrief.Section.ATTACHMENTS, TITLE).equals("lab.zip\nmanual.pdf"),
+                "attachment excerpts contain filenames only");
+        var legacy = new WorkBrief("", "", "old.docx\nmanual.pdf");
+        check(legacy.files().getFirst().metadata().equals("DOCX") && legacy.files().getFirst().href().isEmpty()
+                        && WorkAttachments.prefer(legacy.attachments(), work.attachments()).equals(work.attachments()),
+                "cached filename-only attachments still display and can be enriched");
     }
 
     private static void persistDispatchedCoursePreviews() throws Exception {

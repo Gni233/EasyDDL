@@ -693,12 +693,29 @@
     document.addEventListener('pointerdown', interruptNavigation, true);
     document.addEventListener('keydown', interruptNavigation, true);
 
-    document.addEventListener('click', async event => {
+    document.addEventListener('click', event => {
         const control = event.target.closest && event.target.closest(actions);
         if (!control || !isSave(control) || control === replay || !wasDirty) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (sending || !event.isTrusted || attempt && !attempt.expired) return;
+        if (event.isTrusted) sendAnswer(control);
+    }, true);
+
+    const actionType = control => actionLabel(control).startsWith('提交') ? 'submit' : 'save';
+    Object.defineProperty(window, 'easyDdlSendAnswer_' + token, {value: (address, id, action) => {
+        if (address !== location.href || !id || !deliveredSummary || deliveredSummary.id !== id
+                || confirmedSummary === id || !wasDirty || sending || attempt && !attempt.expired) return false;
+        const candidates = [...document.querySelectorAll(actions)].filter(control => isSave(control)
+            && actionType(control) === action && control.getClientRects().length
+            && !control.matches(':disabled,[aria-disabled="true"]') && !control.closest('[aria-hidden="true"]')
+            && getComputedStyle(control).visibility === 'visible');
+        if (candidates.length !== 1) return false;
+        sendAnswer(candidates[0]);
+        return true;
+    }});
+
+    async function sendAnswer(control) {
+        if (sending || attempt && !attempt.expired) return;
         if (attempt) completeAttempt(attempt, 'unknown');
         sending = true;
         let current;
@@ -728,7 +745,7 @@
                 if ([...pickers.values()].includes(picker)) throw new Error('课程平台共用同一个附件入口，暂时无法分别添加这些文件。');
                 pickers.set(draft, picker);
             }
-            const action = actionLabel(control).startsWith('提交') ? 'submit' : 'save';
+            const action = actionType(control);
             const canCheckpoint = action === 'submit' && (localPort || desktopEditor) && !waiting.has(action);
             let statusAtClick = null;
             if (canCheckpoint && typeof easyDdlReadCourseSubmission === 'function') {
@@ -772,5 +789,5 @@
             replay = null;
             sending = false;
         }
-    }, true);
+    }
 })();

@@ -50,6 +50,10 @@ final class Preferences {
         store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
     }
 
+    boolean notificationIntroShown() { return store.getBoolean("notificationIntroShown", false); }
+
+    void markNotificationIntroShown() { store.edit().putBoolean("notificationIntroShown", true).apply(); }
+
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
             var sources = fromMask(Intake.Source.class, store.getInt("sources", -1));

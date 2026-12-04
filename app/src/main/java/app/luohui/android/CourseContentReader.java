@@ -106,7 +106,7 @@ final class CourseContentReader implements AutoCloseable {
         page.evaluateJavascript(script, raw -> {
             if (page == null || checked != generation || !url.equals(page.getUrl())) return;
             var detail = CoursePreviews.readAssignmentContent(CourseDiscovery.object(raw), reference, url, ZoneId.systemDefault());
-            var best = detail != null && detail.work().hasAssignmentContent(title) ? detail : previous;
+            var best = detail != null && CoursePreviews.available(detail.work(), title) ? detail : previous;
             if (best != null && !best.work().prompts().isBlank() || attempt >= 8) finish(best);
             else main.postDelayed(() -> poll(url, checked, attempt + 1, best), 450);
         });
