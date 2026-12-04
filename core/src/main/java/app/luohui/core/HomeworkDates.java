@@ -30,7 +30,9 @@ public final class HomeworkDates {
     private static final String NOTICE_DATE = "\\s*(?:是|为|在|至|到)?\\s*:?\\s*" + NOTICE_VALUE;
     private static final Pattern NOTICE = Pattern.compile("(?:截止|截至|到期|最晚)(?:时间|日期)?" + NOTICE_DATE);
     private static final Pattern BEFORE_SUBMISSION = Pattern.compile(NOTICE_VALUE + "[ \\t]*(?:之前|以前|前)[ \\t]*(?:请|须|要)?[ \\t]*"
-            + "(?:提交|上交|上传|补交|交作业|交(?=[。；，！？\\s]|$))");
+            + "(?:提交|上交|上传|补交|发送至|发送到|发送给|发至|发给|交作业|交(?=[。；，！？\\s]|$))");
+    private static final Pattern TRAILING_CUTOFF = Pattern.compile(NOTICE_VALUE
+            + "[ \\t]*(?:截止|到期)(?=[。；，！？,;\\s]|$)");
     private static final Pattern UNCLEAR = Pattern.compile("暂定|待定|可能|预计|是否|如果|示例|原定|原先|原来|此前|先前|之前(?:说|通知|发布|定|要求|公布)");
     private static final String CUTOFF_WORD = "(?:截止|截至|到期|提交时间|上交时间|补交时间)(?:时间|日期)?";
     private static final String REVISION_VERB = "(?:延期|延后|推迟|延长|顺延|改期|改|调整|变更|提前|修改)";
@@ -85,6 +87,14 @@ public final class HomeworkDates {
         if (!revisionCue(plain) || TENTATIVE_REVISION.matcher(plain).find() || HomeworkPatterns.question(plain)
                 || HomeworkMatch.signatures(plain).size() > 1 || Intake.assignmentLinks(body).size() > 1) return null;
         return read(REVISION, plain, at, zone);
+    }
+
+    /** Explicit chat deadlines, including date-only values, without choosing between competing dates. */
+    public static Date noticeDeadline(String body, long at, ZoneId zone) {
+        String plain = Intake.normalize(Intake.withoutLinks(body));
+        if (HomeworkPatterns.question(body) || UNCLEAR.matcher(plain).find()
+                || revisionCue(plain) || HomeworkNoticeParts.isCombinedNotice(body)) return null;
+        return read(List.of(CUTOFF, NOTICE, BEFORE_SUBMISSION, TRAILING_CUTOFF), plain, at, zone);
     }
 
     public static RevisionDecision revisionDecision(Collection<Evidence> evidence, ZoneId zone) {
@@ -275,7 +285,7 @@ public final class HomeworkDates {
 
     private static Notice noticeDate(Evidence source, ZoneId zone, Collection<ItemRules.DeadlineMarker> markers, boolean checkUnresolved) {
         String body = Intake.normalize(source.body);
-        var formats = new ArrayList<>(List.of(NOTICE, BEFORE_SUBMISSION));
+        var formats = new ArrayList<>(List.of(NOTICE, BEFORE_SUBMISSION, TRAILING_CUTOFF));
         for (var marker : markers) if (marker.source() == null || marker.source() == source.source) {
             formats.add(Pattern.compile(Pattern.quote(Intake.normalize(marker.text())) + NOTICE_DATE));
         }

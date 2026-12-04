@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -45,7 +46,7 @@ final class IntakePage extends JPanel {
     }
 
     private record DraftKey(AgendaSelection.Ref ref, boolean deadline) {}
-    record Submission(Context context, String text, boolean remote, long revision) {}
+    record Submission(Context context, String text, boolean remote, boolean agent, long revision) {}
     record Shortcut(String label, Runnable action) {}
 
     private final Consumer<Submission> submit;
@@ -80,6 +81,7 @@ final class IntakePage extends JPanel {
     private final JTextArea hint = note();
     private final JTextArea feedback = note();
     private final JLabel mode = label("", 12, MUTED, false);
+    private final JCheckBox agentMode = new JCheckBox("事项助手");
     private final JPanel shortcuts = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
     private final JPanel suggestion = column(PAPER);
     private final JPanel setup = row(PAPER, FlowLayout.LEFT);
@@ -138,7 +140,18 @@ final class IntakePage extends JPanel {
         shortcuts.setOpaque(false);
         tools.add(shortcuts, BorderLayout.CENTER);
         mode.setBorder(BorderFactory.createEmptyBorder(0, 5, 0, 3));
-        tools.add(mode, BorderLayout.EAST);
+        agentMode.setOpaque(false);
+        agentMode.setFont(font(12, false));
+        agentMode.setForeground(MUTED);
+        agentMode.setFocusable(false);
+        agentMode.setVisible(false);
+        agentMode.setToolTipText("向所配置的模型服务发送处理所需的事项摘要。");
+        agentMode.addActionListener(event -> controls());
+        var modes = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        modes.setOpaque(false);
+        modes.add(agentMode);
+        modes.add(mode);
+        tools.add(modes, BorderLayout.EAST);
         Theme.add(composer, tools, 5);
         Theme.add(composer, hint, 4);
         feedback.setForeground(ACCENT_TEXT);
@@ -233,6 +246,8 @@ final class IntakePage extends JPanel {
         boolean newlyConfigured = configured && !this.configured;
         this.configured = configured;
         local.setVisible(configured);
+        agentMode.setVisible(configured);
+        if (!configured) agentMode.setSelected(false);
         mode.setText(configured ? "模型已配置" : "本地处理可用");
         if (newlyConfigured && setup.isVisible()) feedback("", false);
         controls();
@@ -244,6 +259,15 @@ final class IntakePage extends JPanel {
         feedback.setVisible(!message.isBlank());
         setup.setVisible(offerSetup);
         mode.setVisible(!offerSetup);
+    }
+
+    void answer(String message) {
+        String value = message == null ? "" : message;
+        feedback.setText(value);
+        feedback.setVisible(!value.isBlank());
+        setup.setVisible(false);
+        mode.setVisible(true);
+        arrange();
     }
 
     void busy(boolean active) {
@@ -345,7 +369,8 @@ final class IntakePage extends JPanel {
 
     private void controls() {
         boolean enabled = !busy && context != null && !text().isBlank();
-        primary.setText(busy ? "处理中…" : configured ? "继续" : "本地处理");
+        primary.setText(busy ? "处理中…" : !configured ? "本地处理" : agentMode.isSelected() ? "询问助手" : "继续");
+        mode.setText(!configured ? "本地处理可用" : agentMode.isSelected() ? "会向模型发送事项摘要" : "模型已配置");
         primary.setEnabled(enabled);
         local.setEnabled(enabled);
     }
@@ -354,7 +379,8 @@ final class IntakePage extends JPanel {
         if (!primary.isEnabled()) return;
         clearReview();
         feedback("", false);
-        submit.accept(new Submission(context, text(), preferModel && configured, revision));
+        boolean agent = preferModel && configured && agentMode.isSelected();
+        submit.accept(new Submission(context, text(), preferModel && configured, agent, revision));
     }
 
     private void clearReview() {

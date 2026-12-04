@@ -700,7 +700,7 @@ final class DesktopInbox {
         return DeadlineBasis.source(item.due, zone, () -> recoveredDeadline(item, itemRules, roster));
     }
 
-    private HomeworkDates.Date effectiveDeadline(Item item, CourseRoster roster) {
+    HomeworkDates.Date effectiveDeadline(Item item, CourseRoster roster) {
         return DeadlineBasis.effective(item.correctedDeadline(), () -> sourceDeadline(item, roster));
     }
 
@@ -2514,6 +2514,13 @@ final class DesktopInbox {
     DeadlineEdit.Target deadlineTarget(long id) {
         var ref = itemRef(id);
         return ref == null ? null : deadlineTarget(ref);
+    }
+
+    AgendaReminder.Target reminderTarget(long id, long now) {
+        var ref = itemRef(id);
+        if (ref == null) return null;
+        var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        return reminderTarget(ref, now, roster);
     }
 
     AgendaSelection.Ref itemRef(long id) {

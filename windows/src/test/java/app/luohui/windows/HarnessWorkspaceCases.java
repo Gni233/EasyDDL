@@ -1,0 +1,58 @@
+package app.luohui.windows;
+
+import app.luohui.core.InstructionPlan;
+import app.luohui.core.Intake;
+import org.json.JSONObject;
+
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Comparator;
+
+public final class HarnessWorkspaceCases {
+    public static void main(String[] args) throws Exception {
+        var root = Files.createTempDirectory("easyddl-assistant-cases-");
+        try {
+            var zone = ZoneId.of("Asia/Shanghai");
+            var inbox = new DesktopInbox(root.resolve("inbox.properties"), zone);
+            var plan = InstructionPlan.local("汇入微信群「实验课程」的作业", inbox.ruleSnapshot());
+            require(inbox.applyPlan(plan, plan.prepare()), "configure an exact chat scope");
+            var route = inbox.rule().chatRoutes(Intake.Source.WECHAT).getFirst();
+            long received = LocalDateTime.of(2026, 12, 4, 10, 0).atZone(zone).toInstant().toEpochMilli();
+            String original = "实验三作业\n电子版请于12月15日前发送至课程邮箱。\n仅本地查看：fixture@example.test";
+            var saved = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, "实验课程", original, received,
+                    Intake.Kind.HOMEWORK, false, "fixture-homework").withChatRoute(route));
+            require(saved.id() > 0, "capture an assignment with a date-only cutoff");
+
+            var workspace = new HarnessWorkspace(inbox, zone, "请补查微信群「实验课程」的作业");
+            var tools = workspace.tools();
+            require(tools.stream().noneMatch(tool -> tool.name().equals("scan_chat")), "the model cannot execute a scan");
+            var detail = tools.stream().filter(tool -> tool.name().equals("read_item")).findFirst().orElseThrow();
+            var summary = detail.run(new JSONObject().put("id", saved.id())).observation();
+            require(summary.optString("day").equals("2026-12-15") && summary.isNull("due")
+                    && !summary.toString().contains("fixture@example.test") && !summary.has("link"),
+                    "the model sees the recovered due day and a summary with no original message or links");
+            var check = tools.stream().filter(tool -> tool.name().equals("propose_chat_check")).findFirst().orElseThrow();
+            var request = new JSONObject().put("source", "微信").put("group", "实验课程");
+            var proposal = check.run(request).proposal();
+            require(proposal != null && proposal.edit().equals(route)
+                            && !Files.exists(ChatHistory.historyFile(root, Intake.Source.WECHAT)),
+                    "an exact scan proposal does not change scan state or launch a client");
+            var unauthorized = new HarnessWorkspace(inbox, zone, "不要补查微信，只查看覆盖");
+            var denied = unauthorized.tools().stream().filter(tool -> tool.name().equals("propose_chat_check")).findFirst().orElseThrow();
+            try {
+                denied.run(request);
+                throw new AssertionError("a negated request must not open a scan confirmation");
+            } catch (IllegalArgumentException expected) { }
+            System.out.println("PASS Windows assistant summaries, date precision, and confirmation-only group checks");
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

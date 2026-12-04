@@ -65,6 +65,8 @@ import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineBasis;
 import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.DeadlineEdit;
+import app.luohui.core.harness.Harness;
+import app.luohui.core.harness.Transcript;
 import app.luohui.core.DuplicateQuestion;
 import app.luohui.core.DuplicateResolution;
 import app.luohui.core.DeadlineFollowUp;
@@ -188,6 +190,9 @@ public final class Workbench {
     private JLabel desktopCardState;
     private final IntakePage intakePage = new IntakePage(this::submitPageDraft, this::cancelIntakeDraft, this::configureIntakeModel);
     private IntakePage.Submission pageSubmission;
+    private record AgentSession(DesktopModel.Configuration configuration, IntakePage.Context context, Transcript transcript) {}
+    private AgentSession agentSession;
+    private int agentConfigurationRevision;
     private final JLabel status = label("", 12, MUTED, false);
     private final JLabel nearestDeadline = label("", 13, MUTED, false);
     private List<HomeworkDates.Date> visibleDeadlines = List.of();
@@ -2364,13 +2369,64 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            submitIntakeDraft(target, scope, text, submitted.remote() && config.configured(), config,
+            if (submitted.agent() && config.configured()) runAgent(submitted, text, config);
+            else submitIntakeDraft(target, scope, text, submitted.remote() && config.configured(), config,
                     () -> composeDraft(target, scope, text));
         } catch (IllegalArgumentException invalid) {
             intakePage.feedback(invalid.getMessage(), !config.configured() && invalid instanceof ModelConnection.SetupRequired);
         } finally {
             pageSubmission = previous;
         }
+    }
+
+    private void runAgent(IntakePage.Submission submitted, String text, DesktopModel.Configuration config) {
+        int revision = agentConfigurationRevision;
+        var current = agentSession;
+        var conversation = current != null && config.equals(current.configuration()) && submitted.context().equals(current.context())
+                ? current.transcript().copy() : new Transcript();
+        String message = focused(submitted) + text;
+        startModelDraft(() -> HarnessRunner.run(model, config, inbox, zone, message, text, conversation), result -> {
+            if (revision != agentConfigurationRevision) return;
+            agentSession = new AgentSession(config, submitted.context(), conversation);
+            presentAgentResult(result);
+        }, () -> {});
+    }
+
+    private static String focused(IntakePage.Submission submitted) {
+        var context = submitted.context();
+        if (context == null) return "";
+        if (context.target() != null) {
+            var target = context.target();
+            return "（当前打开的事项 id=" + target.ref().id() + "，标题「" + target.title().replaceAll("\\R", " ") + "」。）\n";
+        }
+        if (context.scope() != null) return "（当前关注的事项 id=" + context.scope().id() + "。）\n";
+        return "";
+    }
+
+    private void presentAgentResult(Harness.Result result) {
+        var proposal = result.proposal();
+        if (proposal == null) {
+            intakePage.answer(result.answer());
+            return;
+        }
+        if (proposal.edit() instanceof DeadlineEdit edit && proposal.target() instanceof DeadlineEdit.Target target) {
+            presentDeadline(singleDeadline(target), edit);
+        } else if (proposal.edit() instanceof AgendaStatus status && proposal.target() instanceof AgendaStatus.Target target) {
+            presentItemAction(singleItem(target), status);
+        } else if (proposal.edit() instanceof AgendaReminder reminder && proposal.target() instanceof AgendaReminder.Target target) {
+            presentItemAction(singleItem(target), reminder);
+        } else if ("propose_chat_check".equals(proposal.tool()) && proposal.target() instanceof Source source
+                && proposal.edit() instanceof Rule route && (source == Source.QQ || source == Source.WECHAT)) {
+            requestChatHistory(Channel.valueOf(source.name()), route);
+        }
+    }
+
+    private static AgendaReference.Choices<DeadlineEdit.Target> singleDeadline(DeadlineEdit.Target target) {
+        return new AgendaReference.Choices<>(List.of(new AgendaReference.Choice<>(1, target)), false);
+    }
+
+    private static AgendaReference.Choices<AgendaReference.Item> singleItem(AgendaReference.Item target) {
+        return new AgendaReference.Choices<>(List.of(new AgendaReference.Choice<>(1, target)), false);
     }
 
     private void submitIntakeDraft(DeadlineEdit.Target target, AgendaSelection.Ref scope, String text,
@@ -4812,6 +4868,8 @@ public final class Workbench {
             char[] typed = secret.getPassword();
             try {
                 model.configure(address.getText(), modelName.getText(), typed, clear.isSelected());
+                agentSession = null;
+                agentConfigurationRevision++;
                 status.setText("模型设置已保存。");
                 return;
             } catch (IllegalArgumentException invalid) {

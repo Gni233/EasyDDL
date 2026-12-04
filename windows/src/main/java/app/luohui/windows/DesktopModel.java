@@ -291,6 +291,57 @@ final class DesktopModel {
         }
     }
 
+    /** Sends one non-streaming request and returns the raw response, so callers can read tool calls. */
+    JSONObject toolRequest(Configuration config, JSONObject request) throws Exception {
+        URI endpoint = endpoint(config.endpoint());
+        byte[] payload = request.put("stream", false).put("max_tokens", request.optInt("max_tokens", 1200))
+                .toString().getBytes(StandardCharsets.UTF_8);
+        var connection = connection(endpoint, secret(endpoint), 8_000, 90_000);
+        connection.setRequestMethod("POST");
+        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setDoOutput(true);
+        connection.setFixedLengthStreamingMode(payload.length);
+        var measured = new java.util.concurrent.atomic.AtomicReference<ModelUsage.Tokens>();
+        try {
+            try (var output = connection.getOutputStream()) {
+                output.write(payload);
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                if ((status == 400 || status == 422 || status == 501) && request.has("tools") && rejectsTools(connection)) {
+                    throw new app.luohui.core.harness.Transport.ToolsUnsupported();
+                }
+                throw ModelConnection.http(status);
+            }
+            try (var input = connection.getInputStream()) {
+                byte[] reply = input.readNBytes(128_001);
+                if (reply.length > 128_000) throw ModelConnection.tooLong();
+                String raw = new String(reply, StandardCharsets.UTF_8);
+                measured.set(ModelUsage.tokens(raw));
+                try {
+                    return new JSONObject(raw);
+                } catch (Exception invalid) {
+                    throw ModelConnection.format();
+                }
+            }
+        } catch (IOException failure) {
+            throw ModelConnection.network(endpoint, failure);
+        } finally {
+            usage.record(measured.get());
+            connection.disconnect();
+        }
+    }
+
+    private static boolean rejectsTools(HttpURLConnection connection) {
+        try (var error = connection.getErrorStream()) {
+            if (error == null) return false;
+            String detail = new String(error.readNBytes(4096), StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+            return detail.matches("(?s).*(?:\\btools?\\b|tool_choice|tool.call|function.call).*")
+                    && detail.matches("(?s).*(?:unsupported|not supported|does not support|unrecognized|unknown parameter|not allowed).*");
+        } catch (IOException unavailable) { return false; }
+    }
+
     private static String streamContent(InputStream input, java.util.function.Consumer<ModelUsage.Tokens> measured) throws Exception {
         StringBuilder text = new StringBuilder();
         StringBuilder event = new StringBuilder();

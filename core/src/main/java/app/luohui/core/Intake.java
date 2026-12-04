@@ -828,7 +828,14 @@ public final class Intake {
             var revision = HomeworkDates.revision(body, received, zone);
             changed = revision != null;
             if (changed) due = revision.exactTime();
-            else if (!HomeworkDates.revisionCue(text) && DEADLINE.matcher(text).find()) due = deadline(text, received, zone);
+            else if (!HomeworkDates.revisionCue(text)) {
+                if (source == Source.QQ || source == Source.WECHAT) {
+                    var notice = HomeworkDates.noticeDeadline(body, received, zone);
+                    if (notice != null) due = notice.exactTime();
+                } else if (DEADLINE.matcher(text).find()) {
+                    due = deadline(text, received, zone);
+                }
+            }
             if (assignments.size() > 1) link = null;
             else if (!assignments.isEmpty()) link = assignments.get(0);
         }
