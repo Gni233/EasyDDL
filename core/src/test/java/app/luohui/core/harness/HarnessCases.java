@@ -27,9 +27,9 @@ public final class HarnessCases {
 
     private static void nativeToolThenFinal() throws Exception {
         var workspace = new FakeWorkspace();
-        var transport = new Scripted(
-                toolCall("call-1", "list_items", "{\"status\":\"todo\"}"),
-                finalAnswer("这周有两项作业。", 30));
+        var call = toolCall("call-1", "list_items", "{\"status\":\"todo\"}");
+        call.getJSONArray("choices").getJSONObject(0).getJSONObject("message").put("reasoning_content", "provider continuation");
+        var transport = new Scripted(call, finalAnswer("这周有两项作业。", 30));
         var result = new Harness(transport, "test-model", workspace, new Transcript(), Harness.Config.defaults())
                 .run("这周还有哪些作业");
         require(result.stopReason().equals("final"), "native run should finish");
@@ -37,6 +37,11 @@ public final class HarnessCases {
         require(workspace.reads == 1, "read tool should run exactly once");
         require(transport.requests.size() == 2, "two model calls");
         require(transport.requests.getFirst().has("tools"), "native request advertises tools");
+        var system = transport.requests.getFirst().getJSONArray("messages").getJSONObject(0).getString("content");
+        require(system.contains("DDL 管理助手") && system.contains("随和") && system.contains("propose_rule_plan"),
+                "the agent is grounded in the app identity and persistent rule capability");
+        require(transport.requests.get(1).getJSONArray("messages").getJSONObject(2).optString("reasoning_content").equals("provider continuation"),
+                "provider reasoning is replayed for its native tool call and stays outside the answer");
         require(result.transcript().size() == 4, "user, assistant, tool, assistant");
         require(result.transcript().spentTokens() == 30, "usage is charged");
     }

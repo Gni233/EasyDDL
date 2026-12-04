@@ -2180,7 +2180,8 @@ public final class Workbench {
     private void loadWorkContent(Item item) {
         boolean uncheckedFiles = embeddedAssignment(item) && item.workDetail() != null
                 && !WorkAttachments.scanned(item.workDetail().attachments());
-        String address = missingWorkContent(item) || uncheckedFiles ? item.link() : null;
+        var provider = item == null ? null : Provider.forAssignment(item.link());
+        String address = provider != null && provider.core().active() && (missingWorkContent(item) || uncheckedFiles) ? item.link() : null;
         if (java.util.Objects.equals(workContentAddress, address)) return;
         stopWorkContent();
         workContentAddress = address;
@@ -2374,8 +2375,8 @@ public final class Workbench {
         String paste = clipboard();
         JTextArea text = area(paste, 9);
         JTextField origin = new JTextField(32);
-        JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT, Channel.CHAOXING});
-        if (channel == Channel.WECHAT || channel == Channel.QQ || channel == Channel.CHAOXING) sites.setSelectedItem(channel);
+        JComboBox<Channel> sites = new JComboBox<>(new Channel[]{Channel.IMPORT, Channel.QQ, Channel.WECHAT});
+        if (channel == Channel.WECHAT || channel == Channel.QQ) sites.setSelectedItem(channel);
         JComboBox<String> categories = new JComboBox<>(new String[]{"自动识别", "作业", "报名", "资料", "其他主题"});
         JPanel fields = column(PAPER);
         add(fields, label("消息、聊天记录或 HTTPS 链接", 13, ACCENT_TEXT, true), 5);
@@ -2553,9 +2554,9 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            if (submitted.agent() && config.configured()) runAgent(submitted, text, config);
-            else submitIntakeDraft(target, scope, text, submitted.remote() && config.configured(), config,
-                    () -> composeDraft(target, scope, text));
+            boolean useModel = submitted.agent() && config.configured();
+            if (useModel && !InstructionPlan.explicitRuleRequest(text)) runAgent(submitted, text, config, null, true);
+            else submitIntakeDraft(target, scope, text, useModel, config, () -> composeDraft(target, scope, text));
         } catch (IllegalArgumentException invalid) {
             intakePage.feedback(invalid.getMessage(), !config.configured() && invalid instanceof ModelConnection.SetupRequired);
         } finally {
@@ -2563,17 +2564,37 @@ public final class Workbench {
         }
     }
 
-    private void runAgent(IntakePage.Submission submitted, String text, DesktopModel.Configuration config) {
+    private void runAgent(IntakePage.Submission submitted, String text, DesktopModel.Configuration config,
+                          AgentEffort effort, boolean mayRequestEffort) {
         int revision = agentConfigurationRevision;
         var current = agentSession;
         var conversation = current != null && config.equals(current.configuration()) && submitted.context().equals(current.context())
                 ? current.transcript().copy() : new Transcript();
         String message = focused(submitted) + text;
-        startModelDraft(() -> HarnessRunner.run(model, config, inbox, zone, message, text, conversation), result -> {
+        startModelDraft(() -> HarnessRunner.run(model, config, inbox, zone, message, text, conversation, effort, mayRequestEffort), result -> {
             if (revision != agentConfigurationRevision) return;
+            var proposal = result.proposal();
+            if (proposal != null && proposal.edit() instanceof AgentEffort requested) {
+                intakePage.answer(proposal.summary(), List.of(
+                        new IntakePage.Shortcut("用 " + requested.parameter() + " 继续", () -> continueAgent(submitted, config, revision, requested)),
+                        new IntakePage.Shortcut("保持当前", () -> continueAgent(submitted, config, revision, null))));
+                return;
+            }
             agentSession = new AgentSession(config, submitted.context(), conversation);
-            presentAgentResult(result);
+            if (proposal != null && proposal.tool().equals("propose_rule_plan")) {
+                planInstruction(text, inbox.ruleSnapshot(), true, config, () -> composeDraft(submitted.context().target(), submitted.context().scope(), text));
+            } else presentAgentResult(result);
         }, () -> {});
+    }
+
+    private void continueAgent(IntakePage.Submission submitted, DesktopModel.Configuration config,
+                               int revision, AgentEffort effort) {
+        if (modelBusy || !intakePage.current(submitted) || revision != agentConfigurationRevision) return;
+        intakePage.answer("继续处理这条要求。");
+        var previous = pageSubmission;
+        pageSubmission = submitted;
+        try { runAgent(submitted, submitted.text(), config, effort, false); }
+        finally { pageSubmission = previous; }
     }
 
     private static String focused(IntakePage.Submission submitted) {
@@ -3194,15 +3215,15 @@ public final class Workbench {
         boolean configured = !inbox.ruleSnapshot().implicitIntakeDefaults();
         long now = System.currentTimeMillis();
         boolean courseListed = false;
-        for (var provider : Provider.values()) {
+        for (var provider : Provider.activeProviders()) {
             if (!needsCourse(provider) || rule.courseProviders().isEmpty() && courseSync.snapshot(provider) == null
                     && !rule.courseCatalogOnly(provider.core())) continue;
             sources.add(courseStatistics(provider, now));
             courseListed = true;
         }
-        if (configured && rule.courseHomework() && !courseListed) sources.add(sourceRow("course:choose", "选择课程平台", "课", "课程",
-                false, false, SourceStatisticsWindow.Health.ACTION, "当前作业规则需要选择课程平台。", 0, 0, 0, false,
-                "", "课程作业", "选择课程平台", this::openChaoxing));
+        if (configured && rule.courseHomework(Provider.UCAS.core()) && !courseListed) sources.add(sourceRow("course:choose", Provider.UCAS.label, "课", "课程",
+                false, false, SourceStatisticsWindow.Health.ACTION, "本机尚未连接。", 0, 0, 0, false,
+                "", "课程作业", "连接" + Provider.UCAS.label, this::openChaoxing));
         for (var chat : List.of(Channel.QQ, Channel.WECHAT)) {
             if (configured && !rule.chatRoutes(chat.source).isEmpty()) sources.add(chatStatistics(chat, rule, now));
         }
@@ -3486,7 +3507,7 @@ public final class Workbench {
                         tracks ? this::openCourseWindow : () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
             }
         }
-        for (var provider : Provider.values()) {
+        for (var provider : Provider.activeProviders()) {
             var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
             if (!query.shows(target)) continue;
             if (recovering) {
@@ -4162,7 +4183,7 @@ public final class Workbench {
         boolean pendingLink = CourseLinks.assignmentKey(item.link()) == null;
         if (pendingLink) return noticeCheckDetail(item, now);
         var provider = Provider.forAssignment(item.link());
-        if (provider == null) return null;
+        if (provider == null || !provider.core().active()) return null;
         var saved = courseSync.snapshot(provider);
         CourseChecks.Condition condition;
         if (!inbox.rule().courseHomework(provider.core()) && !courseReviewable(item, provider.core(), now)) {
@@ -4199,7 +4220,7 @@ public final class Workbench {
         if (item == null || item.updated() < CourseReview.cutoff(now, zone)) return null;
         var roster = CourseRoster.read(inbox.directory(), now);
         var target = inbox.courseBackfillTarget(item.id(), verifiedCourseGroups(roster), now);
-        if (target == null || !CourseReview.exactClass(target.course())) return null;
+        if (target == null || !target.provider().active() || !CourseReview.exactClass(target.course())) return null;
         var provider = Provider.valueOf(target.provider().name());
         return inbox.rule().courseHomework(target.provider()) || CourseReview.includes(reviewCourses(provider), target.course())
                 ? target : null;
@@ -4760,6 +4781,11 @@ public final class Workbench {
         boolean stopping = draft.stop() != null;
         String preview = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，EasyDDL会持续收集符合范围的信息。\n\n" + describe(initial.rule(), true);
+        if (connections.course() == IntakeConnections.Course.CHAOXING && !Provider.CHAOXING.core().active()) {
+            preview += "\n\n" + IntakeConnections.CHAOXING_PAUSED;
+        }
+        String merge = stopping ? "" : IntakeConnections.homeworkMergeSummary(initial.rule());
+        if (!merge.isEmpty()) preview += "\n\n" + merge;
         if (!website.isEmpty()) preview += "\n\n" + website;
         if (!draft.suggestions().isEmpty()) {
             preview += "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n",
@@ -4901,7 +4927,7 @@ public final class Workbench {
             ruleSaved(plan.before().intake(), setup.rule(), stopping, stopping ? null : () -> {
                 var qq = chatSettings.get(Channel.QQ);
                 if (ChatGroups.allGroups(Source.QQ, plan.intakeText()) && !qq.course.isBlank()) apply(() -> qq.setCourse(""));
-                if (apps.isEmpty() && course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                if (apps.isEmpty() && course != IntakeConnections.Course.NONE && !workspace.is(WorkbenchPages.Page.INTAKE)) openAddedCourse(course);
                 else connectIntakeSources(setup.connections(), plan.before().intake(), plan.awaitsWebAddress());
             });
             if (plan.changesItems()) status.setText("规则已应用。");
@@ -4910,8 +4936,9 @@ public final class Workbench {
 
     private void connectIntakeSources(IntakeConnections plan, Rule previous, boolean awaitsWebAddress) {
         if (connectionsWindow != null) connectionsWindow.dispose();
+        boolean inline = workspace.is(WorkbenchPages.Page.INTAKE);
         JPanel form = column(PAPER);
-        form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
+        if (!inline) form.setBorder(BorderFactory.createEmptyBorder(17, 19, 12, 19));
         var rule = inbox.rule();
         var scopedChats = new EnumMap<Channel, List<Rule>>(Channel.class);
         for (Channel chat : CHAT_SOURCES) {
@@ -4927,38 +4954,38 @@ public final class Workbench {
                         .equals(NotificationReplay.scope(previous.forSource(source), source))));
         if (needsNotifications && !notifications.running()) {
             if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
-            else add(form, button("授权 QQ、微信等系统通知", true, event -> startNotifications(true)), 7);
+            else add(form, button("授权通知访问", true, event -> startNotifications(true)), 7);
         }
-        scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, chat, routes));
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
                 && inbox.rule().usesAutomaticQqCourses() && currentCourseRoster(inbox.rule()) == null;
         Provider course = switch (plan.course()) {
             case UCAS -> Provider.UCAS;
-            case CHAOXING -> Provider.CHAOXING;
-            case CHOOSE -> readyCourseProviders().stream().filter(courseSync::canResume).findFirst().orElse(null);
+            case CHAOXING -> needsQqCatalog ? Provider.UCAS : null;
+            case CHOOSE -> rule.courseHomework(Provider.UCAS.core()) || needsQqCatalog ? Provider.UCAS : null;
             case NONE -> needsQqCatalog ? Provider.UCAS : null;
         };
-        if ((plan.course() != IntakeConnections.Course.NONE || needsQqCatalog) && (courseRun == null || courseRun.background)
+        if (course != null && (courseRun == null || courseRun.background)
                 && !courseSync.canResume(course)) {
-            String title = course == null ? "选择课程平台" : "打开" + course.label;
-            add(form, button(title, false, event -> {
-                if (course == null) openChaoxing();
-                else launchChaoxing(course, false);
-            }), 7);
+            add(form, button("登录" + course.label, false, event -> launchChaoxing(course, false)), 7);
         }
+        scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, chat, routes));
         if (plan.web()) {
             if (!inbox.feeds().isEmpty()) refreshDueFeeds();
             else if (plan.needsFeedAddress() && !awaitsWebAddress) add(form, button(PendingWebAddress.FILL, false, event -> manageFeeds()), 7);
         }
         if (awaitsWebAddress) add(form, button(PendingWebAddress.FILL, false, event -> {
-            connectionsWindow.dispose();
+            if (connectionsWindow != null) connectionsWindow.dispose();
             editSourceAddress(false);
         }), 7);
         if (plan.needsCalendarAddress()) add(form, button(InstructionPlan.CALENDAR_ADDRESS, false, event -> {
-            connectionsWindow.dispose();
+            if (connectionsWindow != null) connectionsWindow.dispose();
             editSourceAddress(true);
         }), 7);
         if (form.getComponentCount() == 0) return;
+        if (inline) {
+            intakePage.answer("连接这些来源后，我会按你确认的规则自动汇入。", form, List.of());
+            return;
+        }
         connectionsWindow = new JDialog(frame, "接入信息源");
         connectionsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         var size = form.getPreferredSize();
@@ -5612,6 +5639,7 @@ public final class Workbench {
     }
 
     static boolean toastScope(Rule rule, Source source) {
+        if (!NotificationReplay.SOURCES.contains(source)) return false;
         var range = rule.forSource(source);
         return range.sources().contains(source) && !range.kinds().isEmpty() && rule.groups(source).isEmpty()
                 && !rule.hasExclusiveChatScope(source)
@@ -6187,10 +6215,11 @@ public final class Workbench {
     }
 
     private Provider chooseCourse(String prompt) {
-        return chooseCourse(prompt, List.of(Provider.values()));
+        return chooseCourse(prompt, Provider.activeProviders());
     }
 
     private Provider chooseCourse(String prompt, List<Provider> providers) {
+        if (providers.size() == 1) return providers.getFirst();
         var platforms = new ArrayList<String>();
         for (var provider : providers) platforms.add(provider.label);
         platforms.add("取消");
@@ -6208,6 +6237,11 @@ public final class Workbench {
     }
 
     private void addCourseHomework(IntakeConnections.Course course) {
+        if (course == IntakeConnections.Course.CHAOXING && !Provider.CHAOXING.core().active()) {
+            if (workspace.is(WorkbenchPages.Page.INTAKE)) intakePage.feedback(IntakeConnections.CHAOXING_PAUSED, false);
+            else status.setText(IntakeConnections.CHAOXING_PAUSED);
+            return;
+        }
         if (course == IntakeConnections.Course.CHOOSE) {
             var provider = chooseCourse("选择要持续汇入作业的平台。登录后会自动检查作业。");
             if (provider == null) return;
@@ -6252,7 +6286,7 @@ public final class Workbench {
         return inbox.rule().courseHomework(provider.core()) || !reviewCourses(provider).isEmpty();
     }
 
-    private List<Provider> readyCourseProviders() { return Arrays.stream(Provider.values()).filter(this::needsCourse).toList(); }
+    private List<Provider> readyCourseProviders() { return Provider.activeProviders().stream().filter(this::needsCourse).toList(); }
 
     private String courseScope(Provider provider) { return CourseReview.scope(inbox.rule(), provider.core(), reviewCourses(provider)); }
 
@@ -6287,6 +6321,7 @@ public final class Workbench {
             var ref = request.work().ref();
             var remembered = inbox.rememberedItem(ref);
             var provider = remembered == null ? null : Provider.forAssignment(remembered.link());
+            if (provider != null && !provider.core().active()) continue;
             var item = returnedWork(ref, request.key(), provider);
             String course = item == null ? null : returnReviewClass(item, provider, now);
             String currentKey = item == null ? null : CourseLinks.assignmentKey(item.link());
@@ -6404,6 +6439,7 @@ public final class Workbench {
             boolean interactive = next.getValue();
             if (chaoxing.assignmentOpen(provider)) continue;
             queue.remove();
+            if (!target.provider().active()) continue;
             var reviewed = reviewCourses(provider);
             if (!inbox.rule().courseHomework(target.provider()) && !CourseReview.includes(reviewed, target.course())
                     || !interactive && !courseSync.canResume(provider)) continue;
@@ -6522,6 +6558,7 @@ public final class Workbench {
     }
 
     private void launchChaoxing(Provider provider, boolean background, CourseRecovery recovery) {
+        if (!provider.core().active()) return;
         if (returnReview != null) {
             if (!background) {
                 queuedCourseWindow = new CourseWindow(provider, recovery);
@@ -6785,7 +6822,7 @@ public final class Workbench {
 
     private void firstCourseActions(JPanel pane) {
         var rule = inbox.rule();
-        if (!rule.courseHomework() || rule.courseProviders().size() != 1) {
+        if (!rule.courseHomework() || rule.courseProviders().size() != 1 || !rule.courseProviders().iterator().next().active()) {
             add(pane, button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
             add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
             return;
@@ -6985,7 +7022,12 @@ public final class Workbench {
         JPanel sources = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         LinkedHashMap<Source, JCheckBox> sourceOptions = new LinkedHashMap<>();
         for (Source source : Source.standard()) {
-            JCheckBox option = new JCheckBox(source == Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
+            String name = switch (source) {
+                case IMPORT -> "网页 / 导入";
+                case CHAOXING -> current.courseSourceLabel();
+                default -> source.label;
+            };
+            JCheckBox option = new JCheckBox(name, current.sources().contains(source));
             option.setOpaque(false);
             sourceOptions.put(source, option);
             sources.add(option);
@@ -7808,7 +7850,11 @@ public final class Workbench {
             String timing = offset + (detailed ? " · " + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒") : "");
             return String.join(detailed ? "\n" : "  /  ", rule.sourceSummaries()) + (detailed ? "\n" : " · ") + timing;
         }
-        String from = String.join("、", rule.sources().stream().map(source -> source == Source.IMPORT ? "网页 / 导入" : source.label).toList());
+        String from = String.join("、", rule.sources().stream().map(source -> switch (source) {
+            case IMPORT -> "网页 / 导入";
+            case CHAOXING -> rule.courseSourceLabel();
+            default -> source.label;
+        }).toList());
         String types = String.join("、", rule.kinds().stream().map(item -> item.label).toList());
         String basics = from + " · " + types + " · " + offset;
         if (detailed) basics += "\n" + (rule.notifyChanges() ? "通知改期" : "关闭改期提醒");

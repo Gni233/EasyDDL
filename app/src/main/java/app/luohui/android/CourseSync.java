@@ -141,7 +141,8 @@ final class CourseSync {
     }
 
     static Provider selectedImportProvider(Intake.Rule rule) {
-        return rule.courseHomework() && rule.courseProviders().size() == 1 ? rule.courseProviders().iterator().next() : null;
+        return rule.courseHomework() && rule.courseProviders().size() == 1
+                ? rule.courseProviders().stream().filter(Provider::active).findFirst().orElse(null) : null;
     }
 
     FirstImport firstImport(Intake.Rule rule) {
@@ -384,15 +385,15 @@ final class CourseSync {
     }
 
     boolean tracksAssignments(Intake.Rule rule, Provider provider) {
-        return rule.courseHomework(provider) || !reviewCourses(rule, provider).isEmpty();
+        return provider.active() && (rule.courseHomework(provider) || !reviewCourses(rule, provider).isEmpty());
     }
 
     static boolean needed(Intake.Rule rule, Provider provider, Set<String> reviewed) {
-        return !reviewed.isEmpty() || needed(rule, provider);
+        return provider.active() && (!reviewed.isEmpty() || needed(rule, provider));
     }
 
     static boolean needed(Intake.Rule rule, Provider provider) {
-        return rule.courseHomework(provider) || rosterOnly(rule, provider);
+        return provider.active() && (rule.courseHomework(provider) || rosterOnly(rule, provider));
     }
 
     static boolean rosterOnly(Intake.Rule rule, Provider provider) {

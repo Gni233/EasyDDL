@@ -17,9 +17,14 @@ public final class HomeworkIntakeExampleCases {
         });
         require(local.equals(remote), "the built-in sample works in both intake modes");
         var rule = local.prepare().rule();
-        require(rule.sources().equals(EnumSet.of(Intake.Source.QQ, Intake.Source.WECHAT))
+        require(rule.sources().equals(EnumSet.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING))
                 && rule.kinds().equals(EnumSet.of(Intake.Kind.HOMEWORK))
-                && rule.keywords().isEmpty(), "read homework from both selected platforms without a semester keyword");
+                && rule.keywords().isEmpty() && rule.currentQqCourses() && rule.courseHomework(CourseLinks.Provider.UCAS)
+                && rule.courseProviders().contains(CourseLinks.Provider.UCAS)
+                && local.prepare().connections().course() == IntakeConnections.Course.UCAS
+                && local.prepare().connections().notifications()
+                && !IntakeConnections.homeworkMergeSummary(rule).isEmpty(),
+                "prepare UCAS and both chat sources together, including connection actions and automatic deduplication");
         var items = local.items();
         var chapter = homework("离散数学第8章 关系与函数");
         var noChapter = homework("关系与函数");

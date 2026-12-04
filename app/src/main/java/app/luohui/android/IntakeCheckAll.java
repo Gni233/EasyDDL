@@ -4,7 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
-import app.luohui.core.CourseLinks.Provider;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseReview;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.Intake;
@@ -76,7 +76,7 @@ final class IntakeCheckAll {
     private static int requestCourses(Context app, Intake.Rule rule) {
         var courses = new CourseSync(app);
         int requests = 0;
-        for (var provider : Provider.values()) {
+        for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             if (!courses.hasSession(provider)) continue;
             var reviewed = courses.reviewCourses(rule, provider);
             if (!CourseSync.needed(rule, provider, reviewed)) continue;

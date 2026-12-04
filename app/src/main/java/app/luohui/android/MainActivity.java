@@ -128,7 +128,7 @@ public final class MainActivity extends Activity {
     private static final String APP_BODY_MISSING = "最近一条系统通知未提供正文。";
     private static final String INTAKE_PREVIEW_READY = "已生成规则预览。";
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
-    private static final List<Provider> COURSE_PLATFORMS = List.of(Provider.UCAS, Provider.CHAOXING);
+    private static final List<Provider> COURSE_PLATFORMS = CourseLinks.ACTIVE_PROVIDERS;
     private static final int AXIS_DAY = 68;
     private static final int AXIS_ROW = 56;
     private static final int AXIS_DOT = 10;
@@ -177,6 +177,7 @@ public final class MainActivity extends Activity {
     private EditText intakeEditor;
     private View bottomNavigation;
     private boolean intakeReplyExpected;
+    private boolean intakeUseModel;
     private boolean applyingIntakePreview;
     private String intakeMessage = "";
     private boolean intakeNeedsModel;
@@ -1195,7 +1196,8 @@ public final class MainActivity extends Activity {
     private void loadAssignmentContent(InboxStore.Entry entry) {
         var cached = CourseAssignmentPane.supports(entry) ? store.workDetail(entry) : null;
         boolean uncheckedFiles = cached != null && !WorkAttachments.scanned(cached.attachments());
-        String address = missingAssignmentContent(entry) || uncheckedFiles ? entry.link() : null;
+        var provider = entry == null ? null : CourseSync.provider(entry.link());
+        String address = provider != null && provider.active() && (missingAssignmentContent(entry) || uncheckedFiles) ? entry.link() : null;
         if (java.util.Objects.equals(assignmentContentAddress, address)) return;
         stopAssignmentContent();
         assignmentContentAddress = address;
@@ -2610,7 +2612,7 @@ public final class MainActivity extends Activity {
         int captureTint = !configured || !enabled ? ui.colors.muted() : granted && connected ? ui.colors.green() : ui.colors.ochre();
         ui.add(capture, ui.text(captureState, CAPTION_SIZE, captureTint, true), 4);
         var notificationDetails = ui.column();
-        for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
+        for (Intake.Source source : NotificationReplay.SOURCES) {
             ui.add(notificationDetails, settingsHeading(source.label, SECTION_SIZE), SPACING_SMALL);
             ui.add(notificationDetails, ui.text(notificationSourceCoverage(source, rule), CAPTION_SIZE, ui.colors.muted(), false), 3);
         }
@@ -2962,20 +2964,11 @@ public final class MainActivity extends Activity {
         }
         for (int index = 0; index < turns.size(); index++) {
             var turn = turns.get(index);
-            var trailing = ui.row();
-            trailing.setGravity(Gravity.END);
-            var bubble = ui.text(turn.message(), BODY_SIZE, ui.colors.ink(), false);
-            var colors = ui.colors;
-            bubble.setBackground(ui.shape(colors.rail(), colors.rail(), COMPOSER_RADIUS));
-            bubble.setPadding(ui.dp(SPACING_MEDIUM), ui.dp(9), ui.dp(SPACING_MEDIUM), ui.dp(9));
-            bubble.setMaxWidth(ui.dp(Math.min(510, Math.max(160, getResources().getConfiguration().screenWidthDp * 3 / 4))));
-            bubble.setTextIsSelectable(true);
-            trailing.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
-            ui.add(body, trailing, index == 0 ? SPACING_SMALL : SPACING_LARGE);
+            addIntakeBubble(body, turn.message(), true, index == 0 ? SPACING_SMALL : SPACING_LARGE);
             boolean previewFollows = preview != null && index == turns.size() - 1 && turn.reply().equals(INTAKE_PREVIEW_READY);
-            if (!turn.reply().isEmpty() && !previewFollows) addIntakeReply(body, turn.reply());
+            if (!turn.reply().isEmpty() && !previewFollows) addIntakeBubble(body, turn.reply(), false, SPACING_MEDIUM);
         }
-        if (!intakeMessage.isBlank() && !(preview != null && intakeMessage.equals(INTAKE_PREVIEW_READY))) addIntakeReply(body, intakeMessage);
+        if (!intakeMessage.isBlank() && !(preview != null && intakeMessage.equals(INTAKE_PREVIEW_READY))) addIntakeBubble(body, intakeMessage, false, SPACING_MEDIUM);
         if (intakeRequest != null) {
             var pending = ui.text("正在处理…", 13, ui.colors.muted(), false);
             pending.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -3050,10 +3043,19 @@ public final class MainActivity extends Activity {
         body.addView(button, params);
     }
 
-    private void addIntakeReply(LinearLayout body, String text) {
-        var reply = ui.text(text, BODY_SIZE, ui.colors.ink(), false);
-        reply.setTextIsSelectable(true);
-        ui.add(body, reply, SPACING_MEDIUM);
+    private void addIntakeBubble(LinearLayout body, String text, boolean sent, int spacing) {
+        var row = ui.row();
+        row.setGravity(sent ? Gravity.END : Gravity.START);
+        var colors = ui.colors;
+        var bubble = ui.text(text, BODY_SIZE, colors.ink(), false);
+        bubble.setBackground(ui.shape(sent ? colors.rail() : colors.surface(), sent ? colors.rail() : colors.edge(), COMPOSER_RADIUS));
+        bubble.setPadding(ui.dp(SPACING_MEDIUM), ui.dp(9), ui.dp(SPACING_MEDIUM), ui.dp(9));
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        int limit = sent ? Math.min(510, screenWidth * 3 / 4) : Math.min(580, screenWidth - 64);
+        bubble.setMaxWidth(ui.dp(Math.max(120, limit)));
+        bubble.setTextIsSelectable(true);
+        row.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
+        ui.add(body, row, spacing);
     }
 
     private View intakeComposer() {
@@ -3080,10 +3082,19 @@ public final class MainActivity extends Activity {
         var controls = ui.row();
         controls.setGravity(Gravity.CENTER_VERTICAL);
         controls.addView(moreButton("更多汇入操作", menu -> intakeOptions(menu, input)));
+        if (!configured) intakeUseModel = false;
+        var send = ui.button(busy ? "处理中…" : intakeUseModel ? "发送" : "处理", true,
+                () -> submitIntake(input, intakeUseModel));
+        if (configured) {
+            var useModel = check("使用模型", intakeUseModel);
+            useModel.setEnabled(!busy);
+            useModel.setOnCheckedChangeListener((button, checked) -> {
+                intakeUseModel = checked;
+                send.setText(checked ? "发送" : "处理");
+            });
+            ui.marginButton(controls, useModel);
+        }
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        Button local = ui.quietButton("本地处理", () -> submitIntake(input, false));
-        if (configured) ui.marginButton(controls, local);
-        var send = ui.button(busy ? "处理中…" : "发送", true, () -> submitIntake(input, configured));
         send.setMinimumWidth(ui.dp(56));
         ui.marginButton(controls, send);
         ui.add(card, controls, 3);
@@ -3091,7 +3102,6 @@ public final class MainActivity extends Activity {
         Runnable enabled = () -> {
             boolean ready = !busy && !input.getText().toString().isBlank();
             send.setEnabled(ready);
-            local.setEnabled(ready);
         };
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -4225,7 +4235,7 @@ public final class MainActivity extends Activity {
         if (recovering) ui.add(content, ui.text(SourceCoverage.RECOVERY_HINT, 13, ui.colors.muted(), false), 0);
         if (query.diagnosing()) ui.add(content, ui.text(SourceCoverage.LIMIT, 13, ui.colors.muted(), false), 0);
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
-            var sources = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
+            var sources = NotificationReplay.SOURCES;
             var lines = new ArrayList<String>();
             boolean configured = notificationSourcesConfigured(rule);
             lines.add(notificationCoverageState(configured, granted, enabled, connected));
@@ -5451,6 +5461,11 @@ public final class MainActivity extends Activity {
         String summary = stopping ? draft.stop().summary() + "\n\n已收录事项会保留，其他规则继续生效。" :
                 "来源接通后，EasyDDL会持续收集符合范围的信息。\n\n" + ruleSummary(initial.rule())
                 + (initial.rule().currentQqCourses() ? "\n\n使用国科大在线课程目录核对系统通知中的 QQ 群。" : "");
+        if (plan.course() == IntakeConnections.Course.CHAOXING && !Provider.CHAOXING.active()) {
+            summary += "\n\n" + IntakeConnections.CHAOXING_PAUSED;
+        }
+        String merge = stopping ? "" : IntakeConnections.homeworkMergeSummary(initial.rule());
+        if (!merge.isEmpty()) summary += "\n\n" + merge;
         return summary + (website.isEmpty() ? "" : "\n\n" + website)
                 + (previews.isEmpty() ? "" : "\n\n建议的公开网页 · 确认后验证\n" + String.join("\n\n", previews));
     }
@@ -5580,7 +5595,7 @@ public final class MainActivity extends Activity {
                     ruleChanged(plan.before().intake(), setup.rule(), message);
                     if (!apps.isEmpty()) refreshNotificationConnection();
                     if (!plan.stoppingOnly()) {
-                        if (apps.isEmpty() && course != IntakeConnections.Course.NONE) openAddedCourse(course);
+                        if (apps.isEmpty() && course != IntakeConnections.Course.NONE && !intakePage()) openAddedCourse(course);
                         else connectIntakeSources(apps.isEmpty() ? setup.connections() : setup.connections().withNotifications(), plan.awaitsWebAddress());
                     }
                 });
@@ -5614,6 +5629,11 @@ public final class MainActivity extends Activity {
     }
 
     private void addCourseHomework(IntakeConnections.Course course) {
+        if (course == IntakeConnections.Course.CHAOXING && !Provider.CHAOXING.active()) {
+            if (intakeOpen) intakeReply(IntakeConnections.CHAOXING_PAUSED, List.of());
+            else toast(IntakeConnections.CHAOXING_PAUSED);
+            return;
+        }
         if (course == IntakeConnections.Course.CHOOSE) {
             chooseCourse("选择要汇入作业的平台", provider -> addCourseHomework(IntakeConnections.Course.valueOf(provider.name())));
             return;
@@ -5623,6 +5643,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseCourse(String heading, java.util.function.Consumer<Provider> selected) {
+        if (COURSE_PLATFORMS.size() == 1) { selected.accept(COURSE_PLATFORMS.get(0)); return; }
         var labels = COURSE_PLATFORMS.stream().map(provider -> provider.label).toArray(String[]::new);
         new AlertDialog.Builder(this).setTitle(heading).setItems(labels, (dialog, index) -> selected.accept(COURSE_PLATFORMS.get(index)))
                 .setNegativeButton("取消", null).show();
@@ -5631,7 +5652,7 @@ public final class MainActivity extends Activity {
     private void openAddedCourse(IntakeConnections.Course course) {
         if (course == IntakeConnections.Course.NONE) return;
         if (course == IntakeConnections.Course.CHOOSE) {
-            var known = java.util.Arrays.stream(Provider.values()).filter(courses::hasSession).collect(java.util.stream.Collectors.toList());
+            var known = COURSE_PLATFORMS.stream().filter(courses::hasSession).collect(java.util.stream.Collectors.toList());
             if (known.size() == 1) { LinkRouter.connect(this, known.get(0)); return; }
             chooseCourse("连接课程平台", provider -> LinkRouter.connect(this, provider));
             return;
@@ -5658,46 +5679,37 @@ public final class MainActivity extends Activity {
     }
 
     private void connectIntakeSources(IntakeConnections plan, boolean awaitsWebAddress) {
-        LinearLayout actions = dialogContent();
-        var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(actions).setNegativeButton("关闭", null).create();
+        var actions = new ArrayList<IntakeAction>();
         boolean granted = listenerGranted();
         if (plan.notifications() && (!granted || !preferences.capturing() || !NotificationCapture.isConnected())) {
-            String label = !granted ? "授权通知采集" : !preferences.capturing() ? "开启通知采集" : "重新接入通知";
-            ui.add(actions, ui.button(label, true, () -> {
-                dialog.dismiss();
-                enableCapture();
-            }), 0);
+            String label = !granted ? "授权通知访问" : !preferences.capturing() ? "开启通知采集" : "重新接入通知";
+            actions.add(new IntakeAction(label, this::enableCapture));
         }
-        Provider requested = switch (plan.course()) {
-            case CHAOXING -> Provider.CHAOXING;
-            case UCAS -> Provider.UCAS;
-            case CHOOSE, NONE -> null;
-        };
+        var rule = preferences.rule();
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
-                && preferences.rule().currentQqCourses() && CourseChatGroups.roster(this) == null
-                && !courses.hasSession(Provider.UCAS);
-        if (needsQqCatalog && requested != Provider.UCAS) {
-            ui.add(actions, ui.button("连接国科大在线", false, () -> LinkRouter.connect(this, Provider.UCAS)), 6);
-        }
-        if (requested != null && !courses.hasSession(requested)) {
-            ui.add(actions, ui.button("打开" + requested.label, false, () -> LinkRouter.connect(this, requested)), 6);
-        } else if (plan.course() == IntakeConnections.Course.CHOOSE && !needsQqCatalog
-                && !courses.hasSession(Provider.CHAOXING) && !courses.hasSession(Provider.UCAS)) {
-            ui.add(actions, ui.button("选择课程平台", false, () ->
-                    chooseCourse("课程平台", provider -> LinkRouter.connect(this, provider))), 6);
+                && rule.currentQqCourses() && CourseChatGroups.roster(this) == null;
+        boolean needsCourse = plan.course() == IntakeConnections.Course.UCAS
+                || plan.course() == IntakeConnections.Course.CHOOSE && rule.courseHomework(Provider.UCAS);
+        if ((needsCourse || needsQqCatalog) && !courses.hasSession(Provider.UCAS)) {
+            actions.add(new IntakeAction("登录国科大在线", () -> LinkRouter.connect(this, Provider.UCAS)));
         }
         if (!awaitsWebAddress && plan.web() && preferences.webFeeds().isEmpty() && plan.needsFeedAddress()) {
-            ui.add(actions, ui.button(PendingWebAddress.FILL, false, this::manageFeeds), 6);
+            actions.add(new IntakeAction(PendingWebAddress.FILL, this::manageFeeds));
         }
-        if (awaitsWebAddress) ui.add(actions, ui.button(PendingWebAddress.FILL, false, () -> {
+        if (awaitsWebAddress) actions.add(new IntakeAction(PendingWebAddress.FILL, () -> editSourceAddress(false)));
+        if (plan.needsCalendarAddress()) actions.add(new IntakeAction(InstructionPlan.CALENDAR_ADDRESS, () -> editSourceAddress(true)));
+        if (actions.isEmpty()) return;
+        if (intakePage()) {
+            intakeReply("规则已保存。连接这些来源后，我会自动汇入。", actions);
+            return;
+        }
+        var content = dialogContent();
+        var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(content).setNegativeButton("关闭", null).create();
+        for (var action : actions) ui.add(content, ui.button(action.label(), false, () -> {
             dialog.dismiss();
-            editSourceAddress(false);
+            action.action().run();
         }), 6);
-        if (plan.needsCalendarAddress()) ui.add(actions, ui.button(InstructionPlan.CALENDAR_ADDRESS, false, () -> {
-            dialog.dismiss();
-            editSourceAddress(true);
-        }), 6);
-        if (actions.getChildCount() != 0) dialog.show();
+        dialog.show();
     }
 
     private void editSourceAddress(boolean calendar) {
@@ -5853,7 +5865,8 @@ public final class MainActivity extends Activity {
         List<CheckBox> sourceChecks = new ArrayList<>();
         var standardSources = List.copyOf(Intake.Source.standard());
         for (Intake.Source source : standardSources) {
-            CheckBox check = check(sourceName(source), current.sources().contains(source));
+            String name = source == Intake.Source.CHAOXING ? current.courseSourceLabel() : sourceName(source);
+            CheckBox check = check(name, current.sources().contains(source));
             sourceChecks.add(check);
         }
         addSettingsChoices(content, sourceChecks);
@@ -6165,7 +6178,7 @@ public final class MainActivity extends Activity {
         }
         var sources = new ArrayList<String>();
         var kinds = new ArrayList<String>();
-        for (Intake.Source source : rule.sources()) sources.add(sourceName(source));
+        for (Intake.Source source : rule.sources()) sources.add(source == Intake.Source.CHAOXING ? rule.courseSourceLabel() : sourceName(source));
         for (Intake.Kind kind : rule.kinds()) if (kind != Intake.Kind.OTHER || !rule.topicKeywords().isEmpty()) kinds.add(kind.label);
         return (sources.isEmpty() ? "仅手动导入" : String.join("、", sources)) + " · " +
                 (kinds.isEmpty() ? "无自动收录类型" : String.join("、", kinds)) + " · " + timing

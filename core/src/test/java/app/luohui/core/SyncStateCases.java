@@ -434,7 +434,7 @@ public final class SyncStateCases {
                 kinds, 24, true, List.of()).withCourseProviders(Set.of(CourseLinks.Provider.UCAS));
         var feeds = List.of(PRIVATE_FEED);
         var enabled = SyncRules.sourceChanges(off, on, feeds);
-        require(enabled.courses() && enabled.web() && enabled.notifications().keySet().equals(Set.of(Intake.Source.QQ, Intake.Source.CHAOXING)),
+        require(enabled.courses() && enabled.web() && enabled.notifications().keySet().equals(Set.of(Intake.Source.QQ)),
                 "new scopes restart only their corresponding readers");
         var stopped = SyncRules.sourceChanges(on, off, feeds);
         require(stopped.courses() && stopped.web() && stopped.notifications().isEmpty()

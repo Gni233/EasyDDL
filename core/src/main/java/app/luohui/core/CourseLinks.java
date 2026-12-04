@@ -20,6 +20,8 @@ public final class CourseLinks {
     private static final String UCAS_PASSPORT = "passport.mooc.ucas.edu.cn";
     private static final String UCAS_LEGACY = "ecourse.ucas.ac.cn";
 
+    public static final List<Provider> ACTIVE_PROVIDERS = List.of(Provider.UCAS);
+
     public enum Provider {
         CHAOXING("学习通", CourseLinks.CHAOXING, CourseLinks.CHAOXING),
         UCAS("国科大在线", CourseLinks.UCAS, UCAS_CATALOG);
@@ -33,6 +35,8 @@ public final class CourseLinks {
             this.login = login;
             this.catalog = catalog;
         }
+
+        public boolean active() { return ACTIVE_PROVIDERS.contains(this); }
 
         public boolean accepts(String address) {
             URI url = https(address);

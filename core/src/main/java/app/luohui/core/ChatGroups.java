@@ -18,7 +18,8 @@ public final class ChatGroups {
     private static final Pattern CLAUSES = Pattern.compile("[，,。；;\\r\\n]|以及|并且|[和及](?=\\s*(?:QQ|微信))", Pattern.CASE_INSENSITIVE);
     private static final Pattern QUOTED_TITLE = Pattern.compile("[「『“\"]([^」』”\"\\r\\n]{2,60})[」』”\"]");
     private static final Pattern QQ_TERM = Pattern.compile(
-            "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期)");
+            "(?:(?:本|这|当前)学期(?:的?qq)?的?(?:课程群|上课群|教学群)|(?:课程群|上课群|教学群).{0,16}(?:本|这|当前)学期"
+            + "|(?:qq(?:本|这|当前)学期|(?:本|这|当前)学期qq)(?:的)?(?:所有|全部)?作业(?:通知)?)");
     private static final Pattern APPEND = Pattern.compile("^\\s*(?:(?:请|帮我)\\s*)?(?:再|也|另外|另|顺便|还)\\s*(?:帮我\\s*)?(?:收|汇入)|"
             + "^\\s*(?:请\\s*)?(?:(?:并且|并|同时)\\s*)?(?:追加|新增|加上)");
     private static final Pattern STOP = Pattern.compile("(?:(?:请|帮我)\\s*)*(?:停止|暂停|取消|不再)\\s*(?:自动\\s*)?(?:汇入|收录|收集|收)");

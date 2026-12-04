@@ -3,6 +3,8 @@ package app.luohui.windows;
 import app.luohui.core.AgendaReminder;
 import app.luohui.core.AgendaStatus;
 import app.luohui.core.ChatGroups;
+import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
@@ -29,19 +31,50 @@ final class HarnessWorkspace implements Workspace {
     private final String instruction;
     private final DesktopInbox inbox;
     private final ZoneId zone;
+    private final boolean mayRequestEffort;
 
     HarnessWorkspace(DesktopInbox inbox, ZoneId zone, String instruction) {
+        this(inbox, zone, instruction, true);
+    }
+
+    HarnessWorkspace(DesktopInbox inbox, ZoneId zone, String instruction, boolean mayRequestEffort) {
         this.instruction = Intake.normalize(instruction);
         this.inbox = inbox;
         this.zone = zone;
+        this.mayRequestEffort = mayRequestEffort && AgentEffort.depthRequested(this.instruction);
     }
 
     @Override public List<Tool> tools() {
-        return List.of(listItems(), readItem(), intakeCoverage(), proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder());
+        var available = new ArrayList<>(List.of(listItems(), readItem(), intakeCoverage(), proposeRulePlan(),
+                proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder()));
+        if (mayRequestEffort) available.add(requestReasoningEffort());
+        return List.copyOf(available);
+    }
+
+    private Tool proposeRulePlan() {
+        return tool("propose_rule_plan", "为用户原话生成持续汇入、标题格式或多次提醒的规则预览。无需读取或逐条修改已有事项。",
+                objectSchema(new JSONObject()), Tool.Mode.PROPOSE, arguments -> {
+            if (arguments.length() != 0) throw new IllegalArgumentException("这项操作使用用户原来的要求，无需参数。");
+            return Tool.Outcome.propose(new JSONObject(),
+                    new Proposal("propose_rule_plan", "准备汇入和事项规则预览", arguments, null, null));
+        });
+    }
+
+    private Tool requestReasoningEffort() {
+        var levels = new JSONArray(List.of("high", "xhigh", "max"));
+        var parameters = objectSchema(new JSONObject().put("effort",
+                new JSONObject().put("type", "string").put("enum", levels))).put("required", new JSONArray(List.of("effort")));
+        return tool("request_reasoning_effort", "只为用户明确要求深入开发或排查的当前问题，请用户批准更高的思考强度。",
+                parameters, Tool.Mode.PROPOSE, arguments -> {
+            var effort = AgentEffort.from(arguments.optString("effort"));
+            return Tool.Outcome.propose(new JSONObject(), new Proposal("request_reasoning_effort",
+                    "把这次的思考强度调到 " + effort.parameter() + " 再继续？", arguments, null, effort));
+        });
     }
 
     @Override public JSONObject context() {
-        return new JSONObject().put("today", LocalDate.now(zone).toString()).put("zone", zone.getId());
+        return new JSONObject().put("today", LocalDate.now(zone).toString()).put("zone", zone.getId())
+                .put("homeworkMerge", "应用会按可靠证据自动合并同一份作业，保留各来源。");
     }
 
     private Tool listItems() {
@@ -98,14 +131,17 @@ final class HarnessWorkspace implements Workspace {
 
     private Tool intakeCoverage() {
         var parameters = objectSchema(new JSONObject()
-                .put("source", string("微信、QQ 或 all（默认 all）"))
+                .put("source", string("国科大在线、微信、QQ 或 all（默认 all）"))
                 .put("group", string("指定群名，可省略")));
-        return tool("intake_coverage", "读取当前各群聊范围最近一次补收的覆盖状态。", parameters, Tool.Mode.READ, arguments -> {
+        return tool("intake_coverage", "读取国科大在线的课程覆盖，以及 QQ、微信各群聊范围最近一次补查的覆盖状态。", parameters, Tool.Mode.READ, arguments -> {
             String requested = arguments.optString("source", "all").strip();
             var group = ChatGroups.key(arguments.optString("group", ""));
-            var sources = requested.equalsIgnoreCase("all") ? List.of(Intake.Source.WECHAT, Intake.Source.QQ)
-                    : List.of(chatSource(requested));
+            boolean all = requested.equalsIgnoreCase("all");
+            boolean campus = requested.equals("国科大在线") || requested.equalsIgnoreCase("ucas");
+            var sources = all ? List.of(Intake.Source.WECHAT, Intake.Source.QQ)
+                    : campus ? List.<Intake.Source>of() : List.of(chatSource(requested));
             var result = new JSONArray();
+            if ((all && group.isEmpty()) || campus) result.put(campusCoverage());
             for (var source : sources) {
                 var routes = inbox.rule().chatRoutes(source);
                 var coverage = new JSONArray();
@@ -126,6 +162,17 @@ final class HarnessWorkspace implements Workspace {
             }
             return Tool.Outcome.read(new JSONObject().put("sources", result));
         });
+    }
+
+    private JSONObject campusCoverage() {
+        var platform = ChaoxingConnect.Provider.UCAS;
+        var rule = inbox.rule();
+        var snapshot = new CourseSync(inbox.directory()).snapshot(platform);
+        String scope = CourseProgress.hash(CourseProgress.scope(rule, CourseLinks.Provider.UCAS));
+        return new JSONObject().put("source", platform.label)
+                .put("configured", rule.courseHomework(CourseLinks.Provider.UCAS))
+                .put("coverage", snapshot == null ? "还未检查课程" : snapshot.coverage(scope))
+                .put("needsLogin", snapshot == null || snapshot.problem() == ChaoxingConnect.State.LOGIN);
     }
 
     private String configuredCourse(Intake.Rule route, Intake.Source source) {

@@ -51,6 +51,10 @@ final class ChaoxingConnect {
 
         CourseLinks.Provider core() { return CourseLinks.Provider.valueOf(name()); }
 
+        static List<Provider> activeProviders() {
+            return CourseLinks.ACTIVE_PROVIDERS.stream().map(provider -> valueOf(provider.name())).toList();
+        }
+
         static Provider forAssignment(String address) {
             Route route = address == null ? null : route(address, true);
             if (route == null) return null;

@@ -83,7 +83,16 @@ public final class SourceCoverageCases {
                 && SourceCoverage.recoveryTargets(Intake.interpret("提前两小时提醒", defaults),
                 provider -> true, (source, route) -> true).isEmpty(), "default sources and reminder edits give no recovery prompts");
         var initial = new InstructionPlan.Snapshot(defaults, List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
-        var course = InstructionPlan.local("只汇入学习通作业", initial).prepare().rule();
+        var course = InstructionPlan.local("只汇入国科大在线作业", initial).prepare().rule();
+        var legacy = course.withCourseProviders(Set.of(CourseLinks.Provider.CHAOXING));
+        require(legacy.courseHomework(CourseLinks.Provider.CHAOXING)
+                && SourceCoverage.recoveryTargets(legacy, provider -> true, (source, route) -> true).isEmpty()
+                && SourceCoverage.restoredCourseProvider(legacy, Set.of(ItemRules.Source.CHAOXING)) == null
+                && NotificationReplay.scope(legacy, Intake.Source.CHAOXING).isEmpty(),
+                "a saved Chaoxing rule is readable and offers no login, restoration or toast intake while paused");
+        require(CourseLinks.ACTIVE_PROVIDERS.equals(List.of(CourseLinks.Provider.UCAS))
+                && IntakeConnections.afterConfirmation(defaults, course, "汇入国科大在线作业").course() == IntakeConnections.Course.UCAS,
+                "UCAS remains available for course intake");
         var qq = new ChatGroups.Addition(Intake.Source.QQ, List.of("设备协作"),
                 new Intake.Scope(EnumSet.of(Intake.Kind.EVENT), List.of("维护")));
         var wechat = new ChatGroups.Addition(Intake.Source.WECHAT, List.of("本学期光学", "实验组"),
@@ -91,7 +100,7 @@ public final class SourceCoverageCases {
         var all = course.withChatAdditions(List.of(qq, wechat));
         var stopped = new ChatGroups.StopTarget(qq, "设备协作").applyTo(all);
         require(SourceCoverage.recoveryTargets(stopped, provider -> true, (source, route) -> true)
-                .equals(Set.of(SourceCoverage.Target.CHAOXING, SourceCoverage.Target.WECHAT)),
+                .equals(Set.of(SourceCoverage.Target.UCAS, SourceCoverage.Target.WECHAT)),
                 "only the specified course platform and active chat platform prompt, with one count for multiple groups");
         require(SourceCoverage.recoveryTargets(stopped, provider -> false, (source, route) -> true)
                 .equals(Set.of(SourceCoverage.Target.WECHAT)), "a local course connection clears that prompt");
@@ -103,7 +112,7 @@ public final class SourceCoverageCases {
                 && !request.matches(stopped.withChatAdditions(List.of()), Map.of())
                 && !notify.key().equals(new SourceCoverage.Named(Intake.Source.WECHAT, "实验组", "实验组").key()),
                 "an authorized platform retry survives device state changes and expires when its rule is stopped");
-        require(SourceCoverage.restoredCourseProvider(stopped, Set.of(ItemRules.Source.CHAOXING)) == CourseLinks.Provider.CHAOXING
+        require(SourceCoverage.restoredCourseProvider(stopped, Set.of(ItemRules.Source.CHAOXING)) == CourseLinks.Provider.UCAS
                 && SourceCoverage.restoredCourseProvider(stopped, Set.of(ItemRules.Source.WECHAT)) == null,
                 "only a restored platform receipt plus a known provider offers an in-app course link");
         var unnamedCourse = new Intake.Rule(EnumSet.of(Intake.Source.CHAOXING),

@@ -11,9 +11,16 @@ final class HarnessRunner {
     private HarnessRunner() {}
 
     static Harness.Result run(DesktopModel model, DesktopModel.Configuration config, DesktopInbox inbox,
-                              ZoneId zone, String message, String instruction, Transcript transcript) throws Exception {
-        var workspace = new HarnessWorkspace(inbox, zone, instruction);
-        Transport transport = request -> model.toolRequest(config, request);
+                              ZoneId zone, String message, String instruction, Transcript transcript, AgentEffort effort,
+                              boolean mayRequestEffort) throws Exception {
+        var workspace = new HarnessWorkspace(inbox, zone, instruction, mayRequestEffort);
+        Transport transport = request -> {
+            if (effort != null) {
+                request.put("reasoning_effort", effort.parameter()).put("max_tokens", effort.maxTokens);
+                request.remove("temperature");
+            }
+            return model.toolRequest(config, request);
+        };
         var harness = new Harness(transport, config.model(), workspace, transcript, Harness.Config.defaults());
         return harness.run(message);
     }

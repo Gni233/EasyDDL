@@ -505,13 +505,18 @@ public final class Intake {
             return groups;
         }
 
-        public List<String> sourceSummaries() {
+        public String courseSourceLabel() {
+        if (!courseHomework()) return "课程作业";
+        var providers = courseProviders.isEmpty() ? CourseLinks.ACTIVE_PROVIDERS : courseProviders.stream().sorted().toList();
+        return providers.stream().map(provider -> provider.label + (provider.active() ? "" : "（已暂停）"))
+                .collect(Collectors.joining("、"));
+    }
+
+    public List<String> sourceSummaries() {
             var lines = sources.stream().map(source -> {
                 Rule effective = forSource(source);
                 String name = source == Source.IMPORT ? (webScopes.isEmpty() ? "网页 / 导入" : "网页 / 导入默认范围") : source.label;
-                if (source == Source.CHAOXING && courseHomework() && !courseProviders.isEmpty()) {
-                    name = courseProviders.stream().sorted().map(provider -> provider.label).collect(Collectors.joining("、"));
-                }
+                if (source == Source.CHAOXING) name = courseSourceLabel();
                 return name + " · " + effective.filterScope().summary()
                         + (effective.groups(source).isEmpty() ? "" : " · 群聊「" + String.join("」「", effective.groups(source)) + "」")
                         + (effective.currentQqCourses ? " · 作业按本学期课程群自动匹配" : "");

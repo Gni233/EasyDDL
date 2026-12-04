@@ -15,7 +15,7 @@ final class HarnessProtocol {
     private HarnessProtocol() {}
 
     record Call(String id, String name, JSONObject arguments, String rawArguments) {}
-    record Reply(String content, List<Call> calls) {
+    record Reply(String content, List<Call> calls, String reasoning) {
         Reply { calls = List.copyOf(calls); }
         boolean hasCalls() { return !calls.isEmpty(); }
     }
@@ -76,7 +76,7 @@ final class HarnessProtocol {
                 calls.add(new Call(id, name, arguments, raw));
             }
         }
-        return new Reply(content, calls);
+        return new Reply(content, calls, message.optString("reasoning_content", ""));
     }
 
     static Reply promptReply(String content) throws JSONException {
@@ -84,14 +84,14 @@ final class HarnessProtocol {
         try {
             object = jsonObject(content);
         } catch (Exception natural) {
-            return new Reply(content == null ? "" : content, List.of());
+            return new Reply(content == null ? "" : content, List.of(), "");
         }
-        if (object.has("final")) return new Reply(object.optString("final", ""), List.of());
+        if (object.has("final")) return new Reply(object.optString("final", ""), List.of(), "");
         String tool = object.optString("tool", "");
-        if (tool.isBlank()) return new Reply(content == null ? "" : content, List.of());
+        if (tool.isBlank()) return new Reply(content == null ? "" : content, List.of(), "");
         var arguments = object.optJSONObject("arguments");
         if (arguments == null) arguments = readArguments(object.opt("arguments"));
-        return new Reply("", List.of(new Call("call_0", tool, arguments, arguments == null ? "{}" : arguments.toString())));
+        return new Reply("", List.of(new Call("call_0", tool, arguments, arguments == null ? "{}" : arguments.toString())), "");
     }
 
     static JSONObject readArguments(Object value) {
@@ -114,9 +114,9 @@ final class HarnessProtocol {
         return new JSONObject(text.substring(start, end + 1));
     }
 
-    static JSONObject assistantMessage(List<Call> calls) throws JSONException {
+    static JSONObject assistantMessage(Reply reply) throws JSONException {
         var normalized = new JSONArray();
-        for (Call call : calls) {
+        for (Call call : reply.calls()) {
             normalized.put(new JSONObject()
                     .put("id", call.id())
                     .put("type", "function")
@@ -124,10 +124,13 @@ final class HarnessProtocol {
                             .put("name", call.name())
                             .put("arguments", call.rawArguments())));
         }
-        return new JSONObject()
+        var message = new JSONObject()
                 .put("role", "assistant")
                 .put("content", JSONObject.NULL)
                 .put("tool_calls", normalized);
+        // Thinking-enabled DeepSeek expects its original reasoning on subsequent tool turns.
+        if (!reply.reasoning().isEmpty()) message.put("reasoning_content", reply.reasoning());
+        return message;
     }
 
     static JSONObject toolMessage(Call call, JSONObject observation) throws JSONException {

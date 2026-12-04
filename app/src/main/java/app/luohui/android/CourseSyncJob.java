@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.os.PersistableBundle;
 import android.util.Log;
 import app.luohui.core.CourseBackfill;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
@@ -95,13 +96,13 @@ public final class CourseSyncJob extends JobService {
         var noticeChecks = sync.noticeChecks();
         Check next = null;
         for (var review : CourseReturnReviews.pending(context, now)) {
-            if (!sync.hasSession(review.provider())) continue;
+            if (!review.provider().active() || !sync.hasSession(review.provider())) continue;
             long heldUntil = INTERACTIVE.containsValue(review.provider()) ? now + INTERACTIVE_DELAY : 0;
             long planned = Math.max(review.request().earliest(), heldUntil);
             if (next == null || planned < next.earliest()) next = new Check(review.provider(), "", planned, null, review);
         }
         if (next != null && next.earliest() <= now) return next;
-        for (var provider : Provider.values()) {
+        for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             var reviewed = sync.reviewCourses(rule, provider);
             if (!CourseSync.needed(rule, provider, reviewed)) continue;
             var scope = CourseReview.scope(rule, provider, reviewed);

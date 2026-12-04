@@ -16,6 +16,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                                 List<String> feedAddresses, String feedPreview, boolean needsCalendarAddress) {
     public enum Course { NONE, CHOOSE, CHAOXING, UCAS }
     public static final String ADD_COURSE = "纳入课程作业";
+    public static final String CHAOXING_PAUSED = "学习通暂未开放汇入，目前可连接国科大在线。";
     private static final Pattern COURSE_ADDITION = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:(?:(?:也|再|同时)\\s*)?(?:汇入|收录|接入)|纳入|加上|加入)\\s*"
             + "(学习通|超星|国科大在线|ucas|课程平台|课程)\\s*(?:的\\s*)?作业[。！!]?$");
     private static final Pattern COURSE_SCOPE = Pattern.compile("^(?:请\\s*)?(?:帮我\\s*)?(?:并且?\\s*)?(?:(也|再|同时|只|仅)\\s*)?"
@@ -61,7 +62,16 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         return providers;
     }
 
+    public static String homeworkMergeSummary(Rule rule) {
+        long chats = List.of(Source.QQ, Source.WECHAT).stream()
+                .filter(source -> rule.chatRoutes(source).stream().anyMatch(route -> route.kinds().contains(Kind.HOMEWORK)))
+                .count();
+        long courses = CourseLinks.ACTIVE_PROVIDERS.stream().filter(rule::courseHomework).count();
+        return chats + courses >= 2 ? "能核对为同一份的作业会自动合并，保留各渠道原文。" : "";
+    }
+
     public static String courseAdditionPreview(Course course, Rule rule) {
+        if (course == Course.CHAOXING && !CourseLinks.Provider.CHAOXING.active()) return CHAOXING_PAUSED;
         String platform = switch (course) {
             case UCAS -> CourseLinks.Provider.UCAS.label;
             case CHAOXING -> CourseLinks.Provider.CHAOXING.label;
@@ -130,6 +140,11 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
         draft = draft.withWebsiteVerification(previous.verifiedWebsites(), previous.websiteNames());
         draft = courseScope(previous, draft, instruction);
         var plan = afterConfirmation(previous, draft, instruction);
+        if (plan.course() == Course.UCAS && draft.courseHomework() && !draft.courseProviders().contains(CourseLinks.Provider.UCAS)) {
+            var providers = EnumSet.of(CourseLinks.Provider.UCAS);
+            providers.addAll(draft.courseProviders());
+            draft = draft.withCourseProviders(providers);
+        }
         if (!suggestions.isEmpty()) {
             var defaults = previous.forSource(Source.IMPORT);
             draft = WebIntake.withDefaultFilters(draft, defaults.keywords(), WebIntake.websiteExclusions(previous),
@@ -180,7 +195,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                 || !requestedFeeds.isEmpty();
         boolean allSourcesNamed = text.contains("全部来源") || text.contains("所有来源");
         var sources = applied.sources();
-        boolean usesNotifications = applied.usesSource(Source.QQ) || applied.usesSource(Source.WECHAT) || applied.usesSource(Source.CHAOXING);
+        boolean usesNotifications = NotificationReplay.SOURCES.stream().anyMatch(applied::usesSource);
         boolean notifications = !namedOnly && usesNotifications && (scopeChanged || chatNamed || courseNamed || allSourcesNamed
                 || !previous.chatAdditions().equals(applied.chatAdditions()));
 
@@ -191,7 +206,7 @@ public record IntakeConnections(boolean notifications, Course course, boolean we
                 || newCourse.requireAllKeywords() != oldCourse.requireAllKeywords()
                 || !newCourse.excludedKeywords().equals(oldCourse.excludedKeywords());
         if (!namedOnly && newCourse.kinds().contains(Kind.HOMEWORK) && (courseNamed || courseChanged || allSourcesNamed)) {
-            if (campusNamed && chaoxingNamed) course = Course.CHOOSE;
+            if (campusNamed && chaoxingNamed && CourseLinks.Provider.CHAOXING.active()) course = Course.CHOOSE;
             else if (campusNamed) course = Course.UCAS;
             else if (chaoxingNamed) course = Course.CHAOXING;
             else course = Course.CHOOSE;

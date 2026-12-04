@@ -57,10 +57,10 @@ public final class SourceCoverage {
         }
         boolean needsCatalog = recoveryChatRoutes(rule, Intake.Source.QQ).stream().anyMatch(Intake.Rule::currentQqCourses);
         if (rule.courseHomework() && rule.courseProviders().isEmpty() && configuredBase(rule, Intake.Source.CHAOXING)
-                && java.util.Arrays.stream(CourseLinks.Provider.values()).allMatch(courseMissing) && !needsCatalog) {
+                && CourseLinks.ACTIVE_PROVIDERS.stream().allMatch(courseMissing) && !needsCatalog) {
             targets.add(Target.COURSES);
         }
-        for (var provider : CourseLinks.Provider.values()) {
+        for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             boolean named = rule.courseHomework(provider) && rule.courseProviders().contains(provider);
             if ((named || provider == CourseLinks.Provider.UCAS && needsCatalog) && courseMissing.test(provider)) {
                 targets.add(provider == CourseLinks.Provider.UCAS ? Target.UCAS : Target.CHAOXING);
@@ -97,7 +97,7 @@ public final class SourceCoverage {
 
     public static CourseLinks.Provider restoredCourseProvider(Intake.Rule rule, Set<ItemRules.Source> receipts) {
         if (!receipts.contains(ItemRules.Source.CHAOXING) || !rule.courseHomework() || rule.courseProviders().size() != 1) return null;
-        return rule.courseProviders().iterator().next();
+        return rule.courseProviders().stream().filter(CourseLinks.Provider::active).findFirst().orElse(null);
     }
 
     public record Named(Intake.Source source, String identity, String label, Intake.Kind kind) {

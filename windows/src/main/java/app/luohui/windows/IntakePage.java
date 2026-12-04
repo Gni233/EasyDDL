@@ -50,7 +50,7 @@ final class IntakePage extends JPanel {
 
     private record DraftKey(AgendaSelection.Ref ref, boolean deadline) {}
     private record Draft(String text, IntakeConversation conversation) {}
-    record Submission(Context context, String text, boolean remote, boolean agent, long revision) {}
+    record Submission(Context context, String text, boolean agent, long revision) {}
     record Shortcut(String label, Runnable action) {}
 
     private final Consumer<Submission> submit;
@@ -72,10 +72,8 @@ final class IntakePage extends JPanel {
     private static final String PREVIEW_REPLY = "已生成规则预览。";
     private final JLabel title = label("", PAGE_TITLE_SIZE, INK, true);
     private final JTextArea hint = note(CAPTION_SIZE, MUTED);
-    private final JLabel mode = label("", CAPTION_SIZE, MUTED, false);
-    private final JToggleButton agentMode = modeToggle("事项助手");
-    private final JButton primary = button("发送", true, event -> submit(true));
-    private final JButton local = button("本地处理", false, event -> submit(false));
+    private final JToggleButton agentMode = modeToggle("启用Agent");
+    private final JButton primary = button("处理", true, event -> submit());
     private final JPanel welcome = column(PAPER);
     private final JPanel suggestions = row(PAPER, FlowLayout.LEFT);
     private final JPanel suggestion = column(PAPER);
@@ -114,7 +112,7 @@ final class IntakePage extends JPanel {
         editor.setBorder(BorderFactory.createEmptyBorder(5, 0, 6, 0));
         editor.getAccessibleContext().setAccessibleName("汇入要求");
         for (int modifiers : new int[]{0, InputEvent.CTRL_DOWN_MASK}) {
-            editor.registerKeyboardAction(event -> submit(true), KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, modifiers), JComponent.WHEN_FOCUSED);
+            editor.registerKeyboardAction(event -> submit(), KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, modifiers), JComponent.WHEN_FOCUSED);
         }
         editor.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK), "insert-break");
         registerKeyboardAction(event -> { if (!busy) cancel.run(); }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
@@ -168,16 +166,20 @@ final class IntakePage extends JPanel {
         more.setToolTipText("更多汇入操作");
         options.add(more);
         options.add(agentMode);
-        options.add(mode);
         toolbar.add(options, BorderLayout.WEST);
         var send = row(SURFACE, FlowLayout.RIGHT);
         send.setOpaque(false);
-        send.add(local);
         send.add(primary);
         toolbar.add(send, BorderLayout.EAST);
         card.add(toolbar, BorderLayout.SOUTH);
-        agentMode.setToolTipText("向所配置的模型服务发送处理所需的事项摘要。");
-        agentMode.addActionListener(event -> controls());
+        agentMode.addActionListener(event -> {
+            if (agentMode.isSelected() && !configured) {
+                agentMode.setSelected(false);
+                configure.run();
+                agentMode.setSelected(configured);
+            }
+            controls();
+        });
         Theme.add(composer, card, 0);
         var dock = new JPanel(new GridBagLayout());
         dock.setBackground(PAPER);
@@ -277,8 +279,6 @@ final class IntakePage extends JPanel {
 
     void presentation(boolean configured) {
         this.configured = configured;
-        local.setVisible(configured);
-        agentMode.setVisible(configured);
         if (!configured) agentMode.setSelected(false);
         controls();
     }
@@ -412,14 +412,15 @@ final class IntakePage extends JPanel {
 
     private void controls() {
         boolean enabled = !busy && context != null && !text().isBlank();
-        primary.setText(busy ? "处理中…" : "发送");
-        mode.setText(!configured ? "本地处理" : agentMode.isSelected() ? "会向模型发送事项摘要" : "模型已配置");
+        primary.setText(busy ? "处理中…" : agentEnabled() ? "发送" : "处理");
         primary.setEnabled(enabled);
-        local.setEnabled(enabled);
         agentMode.setEnabled(!busy);
+        agentMode.setToolTipText(configured ? "向所配置的模型服务发送处理所需的事项摘要。" : "配置模型以启用 Agent");
     }
 
-    private void submit(boolean preferModel) {
+    private boolean agentEnabled() { return configured && agentMode.isSelected(); }
+
+    private void submit() {
         if (!primary.isEnabled()) return;
         String message = text().strip();
         int limit = context.target() == null ? 1000 : 200;
@@ -430,7 +431,7 @@ final class IntakePage extends JPanel {
         notice = "";
         conversation.send(message);
         setText("");
-        active = new Submission(context, message, preferModel && configured, preferModel && configured && agentMode.isSelected(), ++revision);
+        active = new Submission(context, message, agentEnabled(), ++revision);
         controls();
         redraw();
         followEnd();
@@ -456,43 +457,34 @@ final class IntakePage extends JPanel {
         messages.removeAll();
         var turns = conversation.turns();
         for (var turn : turns) {
-            Theme.add(messages, userBubble(turn.message()), SPACING_MEDIUM);
+            Theme.add(messages, messageBubble(turn.message(), true), SPACING_MEDIUM);
             boolean inlinePreview = turn == turns.getLast() && review.isVisible() && PREVIEW_REPLY.equals(turn.reply());
-            if (!turn.reply().isEmpty() && !inlinePreview) Theme.add(messages, reply(turn.reply()), SPACING_LARGE);
+            if (!turn.reply().isEmpty() && !inlinePreview) Theme.add(messages, messageBubble(turn.reply(), false), SPACING_LARGE);
         }
-        if (!notice.isBlank()) Theme.add(messages, reply(notice), 10);
+        if (!notice.isBlank()) Theme.add(messages, messageBubble(notice, false), 10);
         if (busy) Theme.add(messages, label("正在处理…", 12, MUTED, false), 12);
         desk.revalidate();
         desk.repaint();
     }
 
-    private Component userBubble(String text) {
-        var trailing = new JPanel(new BorderLayout());
-        trailing.setOpaque(false);
-        var bubble = new Card(RAIL, CARD_RADIUS, false);
+    private Component messageBubble(String text, boolean sent) {
+        var row = new JPanel(new BorderLayout());
+        row.setOpaque(false);
+        var bubble = new Card(sent ? RAIL : SURFACE, CARD_RADIUS, false);
         bubble.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
         var content = note(BODY_SIZE, INK);
         content.setText(text);
+        content.setFocusable(true);
         content.setLineWrap(false);
         int unwrappedWidth = content.getPreferredSize().width + 12;
         content.setLineWrap(true);
-        int limit = Math.max(150, Math.min(515, columnWidth * 3 / 4));
+        int limit = sent ? Math.min(515, columnWidth * 3 / 4) : Math.min(620, columnWidth - 40);
         int width = Math.min(limit, Math.max(40, unwrappedWidth));
         content.setSize(width, Short.MAX_VALUE);
         content.setPreferredSize(new Dimension(width, content.getPreferredSize().height));
         bubble.add(content);
-        trailing.add(bubble, BorderLayout.EAST);
-        return trailing;
-    }
-
-    private JTextArea reply(String text) {
-        var content = note(BODY_SIZE, INK);
-        content.setText(text);
-        content.setFocusable(true);
-        content.setBorder(BorderFactory.createEmptyBorder(1, 2, 1, 2));
-        content.setSize(columnWidth - 4, Short.MAX_VALUE);
-        content.setMaximumSize(new Dimension(columnWidth, content.getPreferredSize().height));
-        return content;
+        row.add(bubble, sent ? BorderLayout.EAST : BorderLayout.WEST);
+        return row;
     }
 
     private void fit() {

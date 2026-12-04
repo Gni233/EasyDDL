@@ -44,7 +44,23 @@ public final class HarnessWorkspaceCases {
                 denied.run(request);
                 throw new AssertionError("a negated request must not open a scan confirmation");
             } catch (IllegalArgumentException expected) { }
-            System.out.println("PASS Windows assistant summaries, date precision, and confirmation-only group checks");
+            var coverage = tools.stream().filter(tool -> tool.name().equals("intake_coverage")).findFirst().orElseThrow();
+            require(coverage.run(new JSONObject()).observation().getJSONArray("sources").length() == 3,
+                    "coverage includes UCAS, WeChat and QQ");
+            var rules = tools.stream().filter(tool -> tool.name().equals("propose_rule_plan")).findFirst().orElseThrow();
+            var beforeRules = inbox.ruleSnapshot();
+            require(rules.run(new JSONObject()).proposal() != null && inbox.ruleSnapshot().equals(beforeRules),
+                    "a broad rule proposal hands off to a preview without changing the saved rules");
+            require(tools.stream().noneMatch(tool -> tool.name().equals("request_reasoning_effort"))
+                    && !AgentEffort.depthRequested("不要深入排查"),
+                    "ordinary or explicitly declined requests do not offer an effort change");
+            var depth = new HarnessWorkspace(inbox, zone, "请深入排查为什么作业没有汇入");
+            var effort = depth.tools().stream().filter(tool -> tool.name().equals("request_reasoning_effort")).findFirst().orElseThrow();
+            for (var level : AgentEffort.values()) {
+                require(effort.run(new JSONObject().put("effort", level.parameter())).proposal().edit() == level,
+                        "each supported effort is offered only as a proposal");
+            }
+            System.out.println("PASS Agent summaries, rule planning, coverage and confirmation-only actions");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);

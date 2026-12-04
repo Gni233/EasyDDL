@@ -114,7 +114,7 @@ public final class CoursePageActivity extends Activity {
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.weight(bar, heading);
         String sync = notice != null ? "核对作业" : connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
-        ui.marginButton(bar, ui.button(sync, true, () -> {
+        if (provider.active()) ui.marginButton(bar, ui.button(sync, true, () -> {
             if (connecting || assignmentKey != null) startDiscovery(true);
             else if (recoveryScope == null) importPage(true);
         }));
@@ -451,7 +451,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void startDiscovery(boolean requested) {
-        if (!visible) return;
+        if (!visible || !provider.active()) return;
         if (!currentRecovery()) {
             if (requested) toast("课程汇入范围已更新，请返回EasyDDL。");
             return;

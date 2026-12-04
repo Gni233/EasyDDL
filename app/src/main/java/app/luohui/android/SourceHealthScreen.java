@@ -4,6 +4,7 @@ import android.content.Context;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import app.luohui.core.AgendaSource;
+import app.luohui.core.CourseLinks;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseDeadlineReview;
 import app.luohui.core.CourseProgress;
@@ -53,7 +54,7 @@ final class SourceHealthScreen {
         var deadlineGaps = new HashMap<String, Integer>();
         try (var inbox = new InboxStore(app)) {
             history = inbox.sourceIntakeHistory(now, zone);
-            for (var provider : Provider.values()) {
+            for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
                 String key = "course:" + provider.name();
                 if (rows.stream().anyMatch(row -> row.connection().key().equals(key))) {
                     deadlineGaps.put(key, inbox.courseDeadlineGaps(provider, now).size());
@@ -68,7 +69,7 @@ final class SourceHealthScreen {
 
     private static void readCourses(Context app, Intake.Rule rule, boolean implicit, List<Row> rows) {
         var courses = new CourseSync(app);
-        for (var provider : List.of(Provider.UCAS, Provider.CHAOXING)) {
+        for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             var course = courses.sourceHealth(provider, rule);
             if ((!course.active() || implicit) && !course.connected() && course.state().isEmpty()) continue;
             boolean checking = CourseSyncJob.checkingAll(provider, course.scope());
@@ -130,9 +131,7 @@ final class SourceHealthScreen {
             var replay = check == null ? NotificationCheck.NONE
                     : new NotificationCheck(check.at(), saved.lastBodyReadAt(),
                             check.outcome() == NotificationReplay.Outcome.UNAVAILABLE ? -1 : check.count().readable(), check.outcome());
-            String label = source == Intake.Source.CHAOXING ? "学习通通知" : source.label;
-            var action = source == Intake.Source.CHAOXING ? RecoveryKind.NOTIFICATIONS : RecoveryKind.CHAT;
-            rows.add(notification("notification:" + source.name(), label, action, source.name(), connected, granted, enabled, body, admitted, replay));
+            rows.add(notification("notification:" + source.name(), source.label, RecoveryKind.CHAT, source.name(), connected, granted, enabled, body, admitted, replay));
         }
         long now = System.currentTimeMillis();
         for (var binding : preferences.appNotices().values()) {

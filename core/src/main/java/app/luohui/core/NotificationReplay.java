@@ -13,7 +13,7 @@ import java.util.function.LongFunction;
 public final class NotificationReplay {
     public static final int MAX_MESSAGES_PER_SOURCE = 100;
     public static final long REQUEST_LIFETIME = 5 * 60_000L;
-    public static final List<Intake.Source> SOURCES = List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING);
+    public static final List<Intake.Source> SOURCES = List.of(Intake.Source.QQ, Intake.Source.WECHAT);
 
     public enum Outcome { CHECKED, PARTIAL, UNAVAILABLE }
 
@@ -93,7 +93,7 @@ public final class NotificationReplay {
     }
 
     public static String scope(Intake.Rule rule, Intake.Source source) {
-        if (!rule.usesSource(source)) return "";
+        if (!SOURCES.contains(source) || !rule.usesSource(source)) return "";
         var text = new StringBuilder(source.name());
         append(text, rule.forSource(source), source);
         for (var addition : rule.chatAdditions()) {

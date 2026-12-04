@@ -29,12 +29,14 @@ final class LinkRouter {
     }
 
     static void connect(Context context, CourseLinks.Provider provider) {
+        if (!provider.active()) return;
         context.startActivity(new Intent(context, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
                 .putExtra(CoursePageActivity.CONNECT, provider.name()));
     }
 
     static void connectForNotice(Activity activity, CourseBackfill.Target target, AgendaSelection.Ref ref, long now) {
         var provider = target.provider();
+        if (!provider.active()) return;
         activity.startActivity(new Intent(activity, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
                 .putExtra(CoursePageActivity.CONNECT, provider.name())
                 .putExtra(CoursePageActivity.NOTICE, new AgendaSelection.Opened(ref, now).encode())
@@ -42,6 +44,7 @@ final class LinkRouter {
     }
 
     static void recoverCourse(Activity activity, CourseLinks.Provider provider) {
+        if (!provider.active()) return;
         String scope = CourseProgress.scope(new Preferences(activity).rule(), provider);
         activity.startActivityForResult(new Intent(activity, CoursePageActivity.class).putExtra(CoursePageActivity.ADDRESS, provider.login)
                 .putExtra(CoursePageActivity.CONNECT, provider.name()).putExtra(CoursePageActivity.RECOVERY_SCOPE, scope), COURSE_RECOVERY);
