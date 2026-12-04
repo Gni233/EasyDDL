@@ -32,6 +32,10 @@ public final class HarnessCases {
         var data = Files.createTempDirectory("easyddl-prompt-test-");
         try {
             require(AgentPrompt.read(data, AgentPrompt.WINDOWS).equals(AgentPrompt.WINDOWS), "default guidance is available");
+            var defaultSystem = new JSONObject().put("role", "system").put("content", "使用既定的 JSON 结构");
+            var defaultRequest = new JSONObject().put("messages", new JSONArray().put(defaultSystem));
+            AgentPrompt.applyToStructuredRequest(defaultRequest, AgentPrompt.read(data, AgentPrompt.ANDROID));
+            require(defaultSystem.getString("content").contains("65/100"), "the Android default request uses a liveliness of 65");
             String guidance = "先给结论。\n使用简短的中文。";
             AgentPrompt.save(data, guidance, AgentPrompt.WINDOWS);
             String saved = AgentPrompt.read(data, AgentPrompt.WINDOWS);
@@ -40,7 +44,7 @@ public final class HarnessCases {
                     .run("查一下作业");
             for (var request : transport.requests) {
                 String system = request.getJSONArray("messages").getJSONObject(0).getString("content");
-                require(system.startsWith(guidance) && system.contains("由用户确认"),
+                require(system.startsWith(guidance) && system.contains("由用户确认") && !system.contains("65/100"),
                         "both transport modes must use guidance and retain the confirmation rule");
             }
             var user = new JSONObject().put("role", "user").put("content", "英文作业");
@@ -72,6 +76,7 @@ public final class HarnessCases {
         var system = transport.requests.getFirst().getJSONArray("messages").getJSONObject(0).getString("content");
         require(system.contains("DDL 管理助手") && system.contains("随和") && system.contains("propose_rule_plan"),
                 "the agent is grounded in the app identity and persistent rule capability");
+        require(system.contains("65/100"), "the Windows default request uses a liveliness of 65");
         require(transport.requests.get(1).getJSONArray("messages").getJSONObject(2).optString("reasoning_content").equals("provider continuation"),
                 "provider reasoning is replayed for its native tool call and stays outside the answer");
         require(result.transcript().size() == 4, "user, assistant, tool, assistant");
