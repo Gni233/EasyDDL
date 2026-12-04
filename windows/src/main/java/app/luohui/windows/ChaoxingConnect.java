@@ -194,6 +194,23 @@ final class ChaoxingConnect {
                 java.util.Objects.toString(CourseLinks.assignmentKey(link), ""));
     }
 
+    static Process openAssignmentContent(Path directory, String link) throws IOException {
+        Route route = route(link, true);
+        if (route == null) throw new IOException("作业入口无法识别。");
+        return WindowsBridge.start("assignment-content", directory.resolve("chaoxing-webview").toString(), route.href);
+    }
+
+    static CoursePreviews.Detail readAssignmentContent(Process process, String link, ZoneId zone) throws IOException {
+        try (var output = process.getInputStream()) {
+            byte[] value = output.readNBytes(150_001);
+            if (value.length == 0 || value.length > 150_000) return null;
+            JSONObject result = new JSONObject(decode(new String(value, StandardCharsets.US_ASCII).strip()));
+            return CoursePreviews.readAssignmentContent(result.optJSONObject("work"), link, result.optString("page"), zone);
+        } catch (IllegalArgumentException | org.json.JSONException invalid) {
+            return null;
+        }
+    }
+
     static boolean readAssignmentOutput(Path directory, String link, ZoneId zone, Process workWindow, Consumer<WorkDetail> details,
                                         Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Consumer<String> event) {
         boolean needsReceipt = false;

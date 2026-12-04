@@ -141,6 +141,9 @@ public final class MainActivity extends Activity {
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
+    private CourseContentReader assignmentContent;
+    private String assignmentContentAddress;
+    private boolean assignmentContentLoading;
     private SummaryAnswer summaryAnswer;
     private long expandedDraftArchive = -1;
     private SummaryFilePicker summaryFilePicker;
@@ -627,6 +630,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        stopAssignmentContent();
         if (courseDiscovery != null) courseDiscovery.close();
         courseDiscovery = null;
         checkingCourse = null;
@@ -843,6 +847,7 @@ public final class MainActivity extends Activity {
         }
         EditText focusedAnswer = reading && summaryAnswer != null && summaryAnswer.input.hasFocus() ? summaryAnswer.input : null;
         keepAssignmentPane(reading ? entry : null);
+        loadAssignmentContent(reading && resumed && (assignmentPane == null || assignmentInformation) ? entry : null);
         if (assignmentPane == null) root.removeAllViews();
         else {
             // Leave the live document attached while the surrounding agenda and receipts refresh.
@@ -1083,6 +1088,43 @@ public final class MainActivity extends Activity {
         if (assignmentPane == null) assignmentPane = new CourseAssignmentPane(this, ui, entry, courseDrafts);
         assignmentInformation = false;
         render(true);
+    }
+
+    private boolean missingAssignmentContent(InboxStore.Entry entry) {
+        if (!CourseAssignmentPane.supports(entry)) return false;
+        var detail = store.workDetail(entry);
+        return detail == null || !detail.brief().hasAssignmentContent(entry.title());
+    }
+
+    private void loadAssignmentContent(InboxStore.Entry entry) {
+        String address = missingAssignmentContent(entry) ? entry.link() : null;
+        if (java.util.Objects.equals(assignmentContentAddress, address)) return;
+        stopAssignmentContent();
+        assignmentContentAddress = address;
+        if (address == null) return;
+        try {
+            assignmentContent = new CourseContentReader(this, address, entry.title(), detail -> {
+                Runnable updated = () -> {
+                    if (!address.equals(assignmentContentAddress)) return;
+                    assignmentContentLoading = false;
+                    if (resumed && openedId == entry.id()) render(true);
+                };
+                if (detail == null) updated.run();
+                else CourseSync.saveAssignmentContent(this, entry.id(), address, detail, updated);
+            });
+            assignmentContentLoading = true;
+            assignmentContent.start();
+        } catch (java.io.IOException unavailable) {
+            stopAssignmentContent();
+            assignmentContentAddress = address;
+        }
+    }
+
+    private void stopAssignmentContent() {
+        if (assignmentContent != null) assignmentContent.close();
+        assignmentContent = null;
+        assignmentContentAddress = null;
+        assignmentContentLoading = false;
     }
 
     private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer) {
@@ -2106,6 +2148,13 @@ public final class MainActivity extends Activity {
                 addWorkSection(body, WorkBrief.Section.OVERVIEW, work.overview());
                 addWorkSection(body, WorkBrief.Section.PROMPTS, work.prompts());
                 addWorkSection(body, WorkBrief.Section.ATTACHMENTS, work.attachments());
+            }
+            if (missingAssignmentContent(entry)) {
+                ui.add(body, ui.text(assignmentContentLoading ? "正在读取作业正文…" : "暂未读到作业正文。",
+                        12, ui.colors.muted(), false), 6);
+                if (!assignmentContentLoading && answer != null) {
+                    ui.add(body, ui.button("查看课程原页", false, () -> openAssignment(entry)), 8);
+                }
             }
         }
         if (answer != null) {

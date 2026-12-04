@@ -3157,7 +3157,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void saveWorkDetail(String key, WorkBrief brief, Long deadline) {
-        saveWorkDetail(key, brief, deadline, null);
+        saveWorkDetail(key, brief, deadline, null, false);
     }
 
     CoursePreviews.Priority workPreviewPriority(long id, String key, ItemRules rules, CourseRoster roster) {
@@ -3174,10 +3174,14 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     void saveWorkPreview(long id, String key, WorkBrief brief, Long deadline) {
-        saveWorkDetail(key, brief, deadline, id);
+        saveWorkDetail(key, brief, deadline, id, false);
     }
 
-    private void saveWorkDetail(String key, WorkBrief brief, Long deadline, Long onlyId) {
+    void saveAssignmentContent(long id, String key, WorkBrief brief, Long deadline) {
+        saveWorkDetail(key, brief, deadline, id, true);
+    }
+
+    private void saveWorkDetail(String key, WorkBrief brief, Long deadline, Long onlyId, boolean selectedContent) {
         String summary = trim(brief.overview(), 3000);
         String questions = trim(brief.prompts(), 18_000);
         String files = trim(brief.attachments(), 3000);
@@ -3190,7 +3194,8 @@ final class InboxStore extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             var entries = onlyId == null ? query("kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL", null, "id")
-                    : query("id = ? AND kind = 'HOMEWORK' AND done = 0 AND demo = 0 AND submitted = 0 AND link IS NOT NULL",
+                    : query("id = ? AND kind = 'HOMEWORK' AND demo = 0 AND link IS NOT NULL"
+                            + (selectedContent ? "" : " AND done = 0 AND submitted = 0"),
                             new String[]{onlyId.toString()}, "id");
             for (var entry : entries) {
                 String entryKey = CourseLinks.assignmentKey(entry.link());
@@ -3201,8 +3206,11 @@ final class InboxStore extends SQLiteOpenHelper {
                 var old = workDetail(database, entry.id(), entryKey);
                 Long incomingDeadline = onlyId != null && old != null && old.deadline() != null ? null : deadline;
                 var incoming = new WorkDetail(summary, questions, files, incomingDeadline);
-                boolean cachedBrief = onlyId != null && old != null && CoursePreviews.available(old.brief(), entry.title());
-                if (onlyId != null && incomingDeadline == null && (cachedBrief || !CoursePreviews.available(incoming.brief(), entry.title()))) continue;
+                boolean cachedBrief = onlyId != null && old != null && (selectedContent
+                        ? old.brief().hasAssignmentContent(entry.title()) : CoursePreviews.available(old.brief(), entry.title()));
+                boolean hasContent = selectedContent ? incoming.brief().hasAssignmentContent(entry.title())
+                        : CoursePreviews.available(incoming.brief(), entry.title());
+                if (onlyId != null && incomingDeadline == null && (cachedBrief || !hasContent)) continue;
                 var detail = cachedBrief ? new WorkDetail(old.overview(), old.prompts(), old.attachments(), incomingDeadline).fillFrom(incoming)
                         : incoming.fillFrom(old);
                 boolean detailChanged = !detail.equals(old);

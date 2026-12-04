@@ -36,14 +36,15 @@ final class AssignmentDraftForm extends JPanel {
     private static final String HINT = "输入答案或拖入附件";
     private final javax.swing.JTextArea answer = new javax.swing.JTextArea(5, 35) {
         @Override protected void paintComponent(Graphics canvas) {
-            super.paintComponent(canvas);
-            if (getDocument().getLength() != 0) return;
-            var hint = canvas.create();
-            hint.setColor(MUTED);
-            hint.setFont(getFont());
-            var insets = getInsets();
-            hint.drawString(HINT, insets.left, insets.top + hint.getFontMetrics().getAscent());
-            hint.dispose();
+            var graphics = inputGraphics(canvas);
+            try {
+                super.paintComponent(graphics);
+                if (getDocument().getLength() != 0) return;
+                graphics.setColor(MUTED);
+                graphics.setFont(getFont());
+                var insets = getInsets();
+                graphics.drawString(HINT, insets.left, insets.top + graphics.getFontMetrics().getAscent());
+            } finally { graphics.dispose(); }
         }
     };
     private final JPanel attachments = column(SURFACE);

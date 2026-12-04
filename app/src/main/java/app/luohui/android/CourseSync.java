@@ -605,6 +605,19 @@ final class CourseSync {
             return List.of();
         }
     }
+    static void saveAssignmentContent(Context context, long id, String reference, CoursePreviews.Detail detail, Runnable done) {
+        var application = context.getApplicationContext();
+        var main = new Handler(Looper.getMainLooper());
+        WRITER.execute(() -> {
+            try (var inbox = new InboxStore(application)) {
+                inbox.saveAssignmentContent(id, CourseLinks.assignmentKey(reference), detail.work(), detail.deadline());
+            } catch (RuntimeException unavailable) {
+                System.err.println("Assignment content could not be cached: " + unavailable.getClass().getSimpleName());
+            }
+            main.post(done);
+        });
+    }
+
     static void saveWorkDetail(Context context, Provider provider, String key, String url, String raw) {
         int activePage = provider.accepts(url) ? CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(url)) : 0;
         if (activePage == 0) return;

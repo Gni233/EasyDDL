@@ -5,11 +5,14 @@
     const path = preview ? new URL(preview.url).pathname : location.pathname;
     if (!/\/(?:work|homework)\/(?:task|dowork|dohomework(?:new)?|detail|answer|read|view)\/?$/i.test(path)) return null;
     const shell = root.querySelector('.detailsHead, .work-detail, .workDetail');
-    const prompts = statusOnly ? [] : [...root.querySelectorAll('.questionLi .mark_name, .question-stem')];
+    const stems = ['.mark_name', '.question-stem', '.questionStem', '.question-content', '[data-question-stem]'];
+    const candidates = statusOnly ? [] : [...root.querySelectorAll(
+        stems.map(stem => '.questionLi ' + stem).join(', ') + ', .question-stem, [data-question-stem]')];
+    const prompts = candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)));
     if (!shell && !prompts.length) return null;
 
-    const hidden = '[hidden], [aria-hidden="true"], script, style, template, noscript' + (preview ? ', .hidden, .d-none' : '');
-    const visible = element => {
+    const hidden = '[hidden], script, style, template, noscript' + (preview ? ', .hidden, .d-none' : '');
+    const displayed = element => {
         if (element.closest(hidden)) return false;
         if (!preview) return element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
         for (let node = element; node; node = node.parentElement) {
@@ -18,19 +21,26 @@
         }
         return true;
     };
-    const detachedText = element => {
+    const visible = element => !element.closest('[aria-hidden="true"]') && displayed(element);
+    const promptVisible = (element, heading) => {
+        // Some official pages mark the visible heading aria-hidden because they provide a separate accessible copy.
+        const excluded = element.closest('[aria-hidden="true"]');
+        return (!excluded || excluded === heading) && displayed(element);
+    };
+    const detachedText = (element, visibleNode) => {
         let value = '';
         for (const node of element.childNodes) {
             if (node.nodeType === 3) value += node.textContent;
-            else if (node.nodeType === 1 && visible(node)) {
+            else if (node.nodeType === 1 && visibleNode(node)) {
                 if (node.tagName === 'BR') value += '\n';
-                else if (/^(P|DIV|LI|TR|H[1-6])$/.test(node.tagName)) value += '\n' + detachedText(node) + '\n';
-                else value += detachedText(node);
+                else if (/^(P|DIV|LI|TR|H[1-6])$/.test(node.tagName)) value += '\n' + detachedText(node, visibleNode) + '\n';
+                else value += detachedText(node, visibleNode);
             }
         }
         return value;
     };
-    const text = element => (preview ? detachedText(element).replace(/[\t ]+/g, ' ').replace(/\n\s*\n/g, '\n') : element.innerText || '').trim();
+    const text = (element, visibleNode = visible) => (preview
+        ? detachedText(element, visibleNode).replace(/[\t ]+/g, ' ').replace(/\n\s*\n/g, '\n') : element.innerText || '').trim();
     const identityFields = /^(courseid|clazzid|classid|workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
     const workIds = /^(workid|answerid|workanswerid|workrelationid|homeworkid)$/i;
     const validId = /^[A-Za-z0-9_-]{1,100}$/;
@@ -187,18 +197,19 @@
         }
         return !ambiguous && days.size === 1 && clocks.size === 1 ? `${[...days][0]} ${[...clocks][0]}` : '';
     };
-    const overview = Array.from(shell ? shell.querySelectorAll('.infoHead, .work-description, .work-requirements') : [])
-        .filter(visible).map(text).filter(Boolean).join('\n').slice(0, 3000);
-    const sections = prompts.filter(visible).slice(0, 60).map(element => {
-        const words = text(element);
-        const images = [...element.querySelectorAll('img')].filter(visible).length;
+    const overview = Array.from(shell ? shell.querySelectorAll('.infoHead, .work-description, .work-requirements, [data-work-description]') : [])
+        .filter(visible).map(element => text(element)).filter(Boolean).join('\n').slice(0, 3000);
+    const sections = prompts.filter(element => promptVisible(element, element)).slice(0, 60).map(element => {
+        const visibleNode = node => promptVisible(node, element);
+        const words = text(element, visibleNode);
+        const images = [...element.querySelectorAll('img')].filter(visibleNode).length;
         const graphics = images ? `\n含 ${images} 张图片，可在作答页查看。` : '';
         return (words + graphics).trim();
     }).filter(Boolean).join('\n\n').slice(0, 18000);
     const attachments = [...new Set([shell, ...prompts].filter(Boolean).flatMap(container =>
         [...container.querySelectorAll('a[href]')].filter(link => visible(link) &&
             (link.hasAttribute('download') || /附件|下载|\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|txt)$/i.test(text(link))))
-            .map(text).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
+            .map(link => text(link)).filter(Boolean)))].slice(0, 24).join('\n').slice(0, 3000);
     const work = {overview, prompts: sections, attachments};
     const deadline = readDeadline();
     if (deadline) {

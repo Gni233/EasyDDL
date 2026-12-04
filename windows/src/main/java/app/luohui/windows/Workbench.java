@@ -87,6 +87,8 @@ import java.awt.Rectangle;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.KeyboardFocusManager;
+import java.awt.MenuItem;
+import java.awt.PopupMenu;
 import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.Toolkit;
@@ -254,6 +256,8 @@ public final class Workbench {
     private final DetailViewport details = new DetailViewport();
     private InlineAssignmentPane inlineAssignment;
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
+    private Process workContentRead;
+    private String workContentAddress;
     private final Timer syncTimer = new Timer(3500, event -> {
         checkPendingWebsite();
         refreshDueFeeds();
@@ -453,8 +457,17 @@ public final class Workbench {
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
-                inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), frame::dispose);
+                if (desktopDeadlineCard.enabled()) {
+                    inlineAssignment.showing(false);
+                    if (tray != null) frame.setVisible(false);
+                    else frame.setExtendedState(frame.getExtendedState() | JFrame.ICONIFIED);
+                } else requestExit();
             }
+        });
+        frame.addWindowStateListener(event -> {
+            if (tray == null && (event.getOldState() & JFrame.ICONIFIED) != 0
+                    && (event.getNewState() & JFrame.ICONIFIED) == 0)
+                inlineAssignment.showing(workspace.is(WorkbenchPages.Page.AGENDA));
         });
         watchGitHubReturn(frame);
         frame.setIconImages(windowIcons());
@@ -621,6 +634,7 @@ public final class Workbench {
         tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
         add(setup, toolsCard, 13);
+        if (tray == null) add(setup, button("退出 EasyDDL", false, event -> requestExit()), 8);
         add(setup, label("EasyDDL · Windows " + System.getProperty("luohui.version", "开发版"), 11, MUTED, false), 0);
         var viewport = new DetailViewport();
         viewport.add(setup, BorderLayout.CENTER);
@@ -944,6 +958,7 @@ public final class Workbench {
     }
 
     private void openDesktopCardItem(AgendaSelection.Ref ref) {
+        restoreMainWindow();
         var item = ref == null ? null : inbox.rememberedItem(ref);
         if (item == null) {
             openItems();
@@ -960,8 +975,6 @@ public final class Workbench {
             search.setText("");
             openDetails(item.id());
         }
-        frame.setExtendedState(frame.getExtendedState() & ~JFrame.ICONIFIED);
-        frame.toFront();
     }
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
@@ -1656,6 +1669,7 @@ public final class Workbench {
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (inlineAssignment != null) inlineAssignment.followSelection(embeddedAssignment(item) ? item.link() : null);
+        loadWorkContent(item);
         if (item == null) {
             if (recoveredView != null) {
                 if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
@@ -1762,11 +1776,17 @@ public final class Workbench {
             actions.add(more);
             for (Component button : actions.getComponents()) button.setFont(font(13, false));
             add(pane, actions, 12);
-            if (localAssignment) add(pane, inlineAssignment.localDraft(item.link(), () -> openItemLink(item)), 12);
-            if (courseAssignment) addWorkDetail(pane, item.workDetail());
-            else if (item.kind() == Kind.HOMEWORK && (item.link() == null || item.general().status().sourceClosed())) {
+            if (item.kind() == Kind.HOMEWORK) addWorkDetail(pane, item.workDetail());
+            if (missingWorkContent(item)) {
+                add(pane, label(workContentRead == null ? "暂未读到作业正文。" : "正在读取作业正文…", 12, MUTED, false), 6);
+                if (workContentRead == null && localAssignment) {
+                    add(pane, button("查看课程原页", false, event -> openItemLink(item)), 8);
+                }
+            } else if (item.kind() == Kind.HOMEWORK && item.workDetail() == null
+                    && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
+            if (localAssignment) add(pane, inlineAssignment.localDraft(item.link(), () -> openItemLink(item)), 12);
             if (!localAssignment && embeddedAssignment(item)) {
                 var archive = inlineAssignment.archivedDraft(item.link());
                 if (archive != null) add(pane, archive, 8);
@@ -1927,6 +1947,46 @@ public final class Workbench {
         addWorkSection(pane, WorkBrief.Section.OVERVIEW, work.overview());
         addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
         addWorkSection(pane, WorkBrief.Section.ATTACHMENTS, work.attachments());
+    }
+
+    private static boolean missingWorkContent(Item item) {
+        return embeddedAssignment(item) && (item.workDetail() == null || !item.workDetail().brief().hasAssignmentContent(item.title()));
+    }
+
+    private void loadWorkContent(Item item) {
+        String address = missingWorkContent(item) ? item.link() : null;
+        if (java.util.Objects.equals(workContentAddress, address)) return;
+        stopWorkContent();
+        workContentAddress = address;
+        if (address == null) return;
+        try {
+            var process = ChaoxingConnect.openAssignmentContent(inbox.directory(), address);
+            workContentRead = process;
+            Thread.ofVirtual().name("easyddl-assignment-content").start(() -> {
+                CoursePreviews.Detail content = null;
+                try { content = ChaoxingConnect.readAssignmentContent(process, address, zone); }
+                catch (IOException unavailable) { }
+                finally { if (process.isAlive()) process.destroy(); }
+                var result = content;
+                SwingUtilities.invokeLater(() -> apply(() -> {
+                    if (workContentRead != process || !frame.isDisplayable()) return;
+                    workContentRead = null;
+                    var current = inbox.item(item.id());
+                    if (current == null || CourseLinks.assignmentMatch(CourseLinks.assignmentKey(address),
+                            CourseLinks.assignmentKey(current.link())) != 2) return;
+                    if (result != null && result.work().hasAssignmentContent(current.title())
+                            && inbox.setWorkDetail(current.id(), new DesktopInbox.WorkDetail(result))) {
+                        previewChanged(agendaPosition());
+                    } else if (current.id() == selected) detail();
+                }));
+            });
+        } catch (IOException unavailable) { }
+    }
+
+    private void stopWorkContent() {
+        if (workContentRead != null) workContentRead.destroy();
+        workContentRead = null;
+        workContentAddress = null;
     }
 
     private void addWorkSection(JPanel pane, WorkBrief.Section section, String text) {
@@ -7413,16 +7473,35 @@ public final class Workbench {
     private void installTray() {
         if (!SystemTray.isSupported()) return;
         try {
-            tray = new TrayIcon(icon(32), "EasyDDL");
-            tray.setImageAutoSize(true);
-            tray.addActionListener(event -> SwingUtilities.invokeLater(() -> {
-                frame.setState(JFrame.NORMAL);
-                frame.toFront();
+            var actions = new PopupMenu();
+            var open = new MenuItem("打开 EasyDDL");
+            open.addActionListener(event -> SwingUtilities.invokeLater(this::restoreMainWindow));
+            var exit = new MenuItem("退出 EasyDDL");
+            exit.addActionListener(event -> SwingUtilities.invokeLater(() -> {
+                restoreMainWindow();
+                requestExit();
             }));
+            actions.add(open);
+            actions.add(exit);
+            tray = new TrayIcon(icon(32), "EasyDDL", actions);
+            tray.setImageAutoSize(true);
+            tray.addActionListener(event -> SwingUtilities.invokeLater(this::restoreMainWindow));
             SystemTray.getSystemTray().add(tray);
         } catch (java.awt.AWTException unavailable) {
             tray = null;
         }
+    }
+
+    private void restoreMainWindow() {
+        if (!frame.isDisplayable()) return;
+        frame.setVisible(true);
+        frame.setExtendedState(frame.getExtendedState() & ~JFrame.ICONIFIED);
+        frame.toFront();
+        inlineAssignment.showing(workspace.is(WorkbenchPages.Page.AGENDA));
+    }
+
+    private void requestExit() {
+        if (frame.isDisplayable()) inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), frame::dispose);
     }
 
     private void notice(String title, String message) {
@@ -7432,6 +7511,7 @@ public final class Workbench {
     }
 
     private void shutdown() {
+        stopWorkContent();
         desktopDeadlineCard.stop();
         syncTimer.stop();
         if (allSources != null) {
@@ -7511,7 +7591,7 @@ public final class Workbench {
 
         SearchField() {
             super(14);
-            setFont(font(13, false));
+            setFont(font(14, false));
             setBackground(SURFACE);
             setOpaque(false);
             setBorder(BorderFactory.createEmptyBorder(9, 12, 9, 12));
@@ -7532,19 +7612,21 @@ public final class Workbench {
             return new Dimension(Math.min(natural.width, widthLimit), natural.height);
         }
 
-        @Override protected void paintComponent(Graphics g) {
-            var background = (Graphics2D) g.create();
-            background.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            background.setColor(getBackground());
-            background.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
-            background.setColor(hasFocus() ? ACCENT_TEXT : EDGE);
-            background.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
-            background.dispose();
-            super.paintComponent(g);
-            if (!getText().isEmpty()) return;
-            g.setColor(MUTED);
-            g.setFont(getFont());
-            g.drawString("搜索事项", getInsets().left, (getHeight() - g.getFontMetrics().getHeight()) / 2 + g.getFontMetrics().getAscent());
+        @Override protected void paintComponent(Graphics canvas) {
+            var g = inputGraphics(canvas);
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(getBackground());
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
+                g.setColor(hasFocus() ? ACCENT_TEXT : EDGE);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
+                super.paintComponent(g);
+                if (!getText().isEmpty()) return;
+                g.setColor(MUTED);
+                g.setFont(getFont());
+                var metrics = g.getFontMetrics();
+                g.drawString("搜索事项", getInsets().left, (getHeight() - metrics.getHeight()) / 2 + metrics.getAscent());
+            } finally { g.dispose(); }
         }
     }
 

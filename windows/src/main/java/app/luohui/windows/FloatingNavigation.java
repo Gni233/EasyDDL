@@ -218,6 +218,7 @@ final class FloatingNavigation extends JPanel {
             setOpaque(false);
             setContentAreaFilled(false);
             setFocusPainted(false);
+            setRequestFocusEnabled(false);
             setRolloverEnabled(true);
             setToolTipText(destination.title);
             addActionListener(event -> action.run());

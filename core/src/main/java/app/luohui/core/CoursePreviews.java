@@ -89,6 +89,18 @@ public final class CoursePreviews {
         return new Detail(work, exactDeadline(result, expectedKey, zone));
     }
 
+    public static Detail readAssignmentContent(JSONObject raw, String reference, String page, ZoneId zone) {
+        String key = CourseLinks.assignmentKey(reference);
+        if (!assignmentContentPage(reference, page)) return null;
+        return readDetail(raw, key, zone);
+    }
+
+    public static boolean assignmentContentPage(String reference, String page) {
+        String key = CourseLinks.assignmentKey(reference);
+        String observed = CourseLinks.assignmentKey(page);
+        return CourseLinks.studyPage(page) && (CourseLinks.assignmentMatch(key, observed) == 2 || CourseLinks.issuedAnswerOf(key, observed));
+    }
+
     private static String detailText(JSONObject result, String field, int limit) {
         String text = result.optString(field).replaceAll("[\\p{Cntrl}&&[^\\r\\n\\t]]", " ").strip();
         return text.length() > limit ? text.substring(0, limit) : text;

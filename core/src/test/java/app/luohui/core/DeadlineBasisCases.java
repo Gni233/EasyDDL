@@ -23,6 +23,7 @@ public final class DeadlineBasisCases {
         prioritizeDeadlinePreviews();
         rotateCoursesWithUnresolvedDeadlines();
         persistDispatchedCoursePreviews();
+        readSelectedAssignmentContent();
         var course = original(TITLE + "\n截止时间 2026-12-01", FIRST, CHAOXING, "course-date");
         var group = original(TITLE + "\n截止时间：12月1日 20:00", NEXT, QQ, "group-clock");
         var merged = explain(course, group);
@@ -113,6 +114,24 @@ public final class DeadlineBasisCases {
         signupLearning(verifiedGroup, rule);
         questions(merged, revised, corrected, restored, estimate, details);
         System.out.println("PASS deadline basis for source priority, amendments, estimates, manual corrections, sync-only dates and learned rules");
+    }
+
+    private static void readSelectedAssignmentContent() throws Exception {
+        var placeholder = "https://mooc.mooc.ucas.edu.cn/work/task?courseId=17&clazzId=21&workId=8&answerId=0";
+        var observed = "https://mooc.mooc.ucas.edu.cn/mooc-ans/mooc2/work/dowork?courseId=17&classId=21&workId=8&answerId=31";
+        var details = new org.json.JSONObject().put("overview", "题量: 1 满分: 100\n作答时间: 11-24 21:06 至 12-06 23:00")
+                .put("prompts", "判断以下关系是否为等价关系。").put("deadline", "2026-12-06 23:00").put("deadlinePage", observed);
+        var issued = CoursePreviews.readAssignmentContent(details, placeholder, observed, ZONE);
+        check(issued != null && issued.work().hasAssignmentContent(TITLE) && issued.deadline() == null,
+                "the issued answer can show its question without overriding the older item's deadline");
+        var exact = CoursePreviews.readAssignmentContent(details, placeholder.replace("answerId=0", "answerId=31"), observed, ZONE);
+        check(exact != null && exact.deadline().equals(time("2026-12-06T23:00")), "the exact answer may also fill its confirmed deadline");
+        check(CoursePreviews.readAssignmentContent(details, placeholder.replace("answerId=0", "answerId=30"), observed, ZONE) == null
+                        && CoursePreviews.readAssignmentContent(details, placeholder, observed.replace("classId=21", "classId=22"), ZONE) == null,
+                "other answers and classes cannot populate the opened item");
+        check(!new WorkBrief(details.getString("overview"), "", "").hasAssignmentContent(TITLE)
+                        && new WorkBrief("请写出证明。", "", "").hasAssignmentContent(TITLE),
+                "metadata-only legacy caches need a read but an assignment with instructions alone is complete");
     }
 
     private static void prioritizeDeadlinePreviews() {

@@ -15,11 +15,16 @@ public record WorkBrief(String overview, String prompts, String attachments) {
     private static final String DATE_ROW = "(?:" + HomeworkDates.DATE_EXPRESSION + ")(?:\\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?";
     private static final Pattern METADATA = Pattern.compile("^(?:(?:作业名称|作业标题|课程名称|发布者|发布人|发布时间|"
             + "截止时间|开放时间|作答时间|作答时长|提交时间|提交状态|作业状态|得分|总分)(?:\\s*[:：].*)?|"
+            + "(?:题量|题数|满分|总题数)\\s*[:：]\\s*[0-9].*|"
             + "作业要求[:：]?|作业说明[:：]?|(?:未交|未提交|已提交|待批阅|已批阅)|"
             + DATE_ROW + "(?:\\s*(?:至|到|~|～)\\s*" + DATE_ROW + ")?)$");
     private static final Pattern LINE = Pattern.compile("\\R");
     private static final Pattern PARAGRAPH = Pattern.compile("\\R\\h*\\R+");
     private static final Pattern SPACE = Pattern.compile("[\\p{Z}\\s]+");
+
+    public boolean hasAssignmentContent(String title) {
+        return !prompts.isBlank() || !excerpt(Section.OVERVIEW, title).isEmpty();
+    }
 
     public String excerpt(Section section, String title) {
         var entries = switch (section) {

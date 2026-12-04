@@ -84,6 +84,8 @@ internal static class LuohuiBridge
                     args.Length == 9 ? args[8].Split(',') : new string[0]);
             if (args.Length == 4 && args[0] == "assignment")
                 return ChaoxingAssignmentWindow.Open(args[1], args[2], args[3]);
+            if (args.Length == 3 && args[0] == "assignment-content")
+                return ChaoxingWorkSummary.Read(args[1], args[2]);
             if (args.Length == 6 && args[0] == "assignment-inline")
                 return ChaoxingAssignmentWindow.OpenEmbedded(args[1], args[2], new IntPtr(long.Parse(args[3], CultureInfo.InvariantCulture)),
                     uint.Parse(args[4], CultureInfo.InvariantCulture), args[5]);

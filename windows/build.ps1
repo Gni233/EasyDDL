@@ -15,6 +15,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../tools/PackageDelivery.ps1')
+. (Join-Path $PSScriptRoot '../tools/JavaDependencies.ps1')
 if ($DeliveryDirectory) {
     if (!$SigningThumbprint) { throw 'Direct delivery requires -SigningThumbprint for a verified Windows notification package.' }
     $DeliveryDirectory = Confirm-PlainDirectory $DeliveryDirectory
@@ -33,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.135'
+$version = '0.5.137'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -72,31 +73,12 @@ if (-not $VCTools) { throw 'Install the Visual Studio x64 C++ build tools to pac
 $nativeCompiler = Join-Path $VCTools 'bin/Hostx64/x64/cl.exe'
 if (-not (Test-Path -LiteralPath $nativeCompiler)) { throw 'The Visual Studio x64 C compiler is missing.' }
 
-$jsonName = 'json-20251224.jar'
 $cache = Join-Path $PSScriptRoot 'build/dependencies'
-New-Item -Path $cache -ItemType Directory -Force | Out-Null
-if (-not $JsonJar) {
-    $JsonJar = Join-Path $cache $jsonName
-    if (-not (Test-Path -LiteralPath $JsonJar)) {
-        $base = 'https://repo.maven.apache.org/maven2/org/json/json/20251224/'
-        Invoke-WebRequest -Uri ($base + $jsonName) -OutFile $JsonJar -TimeoutSec 25
-    }
-}
-$JsonJar = (Get-Item -LiteralPath $JsonJar).FullName
-$jsonSha = '2A3438FBF9293174EA82BDFA35E83D8B965CFE6BDDC034A1AC5D60107174C209'
-if ((Get-FileHash -LiteralPath $JsonJar -Algorithm SHA256).Hash -ne $jsonSha) {
-    throw 'The JSON library does not match its pinned SHA-256.'
-}
-$htmlName = 'jsoup-1.24.1.jar'
-$htmlJar = Join-Path $cache $htmlName
-if (-not (Test-Path -LiteralPath $htmlJar)) {
-    $maven = 'https://repo.maven.apache.org/maven2/org/jsoup/jsoup/1.24.1/'
-    Invoke-WebRequest -Uri ($maven + $htmlName) -OutFile $htmlJar -TimeoutSec 25
-}
-$htmlSha = 'FABBB4AAF7FB5340AED0613826ECD110427999D765D8E0367CEDDE2950D7097C'
-if ((Get-FileHash -LiteralPath $htmlJar -Algorithm SHA256).Hash -ne $htmlSha) {
-    throw 'The HTML library does not match its pinned SHA-256.'
-}
+$javaDependencies = Resolve-EasyDdlJavaDependencies $cache $JsonJar
+$JsonJar = $javaDependencies.JsonJar
+$jsonName = $javaDependencies.JsonName
+$htmlJar = $javaDependencies.HtmlJar
+$htmlName = $javaDependencies.HtmlName
 $webviewVersion = '1.0.3800.47'
 $webviewName = "microsoft.web.webview2.$webviewVersion.nupkg"
 if (-not $WebView2Package) {

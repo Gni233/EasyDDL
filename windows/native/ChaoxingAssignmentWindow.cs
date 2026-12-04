@@ -711,7 +711,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         Console.WriteLine("WORK_DETAIL\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(detail)));
     }
 
-    private static Dictionary<string, object> ParseReceiptPage(string raw)
+    internal static Dictionary<string, object> ParseReceiptPage(string raw)
     {
         try { return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(raw); }
         catch (ArgumentException) { return null; }

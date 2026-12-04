@@ -63,6 +63,12 @@ final class Theme {
         return new Font("Microsoft YaHei UI", bold ? Font.BOLD : Font.PLAIN, size);
     }
 
+    static Graphics2D inputGraphics(Graphics canvas) {
+        var graphics = (Graphics2D) canvas.create();
+        graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        return graphics;
+    }
+
     static void install(PaperColors.Palette palette) {
         PAPER = new Color(palette.paper());
         RAIL = new Color(palette.rail());
