@@ -380,7 +380,7 @@ Android 可在「汇入」说「汇入钉钉的审批通知」。EasyDDL按本�
 
 ## 跨设备同步
 
-在「设置 → 跨设备同步」连接 GitHub。第一次连接时，EasyDDL会查找或创建专用私有仓库。第二台设备用同一账号登录，再输入第一台设备设置里显示的恢复密钥。两端交换加密的事项、规则和已确认的默认查询。消息原文、课程登录和提交入口由各设备的来源连接提供。[Qingsonghui Sync](https://github.com/apps/qingsonghui-sync)
+在「设置 → 跨设备同步」连接 GitHub。第一次连接时，EasyDDL 会查找已建的专用私有仓库，或创建名为 `EasyDDL-sync` 的私有仓库。第二台设备用同一账号登录，再输入第一台设备设置里显示的恢复密钥。两端交换加密的事项、规则和已确认的默认查询。消息原文、课程登录和提交入口由各设备的来源连接提供。[Qingsonghui Sync](https://github.com/apps/qingsonghui-sync)
 
 如果设置提示待安装，完成 GitHub 上的同步应用安装后点「安装后继续」。已连接的设备升级到 EasyDDL 时会继续使用原仓库和恢复密钥。
 

@@ -30,7 +30,8 @@ public final class GitHubSyncCases {
         var github = new GitHubSync(api);
         var binding = github.connect(null);
         require(api.creates == 1 && api.privateRepo && api.ownerId == binding.accountId()
-                && api.id == binding.repositoryId(), "creation is private and belongs to the authorized user");
+                && api.id == binding.repositoryId() && binding.repository().equals("EasyDDL-sync"),
+                "new repositories are private, belong to the authorized user and use the EasyDDL name");
         require(github.connect(null).equals(binding) && github.connect(binding).equals(binding) && api.creates == 1,
                 "first and resumed connection reuse the same repository");
         var initial = SyncState.empty().edit(A, Map.of(ITEM, item(FIRST + 60000, false)), Set.of(), null);
@@ -91,6 +92,16 @@ public final class GitHubSyncCases {
         reject(() -> github.connect(null));
         require(github.connect(binding).equals(fresh) && api.creates == 1 && api.writes == writes,
                 "new devices stop on ambiguous workspaces and an existing device keeps its verified ID");
+
+        var legacy = new FakeApi();
+        legacy.name = "qingsonghui-sync";
+        legacy.exists = legacy.privateRepo = true;
+        legacy.workspace = A;
+        legacy.description = "Qingsonghui encrypted sync v1 " + legacy.workspace;
+        var legacyGitHub = new GitHubSync(legacy);
+        var oldBinding = new GitHubSync.Binding(legacy.ownerId, legacy.id, legacy.name, legacy.workspace);
+        require(legacyGitHub.connect(null).equals(oldBinding) && legacyGitHub.connect(oldBinding).equals(oldBinding)
+                && legacy.creates == 0, "both new and connected devices keep an existing repository with the old name");
 
         var rival = new FakeApi();
         rival.claimOnCreate = true;
@@ -440,7 +451,7 @@ public final class GitHubSyncCases {
     private static final class FakeApi implements GitHubSync.Transport {
         final long ownerId = 23;
         long userId = ownerId, id = 8271;
-        String name = "qingsonghui-sync", description = "";
+        String name = "EasyDDL-sync", description = "";
         UUID workspace;
         int creates, writes, metadataReads, blobReads, listLaterReads, installationReads;
         int installationStatus = 503, installationTotal;
@@ -500,10 +511,10 @@ public final class GitHubSyncCases {
                 privateRepo = true;
                 return claimOnCreate ? status(422) : json(201, repository());
             }
-            if ((path.equals(base) || path.equals("/repos/sample-owner/qingsonghui-sync")) && method.equals("GET")) {
+            if ((path.equals(base) || path.equals("/repos/sample-owner/EasyDDL-sync")) && method.equals("GET")) {
                 metadataReads++;
                 if (replacedDefault && !path.equals(base)) return json(200, repository().put("id", id + 17)
-                        .put("name", "qingsonghui-sync").put("description", "Another private project using the previous name"));
+                        .put("name", "EasyDDL-sync").put("description", "Another private project using the previous name"));
                 return exists && !metadataHidden ? json(200, repository()) : status(404);
             }
             if (path.equals(base + "/contents") && method.equals("GET")) {

@@ -87,8 +87,6 @@ import java.awt.Rectangle;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.KeyboardFocusManager;
-import java.awt.MenuItem;
-import java.awt.PopupMenu;
 import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.Toolkit;
@@ -298,6 +296,7 @@ public final class Workbench {
     private final EnumMap<Source, String> waitingNotificationReplay = new EnumMap<>(Source.class);
     private Map<Source, String> runningNotificationReplay = Map.of();
     private TrayIcon tray;
+    private TrayMenu trayMenu;
     private JDialog settingsWindow;
     private SourceStatisticsWindow sourceStatisticsWindow;
     private JDialog connectionsWindow;
@@ -7473,20 +7472,23 @@ public final class Workbench {
     private void installTray() {
         if (!SystemTray.isSupported()) return;
         try {
-            var actions = new PopupMenu();
-            actions.setFont(font(13, false));
-            var open = new MenuItem("打开 EasyDDL");
-            open.addActionListener(event -> SwingUtilities.invokeLater(this::restoreMainWindow));
-            var exit = new MenuItem("退出 EasyDDL");
-            exit.addActionListener(event -> SwingUtilities.invokeLater(() -> {
-                restoreMainWindow();
-                requestExit();
-            }));
-            actions.add(open);
-            actions.add(exit);
-            tray = new TrayIcon(icon(32), "EasyDDL", actions);
+            tray = new TrayIcon(icon(32), "EasyDDL");
             tray.setImageAutoSize(true);
             tray.addActionListener(event -> SwingUtilities.invokeLater(this::restoreMainWindow));
+            tray.addMouseListener(new MouseAdapter() {
+                @Override public void mouseReleased(MouseEvent event) {
+                    if (event.isPopupTrigger() || SwingUtilities.isRightMouseButton(event)) {
+                        SwingUtilities.invokeLater(() -> {
+                            if (tray == null || !frame.isDisplayable()) return;
+                            if (trayMenu != null) trayMenu.dispose();
+                            trayMenu = new TrayMenu(event.getPoint(), Workbench.this::restoreMainWindow, () -> {
+                                restoreMainWindow();
+                                requestExit();
+                            });
+                        });
+                    }
+                }
+            });
             SystemTray.getSystemTray().add(tray);
         } catch (java.awt.AWTException unavailable) {
             tray = null;
@@ -7513,6 +7515,7 @@ public final class Workbench {
 
     private void shutdown() {
         stopWorkContent();
+        if (trayMenu != null) trayMenu.dispose();
         desktopDeadlineCard.stop();
         syncTimer.stop();
         if (allSources != null) {

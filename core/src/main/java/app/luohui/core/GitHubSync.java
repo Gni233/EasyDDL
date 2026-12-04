@@ -21,7 +21,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class GitHubSync {
     private static final URI API = URI.create("https://api.github.com");
     private static final String API_VERSION = "2026-03-10";
-    private static final String REPOSITORY = "qingsonghui-sync";
+    private static final String REPOSITORY = "EasyDDL-sync";
     private static final String MARKER = "Qingsonghui encrypted sync v1 ";
     private static final String FILE = "qingsonghui.state";
     private static final String JSON = "application/vnd.github+json";
