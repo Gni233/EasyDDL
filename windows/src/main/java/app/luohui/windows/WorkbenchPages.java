@@ -36,7 +36,13 @@ final class WorkbenchPages extends JLayeredPane {
         int width = Math.min(preferred.width, getWidth());
         int height = Math.min(preferred.height, getHeight());
         int bottom = Math.min(DOCK_OFFSET, getHeight() - height);
-        navigation.setBounds((getWidth() - width) / 2, getHeight() - height - bottom, width, height);
+        int offset = Math.min(24, (getWidth() - width) / 2);
+        int left = switch (Theme.style().dock()) {
+            case "left" -> offset;
+            case "right" -> getWidth() - width - offset;
+            default -> (getWidth() - width) / 2;
+        };
+        navigation.setBounds(left, getHeight() - height - bottom, width, height);
     }
 
     boolean is(Page page) { return current == page; }

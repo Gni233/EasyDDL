@@ -1,9 +1,11 @@
 package app.luohui.core;
 
+import org.json.JSONObject;
+import java.nio.file.Files;
 import java.util.List;
 
 public final class VisualPaletteCases {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         for (var palette : List.of(PaperColors.LIGHT, PaperColors.DARK)) {
             require(neutral(palette.ink()) && neutral(palette.body()) && neutral(palette.muted()),
                     "The three reading roles must be neutral grays");
@@ -23,12 +25,7 @@ public final class VisualPaletteCases {
             require(contrast(palette.urgentText(), palette.urgentSurface()) >= 4.5, "An urgent deadline must remain readable");
         }
         require(contrast(PaperColors.LIME.muted(), PaperColors.LIME.selected()) >= 4.5, "lime captions stay readable");
-        var current = CustomAppearance.from(PaperColors.LIGHT);
-        var warm = current.resolve("把界面换成红黄色系");
-        require(warm.primary() == 0xffd82e43 && warm.secondary() == 0xffffcc28, "red-yellow theme maps to distinct colors");
-        var exact = warm.resolve("主色改成 #0AE，底色 #757575，辅色 #A943FE");
-        require(exact.values().equals(List.of("#757575", "#00AAEE", "#A943FE")), "accept short and full HEX values for each role");
-        require(exact.resolve("把主色换成 #F00").secondary() == exact.secondary(), "leave fields the user did not request");
+        verifyComposedAppearance();
         require(!CustomAppearance.requested("汇入本学期作业和讲座"), "ordinary intake does not change appearance");
         for (int color : new int[]{0xff000000, 0xff757575, 0xffffcc28, 0xff542aff, 0xffffffff}) {
             var selected = new CustomAppearance(color, 0xffe83462, 0xff0a0a0a).palette();
@@ -41,6 +38,54 @@ public final class VisualPaletteCases {
                         && VisualMetrics.timelineDateScale(180, 180, 0, 800) > VisualMetrics.timelineDateScale(610, 180, 0, 800),
                 "date labels grow towards today from either side");
         System.out.println("PASS neutral surfaces, deadline markers, action labels and focus contrast in both themes");
+    }
+
+    private static void verifyComposedAppearance() throws Exception {
+        var directory = Files.createTempDirectory("easyddl-style-cases-");
+        try {
+            var legacy = directory.resolve("appearance-colors.txt");
+            Files.write(legacy, List.of("#FAFAFA", "#D82E43", "#FFCC28"));
+            var initial = InterfaceStyle.read(directory);
+            var tool = InterfaceStyle.tool(directory, PaperColors.LIGHT);
+            var form = new JSONObject("""
+                    {"colors":{"primary":"#0AE","paper":"#757575","secondary":"#A943FE"},"panes":"list-bottom",
+                     "timeline":"hidden","listShare":40,"dock":"right","text":110,"width":600,"motion":false}
+                    """);
+            var preview = (InterfaceStyle.Change) tool.run(form).proposal().edit();
+            require(InterfaceStyle.read(directory).equals(initial), "proposal never writes to the user's file");
+            var customized = preview.after();
+            require(customized.colors().values().equals(List.of("#757575", "#00AAEE", "#A943FE")), "accept arbitrary short and full HEX values");
+            require(customized.stacked() && !customized.listFirst() && customized.listShare() == 40, "compose layout and typography together");
+            require(customized.sample(true).get(0).y() > customized.sample(true).get(1).y(), "preview shows reversed vertical layout");
+            customized.save(directory);
+            require(InterfaceStyle.read(directory).equals(customized), "approved layout reloads after closing the app");
+            var overlay = InterfaceStyle.propose(new JSONObject("{\"colors\":{\"primary\":\"#F00\"}}"), customized, PaperColors.LIGHT, false);
+            require(overlay.after().colors().secondary() == customized.colors().secondary()
+                    && overlay.after().timeline().equals("hidden"), "partial updates preserve the other fields");
+            for (String invalid : List.of("{\"script\":\"run\"}", "{\"dock\":\"center\"}", "{\"text\":101.5}", "{\"width\":415}")) {
+                try {
+                    InterfaceStyle.propose(new JSONObject(invalid), customized, PaperColors.LIGHT, false);
+                    throw new AssertionError("reject invalid or unavailable appearance field");
+                } catch (IllegalArgumentException expected) {
+                    // Invalid proposals do not touch the saved appearance.
+                }
+            }
+            require(IntakeExamples.composer(false).stream().noneMatch(example -> example.text().equals(IntakeExamples.COLOR_EXAMPLE))
+                            && IntakeExamples.composer(true).stream().anyMatch(example -> example.text().equals(IntakeExamples.COLOR_EXAMPLE)),
+                    "appearance starter is shown only when the Agent is enabled");
+            var snapshot = new InstructionPlan.Snapshot(Intake.Rule.defaults(), List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
+            var android = InstructionPlan.model("stub", "把时间轴放到列表下面，主色改成 #AD4800", snapshot, null,
+                    InterfaceStyle.DEFAULT, PaperColors.DARK, request ->
+                            "{\"routes\":[\"APPEARANCE\",\"APPEARANCE\"],\"appearance\":{\"timeline\":\"below\",\"colors\":{\"primary\":\"#AD4800\"}}}");
+            require(android.action() instanceof InterfaceStyle.Change change && change.after().timeline().equals("below"),
+                    "Android planner turns a layout request into a typed proposal");
+            InterfaceStyle.DEFAULT.save(directory);
+            require(InterfaceStyle.read(directory).equals(InterfaceStyle.DEFAULT), "reset takes priority over legacy colors");
+        } finally {
+            Files.deleteIfExists(directory.resolve("interface-style.json"));
+            Files.deleteIfExists(directory.resolve("appearance-colors.txt"));
+            Files.deleteIfExists(directory);
+        }
     }
 
     private static boolean neutral(int color) {

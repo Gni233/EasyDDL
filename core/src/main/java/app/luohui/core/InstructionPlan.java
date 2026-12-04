@@ -580,6 +580,11 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static InstructionPlan model(String name, String instruction, Snapshot before, AgendaQuery previous,
                                         Complete complete) throws Exception {
+        return model(name, instruction, before, previous, null, null, complete);
+    }
+
+    public static InstructionPlan model(String name, String instruction, Snapshot before, AgendaQuery previous,
+                                        InterfaceStyle style, PaperColors.Palette base, Complete complete) throws Exception {
         String original = validate(instruction);
         var prefix = PREFIX.matcher(original);
         boolean itemHint = prefix.find();
@@ -668,9 +673,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (common != null) return new InstructionPlan(before, common, text, null, original, null, null, null, null);
         var memory = before.memory;
         var aliases = SourceAlias.edits(parts.clauses, memory);
-        var routing = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);
+        var routing = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, style, base, complete);
         var routes = routing == null ? null : routing.getJSONArray("routes");
-        UcasLecturePortal.Request lectures = null;
+        AgendaAction external = null;
         if (routes != null) {
             boolean readsOrEditsMemory = false;
             boolean otherAction = !aliases.isEmpty();
@@ -697,19 +702,28 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 continue;
             }
             String route = routes.getString(i);
-            if (!route.equals("CAMPUS_LECTURES") && AgendaQuery.reads(clause)) route = "QUERY";
+            if (!route.equals("CAMPUS_LECTURES") && !route.equals("APPEARANCE") && AgendaQuery.reads(clause)) route = "QUERY";
             switch (route) {
                 case "INTAKE" -> { intakeParts.add(clause); scopeContext.add(clause); }
                 case "ITEMS" -> itemParts.add(clause);
                 case "BOTH" -> { intakeParts.add(clause); scopeContext.add(clause); itemParts.add(clause); }
                 case "QUERY" -> queryParts.add(clause);
                 case "CONTEXT" -> context.add(clause);
-                case "CAMPUS_LECTURES" -> lectures = UcasLecturePortal.request(routing.getJSONObject("campusLectures"), original);
+                case "CAMPUS_LECTURES" -> external = UcasLecturePortal.request(routing.getJSONObject("campusLectures"), original);
+                case "APPEARANCE" -> {
+                    if (style == null) throw new IllegalArgumentException("请在汇入中开启 Agent 来调整外观。");
+                    external = InterfaceStyle.propose(routing.getJSONObject("appearance"), style, base, false);
+                }
                 case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
                 default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");
             }
         }
-        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty() && aliases.isEmpty() && lectures == null) {
+        if (external instanceof InterfaceStyle.Change) {
+            if (!intakeParts.isEmpty() || !itemParts.isEmpty() || !queryParts.isEmpty() || !aliases.isEmpty())
+                throw new IllegalArgumentException("请把外观调整和事项要求分开发送，便于分别预览。");
+            return new InstructionPlan(before, null, "", null, original, null, null, null, external);
+        }
+        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty() && aliases.isEmpty() && external == null) {
             throw new IllegalArgumentException("请说明想查看、汇入或处理的事项。");
         }
         String websiteText = extractSource(intakeParts, RememberedWebsite::referred, "网页");
@@ -766,7 +780,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scopedToPrevious(previous);
             }
         }
-        var plan = new InstructionPlan(planning, intakeDraft, intakeText, itemDraft, original, website, group, query, lectures);
+        var plan = new InstructionPlan(planning, intakeDraft, intakeText, itemDraft, original, website, group, query, external);
         return planning == before ? plan : plan.withInitialNamedChatIntake(before);
     }
 
@@ -880,13 +894,17 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
     }
 
     private static JSONObject route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,
-                                   Complete complete) throws Exception {
+                                   InterfaceStyle style, PaperColors.Palette base, Complete complete) throws Exception {
         var clauses = new JSONArray(parts.clauses);
         String input = memory.isEmpty() && !itemHint && !previous ? clauses.toString()
                 : memory.modelContext(new JSONObject().put("clauses", clauses).put("sectionHint", itemHint ? "ITEMS" : "")
                         .put("hasPreviousQuery", previous)).toString();
+        String styling = style == null ? "" : """
+                APPEARANCE for requests to restyle or rearrange this app. Include one "appearance" object for the whole request.
+                Design values that fit the user description and include only the fields to change. Proposals are previewed before saving.
+                """ + InterfaceStyle.parameters(false) + "\nCurrent appearance: " + style.context(base, false);
         var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
-                        GUIDANCE + "\nUCAS lecture tool parameters: " + UcasLecturePortal.parameters() + memory.modelGuidance()))
+                        GUIDANCE + "\nUCAS lecture tool parameters: " + UcasLecturePortal.parameters() + "\n" + styling + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", input));
         var request = ModelRules.jsonRequest(model, messages, 600).put("stream", false).put("temperature", 0);
         var routing = ModelRules.object(complete.run(request));

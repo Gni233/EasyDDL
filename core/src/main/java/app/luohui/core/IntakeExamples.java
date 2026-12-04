@@ -18,11 +18,17 @@ public final class IntakeExamples {
     public static final String COLOR_EXAMPLE = "界面改成黄绿色系层级色";
     public static final String CAMPUS_PORTAL = "https://sep.ucas.ac.cn/";
     public static final String CAMPUS_CALENDAR = "https://calendar.ucas.ac.cn/index/monthIndex.do?classificationId=1";
-    public static final List<ComposerExample> COMPOSER = List.of(
+    private static final List<ComposerExample> COMPOSER = List.of(
             new ComposerExample("看看汇入状态", "看看汇入状态"),
             new ComposerExample("不撞课的科沿三讲座", LECTURE_EXAMPLE),
-            new ComposerExample("粘贴内容自动处理", PASTE_PLACEHOLDER + "\n自动处理"),
-            new ComposerExample("改成黄绿色系", COLOR_EXAMPLE));
+            new ComposerExample("粘贴内容自动处理", PASTE_PLACEHOLDER + "\n自动处理"));
+
+    public static List<ComposerExample> composer(boolean agent) {
+        if (!agent) return COMPOSER;
+        var examples = new ArrayList<>(COMPOSER);
+        examples.add(new ComposerExample("改成黄绿色系", COLOR_EXAMPLE));
+        return List.copyOf(examples);
+    }
 
     public static boolean campusLectureRequest(String text) {
         String query = Intake.normalize(text);
@@ -31,13 +37,6 @@ public final class IntakeExamples {
                 && !query.matches("(?s).*(?:已(?:经)?汇入|已收录|事项[中里库]|群聊|qq群|微信群).*")
                 && (query.matches("(?s).*(?:课表|撞课|冲突|查|看看|列出|哪些|什么|几点|在哪|几场|安排).*")
                     || query.matches("(?:科沿[三3]|科学前沿|人文)讲座[。？?]?"));
-    }
-
-    public static boolean limeAppearanceRequest(String text) {
-        String phrase = Intake.normalize(text);
-        return !phrase.contains("#") && phrase.contains("黄绿") && (phrase.contains("界面") || phrase.contains("主题"))
-                && phrase.matches(".*(?:改成|改为|换成|切换|设为|启用|使用).*")
-                && !phrase.matches(".*(?:不要|不用|别|不想).*");
     }
 
     public static final String SHOW = "查看近期样例";

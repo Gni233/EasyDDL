@@ -232,11 +232,6 @@ final class DesktopModel {
         return SubmissionQuestion.model(config.model(), question, request -> complete(config, request));
     }
 
-    app.luohui.core.CustomAppearance appearance(Configuration config, app.luohui.core.CustomAppearance current, String text)
-            throws Exception {
-        return app.luohui.core.CustomAppearance.reply(complete(config, current.request(config.model(), text)));
-    }
-
     private String complete(Configuration config, JSONObject request) throws Exception {
         URI endpoint = endpoint(config.endpoint());
         return complete(endpoint, request, secret(endpoint), 8_000, 90_000);

@@ -24,6 +24,7 @@ import app.luohui.core.SourceCoverage;
 import app.luohui.core.SourceStatistics;
 import app.luohui.core.SyncRules;
 import app.luohui.core.IntakeExamples;
+import app.luohui.core.InterfaceStyle;
 import app.luohui.core.IntakeFeedback;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.ScopeAdjustment;
@@ -373,9 +374,10 @@ public final class Workbench {
         Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".luohui") : Path.of(appData, "Luohui");
         Path directory = Path.of(System.getProperty("luohui.data", defaultDirectory.toString()));
         var appearance = DesktopAppearance.read(directory);
-        var palette = appearance.palette(directory);
+        var profile = InterfaceStyle.read(directory);
+        var palette = profile.palette(appearance.palette());
         SwingUtilities.invokeLater(() -> {
-            install(palette);
+            install(palette, profile);
             FileChannel channel = null;
             try {
                 Files.createDirectories(directory);
@@ -668,11 +670,21 @@ public final class Workbench {
         var options = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         options.add(choice);
         options.add(button("自定义配色", false, event -> editAppearance(message)));
+        options.add(button("恢复默认外观", false, event -> {
+            try {
+                DesktopAppearance.SYSTEM.save(inbox.directory());
+                InterfaceStyle.DEFAULT.save(inbox.directory());
+                choice.setSelectedItem(DesktopAppearance.SYSTEM);
+                message.setText("下次打开时生效");
+            } catch (IOException unavailable) {
+                message.setText("无法保存外观设置");
+            }
+        }));
         options.add(message);
         add(card, options, 0);
         Runnable describe = () -> {
-            boolean customized = CustomAppearance.read(inbox.directory()) != null;
-            message.setText(customized ? "自定义配色" : choice.getSelectedItem() == appearance ? "" : "下次打开时生效");
+            boolean customized = !InterfaceStyle.DEFAULT.equals(InterfaceStyle.read(inbox.directory()));
+            message.setText(customized ? "自定义外观" : choice.getSelectedItem() == appearance ? "" : "下次打开时生效");
         };
         describe.run();
         choice.addActionListener(event -> {
@@ -687,7 +699,7 @@ public final class Workbench {
     }
 
     private CustomAppearance currentAppearance() {
-        var saved = CustomAppearance.read(inbox.directory());
+        var saved = InterfaceStyle.read(inbox.directory()).colors();
         return saved == null ? CustomAppearance.from(DesktopAppearance.read(inbox.directory()).palette()) : saved;
     }
 
@@ -706,7 +718,8 @@ public final class Workbench {
             for (var listener : save.getActionListeners()) save.removeActionListener(listener);
             save.addActionListener(event -> {
                 try {
-                    CustomAppearance.parse(fields.get(0).getText(), fields.get(1).getText(), fields.get(2).getText()).save(inbox.directory());
+                    var colors = CustomAppearance.parse(fields.get(0).getText(), fields.get(1).getText(), fields.get(2).getText());
+                    InterfaceStyle.read(inbox.directory()).withColors(colors).save(inbox.directory());
                     message.setText("下次打开时生效");
                     SwingUtilities.getWindowAncestor(save).dispose();
                 } catch (IllegalArgumentException invalid) { status.setText(invalid.getMessage()); }
@@ -822,8 +835,9 @@ public final class Workbench {
     }
 
     private JPanel content() {
+        var style = Theme.style();
         JPanel page = panel(PAPER);
-        page.setBorder(BorderFactory.createEmptyBorder(17, 26, 10, 26));
+        page.setBorder(BorderFactory.createEmptyBorder(style.gap(17), style.gap(26), 10, style.gap(26)));
         JPanel header = column(PAPER);
         JPanel top = panel(PAPER);
         top.setLayout(new BorderLayout() {
@@ -910,7 +924,16 @@ public final class Workbench {
             }
         });
         dateAxis.add(dateScroll, BorderLayout.CENTER);
-        add(header, dateAxis, 10);
+        switch (style.timeline()) {
+            case "above" -> add(header, dateAxis, 10);
+            case "below" -> {
+                var axisFooter = column(PAPER);
+                axisFooter.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
+                add(axisFooter, dateAxis, 0);
+                page.add(axisFooter, BorderLayout.SOUTH);
+            }
+            default -> dateAxis.setVisible(false);
+        }
         page.add(header, BorderLayout.NORTH);
 
         list.setName("inbox-list");
@@ -918,7 +941,7 @@ public final class Workbench {
         list.setBackground(PAPER);
         list.setToolTipText("");
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setFixedCellHeight(58);
+        list.setFixedCellHeight(Math.max(50, Math.round(style.font(style.gap(58)))));
         list.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
         list.setCellRenderer((widget, item, index, on, focus) ->
                 entryRow(item, on, index >= 0 && index == hoveredEntry, focus, index >= 0 && index == firstWaitingDate));
@@ -991,7 +1014,9 @@ public final class Workbench {
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         assignmentSummary = new AssignmentSummaryPane(detailScroll);
         inlineAssignment = new InlineAssignmentPane(assignmentSummary, inbox.directory(), zone, text -> status.setText(text.isEmpty() ? " " : text));
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, timeline, inlineAssignment);
+        JSplitPane split = new JSplitPane(style.stacked() ? JSplitPane.VERTICAL_SPLIT : JSplitPane.HORIZONTAL_SPLIT,
+                style.listFirst() ? timeline : inlineAssignment, style.listFirst() ? inlineAssignment : timeline);
+        split.setName("agenda-panes");
         split.setUI(new BasicSplitPaneUI() {
             @Override public BasicSplitPaneDivider createDefaultDivider() {
                 return new BasicSplitPaneDivider(this) {
@@ -1000,11 +1025,24 @@ public final class Workbench {
             }
         });
         split.setBorder(null);
-        split.setDividerSize(SPACING_SMALL);
-        timeline.setMinimumSize(new Dimension(156, 0));
-        inlineAssignment.setMinimumSize(new Dimension(320, 0));
-        split.setResizeWeight(.33);
-        split.setDividerLocation(284);
+        split.setDividerSize(style.gap(SPACING_SMALL));
+        timeline.setMinimumSize(new Dimension(156, 65));
+        inlineAssignment.setMinimumSize(new Dimension(320, 100));
+        double ratio = style.listShare() / 100.0;
+        if (!style.listFirst()) ratio = 1 - ratio;
+        if (style.panes().equals(InterfaceStyle.DEFAULT.panes()) && style.listShare() == InterfaceStyle.DEFAULT.listShare()) {
+            split.setResizeWeight(.33);
+            split.setDividerLocation(284);
+        } else {
+            split.setResizeWeight(ratio);
+            double initial = ratio;
+            split.addComponentListener(new ComponentAdapter() {
+                @Override public void componentResized(ComponentEvent event) {
+                    split.removeComponentListener(this);
+                    split.setDividerLocation(initial);
+                }
+            });
+        }
         page.add(split);
         return page;
     }
@@ -1524,7 +1562,9 @@ public final class Workbench {
         List<Timeline.Day> days = Timeline.days(points, completed.keySet(), today);
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         allDates.setVisible(dayFilter != null);
-        dateAxis.setVisible(!days.isEmpty());
+        dateAxis.setVisible(!Theme.style().timeline().equals("hidden") && !days.isEmpty());
+        if (dateAxis.getParent() instanceof JPanel parent && Theme.style().timeline().equals("below"))
+            parent.setVisible(dateAxis.isVisible());
         boolean positionChanged = !today.equals(previousTimelineToday) || !days.equals(previousDays) || dateStrip.getComponentCount() == 0;
         boolean changed = positionChanged || !branches.equals(previousBranches) || !completed.equals(previousCompleted)
                 || !inbox.itemRules().equals(previousItemRules) || !courseOpenActions.equals(previousAxisCourseActions);
@@ -1978,7 +2018,10 @@ public final class Workbench {
     }
 
     private int detailPadding() {
-        return Math.clamp(details.getWidth() / 14, SPACING_LARGE, 28);
+        var style = Theme.style();
+        int width = details.getWidth();
+        int padding = style.gap(Math.clamp(width / 14, SPACING_LARGE, 28));
+        return Math.max(padding, (width - style.readingWidth(width) + 1) / 2);
     }
 
     private int detailWidth() { return details.getWidth() - 2 * detailPadding(); }
@@ -1986,7 +2029,8 @@ public final class Workbench {
     private void installDetailInsets(JPanel pane) {
         int side = detailPadding();
         int bottom = SPACING_SMALL;
-        if (workspace != null && navigation.isShowing() && details.isShowing()) {
+        if (Theme.style().timeline().equals("below")) bottom = SPACING_MEDIUM;
+        else if (workspace != null && navigation.isShowing() && details.isShowing()) {
             int left = SwingUtilities.convertPoint(details, side, 0, navigation).x;
             int rowWidth = Math.min(Math.max(0, details.getWidth() - 2 * side), 158);
             int dockCenter = navigation.getWidth() / 2;
@@ -1995,7 +2039,7 @@ public final class Workbench {
         }
         var prior = pane.getInsets();
         if (prior.left != side || prior.bottom != bottom) {
-            pane.setBorder(BorderFactory.createEmptyBorder(SPACING_LARGE, side, bottom, side));
+            pane.setBorder(BorderFactory.createEmptyBorder(Theme.style().gap(SPACING_LARGE), side, bottom, side));
         }
     }
 
@@ -2607,11 +2651,8 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            if (target == null && scope == null && CustomAppearance.requested(text)) {
-                var current = currentAppearance();
-                var colors = current.resolve(text);
-                if (colors != null || !submitted.agent() || !config.configured()) finishAppearance(colors);
-                else startModelDraft(() -> model.appearance(config, current, text), this::finishAppearance, intakePage::focusEditor);
+            if (!submitted.agent() && target == null && scope == null && CustomAppearance.requested(text)) {
+                intakePage.feedback("开启 Agent 后，可以在这里调整外观。", !config.configured());
             } else if (!submitted.agent()) {
                 submitIntakeDraft(target, scope, text, false, config, () -> composeDraft(target, scope, text));
             } else if (config.configured()) {
@@ -2642,27 +2683,23 @@ public final class Workbench {
             catch (IOException unavailable) { intakePage.answer("这段内容暂时无法保存，可以重试。"); }
             return true;
         }
-        if (IntakeExamples.limeAppearanceRequest(text)) {
-            try {
-                DesktopAppearance.LIME.save(inbox.directory());
-                intakePage.answer("黄绿色主题已保存，下次打开 EasyDDL 就会生效。", List.of(
-                        new IntakePage.Shortcut("查看外观设置", () -> openSettings(SettingsView.Group.GENERAL))));
-            } catch (IOException unavailable) { intakePage.answer("外观暂时无法保存，可以重试。"); }
-            return true;
-        }
         return false;
     }
 
-    private void finishAppearance(CustomAppearance colors) {
-        var settings = new IntakePage.Shortcut("自定义配色", () -> openSettings(SettingsView.Group.GENERAL));
-        if (colors == null) {
-            intakePage.answer("可以直接指定底色、主色和辅色，比如「主色改成 #D82E43」。", List.of(settings));
-            return;
-        }
-        try {
-            colors.save(inbox.directory());
-            intakePage.answer("配色已保存，下次打开 EasyDDL 就会生效。", List.of(settings));
-        } catch (IOException unavailable) { intakePage.answer("暂时无法保存配色。"); }
+    private void previewAppearance(InterfaceStyle.Change change) {
+        var submission = pageSubmission;
+        var preview = new AppearancePreview(change.after(), DesktopAppearance.read(inbox.directory()).palette());
+        intakePage.answer(change.preview(), preview, List.of(new IntakePage.Shortcut("应用外观", () -> {
+            if (submission == null || !intakePage.current(submission)) return;
+            try {
+                if (!InterfaceStyle.read(inbox.directory()).equals(change.before())) {
+                    intakePage.answer("外观设置已变化。重新发送这条要求即可生成新预览。");
+                    return;
+                }
+                change.after().save(inbox.directory());
+                intakePage.answer("外观已保存，下次打开 EasyDDL 时生效。");
+            } catch (IOException unavailable) { intakePage.answer("暂时无法保存外观。"); }
+        }), new IntakePage.Shortcut("保留当前外观", () -> intakePage.answer("已保留当前外观。"))));
     }
 
     private void checkCampusLectures(IntakePage.Submission submitted, UcasLecturePortal.Request request, boolean interactive) {
@@ -2756,6 +2793,8 @@ public final class Workbench {
         }
         if (proposal.edit() instanceof UcasLecturePortal.Request request) {
             checkCampusLectures(pageSubmission, request, false);
+        } else if (proposal.edit() instanceof InterfaceStyle.Change change) {
+            previewAppearance(change);
         } else if (proposal.edit() instanceof DeadlineEdit edit && proposal.target() instanceof DeadlineEdit.Target target) {
             presentDeadline(singleDeadline(target), edit);
         } else if (proposal.edit() instanceof AgendaStatus status && proposal.target() instanceof AgendaStatus.Target target) {

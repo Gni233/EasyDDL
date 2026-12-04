@@ -75,10 +75,14 @@ final class Theme {
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_OUTLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
 
+    private static app.luohui.core.InterfaceStyle style = app.luohui.core.InterfaceStyle.DEFAULT;
+
     private Theme() {}
 
+    static app.luohui.core.InterfaceStyle style() { return style; }
+
     static Font font(int size, boolean bold) {
-        return new Font("Microsoft YaHei UI", bold ? Font.BOLD : Font.PLAIN, size);
+        return new Font("Microsoft YaHei UI", bold ? Font.BOLD : Font.PLAIN, size).deriveFont(style.font(size));
     }
 
     static Graphics2D inputGraphics(Graphics canvas) {
@@ -95,7 +99,7 @@ final class Theme {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
             double inset = outline == null ? 0 : .5;
-            double arc = Math.min(radius * 2.0, Math.min(width, height));
+            double arc = Math.min(style.radius(radius) * 2.0, Math.min(width, height));
             var shape = new RoundRectangle2D.Double(x + inset, y + inset, width - 2 * inset, height - 2 * inset, arc, arc);
             if (fill != null) { g.setColor(fill); g.fill(shape); }
             if (outline != null) { g.setColor(outline); g.draw(shape); }
@@ -103,6 +107,11 @@ final class Theme {
     }
 
     static void install(PaperColors.Palette palette) {
+        install(palette, app.luohui.core.InterfaceStyle.DEFAULT);
+    }
+
+    static void install(PaperColors.Palette palette, app.luohui.core.InterfaceStyle profile) {
+        style = profile;
         PAPER = new Color(palette.paper());
         RAIL = new Color(palette.rail());
         SURFACE = new Color(palette.surface());
@@ -355,7 +364,7 @@ final class Theme {
     }
 
     static boolean motionEnabled() {
-        return !Boolean.getBoolean("luohui.reduceMotion")
+        return style.motion() && !Boolean.getBoolean("luohui.reduceMotion")
                 && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
     }
 
@@ -764,7 +773,7 @@ final class Theme {
     static void add(JPanel panel, Component component, int after) {
         if (component instanceof javax.swing.JComponent widget) widget.setAlignmentX(Component.LEFT_ALIGNMENT);
         panel.add(component);
-        if (after > 0) panel.add(Box.createRigidArea(new Dimension(0, after)));
+        if (after > 0) panel.add(Box.createRigidArea(new Dimension(0, style.gap(after))));
     }
 
     static Color type(Kind kind) {

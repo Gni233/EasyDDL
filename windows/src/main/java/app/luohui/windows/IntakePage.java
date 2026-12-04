@@ -185,6 +185,7 @@ final class IntakePage extends JPanel {
                 agentMode.setSelected(configured);
             }
             controls();
+            refreshExamples();
         });
         Theme.add(composer, card, 0);
         var dock = new JPanel(new GridBagLayout());
@@ -242,9 +243,13 @@ final class IntakePage extends JPanel {
     void guidance(String message, List<Shortcut> actions) {
         this.shortcuts = List.copyOf(actions);
         hint(message);
+        refreshExamples();
+    }
+
+    private void refreshExamples() {
         suggestions.removeAll();
         if (context != null && context.general()) {
-            for (var example : app.luohui.core.IntakeExamples.COMPOSER) {
+            for (var example : app.luohui.core.IntakeExamples.composer(agentEnabled())) {
                 var option = quietButton(example.label(), event -> {
                     fill(example.text());
                     if (example.text().startsWith(app.luohui.core.IntakeExamples.PASTE_PLACEHOLDER)) {
@@ -259,6 +264,7 @@ final class IntakePage extends JPanel {
         }
         suggestions.setVisible(suggestions.getComponentCount() > 0);
         suggestions.revalidate();
+        suggestions.repaint();
     }
 
     void hint(String message) {
@@ -292,6 +298,7 @@ final class IntakePage extends JPanel {
         this.configured = configured;
         if (!configured) agentMode.setSelected(false);
         controls();
+        refreshExamples();
     }
 
     void feedback(String message, boolean offerSetup) {
@@ -542,7 +549,7 @@ final class IntakePage extends JPanel {
     private void fit() {
         int available = scroll.getViewport().getWidth();
         if (available <= 0) return;
-        int width = Math.max(250, Math.min(720, available - 44));
+        int width = Math.max(250, Math.min(Theme.style().readingWidth(720), available - 44));
         if (columnWidth == width) return;
         columnWidth = width;
         for (var column : List.of(history, composer)) column.revalidate();

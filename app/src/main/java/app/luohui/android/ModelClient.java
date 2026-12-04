@@ -185,7 +185,9 @@ final class ModelClient {
     InstructionPlan instructionPlan(String instruction, InstructionPlan.Snapshot before, AgendaQuery previous) throws Exception {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
-        return InstructionPlan.model(settings.model(), instruction, before, previous, request -> complete(settings, request));
+        return InstructionPlan.model(settings.model(), instruction, before, previous,
+                app.luohui.core.InterfaceStyle.read(context.getFilesDir().toPath()), Paper.basePalette(context),
+                request -> complete(settings, request));
     }
 
     InstructionPlan adjustScope(InstructionPlan.Snapshot before, ScopeAdjustment.Target target, String text) throws Exception {
@@ -242,11 +244,6 @@ final class ModelClient {
         var settings = configuration();
         if (settings.url().isEmpty()) throw new IllegalStateException("请先配置模型。");
         return SubmissionQuestion.model(settings.model(), question, request -> complete(settings, request));
-    }
-
-    app.luohui.core.CustomAppearance appearance(Configuration settings, app.luohui.core.CustomAppearance current, String text)
-            throws Exception {
-        return app.luohui.core.CustomAppearance.reply(complete(settings, current.request(settings.model(), text)));
     }
 
     private String complete(Configuration settings, JSONObject request) throws Exception {

@@ -1,14 +1,9 @@
 package app.luohui.core;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -16,9 +11,7 @@ import java.util.regex.Pattern;
 public record CustomAppearance(int paper, int primary, int secondary) {
     private static final String FILE = "appearance-colors.txt";
     private static final Pattern HEX = Pattern.compile("#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-zA-Z])");
-    private static final Pattern ROLE = Pattern.compile("(底色|背景(?:色)?|主色|强调色|辅色|辅助色)(?:\\s|[:：=]|改为|改成|设为|调成|是|用)*(#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))(?![0-9a-zA-Z])");
-    private static final Pattern COMMAND = Pattern.compile("(?:把|将|请|帮我|可以|能不能|能否|我想|我希望|我想要|想要|试试|给我|给)|(?:改|换|调|设为|设置|使用|用|切换)");
-    private static final Pattern COLORS = Pattern.compile("([红黄蓝绿紫黑白灰橙青粉棕]{1,2})(?:色系|配色|主题)");
+    private static final Pattern COMMAND = Pattern.compile("把|将|请|帮我|能不能|能否|我想|我希望|试试|改|换|调|设为|使用|切换|放到|挪到|移到|隐藏|靠左|靠右");
     public static final List<String> LABELS = List.of("底色", "主色", "辅色");
 
     public static CustomAppearance from(PaperColors.Palette colors) {
@@ -52,71 +45,11 @@ public record CustomAppearance(int paper, int primary, int secondary) {
         }
     }
 
-    public void save(Path directory) throws IOException {
-        Path temporary = Files.createTempFile(directory, "colors-", ".tmp");
-        try {
-            Files.write(temporary, values(), StandardCharsets.US_ASCII);
-            try {
-                Files.move(temporary, directory.resolve(FILE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException unavailable) {
-                Files.move(temporary, directory.resolve(FILE), StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
-    }
-
-    public static void clear(Path directory) throws IOException { Files.deleteIfExists(directory.resolve(FILE)); }
-
     public static boolean requested(String text) {
         return text != null && text.length() <= 250 && !text.contains("\n")
-                && text.matches(".*(?:界面|外观|配色|主题|色系|底色|背景色|主色|辅色).*$")
-                && !text.matches(".*(?:不要改|不用改|别改|不要换|不想换|怎么|如何|是什么|能不能改颜色).*")
+                && text.matches(".*(?:界面|外观|配色|主题|色系|底色|背景色|主色|辅色|布局|时间轴|字号|圆角|底栏).*$")
+                && !text.matches(".*(?:不要改|不用改|别改|不要换|不想换|怎么|如何|是什么).*")
                 && COMMAND.matcher(text).find();
-    }
-
-    public CustomAppearance resolve(String text) {
-        var roles = ROLE.matcher(text);
-        int background = paper, accent = primary, support = secondary;
-        if (roles.find()) {
-            do {
-                int value = parseColor(roles.group(2));
-                switch (roles.group(1)) {
-                    case "底色", "背景", "背景色" -> background = value;
-                    case "主色", "强调色" -> accent = value;
-                    default -> support = value;
-                }
-            } while (roles.find());
-            return new CustomAppearance(background, accent, support);
-        }
-        var codes = HEX.matcher(text);
-        if (codes.find()) {
-            accent = parseColor(codes.group());
-            support = codes.find() ? parseColor(codes.group()) : secondary;
-            background = codes.find() ? parseColor(codes.group()) : paper;
-            return new CustomAppearance(background, accent, support);
-        }
-        var names = COLORS.matcher(text);
-        if (!names.find()) return null;
-        String colors = names.group(1);
-        accent = named(colors.charAt(0));
-        support = colors.length() == 2 ? named(colors.charAt(1)) : accent;
-        return new CustomAppearance(blend(paper, support, .08), accent, support);
-    }
-
-    public JSONObject request(String model, String text) throws Exception {
-        var values = values();
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
-                        "将 EasyDDL 用户的配色需求转换成三个 #RRGGBB 色值。只返回 JSON 对象，键为 paper（底色）、primary（主色）、secondary（辅色）。"
-                        + "部分更改时保留其余颜色。只处理配色，若不是配色请求返回 {}。当前依次为 " + values))
-                .put(new JSONObject().put("role", "user").put("content", text));
-        return ModelRules.jsonRequest(model, messages, 240);
-    }
-
-    public static CustomAppearance reply(String text) throws Exception {
-        var result = ModelRules.object(text);
-        if (result.length() == 0) return null;
-        return parse(result.getString("paper"), result.getString("primary"), result.getString("secondary"));
     }
 
     public boolean dark() { return foreground(paper) == 0xffffffff; }
@@ -139,23 +72,6 @@ public record CustomAppearance(int paper, int primary, int secondary) {
                 ink, body, muted, primary, focus, foreground(primary),
                 base.ochre(), base.green(), base.teal(), base.mauve(), base.urgentSurface(), base.urgentText(),
                 base.urgentMark(), base.futureMark(), futureOutline, base.completedMark(), base.undatedMark());
-    }
-
-    private static int named(char name) {
-        return switch (name) {
-            case '红' -> 0xffd82e43;
-            case '黄' -> 0xffffcc28;
-            case '蓝' -> 0xff3267de;
-            case '绿' -> 0xff2e9a56;
-            case '紫' -> 0xff8754bf;
-            case '黑' -> 0xff161616;
-            case '白' -> 0xfffafafa;
-            case '灰' -> 0xff858585;
-            case '橙' -> 0xffed762f;
-            case '青' -> 0xff238b94;
-            case '粉' -> 0xffe65c96;
-            default -> 0xff94654a;
-        };
     }
 
     private static int readable(int color, int anchor, int ink) {

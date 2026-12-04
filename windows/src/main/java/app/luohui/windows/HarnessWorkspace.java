@@ -9,6 +9,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.Intake;
+import app.luohui.core.InterfaceStyle;
 import app.luohui.core.UcasLecturePortal;
 import app.luohui.core.harness.Proposal;
 import app.luohui.core.harness.Tool;
@@ -51,7 +52,8 @@ final class HarnessWorkspace implements Workspace {
 
     @Override public List<Tool> tools() {
         var available = new ArrayList<>(List.of(listItems(), readItem(), intakeCoverage(), proposeRulePlan(),
-                proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder(), UcasLecturePortal.tool(instruction)));
+                proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder(), UcasLecturePortal.tool(instruction),
+                InterfaceStyle.tool(inbox.directory(), DesktopAppearance.read(inbox.directory()).palette())));
         if (mayRequestEffort) available.add(requestReasoningEffort());
         return List.copyOf(available);
     }
@@ -77,8 +79,10 @@ final class HarnessWorkspace implements Workspace {
         });
     }
 
-    @Override public JSONObject context() {
+    @Override public JSONObject context() throws org.json.JSONException {
         return new JSONObject().put("today", LocalDate.now(zone).toString()).put("zone", zone.getId())
+                .put("interface", InterfaceStyle.read(inbox.directory())
+                        .context(DesktopAppearance.read(inbox.directory()).palette(), true))
                 .put("homeworkMerge", "应用会按可靠证据自动合并同一份作业，保留各来源。");
     }
 

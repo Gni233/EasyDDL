@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.158'
+$version = '0.5.159'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -135,7 +135,8 @@ try {
     Copy-Item -LiteralPath $tablesJar -Destination (Join-Path $inputDir $tablesName)
 
     $icoPath = Join-Path $work 'luohui.ico'
-    & $java -cp $classes app.luohui.windows.Workbench --write-icon $icoPath
+    $iconClasspath = "$classes;$JsonJar"
+    & $java -cp $iconClasspath app.luohui.windows.Workbench --write-icon $icoPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
 
     $packageArgs = @(
@@ -198,7 +199,7 @@ try {
     $packageManifest.Package.Identity.Version = "$version.0"
     $appxManifest = Join-Path $appDir 'AppxManifest.xml'
     $packageManifest.Save($appxManifest)
-    & $java -cp $classes app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
+    & $java -cp $iconClasspath app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
     if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
     $priConfig = Join-Path $work 'priconfig.xml'
     & $makePri createconfig /cf $priConfig /dq en-US /o

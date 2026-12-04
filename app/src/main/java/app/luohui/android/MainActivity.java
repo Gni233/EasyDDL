@@ -50,6 +50,7 @@ import app.luohui.core.PendingWebAddress;
 import app.luohui.core.PendingWebsites;
 import app.luohui.core.SourceCoverage;
 import app.luohui.core.IntakeExamples;
+import app.luohui.core.InterfaceStyle;
 import app.luohui.core.IntakeFeedback;
 import app.luohui.core.IntakeProbe;
 import app.luohui.core.PastedMessages;
@@ -179,6 +180,7 @@ public final class MainActivity extends Activity {
     private final IntakeConversation intakeConversation = new IntakeConversation();
     private List<IntakeAction> intakeActions = List.of();
     private EditText intakeEditor;
+    private LinearLayout intakeExampleOptions;
     private View bottomNavigation;
     private boolean intakeReplyExpected;
     private boolean intakeUseModel;
@@ -960,15 +962,15 @@ public final class MainActivity extends Activity {
             assignment.setVisibility(assignmentInformation ? View.GONE : View.VISIBLE);
         }
         LinearLayout contents = ui.column();
-        int side = ui.dp(reading ? 24 : 16);
-        contents.setPadding(side, ui.dp(reading ? 22 : intakeVisible ? 12 : 8), side, ui.dp(reading ? 8 : 28));
+        int side = ui.dp(ui.style.gap(reading ? 24 : 16));
+        contents.setPadding(side, ui.dp(ui.style.gap(reading ? 22 : intakeVisible ? 12 : 8)), side, ui.dp(reading ? 8 : 28));
         var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 if ((detailActions != null || intakeVisible || sourcesVisible || settingsOpen)
                         && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
                     int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
-                    int columnWidth = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
+                    int columnWidth = Math.max(0, Math.min(ui.dp(ui.style.readingWidth(DETAIL_WIDTH)), available));
                     contents.getLayoutParams().width = columnWidth;
                     if (detailActions != null) detailActions.fit(available, columnWidth - contents.getPaddingLeft() - contents.getPaddingRight());
                 }
@@ -1328,10 +1330,20 @@ public final class MainActivity extends Activity {
         dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip, new HorizontalScrollView.LayoutParams(-2, 0));
         axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(110), 1));
-        ui.add(body, axis, 0);
-        ui.line(body, 0);
         timeline = ui.column();
-        ui.add(body, timeline, 4);
+        switch (ui.style.timeline()) {
+            case "hidden" -> ui.add(body, timeline, 4);
+            case "below" -> {
+                ui.add(body, timeline, 4);
+                ui.line(body, 0);
+                ui.add(body, axis, 0);
+            }
+            default -> {
+                ui.add(body, axis, 0);
+                ui.line(body, 0);
+                ui.add(body, timeline, 4);
+            }
+        }
         renderTimeline();
     }
 
@@ -2538,11 +2550,17 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
                 settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
         boolean lime = ui.colors == app.luohui.core.PaperColors.LIME;
-        boolean custom = CustomAppearance.read(getFilesDir().toPath()) != null;
+        boolean custom = ui.style.colors() != null;
         ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance),
                 ui.quietButton(lime || custom ? "外观跟随系统" : "使用黄绿色主题", () -> {
-                    if (changeLimeAppearance(!lime && !custom)) render(true);
+                    if (changeLimeAppearance(!lime && !custom, false)) render(true);
                 })), SPACING_SMALL);
+        if (lime || !InterfaceStyle.DEFAULT.equals(ui.style)) {
+            ui.add(body, ui.quietButton("恢复默认外观", () -> {
+                if (changeLimeAppearance(false, true)) render(true);
+                else toast("暂时无法保存外观。");
+            }), SPACING_SMALL);
+        }
         ui.add(body, sourceSection, SPACING_LARGE);
         ui.add(body, rulesSection, SPACING_LARGE);
         ui.add(body, devicesSection, SPACING_LARGE);
@@ -2969,6 +2987,7 @@ public final class MainActivity extends Activity {
     }
 
     private void intake(LinearLayout body) {
+        intakeExampleOptions = null;
         var turns = intakeConversation.turns();
         var preview = intakePreview;
         if (turns.isEmpty()) {
@@ -3048,7 +3067,16 @@ public final class MainActivity extends Activity {
                 super.onMeasure(width, height);
             }
         };
-        for (var example : IntakeExamples.COMPOSER) {
+        intakeExampleOptions = examples;
+        refreshIntakeExamples();
+        return examples;
+    }
+
+    private void refreshIntakeExamples() {
+        var examples = intakeExampleOptions;
+        if (examples == null) return;
+        examples.removeAllViews();
+        for (var example : IntakeExamples.composer(intakeUseModel && !model.configuration().url().isEmpty())) {
             var params = new LinearLayout.LayoutParams(-2, -2);
             params.topMargin = ui.dp(4);
             examples.addView(ui.button(example.label(), false, () -> {
@@ -3058,7 +3086,6 @@ public final class MainActivity extends Activity {
                 }
             }), params);
         }
-        return examples;
     }
 
     private void addIntakeAction(LinearLayout body, Button button, int top) {
@@ -3131,6 +3158,7 @@ public final class MainActivity extends Activity {
             }
             intakeUseModel = checked;
             send.setText(checked ? "发送" : "处理");
+            refreshIntakeExamples();
         });
         ui.marginButton(controls, useModel);
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
@@ -3151,7 +3179,7 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable text) {}
         });
         enabled.run();
-        return centeredColumn(outer, DETAIL_WIDTH);
+        return centeredColumn(outer, ui.style.readingWidth(DETAIL_WIDTH));
     }
 
     private void fillIntake(String text) {
@@ -3253,13 +3281,17 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        boolean appearanceRequest = CustomAppearance.requested(phrase);
-        if (!appearanceRequest && openLocalIntakeAction(phrase, null, () -> {
+        if (!remote && CustomAppearance.requested(phrase)) {
+            intakeReply("开启 Agent 后，可以在这里调整外观。", model.configuration().url().isEmpty()
+                    ? List.of(new IntakeAction("配置模型", () -> openIntakeModelSettings(true))) : List.of());
+            return;
+        }
+        if (openLocalIntakeAction(phrase, null, () -> {
             render(true);
             followIntakeEnd();
         })) return;
         try {
-            var proposal = appearanceRequest ? prepareAppearance(phrase, remote) : prepareInstruction(phrase, null, null, remote);
+            var proposal = prepareInstruction(phrase, null, null, remote);
             if (!remote) {
                 var present = proposal.call();
                 render(true);
@@ -3312,10 +3344,6 @@ public final class MainActivity extends Activity {
             catch (android.database.sqlite.SQLiteException unavailable) { intakeReply("这段内容暂时无法保存，可以重试。", List.of()); }
             return true;
         }
-        if (IntakeExamples.limeAppearanceRequest(phrase)) {
-            intakeReply(changeLimeAppearance(true) ? "已换成黄绿色主题。" : "暂时无法保存配色。", List.of());
-            return true;
-        }
         return false;
     }
 
@@ -3361,8 +3389,9 @@ public final class MainActivity extends Activity {
         intakeReply(message, buttons);
     }
 
-    private boolean changeLimeAppearance(boolean enabled) {
-        try { CustomAppearance.clear(getFilesDir().toPath()); }
+    private boolean changeLimeAppearance(boolean enabled, boolean resetStyle) {
+        var style = resetStyle ? InterfaceStyle.DEFAULT : InterfaceStyle.read(getFilesDir().toPath()).withColors(null);
+        try { style.save(getFilesDir().toPath()); }
         catch (java.io.IOException unavailable) { return false; }
         getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("lime", enabled).apply();
         ui = new Paper(this);
@@ -3370,7 +3399,7 @@ public final class MainActivity extends Activity {
     }
 
     private CustomAppearance currentAppearance() {
-        var saved = CustomAppearance.read(getFilesDir().toPath());
+        var saved = InterfaceStyle.read(getFilesDir().toPath()).colors();
         return saved == null ? CustomAppearance.from(ui.colors) : saved;
     }
 
@@ -3390,8 +3419,9 @@ public final class MainActivity extends Activity {
         ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
             try {
-                CustomAppearance.parse(fields.get(0).getText().toString(), fields.get(1).getText().toString(),
-                        fields.get(2).getText().toString()).save(getFilesDir().toPath());
+                var colors = CustomAppearance.parse(fields.get(0).getText().toString(), fields.get(1).getText().toString(),
+                        fields.get(2).getText().toString());
+                InterfaceStyle.read(getFilesDir().toPath()).withColors(colors).save(getFilesDir().toPath());
                 dialog.dismiss();
                 ui = new Paper(this);
                 render(true);
@@ -3403,27 +3433,35 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private java.util.concurrent.Callable<Runnable> prepareAppearance(String phrase, boolean remote) {
-        var current = currentAppearance();
-        var resolved = current.resolve(phrase);
-        var config = model.configuration();
-        return () -> {
-            var colors = resolved != null || !remote ? resolved : model.appearance(config, current, phrase);
-            return () -> {
-                if (colors == null) {
-                    intakeReply("可以直接指定底色、主色和辅色，比如「主色改成 #D82E43」。", List.of(
-                            new IntakeAction("自定义配色", this::editAppearance)));
-                    return;
-                }
-                try {
-                    colors.save(getFilesDir().toPath());
-                    ui = new Paper(this);
-                    intakeReply("配色已换好。", List.of());
-                } catch (java.io.IOException unavailable) {
-                    intakeReply("暂时无法保存配色。", List.of());
-                }
-            };
-        };
+    private void previewAppearance(InterfaceStyle.Change change) {
+        if (!change.changed()) {
+            intakeReply("外观和当前设置相同。", List.of());
+            return;
+        }
+        long request = intakeGeneration;
+        intakeReply(change.preview(), List.of(new IntakeAction("预览并应用外观", () -> {
+            if (request != intakeGeneration || !intakePage()) return;
+            var form = dialogContent();
+            var sample = new AppearancePreview(this, change.after(), Paper.basePalette(this));
+            form.addView(sample, new LinearLayout.LayoutParams(-1, ui.dp(148)));
+            var dialog = new AlertDialog.Builder(this).setTitle("外观预览").setView(form)
+                    .setNegativeButton("取消", null).setPositiveButton("应用外观", (window, which) -> {
+                        if (request != intakeGeneration || !intakePage()) return;
+                        var path = getFilesDir().toPath();
+                        try {
+                            if (!InterfaceStyle.read(path).equals(change.before())) {
+                                intakeReply("外观设置已变化。重新发送这条要求即可生成新预览。", List.of());
+                                return;
+                            }
+                            change.after().save(path);
+                            ui = new Paper(this);
+                            intakeReply("外观已更新。", List.of());
+                        } catch (java.io.IOException unavailable) {
+                            toast("暂时无法保存外观，可以重试。");
+                        }
+                    }).show();
+            ui.styleSettingsDialog(dialog);
+        })));
     }
 
     private void showIntakeError(Exception failure) {
@@ -5188,7 +5226,9 @@ public final class MainActivity extends Activity {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.action() instanceof UcasLecturePortal.Request request && intakePage()) {
+        if (plan.action() instanceof InterfaceStyle.Change change && intakePage()) {
+            previewAppearance(change);
+        } else if (plan.action() instanceof UcasLecturePortal.Request request && intakePage()) {
             IntakeAction next = plan.query() != null ? new IntakeAction("查看事项结果", () -> showAgenda(plan))
                     : plan.hasRuleChanges() ? new IntakeAction("查看规则预览", () -> confirmPlan(plan)) : null;
             readCampusLectures(request, false, next);
@@ -6343,7 +6383,7 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setTextColor(ui.colors.ink());
         input.setHintTextColor(ui.colors.muted());
-        input.setTextSize(BODY_SIZE);
+        input.setTextSize(ui.style.font(BODY_SIZE));
         input.setHint(hint);
         input.setText(initial);
         input.setSingleLine(lines == 1);

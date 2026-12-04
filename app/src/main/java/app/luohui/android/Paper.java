@@ -1,7 +1,7 @@
 package app.luohui.android;
 
 import app.luohui.core.PaperColors;
-import app.luohui.core.CustomAppearance;
+import app.luohui.core.InterfaceStyle;
 import app.luohui.core.Timeline;
 import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.VisualMetrics;
@@ -42,15 +42,20 @@ final class Paper {
 
     private final Context context;
     final PaperColors.Palette colors;
+    final InterfaceStyle style;
     private final ColorStateList touch;
 
     Paper(Context context) {
         this.context = context;
-        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        var custom = CustomAppearance.read(context.getFilesDir().toPath());
-        colors = custom != null ? custom.palette() : context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("lime", false)
-                ? PaperColors.LIME : mode == Configuration.UI_MODE_NIGHT_YES ? PaperColors.DARK : PaperColors.LIGHT;
+        style = InterfaceStyle.read(context.getFilesDir().toPath());
+        colors = style.palette(basePalette(context));
         touch = ColorStateList.valueOf(Color.argb(22, Color.red(colors.accent()), Color.green(colors.accent()), Color.blue(colors.accent())));
+    }
+
+    static PaperColors.Palette basePalette(Context context) {
+        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("lime", false)
+                ? PaperColors.LIME : mode == Configuration.UI_MODE_NIGHT_YES ? PaperColors.DARK : PaperColors.LIGHT;
     }
 
     int dp(float value) {
@@ -137,7 +142,7 @@ final class Paper {
 
     private TextView styleText(TextView text, CharSequence value, int size, int color, boolean bold) {
         text.setText(value);
-        text.setTextSize(size);
+        text.setTextSize(style.font(size));
         text.setTextColor(color);
         text.setTypeface(bold ? EMPHASIS : REGULAR);
         text.setLineSpacing(dp(2), 1.0f);
@@ -180,7 +185,7 @@ final class Paper {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(SECTION_SIZE);
+        button.setTextSize(this.style.font(SECTION_SIZE));
         button.setTypeface(MEDIUM);
         button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
                 new int[]{colors.muted(), primary ? colors.onAccent() : colors.ink()}));
@@ -388,7 +393,7 @@ final class Paper {
 
     void reveal(View view, int offset) {
         settle(view);
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        if (!style.motion() || !ValueAnimator.areAnimatorsEnabled()) return;
         view.setAlpha(.8f);
         view.setTranslationY(dp(offset));
         view.animate().alpha(1).translationY(0).setDuration(MOTION_MILLIS)
@@ -404,21 +409,23 @@ final class Paper {
     LinearLayout panel(int color) {
         LinearLayout view = column();
         view.setBackground(shape(color, colors.edge(), CARD_RADIUS));
-        view.setPadding(dp(SPACING_LARGE), dp(SPACING_MEDIUM), dp(SPACING_LARGE), dp(SPACING_MEDIUM));
+        int side = dp(style.gap(SPACING_LARGE));
+        int vertical = dp(style.gap(SPACING_MEDIUM));
+        view.setPadding(side, vertical, side, vertical);
         return view;
     }
 
     GradientDrawable shape(int fill, int stroke, int radius) {
         GradientDrawable background = new GradientDrawable();
         background.setColor(fill);
-        background.setCornerRadius(dp(radius));
+        background.setCornerRadius(dp(style.radius(radius)));
         if (stroke != fill) background.setStroke(dp(1), stroke);
         return background;
     }
 
     void add(LinearLayout parent, View child, int top) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(top);
+        params.topMargin = dp(style.gap(top));
         parent.addView(child, params);
     }
 

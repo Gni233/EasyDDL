@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.PaperColors;
 import app.luohui.core.CustomAppearance;
+import app.luohui.core.InterfaceStyle;
 
 import java.awt.Dialog;
 import java.awt.Frame;
@@ -51,7 +52,7 @@ enum DesktopAppearance {
             } catch (AtomicMoveNotSupportedException unavailable) {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
             }
-            CustomAppearance.clear(directory);
+            InterfaceStyle.read(directory).withColors(null).save(directory);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -61,11 +62,6 @@ enum DesktopAppearance {
         if (this == LIME) return PaperColors.LIME;
         boolean dark = this == DARK || this == SYSTEM && systemUsesDarkApps();
         return dark ? PaperColors.DARK : PaperColors.LIGHT;
-    }
-
-    PaperColors.Palette palette(Path directory) {
-        var custom = CustomAppearance.read(directory);
-        return custom == null ? palette() : custom.palette();
     }
 
     static void installWindowTheme(PaperColors.Palette palette) {
