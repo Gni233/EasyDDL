@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dwmapi.h>
 #include <jawt.h>
 #include <jawt_md.h>
 #include <stdint.h>
@@ -27,6 +28,24 @@ JNIEXPORT jlong JNICALL Java_app_luohui_windows_AssignmentHost_nativeWindow(JNIE
 
     awt.FreeDrawingSurface(surface);
     return (jlong)(intptr_t)window;
+}
+
+JNIEXPORT void JNICALL Java_app_luohui_windows_AssignmentHost_nativeStyleCaption(JNIEnv *environment, jclass type,
+        jlong handle, jboolean dark, jint background, jint foreground)
+{
+    (void)environment;
+    (void)type;
+    HWND window = GetAncestor((HWND)(intptr_t)handle, GA_ROOT);
+    DWORD process = 0;
+    if (window == NULL || !GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId()
+            || (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return;
+
+    BOOL immersive = dark == JNI_TRUE;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive, sizeof(immersive));
+    COLORREF caption = dark ? RGB(background >> 16, background >> 8, background) : DWMWA_COLOR_DEFAULT;
+    COLORREF ink = dark ? RGB(foreground >> 16, foreground >> 8, foreground) : DWMWA_COLOR_DEFAULT;
+    DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
 }
 
 // The shell owns its windows. All writes below target the card in our own process.

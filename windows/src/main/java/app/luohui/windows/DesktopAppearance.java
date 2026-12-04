@@ -2,6 +2,13 @@ package app.luohui.windows;
 
 import app.luohui.core.PaperColors;
 
+import java.awt.Dialog;
+import java.awt.Frame;
+import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
+import java.awt.Window;
+import java.awt.event.AWTEventListener;
+import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -15,6 +22,10 @@ enum DesktopAppearance {
     SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色");
 
     private static final String FILE = "appearance.preference";
+    private static final AWTEventListener WINDOW_FRAME = event -> {
+        if (event instanceof WindowEvent window && window.getID() == WindowEvent.WINDOW_OPENED) styleWindow(window.getWindow());
+    };
+    private static PaperColors.Palette windowPalette;
     private final String label;
 
     DesktopAppearance(String label) { this.label = label; }
@@ -47,6 +58,22 @@ enum DesktopAppearance {
     PaperColors.Palette palette() {
         boolean dark = this == DARK || this == SYSTEM && systemUsesDarkApps();
         return dark ? PaperColors.DARK : PaperColors.LIGHT;
+    }
+
+    static void installWindowTheme(PaperColors.Palette palette) {
+        if (GraphicsEnvironment.isHeadless()) return;
+        boolean watching = windowPalette != null;
+        windowPalette = palette;
+        if (!watching) {
+            Toolkit.getDefaultToolkit().addAWTEventListener(WINDOW_FRAME, java.awt.AWTEvent.WINDOW_EVENT_MASK);
+        }
+        for (var window : Window.getWindows()) styleWindow(window);
+    }
+
+    private static void styleWindow(Window window) {
+        if (!(window instanceof Frame || window instanceof Dialog)
+                || Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"))) return;
+        AssignmentHost.styleCaption(window, windowPalette == PaperColors.DARK, windowPalette.surface(), windowPalette.ink());
     }
 
     private static boolean systemUsesDarkApps() {

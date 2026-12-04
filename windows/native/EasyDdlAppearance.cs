@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 internal static class EasyDdlAppearance
@@ -14,6 +15,10 @@ internal static class EasyDdlAppearance
     private static readonly Color Hover = Gray(Dark ? 0x2b : 0xed);
     private static readonly Color Pressed = Gray(Dark ? 0x33 : 0xea);
     private static readonly Color FocusInk = Dark ? Color.FromArgb(0xaa, 0xc4, 0xff) : Color.FromArgb(0x1e, 0x4f, 0xd3);
+    private const int ImmersiveMode = 20, CaptionColor = 35, CaptionText = 36;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     private static Color Gray(int shade) { return Color.FromArgb(shade, shade, shade); }
 
@@ -22,6 +27,19 @@ internal static class EasyDdlAppearance
         window.BackColor = Surface;
         window.ForeColor = Ink;
         Style(window.Controls);
+        window.HandleCreated += delegate { StyleCaption(window); };
+        if (window.IsHandleCreated) StyleCaption(window);
+    }
+
+    private static void StyleCaption(Form window)
+    {
+        if (!Dark || SystemInformation.HighContrast || window.FormBorderStyle == FormBorderStyle.None) return;
+        int immersive = 1;
+        int background = ColorTranslator.ToWin32(Surface);
+        int foreground = ColorTranslator.ToWin32(Ink);
+        DwmSetWindowAttribute(window.Handle, ImmersiveMode, ref immersive, sizeof(int));
+        DwmSetWindowAttribute(window.Handle, CaptionColor, ref background, sizeof(int));
+        DwmSetWindowAttribute(window.Handle, CaptionText, ref foreground, sizeof(int));
     }
 
     internal static Button ToolbarButton(string title) { return new RoundedButton { Text = title }; }

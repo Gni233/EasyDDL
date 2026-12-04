@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.145'
+$version = '0.5.147'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -180,7 +180,7 @@ try {
     $hostArguments = @('/nologo', '/LD', '/O2', '/MT', ('/Fo' + (Join-Path $work 'AssignmentHost.obj')),
         ('/Fe' + (Join-Path $appDir 'EasyDdlAssignmentHost.dll'))) +
         @($hostIncludes | ForEach-Object { '/I' + $_ }) +
-        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), 'user32.lib', '/link',
+        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), 'user32.lib', 'dwmapi.lib', '/link',
             ('/IMPLIB:' + (Join-Path $work 'AssignmentHost.lib'))) +
         @($hostLibraries | ForEach-Object { '/LIBPATH:' + $_ })
     & $nativeCompiler @hostArguments

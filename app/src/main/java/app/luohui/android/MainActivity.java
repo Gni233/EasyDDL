@@ -65,6 +65,7 @@ import app.luohui.core.ItemRules;
 import app.luohui.core.CourseRoster;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -187,13 +188,12 @@ public final class MainActivity extends Activity {
     private List<HomeworkDates.Date> visibleDeadlines = List.of();
     private Paper.DeadlineCard detailDeadlineCard;
     private FrameLayout dateStrip;
-    private HorizontalScrollView dateScroll;
+    private TimelineScrollView dateScroll;
     private View dateTail;
     private Timeline.Layout dateLayout;
-    private Button todayShortcut;
-    private int todayAxisX = -1;
+    private int todayCellLeft = -1;
     private Map<LocalDate, Integer> dateBranchRightEdges = Map.of();
-    private Timeline.Rows dateRows;
+    private ValueAnimator dateHeightAnimation;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
     private Map<String, String> openCourseActions = Map.of();
@@ -433,7 +433,9 @@ public final class MainActivity extends Activity {
         }
     };
     private final Runnable dateRowsRefresh = () -> {
-        if (dateLayout != null && dateScroll != null) updateDateRows(dateScroll.getScrollX(), dateScroll.getWidth(), true);
+        if (dateLayout != null && dateScroll != null && !dateScroll.touching()) {
+            updateDateRows(dateScroll.getScrollX(), dateScroll.getWidth(), true);
+        }
     };
     private final List<Runnable> courseAnswerUpdates = new ArrayList<>();
     private boolean firstCourseEmpty;
@@ -691,7 +693,7 @@ public final class MainActivity extends Activity {
         if (deviceSync != null) deviceSync.unsubscribe(syncChanges);
         courses.unobserve(courseStateChanged);
         main.removeCallbacks(courseAnswersChanged);
-        main.removeCallbacks(dateRowsRefresh);
+        holdDateHeight();
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         executor.shutdown();
@@ -871,8 +873,7 @@ public final class MainActivity extends Activity {
         restoreScroll = -1;
         pendingAxisPosition = null;
         dateScroll = null;
-        todayShortcut = null;
-        todayAxisX = -1;
+        todayCellLeft = -1;
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
         if (!reading || entry.id() != expandedDraftArchive || !entry.done() && !entry.submitted()) expandedDraftArchive = -1;
@@ -900,8 +901,7 @@ public final class MainActivity extends Activity {
         dateTail = null;
         dateLayout = null;
         dateBranchRightEdges = Map.of();
-        dateRows = null;
-        main.removeCallbacks(dateRowsRefresh);
+        holdDateHeight();
 
         LinearLayout masthead = ui.row();
         masthead.setBackgroundColor(home ? ui.colors.paper() : ui.colors.surface());
@@ -923,14 +923,13 @@ public final class MainActivity extends Activity {
             }
             addQueryReturn(masthead);
         } else if (settingsOpen) {
-            masthead.addView(ui.button("返回", false, this::onBackPressed));
+            masthead.addView(ui.quietButton("返回", this::onBackPressed));
+            var heading = ui.text("设置", 18, ui.colors.ink(), true);
+            heading.setPaddingRelative(ui.dp(SPACING_SMALL), 0, 0, 0);
+            ui.heading(heading);
+            ui.weight(masthead, heading);
         } else if (home) {
             addInboxSearch(masthead);
-            todayShortcut = ui.tab("今天", false, this::returnAxisToToday);
-            todayShortcut.setContentDescription("回到今天");
-            todayShortcut.setTooltipText("回到今天");
-            todayShortcut.setVisibility(View.GONE);
-            ui.marginButton(masthead, todayShortcut);
             ui.marginButton(masthead, ui.quietButton("设置", this::openSettingsPage));
         }
         if (assignmentPane == null) {
@@ -960,7 +959,8 @@ public final class MainActivity extends Activity {
         var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if ((detailActions != null || intakeVisible || sourcesVisible) && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                if ((detailActions != null || intakeVisible || sourcesVisible || settingsOpen)
+                        && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
                     int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
                     int columnWidth = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
                     contents.getLayoutParams().width = columnWidth;
@@ -1302,22 +1302,21 @@ public final class MainActivity extends Activity {
         ui.add(body, summary, 0);
         LinearLayout axis = ui.row();
         axis.setPadding(0, ui.dp(3), 0, ui.dp(6));
-        dateScroll = new HorizontalScrollView(this) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if (dateTail != null) dateTail.getLayoutParams().width = dateLayout.tail(MeasureSpec.getSize(widthSpec), dateBranchRightEdges);
-                super.onMeasure(widthSpec, heightSpec);
-            }
-            @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-                super.onLayout(changed, left, top, right, bottom);
-                if (dateScroll == this && pendingAxisPosition != null) pendingAxisPosition.run();
-            }
-        };
+        dateScroll = new TimelineScrollView(this, this::todayScrollPosition, this::axisDayWidth, this::holdDateHeight,
+                this::scheduleDateRows, width -> {
+                    if (dateTail != null && dateLayout != null) dateTail.getLayoutParams().width = dateLayout.tail(width, dateBranchRightEdges);
+                }, () -> {
+                    if (pendingAxisPosition != null) pendingAxisPosition.run();
+                });
         dateScroll.setHorizontalScrollBarEnabled(false);
         dateScroll.setContentDescription("横向日期时间轴");
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (dateScroll != view || pendingAxisPosition != null) return;
             axisScroll = x;
-            if (x != oldX) scheduleDateRows();
+            if (x != oldX) {
+                holdDateHeight();
+                scheduleDateRows();
+            }
         });
         dateScroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) scheduleDateRows();
@@ -1548,7 +1547,7 @@ public final class MainActivity extends Activity {
         String[] names = new String[sources.length + 1];
         names[0] = "全部来源";
         for (int index = 0; index < sources.length; index++) names[index + 1] = sourceName(sources[index]);
-        new AlertDialog.Builder(this).setTitle("筛选来源")
+        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle("筛选来源")
                 .setSingleChoiceItems(names, source == null ? 0 : source.ordinal() + 1, (dialog, position) -> {
                     dialog.dismiss();
                     Intake.Source next = position == 0 ? null : sources[position - 1];
@@ -1557,7 +1556,7 @@ public final class MainActivity extends Activity {
                     axisScroll = -1;
                     itemLimit = 60;
                     render(true);
-                }).setNegativeButton("取消", null).show();
+                }).setNegativeButton("取消", null).show());
     }
 
     private void renderTimeline() {
@@ -1768,17 +1767,14 @@ public final class MainActivity extends Activity {
         boolean positionChanged = !newStrip && !days.equals(previousDays);
         var previousLayout = dateLayout;
         previousDays = days;
+        holdDateHeight();
         dateStrip.removeAllViews();
         dateTail = null;
         dateLayout = null;
-        todayAxisX = -1;
+        todayCellLeft = -1;
         dateBranchRightEdges = Map.of();
-        dateRows = null;
         pendingAxisPosition = null;
-        if (days.isEmpty()) {
-            updateTodayShortcut(0, 0);
-            return;
-        }
+        if (days.isEmpty()) return;
         int width = axisDayWidth();
         var layout = Timeline.layout(days, today, dayFilter == null ? today : dayFilter, width);
         int rowHeight = axisRowHeight();
@@ -1790,7 +1786,7 @@ public final class MainActivity extends Activity {
         int end = 0;
         for (Timeline.Slot slot : layout.slots()) {
             Timeline.Day day = slot.day();
-            if (day.date().equals(today)) todayAxisX = slot.left() + ui.dp(AXIS_DOT);
+            if (day.date().equals(today)) todayCellLeft = slot.left();
             int gap = slot.left() - end;
             if (gap > 0) addAxisView(new AxisGap(this, width, axisY), end, 0, gap, height);
             addAxisView(dateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
@@ -1815,7 +1811,7 @@ public final class MainActivity extends Activity {
             }
         }
         dateBranchRightEdges = Map.copyOf(branchRightEdges);
-        HorizontalScrollView view = dateScroll;
+        TimelineScrollView view = dateScroll;
         int widthHint = view.getWidth() > 0 ? view.getWidth() : getResources().getDisplayMetrics().widthPixels - ui.dp(36);
         int initialOffset = oldX < 0 ? layout.scrollStart(widthHint, dayFilter == null) : positionChanged
                 ? layout.scrollAfterChange(previousLayout, oldX, widthHint, dayFilter == null) : oldX;
@@ -1826,7 +1822,7 @@ public final class MainActivity extends Activity {
             if (dateScroll != view || dateLayout != layout || viewport <= 0 || dateStrip.getWidth() <= 0) return;
             int offset = oldX < 0 ? layout.scrollStart(viewport, dayFilter == null) : positionChanged
                     ? layout.scrollAfterChange(previousLayout, oldX, viewport, dayFilter == null) : oldX;
-            view.scrollTo(offset, 0);
+            view.position(offset);
             axisScroll = view.getScrollX();
             pendingAxisPosition = null;
             updateDateRows(axisScroll, viewport, false);
@@ -1850,74 +1846,59 @@ public final class MainActivity extends Activity {
 
     private void scheduleDateRows() {
         main.removeCallbacks(dateRowsRefresh);
-        main.postDelayed(dateRowsRefresh, 65);
+        if (dateScroll != null && !dateScroll.touching()) main.postDelayed(dateRowsRefresh, 160);
     }
 
-    private void updateDateRows(int offset, int width, boolean preserveAxis) {
-        if (width <= 0) return;
-        if (dateScroll.isLaidOut()) updateTodayShortcut(dateScroll.getScrollX(), dateScroll.getWidth());
-        var rows = dateLayout.visibleRows(offset, width, dateBranchRightEdges);
-        if (rows.equals(dateRows)) return;
-        int rowHeight = axisRowHeight();
-        int axisY = ui.dp(24 + rows.upperRows() * rowHeight);
-        int previousY = dateRows == null ? axisY : ui.dp(24 + dateRows.upperRows() * rowHeight);
-        dateRows = rows;
-        // The contents retain their shared X/Y coordinates. The horizontal viewport crops rows from offscreen dates.
-        dateStrip.setTranslationY(axisY - ui.dp(24 + dateLayout.upperRows() * rowHeight));
-        HorizontalScrollView view = dateScroll;
-        var size = view.getLayoutParams();
-        int height = ui.dp(48 + (rows.upperRows() + rows.lowerRows()) * rowHeight);
-        boolean resized = size.height != height;
-        if (resized) {
-            size.height = height;
-            view.setLayoutParams(size);
-        }
-        ScrollView page = scroll;
-        int pageY = page.getScrollY();
-        if (preserveAxis && pageY > 0 && axisY != previousY) {
-            if (!resized) {
-                page.scrollTo(0, pageY + axisY - previousY);
-                return;
-            }
-            view.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                @Override public void onLayoutChange(View child, int left, int top, int right, int bottom,
-                                                     int oldLeft, int oldTop, int oldRight, int oldBottom) {
-                    child.removeOnLayoutChangeListener(this);
-                    page.post(() -> {
-                        if (view == dateScroll && rows.equals(dateRows) && page.getScrollY() == pageY)
-                            page.scrollTo(0, pageY + axisY - previousY);
-                    });
-                }
-            });
-        }
+    private void holdDateHeight() {
+        main.removeCallbacks(dateRowsRefresh);
+        if (dateHeightAnimation == null) return;
+        dateHeightAnimation.cancel();
+        dateHeightAnimation = null;
     }
 
-    private void updateTodayShortcut(int offset, int visibleWidth) {
-        if (todayShortcut == null) return;
-        boolean outside = todayAxisX >= 0 && visibleWidth > 0
-                && (todayAxisX < offset || (long) todayAxisX >= (long) offset + visibleWidth);
-        todayShortcut.setVisibility(outside ? View.VISIBLE : View.GONE);
-    }
-
-    private void returnAxisToToday() {
+    private int todayScrollPosition() {
         var view = dateScroll;
-        var action = todayShortcut;
-        if (action == null || view == null || dateLayout == null || todayAxisX < 0 || view.getWidth() <= 0) return;
-        boolean keepFocus = action.hasFocus();
-        int width = view.getWidth();
-        view.scrollTo(Math.max(dateLayout.recentStart(), todayAxisX - width / 2), 0);
-        updateDateRows(view.getScrollX(), width, true);
-        if (keepFocus) view.requestFocus();
-        var page = scroll;
-        page.post(() -> {
-            if (view != dateScroll || page != scroll || dateRows == null) return;
-            int line = ui.dp(24 + dateRows.upperRows() * axisRowHeight());
-            var bounds = new android.graphics.Rect(0, line, 1, line + 1);
-            page.offsetDescendantRectToMyCoords(view, bounds);
-            if (bounds.top < page.getScrollY() || bounds.bottom > page.getScrollY() + page.getHeight()) {
-                page.scrollTo(0, bounds.top - page.getHeight() / 3);
-            }
+        if (view == null || dateLayout == null || todayCellLeft < 0 || view.getWidth() <= 0) return -1;
+        int centered = todayCellLeft + dateLayout.cellWidth() / 2 - view.getWidth() / 2;
+        return Math.min(view.maxPosition(), Math.max(dateLayout.recentStart(), centered));
+    }
+
+    private void updateDateRows(int offset, int width, boolean animate) {
+        if (width <= 0 || dateScroll == null || dateLayout == null) return;
+        var view = dateScroll;
+        var strip = dateStrip;
+        var rows = dateLayout.visibleRows(offset, width, dateBranchRightEdges);
+        int rowHeight = axisRowHeight();
+        int height = ui.dp(48 + (rows.upperRows() + rows.lowerRows()) * rowHeight);
+        // Reveal only the rows visible in the viewport while keeping the horizontal coordinates stable.
+        float translation = ui.dp((rows.upperRows() - dateLayout.upperRows()) * rowHeight);
+        int priorHeight = view.getLayoutParams().height;
+        float priorTranslation = strip.getTranslationY();
+        if (height == priorHeight && translation == priorTranslation) return;
+        holdDateHeight();
+        if (!animate || !view.isLaidOut() || !ValueAnimator.areAnimatorsEnabled()) {
+            applyDateHeight(view, strip, height, translation);
+            return;
+        }
+        var animation = ValueAnimator.ofFloat(0f, 1f);
+        dateHeightAnimation = animation;
+        animation.setDuration(MOTION_MILLIS);
+        animation.setInterpolator(elapsed -> (float) app.luohui.core.VisualMetrics.revealProgress(elapsed));
+        animation.addUpdateListener(frame -> {
+            if (view != dateScroll || strip != dateStrip) return;
+            float fraction = (float) frame.getAnimatedValue();
+            applyDateHeight(view, strip, Math.round(priorHeight + (height - priorHeight) * fraction),
+                    priorTranslation + (translation - priorTranslation) * fraction);
         });
+        animation.start();
+    }
+
+    private void applyDateHeight(TimelineScrollView view, FrameLayout strip, int height, float translation) {
+        strip.setTranslationY(translation);
+        var size = view.getLayoutParams();
+        if (size.height == height) return;
+        size.height = height;
+        view.setLayoutParams(size);
     }
 
     private void addAxisView(View view, int x, int y, int width, int height) {
@@ -2604,65 +2585,68 @@ public final class MainActivity extends Activity {
 
     private void settings(LinearLayout body) {
         var rule = preferences.rule();
-        var agenda = ui.panel(ui.colors.surface());
-        ui.add(agenda, ui.text("事项", 17, ui.colors.ink(), true), 0);
-        var agendaActions = ui.row();
-        agendaActions.addView(ui.button("导入文字或链接", false, () -> importDialog("", "")));
-        ui.marginButton(agendaActions, ui.button("按来源查看", false, this::showSourceFilter));
-        ui.add(agenda, agendaActions, 7);
-        ui.add(body, agenda, 11);
-        ui.add(body, ui.text("汇入状态", 19, ui.colors.ink(), true), 0);
+        var sourceSection = ui.column();
+        var rulesSection = ui.column();
+        var devicesSection = ui.column();
+        var modelsSection = ui.column();
+        ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
+                settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
+        ui.add(body, sourceSection, SPACING_LARGE);
+        ui.add(body, rulesSection, SPACING_LARGE);
+        ui.add(body, devicesSection, SPACING_LARGE);
+        ui.add(body, modelsSection, SPACING_LARGE);
+        ui.add(sourceSection, settingsHeading("通知与来源", 17), 0);
         if (deviceSync != null && SourceCoverage.recoveryAvailable(deviceSync.view().status())) {
             int missing = sourceRecoveryTargets().size();
-            if (missing > 0) ui.add(body, ui.button(SourceCoverage.recoveryLabel(missing), false, this::openSourceRecovery), 5);
+            if (missing > 0) ui.add(sourceSection, ui.button(SourceCoverage.recoveryLabel(missing), false, this::openSourceRecovery), 5);
         }
         LinearLayout capture = ui.panel(ui.colors.surface());
-        ui.add(capture, ui.text("系统通知采集", 17, ui.colors.accentText(), true), 0);
+        ui.add(capture, settingsHeading("系统通知采集", BODY_SIZE), 0);
         boolean configured = notificationSourcesConfigured(rule);
         boolean granted = listenerGranted();
         boolean enabled = preferences.capturing();
         boolean connected = NotificationCapture.isConnected();
         String captureState = notificationCoverageState(configured, granted, enabled, connected);
-        ui.add(capture, ui.text(captureState, 13, ui.colors.muted(), false), 4);
+        int captureTint = !configured || !enabled ? ui.colors.muted() : granted && connected ? ui.colors.green() : ui.colors.ochre();
+        ui.add(capture, ui.text(captureState, CAPTION_SIZE, captureTint, true), 4);
+        var notificationDetails = ui.column();
         for (Intake.Source source : List.of(Intake.Source.QQ, Intake.Source.WECHAT, Intake.Source.CHAOXING)) {
-            ui.add(capture, ui.text(source.label + " · " + notificationSourceCoverage(source, rule), 13, ui.colors.ink(), false), 4);
+            ui.add(notificationDetails, settingsHeading(source.label, SECTION_SIZE), SPACING_SMALL);
+            ui.add(notificationDetails, ui.text(notificationSourceCoverage(source, rule), CAPTION_SIZE, ui.colors.muted(), false), 3);
         }
-        LinearLayout captureButtons = ui.row();
+        LinearLayout captureButtons = ui.actionRow();
         if (configured && (!granted || !enabled || !connected)) {
             String activation = !granted ? "授权采集" : !enabled ? "开启采集" : "重新接入通知";
             captureButtons.addView(ui.button(activation, false, this::enableCapture));
         }
         if (configured && granted && enabled) {
-            ui.marginButton(captureButtons, ui.button("暂停采集", false, () -> {
+            captureButtons.addView(ui.quietButton("暂停采集", () -> {
                 preferences.setCapturing(false);
                 render(true);
             }));
         }
         if (captureButtons.getChildCount() > 0) ui.add(capture, captureButtons, 8);
-        ui.add(body, capture, 11);
-
-        LinearLayout course = ui.panel(ui.colors.surface());
-        ui.add(course, ui.text("课程平台", 17, ui.colors.ink(), true), 0);
+        addSettingsDisclosure(capture, "通知覆盖详情", notificationDetails);
+        ui.line(capture, SPACING_SMALL);
+        ui.add(capture, settingsHeading("课程平台", BODY_SIZE), SPACING_MEDIUM);
         for (Provider provider : COURSE_PLATFORMS) {
             boolean tracks = courses.tracksAssignments(rule, provider);
             var platform = ui.column();
-            var actions = ui.row();
-            ui.weight(actions, ui.text(provider.label, 14, ui.colors.ink(), true));
+            ui.add(platform, settingsHeading(provider.label, SECTION_SIZE), 0);
+            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), CAPTION_SIZE, ui.colors.muted(), false), 3);
             var open = ui.button(tracks ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
                     false, () -> openCourseCoverage(provider));
             open.setContentDescription(open.getText() + " · " + provider.label);
-            ui.marginButton(actions, open);
-            ui.add(platform, actions, 0);
-            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), 13, ui.colors.muted(), false), 3);
+            var actions = ui.actionRow(open);
             if (!tracks && CourseSync.rosterOnly(rule, provider)) {
-                ui.add(platform, ui.button("连接课程目录", false, () -> LinkRouter.connect(this, provider)), 5);
+                actions.addView(ui.quietButton("连接课程目录", () -> LinkRouter.connect(this, provider)));
             }
-            ui.add(course, platform, 8);
+            ui.add(platform, actions, 5);
+            ui.add(capture, platform, SPACING_SMALL);
         }
-        ui.add(body, course, 10);
-
-        LinearLayout web = ui.panel(ui.colors.surface());
-        ui.add(web, ui.text("网页汇入", 17, ui.colors.accentText(), true), 0);
+        ui.line(capture, SPACING_MEDIUM);
+        LinearLayout web = ui.column();
+        ui.add(web, settingsHeading("网页汇入", BODY_SIZE), 0);
         var feeds = preferences.webFeeds();
         var waiting = preferences.pendingWebsites();
         boolean webIncluded = rule.sources().contains(Intake.Source.IMPORT);
@@ -2670,77 +2654,139 @@ public final class MainActivity extends Activity {
         String webState = !activeFeeds && !webIncluded && (!feeds.isEmpty() || !waiting.isEmpty()) ? "网页汇入已暂停"
                 : feeds.isEmpty() ? waiting.isEmpty() ? "尚未添加网页源" : "等待网页接入"
                 : WebFeedJob.scheduled(this) ? "Android 在有网络时安排检查" : "等待安排网页检查";
-        ui.add(web, ui.text(webState, 13, ui.colors.muted(), false), 4);
+        ui.add(web, ui.text(webState, CAPTION_SIZE, ui.colors.muted(), false), 4);
+        var feedDetails = ui.column();
         for (String details : WebFeedJob.checks(this).describe(feeds, rule, Reminders::date)) {
-            ui.add(web, ui.text(details, 13, ui.colors.ink(), false), 5);
+            ui.add(feedDetails, ui.text(details, CAPTION_SIZE, ui.colors.muted(), false), 5);
         }
-        for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), 13, ui.colors.ink(), false), 5);
+        if (feedDetails.getChildCount() > 0) addSettingsDisclosure(web, "网页检查详情", feedDetails);
+        for (var site : waiting) ui.add(web, ui.text(site.summary(webIncluded, Reminders::date), CAPTION_SIZE, ui.colors.ink(), false), 5);
         if (preferences.calendarAddressPending()) ui.add(web, ui.text(InstructionPlan.CALENDAR_WAITING, 13, ui.colors.ink(), false), 5);
         var awaitingWeb = preferences.pendingWebAddresses();
         for (String line : PendingWebAddress.summaries(awaitingWeb)) ui.add(web, ui.text(line, 13, ui.colors.ink(), false), 5);
-        var webActions = ui.row();
+        var webActions = ui.actionRow();
         webActions.addView(ui.button("管理网页源", false, this::manageFeeds));
-        if (activeFeeds) ui.marginButton(webActions, ui.button("立即更新", false, this::requestFeedUpdate));
+        if (activeFeeds) webActions.addView(ui.quietButton("立即更新", this::requestFeedUpdate));
         ui.add(web, webActions, 8);
         if (!waiting.isEmpty()) ui.add(web, ui.button("待接入网页", false, this::managePendingWebsites), 5);
         if (preferences.calendarAddressPending()) ui.add(web, ui.button(InstructionPlan.CALENDAR_ADDRESS, false, () -> editSourceAddress(true)), 5);
         if (!awaitingWeb.isEmpty()) ui.add(web, ui.button(PendingWebAddress.FILL, false, () -> editSourceAddress(false)), 5);
-        ui.add(body, web, 10);
+        ui.add(capture, web, SPACING_MEDIUM);
+        applicationNoticeSettings(capture);
+        ui.add(sourceSection, capture, SPACING_SMALL);
 
+        ui.add(rulesSection, settingsHeading("规则与提醒", 17), 0);
         LinearLayout rules = ui.panel(ui.colors.surface());
-        ui.add(rules, ui.text("汇入规则", 17, ui.colors.accentText(), true), 0);
-        ui.add(rules, ui.text(ruleSummary(rule), 13, ui.colors.muted(), false), 4);
-        var ruleActions = ui.row();
-        ruleActions.addView(ui.button("编辑规则", false, this::editRule));
-        ui.add(rules, ruleActions, 7);
-        if (!rule.chatAdditions().isEmpty()) ui.add(rules, ui.button("停止一条群聊汇入", false, this::stopChatRule), 5);
-        ui.add(rules, ui.button(Reminders.enabled(this) ? "管理EasyDDL的提醒通知" : "允许EasyDDL发送提醒", false, this::requestReminderPermission), 5);
-        applicationNoticeSettings(body);
-        ui.add(body, rules, 10);
-
+        ui.add(rules, settingsHeading("汇入规则", BODY_SIZE), 0);
+        ui.add(rules, ui.text(ruleSummary(rule), CAPTION_SIZE, ui.colors.muted(), false), 4);
+        var ruleActions = ui.actionRow(ui.button("编辑规则", false, this::editRule));
+        if (!rule.chatAdditions().isEmpty()) ruleActions.addView(ui.quietButton("停止一条群聊汇入", this::stopChatRule));
+        ui.add(rules, ruleActions, SPACING_SMALL);
         if (!itemRules.rules().isEmpty()) {
-            var itemSettings = ui.panel(ui.colors.surface());
-            ui.add(itemSettings, ui.text("事项规则", 17, ui.colors.accentText(), true), 0);
-            ui.add(itemSettings, ui.text(itemRules.summary(), 13, ui.colors.muted(), false), 5);
-            ui.add(itemSettings, ui.button(ItemRules.REMOVE_ACTION, false, this::removeItemRule), 0);
-            ui.add(body, itemSettings, 10);
+            ui.line(rules, SPACING_SMALL);
+            ui.add(rules, settingsHeading("事项规则", BODY_SIZE), SPACING_MEDIUM);
+            ui.add(rules, ui.text(itemRules.summary(), CAPTION_SIZE, ui.colors.muted(), false), 4);
+            ui.add(rules, ui.actionRow(ui.quietButton(ItemRules.REMOVE_ACTION, this::removeItemRule)), 4);
         }
+        ui.line(rules, SPACING_SMALL);
+        ui.add(rules, settingsHeading("提醒通知", BODY_SIZE), SPACING_MEDIUM);
+        var reminder = Reminders.enabled(this) ? "管理EasyDDL的提醒通知" : "允许EasyDDL发送提醒";
+        ui.add(rules, ui.actionRow(ui.quietButton(reminder, this::requestReminderPermission)), 4);
+        ui.add(rulesSection, rules, SPACING_SMALL);
 
-        if (deviceSync != null) SyncSettings.add(this, ui, body, deviceSync);
+        ui.add(devicesSection, settingsHeading("设备与同步", 17), 0);
+        if (deviceSync != null) SyncSettings.add(this, ui, devicesSection, deviceSync);
+        var widget = ui.panel(ui.colors.surface());
+        ui.add(widget, settingsHeading(getString(R.string.deadline_widget_title), BODY_SIZE), 0);
+        ui.add(widget, ui.actionRow(ui.button(getString(DeadlineWidget.placed(this) ? R.string.deadline_widget_view_setup : R.string.deadline_widget_setup),
+                false, () -> DeadlineWidgetSetup.show(this, ui))), 4);
+        ui.add(devicesSection, widget, SPACING_SMALL);
 
+        ui.add(modelsSection, settingsHeading("模型", 17), 0);
         LinearLayout provider = ui.panel(ui.colors.surface());
         ModelClient.Configuration config = model.configuration();
-        ui.add(provider, ui.text("模型", 17, ui.colors.accentText(), true), 0);
-        ui.add(provider, ui.text(config.url().isEmpty() ? "连接模型后可生成汇入规则，并从已核对的通知学习。" :
-                config.model() + " · 已保存 " + preferences.homeworkPatterns().count() + " 条通知规则", 13, ui.colors.muted(), false), 4);
-        var modelOptions = ui.row();
-        modelOptions.addView(ui.button("配置兼容模型", false, this::configureModel));
-        ui.marginButton(modelOptions, ui.button(ModelUsage.LABEL, false, this::showModelUsage));
-        ui.add(provider, modelOptions, 7);
-        ui.add(body, provider, 10);
+        ui.add(provider, settingsHeading(config.url().isEmpty() ? "尚未配置模型" : config.model(), BODY_SIZE), 0);
+        if (!config.url().isEmpty()) ui.add(provider, ui.text("已保存 " + preferences.homeworkPatterns().count() + " 条通知规则",
+                CAPTION_SIZE, ui.colors.muted(), false), 4);
+        ui.add(provider, ui.actionRow(ui.button("配置兼容模型", false, this::configureModel),
+                ui.quietButton(ModelUsage.LABEL, this::showModelUsage)), SPACING_SMALL);
+        ui.add(modelsSection, provider, SPACING_SMALL);
 
-        var widget = ui.panel(ui.colors.surface());
-        ui.add(widget, ui.text(getString(R.string.deadline_widget_title), 17, ui.colors.accentText(), true), 0);
-        ui.add(widget, ui.button(getString(DeadlineWidget.placed(this) ? R.string.deadline_widget_view_setup : R.string.deadline_widget_setup),
-                false, () -> DeadlineWidgetSetup.show(this)), 5);
-        ui.add(body, widget, 10);
-
-        LinearLayout samples = ui.panel(ui.colors.rail());
-        ui.add(samples, ui.text("示例数据", 17, ui.colors.accentText(), true), 0);
-        LinearLayout controls = ui.row();
-        controls.addView(ui.button("体验示例", false, this::loadDemo));
-        ui.marginButton(controls, ui.button("清除示例", false, () -> {
+        ui.add(body, settingsHeading("工具与示例", 17), SPACING_LARGE);
+        var tools = ui.panel(ui.colors.surface());
+        ui.add(tools, ui.actionRow(ui.quietButton("导入文字或链接", () -> importDialog("", "")),
+                ui.quietButton("按来源查看", this::showSourceFilter)), 0);
+        ui.line(tools, SPACING_SMALL);
+        ui.add(tools, settingsHeading("示例数据", BODY_SIZE), SPACING_MEDIUM);
+        ui.add(tools, ui.actionRow(ui.button("体验示例", false, this::loadDemo), ui.quietButton("清除示例", () -> {
             store.deleteDemo();
             toast("示例已清除");
-        }));
-        ui.add(samples, controls, 5);
-        ui.add(body, samples, 10);
-        ui.add(body, ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, 12, ui.colors.muted(), false), 14);
+        })), 5);
+        ui.add(body, tools, SPACING_SMALL);
+        var version = ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, CAPTION_SIZE, ui.colors.muted(), false);
+        version.setGravity(Gravity.CENTER_HORIZONTAL);
+        ui.add(body, version, SPACING_LARGE);
+    }
+
+    private TextView settingsHeading(String title, int size) {
+        var heading = ui.text(title, size, ui.colors.ink(), true);
+        ui.heading(heading);
+        return heading;
+    }
+
+    private Button settingsJump(String label, View section) {
+        return ui.quietButton(label, () -> {
+            if (!settingsOpen || scroll == null || !section.isShown()) return;
+            var bounds = new Rect();
+            section.getDrawingRect(bounds);
+            scroll.offsetDescendantRectToMyCoords(section, bounds);
+            scroll.smoothScrollTo(0, Math.max(0, bounds.top - ui.dp(SPACING_SMALL)));
+        });
+    }
+
+    private void addSettingsDisclosure(LinearLayout parent, String label, LinearLayout details) {
+        details.setVisibility(View.GONE);
+        var button = ui.quietButton(label, view -> {
+            boolean open = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(open ? View.VISIBLE : View.GONE);
+            view.setSelected(open);
+            ui.disclosure((Button) view, open);
+        });
+        ui.disclosure(button, false);
+        ui.add(parent, ui.actionRow(button), 4);
+        ui.add(parent, details, 0);
     }
 
     private void showModelUsage() {
-        new AlertDialog.Builder(this).setTitle(ModelUsage.LABEL).setMessage(model.usage().describe())
-                .setPositiveButton("关闭", null).show();
+        var content = dialogContent();
+        var usage = model.usage();
+        ui.add(content, ui.text("仅统计本机收到的模型响应。", CAPTION_SIZE, ui.colors.muted(), false), 0);
+        addUsagePeriod(content, "今天", usage.today());
+        addUsagePeriod(content, "近 7 天", usage.week());
+        if (usage.latest() != null || usage.week().measured() > 0 || usage.week().unreported() > 0) {
+            var latest = usage.latest();
+            addUsagePeriod(content, "最近一次", new ModelUsage.Summary(latest, latest == null ? 0 : 1, latest == null ? 1 : 0));
+        }
+        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle(ModelUsage.LABEL).setView(scrollDialog(content))
+                .setPositiveButton("关闭", null).show());
+    }
+
+    private void addUsagePeriod(LinearLayout content, String period, ModelUsage.Summary usage) {
+        ui.line(content, SPACING_MEDIUM);
+        ui.add(content, settingsHeading(period, SECTION_SIZE), SPACING_SMALL);
+        var format = java.text.NumberFormat.getIntegerInstance();
+        if (usage.measured() > 0) {
+            var tokens = usage.tokens();
+            var total = ui.text(format.format(tokens.total()) + " Token", DEADLINE_TIME_SIZE, ui.colors.ink(), true);
+            total.setFontFeatureSettings("tnum");
+            ui.add(content, total, 3);
+            ui.add(content, ui.text("输入 " + format.format(tokens.input()) + " · 输出 " + format.format(tokens.output()),
+                    CAPTION_SIZE, ui.colors.muted(), false), 2);
+        } else if (usage.unreported() == 0) {
+            ui.add(content, ui.text("暂无模型响应", CAPTION_SIZE, ui.colors.muted(), false), 4);
+        }
+        if (usage.unreported() > 0) ui.add(content, ui.text(format.format(usage.unreported()) + " 次响应未提供用量",
+                CAPTION_SIZE, ui.colors.muted(), false), 4);
     }
 
     private static String notificationCoverageState(boolean configured, boolean granted, boolean enabled, boolean connected) {
@@ -3590,16 +3636,19 @@ public final class MainActivity extends Activity {
     private void applicationNoticeSettings(LinearLayout body) {
         var bindings = preferences.appNotices().values();
         if (bindings.isEmpty()) return;
-        var card = ui.panel(ui.colors.surface());
-        ui.add(card, ui.text("应用通知", 17, ui.colors.accentText(), true), 0);
+        ui.line(body, SPACING_MEDIUM);
+        ui.add(body, settingsHeading("应用通知", BODY_SIZE), SPACING_MEDIUM);
         for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label))
                 .collect(java.util.stream.Collectors.toList())) {
-            ui.add(card, ui.text(binding.label() + " · " + binding.scope().summary(), 13, ui.colors.muted(), false), 6);
+            ui.add(body, settingsHeading(binding.label(), SECTION_SIZE), SPACING_SMALL);
+            ui.add(body, ui.text(binding.scope().summary(), CAPTION_SIZE, ui.colors.muted(), false), 3);
+            var controls = ui.actionRow();
             if (preferences.appNoticeMissingBody(binding.identity())) {
-                ui.add(card, ui.text(APP_BODY_MISSING, 13, ui.colors.muted(), false), 3);
-                ui.add(card, ui.button("导入原文", false, () -> importDialog("", binding.label())), 3);
+                ui.add(body, ui.text(APP_BODY_MISSING, CAPTION_SIZE, ui.colors.muted(), false), 3);
+                controls.addView(ui.button("导入原文", false, () -> importDialog("", binding.label())));
             }
-            ui.add(card, ui.button("停止汇入「" + binding.label() + "」", false, () -> new AlertDialog.Builder(this)
+            controls.addView(ui.quietButton("停止汇入「" + binding.label() + "」", () -> {
+                var confirmation = new AlertDialog.Builder(this)
                     .setTitle("停止汇入「" + binding.label() + "」").setNegativeButton("取消", null)
                     .setPositiveButton("停止汇入", (dialog, which) -> {
                         try {
@@ -3607,9 +3656,11 @@ public final class MainActivity extends Activity {
                             else Reminders.schedule(this);
                             render(true);
                         } catch (Exception unavailable) { toast(instructionError(unavailable)); }
-                    }).show()), 3);
+                    }).show();
+                ui.styleSettingsDialog(confirmation);
+            }));
+            ui.add(body, controls, 3);
         }
-        ui.add(body, card, 10);
     }
 
     private boolean openLocalIntakeAction(String text, AgendaSelection.Ref scope, Runnable beforeOpen) {
@@ -5382,9 +5433,9 @@ public final class MainActivity extends Activity {
         var targets = ChatGroups.stopTargets(current);
         if (targets.isEmpty()) return;
         var labels = targets.stream().map(ChatGroups.StopTarget::summary).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("停止一条群聊汇入").setItems(labels, (dialog, which) ->
+        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle("停止一条群聊汇入").setItems(labels, (dialog, which) ->
                 confirmPlan(InstructionPlan.intakeOnly(preferences.ruleSnapshot(), ModelRules.Draft.stopping(current, targets.get(which)), "")))
-                .setNegativeButton("取消", null).show();
+                .setNegativeButton("取消", null).show());
     }
 
     private String previewIntake(ModelRules.Draft draft, IntakeConnections.Setup initial) {
@@ -5413,10 +5464,10 @@ public final class MainActivity extends Activity {
         var choices = before.items().removableActions(before.applications());
         if (choices.isEmpty()) return;
         String[] labels = choices.stream().map(ItemRules.ActionRemoval::label).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle(ItemRules.REMOVE_ACTION)
+        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle(ItemRules.REMOVE_ACTION)
                 .setItems(labels, (dialog, index) -> confirmPlan(new InstructionPlan(before, null, "",
                         before.items().remove(choices.get(index)))))
-                .setNegativeButton("取消", null).show();
+                .setNegativeButton("取消", null).show());
     }
 
     private void confirmPlan(InstructionPlan plan, IntakeProbe.Sample sample) {
@@ -5669,13 +5720,14 @@ public final class MainActivity extends Activity {
     private void showSourceAddress(InstructionPlan.Snapshot snapshot, PendingWebAddress.Entry selected) {
         boolean calendar = selected == null;
         var content = dialogContent();
-        var input = field(calendar ? "日历提供的 HTTPS 地址" : "网页或 RSS 源的 HTTPS 地址", "", 1);
+        var input = field("https://", "", 1);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        ui.add(content, input, 0);
-        if (!calendar) ui.add(content, ui.text(selected.scope().summary(), 13, ui.colors.ink(), false), 6);
-        var dialog = new AlertDialog.Builder(this).setTitle(calendar ? InstructionPlan.CALENDAR_ADDRESS : PendingWebAddress.FILL).setView(content)
+        ui.formField(content, calendar ? "日历地址" : "网页或 RSS 地址", input, 0);
+        if (!calendar) ui.add(content, ui.text(selected.scope().summary(), CAPTION_SIZE, ui.colors.muted(), false), SPACING_SMALL);
+        var dialog = new AlertDialog.Builder(this).setTitle(calendar ? InstructionPlan.CALENDAR_ADDRESS : PendingWebAddress.FILL).setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton(calendar ? "接入日历" : "接入网页", null).create();
         dialog.show();
+        ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 var plan = calendar ? InstructionPlan.resumeCalendar(input.getText().toString(), snapshot)
@@ -5691,12 +5743,17 @@ public final class MainActivity extends Activity {
         var urls = preferences.webFeeds();
         var content = dialogContent();
         var input = field("每行一个 HTTPS 网页或日历地址", String.join("\n", urls), 4);
-        ui.add(content, input, 0);
+        ui.formField(content, "网页与日历地址", input, 0);
         var lines = WebFeedJob.checks(this).describe(urls, preferences.rule(), Reminders::date);
-        if (!lines.isEmpty()) ui.add(content, ui.text(String.join("\n", lines), 13, ui.colors.muted(), false), 8);
+        if (!lines.isEmpty()) {
+            var checks = ui.column();
+            ui.add(checks, ui.text(String.join("\n", lines), CAPTION_SIZE, ui.colors.muted(), false), 0);
+            addSettingsDisclosure(content, "网页检查详情", checks);
+        }
         var dialog = new AlertDialog.Builder(this).setTitle("网页汇入").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setNeutralButton("立即更新", (popup, which) -> requestFeedUpdate())
                 .setPositiveButton("保存并更新", null).show();
+        ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 var feeds = FeedReader.addresses(input.getText().toString());
@@ -5730,33 +5787,36 @@ public final class MainActivity extends Activity {
         var content = dialogContent();
         var dialog = new AlertDialog.Builder(this).setTitle("待接入网页").setNegativeButton("关闭", null).create();
         for (var site : waiting) {
+            if (content.getChildCount() > 0) ui.line(content, SPACING_MEDIUM);
             var source = ui.column();
             ui.add(source, ui.text(site.summary(enabled, Reminders::date), 14, ui.colors.ink(), true), 0);
             ui.add(source, ui.text(FeedChecks.label(site.candidate().address()), 12, ui.colors.muted(), false), 3);
-            var actions = ui.row();
+            var actions = ui.actionRow();
             actions.addView(ui.button(PendingWebsites.CORRECT_ADDRESS, true, () -> {
                 dialog.dismiss();
                 correctPendingWebsite(site);
             }));
-            if (enabled) ui.marginButton(actions, ui.button("重试", false, () -> editPendingWebsite(dialog, site.id(), true)));
-            ui.marginButton(actions, ui.button("移除", false, () -> editPendingWebsite(dialog, site.id(), false)));
+            if (enabled) actions.addView(ui.quietButton("重试", () -> editPendingWebsite(dialog, site.id(), true)));
+            actions.addView(ui.quietButton("移除", () -> editPendingWebsite(dialog, site.id(), false)));
             ui.add(source, actions, 4);
             ui.add(content, source, 10);
         }
         dialog.setView(scrollDialog(content));
         dialog.show();
+        ui.styleSettingsDialog(dialog);
     }
 
     private void correctPendingWebsite(PendingWebsites.Pending site) {
         var candidate = site.candidate();
         var content = dialogContent();
         ui.add(content, ui.text(candidate.publisher() + " · " + candidate.scope().summary(), 14, ui.colors.ink(), true), 0);
-        ui.add(content, ui.text("公开官网或栏目的 HTTPS 地址", 13, ui.colors.muted(), false), 8);
         var input = field("https://", candidate.address(), 1);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setSelectAllOnFocus(true);
-        ui.add(content, input, 4);
+        ui.formField(content, "公开官网或栏目的 HTTPS 地址", input, SPACING_MEDIUM);
         var dialog = new AlertDialog.Builder(this).setTitle(PendingWebsites.CORRECT_ADDRESS).setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
+        ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
                 var plan = InstructionPlan.correctWebsiteAddress(input.getText().toString(), preferences.ruleSnapshot(), site.id());
@@ -5789,37 +5849,41 @@ public final class MainActivity extends Activity {
         Intake.Rule current = preferences.rule();
         LinearLayout content = dialogContent();
         if (!current.scopes().isEmpty()) ui.add(content, ui.text("修改来源、类别或关键词后，会统一收录范围。各来源的排除词继续生效。", 12, ui.colors.muted(), false), 0);
-        ui.add(content, ui.text("自动采集来源", 13, ui.colors.accentText(), true), 0);
+        ui.add(content, settingsHeading("自动采集来源", SECTION_SIZE), SPACING_SMALL);
         List<CheckBox> sourceChecks = new ArrayList<>();
         var standardSources = List.copyOf(Intake.Source.standard());
         for (Intake.Source source : standardSources) {
             CheckBox check = check(sourceName(source), current.sources().contains(source));
             sourceChecks.add(check);
-            ui.add(content, check, 1);
         }
-        ui.add(content, ui.text("自动收录类型", 13, ui.colors.accentText(), true), 8);
+        addSettingsChoices(content, sourceChecks);
+        ui.line(content, SPACING_SMALL);
+        ui.add(content, settingsHeading("自动收录类型", SECTION_SIZE), SPACING_MEDIUM);
         List<CheckBox> kindChecks = new ArrayList<>();
         for (Intake.Kind kind : KINDS) {
             CheckBox check = check(kind.label, current.kinds().contains(kind));
             kindChecks.add(check);
-            ui.add(content, check, 1);
         }
+        addSettingsChoices(content, kindChecks);
+        ui.line(content, SPACING_SMALL);
+        ui.add(content, settingsHeading("提醒", BODY_SIZE), SPACING_MEDIUM);
         EditText hours = field("提前小时数，0 表示关闭", Integer.toString(current.reminderHours()), 1);
         hours.setInputType(InputType.TYPE_CLASS_NUMBER);
-        ui.add(content, ui.text("截止提醒 · 提前小时数", 13, ui.colors.accentText(), true), 8);
-        ui.add(content, hours, 0);
-        ui.add(content, ui.text("关键词 · 任一匹配；留空表示不限", 13, ui.colors.accentText(), true), 8);
-        EditText keywords = field("例如：高数、项目协作", String.join("、", current.keywords()), 1);
-        ui.add(content, keywords, 0);
-        ui.add(content, ui.text("通用排除词 · 任一匹配即跳过", 13, ui.colors.accentText(), true), 8);
-        EditText excluded = field("例如：推广、拼团", String.join("、", current.excludedKeywords()), 1);
-        ui.add(content, excluded, 0);
+        ui.formField(content, "截止前的提醒小时数", hours, SPACING_SMALL);
+        ui.add(content, ui.text("填 0 关闭提前提醒。", CAPTION_SIZE, ui.colors.muted(), false), 4);
         CheckBox changed = check("确认改期后提醒", current.notifyChanges());
         ui.add(content, changed, 3);
+        ui.line(content, SPACING_SMALL);
+        ui.add(content, settingsHeading("关键词", BODY_SIZE), SPACING_MEDIUM);
+        EditText keywords = field("例如：高数、项目协作", String.join("、", current.keywords()), 1);
+        ui.formField(content, "收录词 · 留空时不限", keywords, SPACING_SMALL);
+        EditText excluded = field("例如：推广、拼团", String.join("、", current.excludedKeywords()), 1);
+        ui.formField(content, "通用排除词 · 任一匹配即跳过", excluded, SPACING_MEDIUM);
         CheckBox clearAdditions = check("清除追加的群聊范围", false);
         if (!current.chatAdditions().isEmpty()) ui.add(content, clearAdditions, 3);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑汇入规则").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).show();
+        ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int offset;
             try {
@@ -5849,6 +5913,21 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void addSettingsChoices(LinearLayout content, List<CheckBox> checks) {
+        var config = getResources().getConfiguration();
+        boolean twoColumns = config.screenWidthDp >= 360 && config.fontScale <= 1.2f;
+        if (!twoColumns) {
+            for (var choice : checks) ui.add(content, choice, 0);
+            return;
+        }
+        for (int index = 0; index < checks.size(); index += 2) {
+            var row = ui.row();
+            ui.weight(row, checks.get(index));
+            ui.weight(row, index + 1 < checks.size() ? checks.get(index + 1) : new View(this));
+            ui.add(content, row, 0);
+        }
+    }
+
     private void configureModel() { showModelSettings(null); }
 
     private void showModelSettings(Runnable returnToDraft) {
@@ -5860,32 +5939,42 @@ public final class MainActivity extends Activity {
         String keyHint = "API Key（如服务端需要）";
         EditText key = field(model.usesSavedKey(config.url()) ? "此地址已有 API Key" : keyHint, "", 1);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        ui.add(content, url, 0);
-        ui.add(content, name, 5);
-        ui.add(content, key, 5);
-        ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", 12, ui.colors.muted(), false), 6);
-        var state = ui.text(ModelConnection.TEST_HINT, 13, ui.colors.muted(), false);
+        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        key.setSaveEnabled(false);
+        ui.formField(content, "接口地址", url, 0);
+        ui.formField(content, "模型名称", name, SPACING_MEDIUM);
+        ui.formField(content, "API Key", key, SPACING_MEDIUM);
+        ui.add(content, ui.text("支持 Chat Completions 接口。更换接口地址时请重新填写 API Key。", CAPTION_SIZE, ui.colors.muted(), false), SPACING_SMALL);
+        var state = ui.text(ModelConnection.TEST_HINT, CAPTION_SIZE, ui.colors.muted(), false);
+        state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         var test = ui.button(ModelConnection.TEST, false, (View.OnClickListener) null);
-        var discover = ui.button("获取模型列表", false, (View.OnClickListener) null);
-        var actions = ui.row();
-        actions.addView(discover);
-        ui.marginButton(actions, test);
-        ui.add(content, actions, 6);
-        ui.add(content, state, 3);
+        var discover = ui.quietButton("获取模型列表", (View.OnClickListener) null);
+        ui.line(content, SPACING_LARGE);
+        ui.add(content, ui.actionRow(test, discover), SPACING_SMALL);
+        var status = ui.panel(ui.colors.rail());
+        status.setBackground(ui.shape(ui.colors.rail(), ui.colors.rail(), BUTTON_RADIUS));
+        ui.add(status, state, 0);
+        ui.add(content, status, 4);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("配置模型").setView(scrollDialog(content)).setNegativeButton("取消", null)
-                .setNeutralButton("清除配置", (popup, which) -> {
+                .setNeutralButton("清除配置", null).setPositiveButton("保存", null).show();
+        ui.styleSettingsDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> ui.styleSettingsDialog(new AlertDialog.Builder(this)
+                .setTitle("清除模型配置？").setMessage("会移除本机保存的接口地址、模型名称和 API Key。")
+                .setNegativeButton("取消", null).setPositiveButton("清除", (prompt, which) -> {
                     model.clear();
+                    dialog.dismiss();
                     render(true);
-                }).setPositiveButton("保存", null).show();
+                }).show()));
         var running = new Future<?>[1];
         dialog.setOnDismissListener(ignored -> {
             if (running[0] != null) running[0].cancel(true);
+            key.getText().clear();
             if (returnToDraft != null && !isFinishing() && !isDestroyed()) returnToDraft.run();
         });
         var reset = new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                state.setText(ModelConnection.TEST_HINT);
+                setModelStatus(state, ModelConnection.TEST_HINT, ui.colors.muted());
                 if (text == url.getText()) key.setHint(model.usesSavedKey(text.toString()) ? "此地址已有 API Key" : keyHint);
             }
             @Override public void afterTextChanged(android.text.Editable text) {}
@@ -5898,10 +5987,11 @@ public final class MainActivity extends Activity {
             var fields = List.of(url, name, key, discover, test, dialog.getButton(AlertDialog.BUTTON_POSITIVE),
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL));
             fields.forEach(field -> field.setEnabled(false));
-            state.setText(listModels ? "正在获取模型列表…" : ModelConnection.TESTING);
+            setModelStatus(state, listModels ? "正在获取模型列表…" : ModelConnection.TESTING, ui.colors.ink());
             running[0] = executor.submit(() -> {
                 List<String> models = List.of();
                 String result;
+                boolean success;
                 try {
                     if (listModels) {
                         models = model.listModels(address, typed);
@@ -5910,25 +6000,28 @@ public final class MainActivity extends Activity {
                         model.testConnection(address, identifier, typed);
                         result = ModelConnection.READY;
                     }
+                    success = true;
                 } catch (Exception invalid) {
                     result = invalid instanceof ModelConnection.Failure || invalid instanceof IllegalArgumentException ? invalid.getMessage()
                             : listModels ? "无法获取模型列表，请检查模型设置。" : "无法完成连接测试，请检查模型设置。";
+                    success = false;
                 }
                 var available = models;
                 String message = result;
+                boolean passed = success;
                 runOnUiThread(() -> {
                     if (!dialog.isShowing() || isDestroyed()) return;
                     running[0] = null;
                     fields.forEach(field -> field.setEnabled(true));
                     if (!address.contentEquals(url.getText()) || !identifier.contentEquals(name.getText())
                             || !typed.contentEquals(key.getText())) return;
-                    state.setText(message);
+                    setModelStatus(state, message, passed ? ui.colors.green() : ui.colors.urgentText());
                     if (!available.isEmpty()) {
-                        new AlertDialog.Builder(this).setTitle("选择模型")
+                        ui.styleSettingsDialog(new AlertDialog.Builder(this).setTitle("选择模型")
                                 .setSingleChoiceItems(available.toArray(new String[0]), available.indexOf(identifier), (picker, index) -> {
                                     name.setText(available.get(index));
                                     picker.dismiss();
-                                }).setNegativeButton("取消", null).show();
+                                }).setNegativeButton("取消", null).show());
                     }
                 });
             });
@@ -5942,9 +6035,14 @@ public final class MainActivity extends Activity {
                 render(true);
                 toast("模型配置已保存");
             } catch (Exception invalid) {
-                state.setText(invalid instanceof IllegalArgumentException ? invalid.getMessage() : "无法保存 API Key。");
+                setModelStatus(state, invalid instanceof IllegalArgumentException ? invalid.getMessage() : "无法保存 API Key。", ui.colors.urgentText());
             }
         });
+    }
+
+    private void setModelStatus(TextView state, String message, int color) {
+        state.setTextColor(color);
+        state.setText(message);
     }
 
     private void importDialog(String shared, String subject) {
@@ -5957,11 +6055,14 @@ public final class MainActivity extends Activity {
         var adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names);
         categoryPicker.setAdapter(adapter);
         categoryPicker.setContentDescription("事项类型");
-        ui.add(content, raw, 0);
-        ui.add(content, origin, 5);
-        ui.add(content, categoryPicker, 5);
+        ui.formField(content, "原文或链接", raw, 0);
+        ui.formField(content, "来源标题（选填）", origin, SPACING_MEDIUM);
+        ui.add(content, settingsHeading("事项类型", SECTION_SIZE), SPACING_MEDIUM);
+        categoryPicker.setMinimumHeight(ui.dp(48));
+        ui.add(content, categoryPicker, 3);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导入信息").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("收录", null).show();
+        ui.styleSettingsDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             int position = categoryPicker.getSelectedItemPosition();
             Intake.Kind chosen = position <= 0 ? null : KINDS[position - 1];

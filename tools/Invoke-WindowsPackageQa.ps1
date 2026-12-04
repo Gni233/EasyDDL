@@ -16,7 +16,7 @@ param(
     [Parameter(Mandatory)] [string] $QaRoot,
     [Parameter(Mandatory)] [scriptblock] $Run,
     [string] $PortableZip,
-    [ValidateSet('Manifest', 'Launcher', 'Bridge', 'CourseScripts')] [string[]] $Payload = @(),
+    [ValidateSet('Manifest', 'Launcher', 'Bridge', 'AssignmentHost', 'CourseScripts')] [string[]] $Payload = @(),
     [switch] $KeepStaging
 )
 
@@ -86,6 +86,7 @@ $optionalNames = @{
     Manifest = 'AppxManifest.xml'
     Launcher = 'app/Luohui.cfg'
     Bridge = 'LuohuiBridge.exe'
+    AssignmentHost = 'EasyDdlAssignmentHost.dll'
     CourseScripts = @('chaoxing-assignments.js', 'chaoxing-courses.js', 'chaoxing-work-detail.js', 'chaoxing-work-previews.js')
 }
 $requested = @($Payload | ForEach-Object { $optionalNames[$_] } | Select-Object -Unique)

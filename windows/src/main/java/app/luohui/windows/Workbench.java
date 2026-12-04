@@ -96,6 +96,7 @@ import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.Toolkit;
 import java.awt.TrayIcon;
+import java.awt.Window;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -197,15 +198,15 @@ public final class Workbench {
     private final JLabel status = label("", 12, MUTED, false);
     private final JLabel nearestDeadline = label("", 13, MUTED, false);
     private List<HomeworkDates.Date> visibleDeadlines = List.of();
-    private final JTextArea summary = wrapped("", SURFACE);
+    private final JTextArea summary = SettingsView.status("");
     private final JLabel learnedStatus = label("", 13, MUTED, false);
-    private final JTextArea notificationState = wrapped("系统通知已暂停", SURFACE);
-    private final JTextArea notificationReplayState = wrapped("", SURFACE);
+    private final JTextArea notificationState = SettingsView.status("系统通知已暂停");
+    private final JTextArea notificationReplayState = SettingsView.status("");
     private record NotificationRead(String scope, long at) {}
     private final Map<Source, NotificationRead> notificationReadAt = new EnumMap<>(Source.class);
     private final Map<String, NotificationRead> applicationReadAt = new HashMap<>();
-    private final JTextArea courseState = wrapped("", SURFACE);
-    private final JTextArea webState = wrapped("", SURFACE);
+    private final JTextArea courseState = SettingsView.status("");
+    private final JTextArea webState = SettingsView.status("");
     private final JButton pendingWebButton = button("待接入网页", false, event -> managePendingWebsites());
     private final JButton pendingCalendarButton = button(InstructionPlan.CALENDAR_ADDRESS, false, event -> editSourceAddress(true));
     private final JButton pendingWebAddressButton = button(PendingWebAddress.FILL, false, event -> editSourceAddress(false));
@@ -229,10 +230,12 @@ public final class Workbench {
     private final JPanel dateSlice = new JPanel(null);
     private final JPanel dateStrip = new JPanel(null) {
         @Override public boolean isOptimizedDrawingEnabled() { return false; }
+        @Override protected void paintChildren(Graphics graphics) {
+            super.paintChildren(graphics);
+            paintDatePulse(graphics);
+        }
     };
     private final JButton allDates = button("全部日期", false, event -> clearDate());
-    private final JPanel returnTodayDock = panel(PAPER);
-    private final JButton returnTodayButton = button("回到今天", false, event -> returnToToday());
     private JScrollPane dateScroll;
     private JPanel dateTail;
     private Timeline.Layout dateLayout;
@@ -242,8 +245,14 @@ public final class Workbench {
     private JButton todayNode;
     private LocalDate previousTimelineToday;
     private Timeline.Rows dateRows;
+    private final TimelineHeightMotion dateHeightMotion = new TimelineHeightMotion(this::applyDateHeight);
+    private Integer dateAxisTarget;
+    private int datePulseX = -1;
+    private boolean rapidDatePulse;
+    private long datePulseStart;
+    private final Timer datePulse = new Timer(15, event -> tickDatePulse());
     private final Timer dateRowsRefresh = new Timer(65, event -> {
-        if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition());
+        if (dateLayout != null) updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), axisPosition(), true);
     });
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
@@ -307,6 +316,9 @@ public final class Workbench {
     private TrayIcon tray;
     private TrayMenu trayMenu;
     private JDialog settingsWindow;
+    private SettingsView.Group settingsGroup = SettingsView.Group.GENERAL;
+    private SettingsView settingsView;
+    private JLabel modelSettingState;
     private SourceStatisticsWindow sourceStatisticsWindow;
     private JDialog connectionsWindow;
     private CourseRun courseRun;
@@ -529,24 +541,47 @@ public final class Workbench {
     }
 
     private void openSettings() {
+        openSettings(settingsGroup);
+    }
+
+    private void openSettings(SettingsView.Group group) {
         if (settingsWindow != null && settingsWindow.isDisplayable()) {
-            settingsWindow.setTitle("设置");
-            if (settingsWindow.getContentPane() instanceof JScrollPane scroll) scroll.getViewport().setViewPosition(new Point());
+            if (settingsGroup != group) settingsView.show(group);
             settingsWindow.toFront();
             return;
         }
         settingsWindow = new JDialog(frame, "设置");
         watchGitHubReturn(settingsWindow);
         settingsWindow.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        JPanel setup = column(PAPER);
-        setup.setBorder(BorderFactory.createEmptyBorder(23, 24, 23, 24));
-        add(setup, appearanceSettings(), 16);
-        add(setup, desktopCardSettings(), 16);
+        settingsView = createSettingsView();
+        settingsWindow.setContentPane(settingsView);
+        settingsWindow.setMinimumSize(new Dimension(480, 365));
+        var screen = frame.getGraphicsConfiguration().getBounds();
+        settingsWindow.setSize(Math.min(655, screen.width - 50), Math.min(695, screen.height - 80));
+        settingsWindow.setLocationRelativeTo(frame);
+        settingsWindow.setVisible(true);
+        settingsView.show(group);
+        updateNotificationReplayStatus();
+        updateChatStatuses();
+        updateCourseStatus();
+        updateWebStatus();
+    }
+
+    private SettingsView createSettingsView() {
+        var view = new SettingsView(group -> settingsGroup = group);
+        var general = view.group(SettingsView.Group.GENERAL);
+        var connections = view.group(SettingsView.Group.SOURCES);
+        var automation = view.group(SettingsView.Group.RULES);
+        var services = view.group(SettingsView.Group.SERVICES);
+        add(general, appearanceSettings(), SPACING_SMALL);
+        add(general, desktopCardSettings(), SPACING_SMALL);
         var agenda = settingsCard("事项");
-        var sources = row(SURFACE, FlowLayout.LEFT);
+        var sources = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         sources.add(label("按来源查看", 13, INK, false));
         var channels = Channel.values();
         var scope = new JComboBox<String>();
+        SettingsView.styleCombo(scope);
+        scope.getAccessibleContext().setAccessibleName("按来源查看事项");
         scope.addItem("全部来源");
         for (Channel value : channels) scope.addItem(value.label);
         scope.setSelectedIndex(channel == null ? 0 : channel.ordinal() + 1);
@@ -559,113 +594,124 @@ public final class Workbench {
         sources.add(scope);
         sources.add(button("导入文字或链接", false, event -> importText()));
         add(agenda, sources, 0);
-        add(setup, agenda, 16);
-        add(setup, label("汇入状态", 18, INK, true), 12);
-        add(setup, button("来源统计", false, event -> openSourceStatistics()), 8);
-        add(setup, deviceSync.sourceActions(), 0);
+        add(general, agenda, SPACING_SMALL);
+        var examples = settingsCard("示例数据");
+        var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        demo.add(button("载入示例", false, event -> sample()));
+        demo.add(button("清除示例", false, event -> clearSample()));
+        add(examples, demo, 0);
+        add(general, examples, SPACING_SMALL);
+        if (tray == null) add(general, quietButton("退出 EasyDDL", event -> requestExit()), SPACING_SMALL);
+        add(general, label("EasyDDL · Windows " + System.getProperty("luohui.version", "开发版"), CAPTION_SIZE, MUTED, false), 0);
+
+        var sourceOverview = settingsCard("汇入状态");
+        add(sourceOverview, button("来源统计", false, event -> openSourceStatistics()), SPACING_SMALL);
+        add(sourceOverview, deviceSync.sourceActions(), 0);
+        add(connections, sourceOverview, SPACING_SMALL);
         var notice = settingsCard("系统通知");
         add(notice, notificationState, 7);
         add(notice, notificationReplayState, 7);
         add(notice, notificationButton, 0);
-        add(setup, notice, 9);
-        addApplicationNoticeSettings(setup);
+        add(connections, notice, SPACING_SMALL);
+        addApplicationNoticeSettings(connections);
 
         chatPanels.clear();
         for (Channel chat : CHAT_SOURCES) {
             var card = settingsCard(chat.label + "群聊");
-            var text = wrapped("", SURFACE);
+            var text = SettingsView.status("");
             add(card, text, 7);
-            var actions = row(SURFACE, FlowLayout.LEFT);
+            var actions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
             var refresh = button("补收聊天历史", false, event -> requestChatHistory(chat));
             var open = button(chatOpenLabel(chat), false, event -> openChatClient(chat));
             actions.add(refresh);
             actions.add(open);
             actions.add(button("同步设置", false, event -> manageChat(chat)));
             add(card, actions, 0);
-            add(setup, card, 9);
+            add(connections, card, SPACING_SMALL);
             chatPanels.put(chat, new ChatPanel(text, refresh, open));
         }
 
         var course = settingsCard("课程平台");
         add(course, courseState, 7);
-        var courseActions = row(SURFACE, FlowLayout.LEFT);
+        var courseActions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         courseActions.add(button("打开课程平台", false, event -> openCourseWindow()));
         courseActions.add(courseSyncButton);
         courseActions.add(button("切换平台", false, event -> openChaoxing()));
         add(course, courseActions, 0);
-        add(setup, course, 9);
+        add(connections, course, SPACING_SMALL);
 
         var web = settingsCard("网页汇入");
         add(web, webState, 7);
-        var webActions = row(SURFACE, FlowLayout.LEFT);
-        webActions.add(button("管理网页源", false, event -> manageFeeds()));
+        var webActions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        webActions.add(button("管理网页源", false, event -> manageFeeds(settingsWindow)));
         webActions.add(button("立即更新", false, event -> refreshFeeds(true)));
         webActions.add(pendingWebButton);
         webActions.add(pendingCalendarButton);
         webActions.add(pendingWebAddressButton);
         add(web, webActions, 0);
-        add(setup, web, 14);
+        add(connections, web, 0);
 
         var rules = settingsCard("汇入规则");
         add(rules, summary, 8);
-        var intakeActions = row(SURFACE, FlowLayout.LEFT);
+        var intakeActions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         intakeActions.add(button("编辑规则", false, event -> editRule()));
         intakeActions.add(stopChatButton);
         add(rules, intakeActions, 0);
-        add(setup, rules, 9);
+        add(automation, rules, SPACING_SMALL);
         if (!inbox.itemRules().rules().isEmpty()) {
             var itemRules = settingsCard("事项规则");
-            var currentRules = wrapped(inbox.itemRules().summary(), SURFACE);
+            var currentRules = SettingsView.status(inbox.itemRules().summary());
             add(itemRules, currentRules, 6);
             add(itemRules, button(ItemRules.REMOVE_ACTION, false, event -> {
                 removeItemRule();
                 currentRules.setText(inbox.itemRules().summary());
                 itemRules.setVisible(!inbox.itemRules().rules().isEmpty());
             }), 0);
-            add(setup, itemRules, 9);
+            add(automation, itemRules, 0);
         }
 
         if (deviceSync.available()) {
             var devices = settingsCard("跨设备同步");
             add(devices, deviceSync.content(), 0);
-            add(setup, devices, 9);
+            add(services, devices, SPACING_SMALL);
         }
 
-        var toolsCard = settingsCard("模型与数据");
+        var toolsCard = settingsCard("模型");
+        modelSettingState = label("", CAPTION_SIZE, MUTED, false);
+        refreshModelSettingState();
+        add(toolsCard, modelSettingState, SPACING_SMALL);
         updateLearnedStatus();
-        add(toolsCard, learnedStatus, 8);
-        JPanel tools = row(SURFACE, FlowLayout.LEFT);
-        tools.add(button("配置模型", false, event -> configureModel()));
+        add(toolsCard, learnedStatus, SPACING_SMALL);
+        var tools = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        tools.add(button("配置模型", false, event -> configureModel(settingsWindow)));
         tools.add(button(ModelUsage.LABEL, false, event -> showModelUsage(settingsWindow)));
-        tools.add(button("载入示例", false, event -> sample()));
-        tools.add(button("清除示例", false, event -> clearSample()));
         add(toolsCard, tools, 0);
-        add(setup, toolsCard, 13);
-        if (tray == null) add(setup, button("退出 EasyDDL", false, event -> requestExit()), 8);
-        add(setup, label("EasyDDL · Windows " + System.getProperty("luohui.version", "开发版"), 11, MUTED, false), 0);
-        var viewport = new DetailViewport();
-        viewport.add(setup, BorderLayout.CENTER);
-        var scroll = scroll(viewport);
-        scroll.setBorder(null);
-        settingsWindow.setContentPane(scroll);
-        settingsWindow.setMinimumSize(new Dimension(480, 365));
-        var screen = frame.getGraphicsConfiguration().getBounds();
-        settingsWindow.setSize(Math.min(655, screen.width - 50), Math.min(695, screen.height - 80));
-        settingsWindow.setLocationRelativeTo(frame);
-        settingsWindow.setVisible(true);
-        updateNotificationReplayStatus();
-        updateChatStatuses();
-        updateCourseStatus();
-        updateWebStatus();
+        add(services, toolsCard, 0);
+        return view;
+    }
+
+    private void refreshModelSettingState() {
+        if (modelSettingState == null) return;
+        try {
+            var configuration = model.configuration();
+            modelSettingState.setText(configuration.configured() ? "已配置 · " + configuration.model() : "尚未配置模型");
+        } catch (IOException unavailable) {
+            modelSettingState.setText("无法读取模型设置");
+        }
+    }
+
+    private Window settingsOwner() {
+        return settingsWindow != null && settingsWindow.isShowing() && settingsWindow.isActive() ? settingsWindow : frame;
     }
 
     private JPanel appearanceSettings() {
         JPanel card = settingsCard("外观");
         var choice = new JComboBox<>(DesktopAppearance.values());
+        SettingsView.styleCombo(choice);
         choice.setSelectedItem(DesktopAppearance.read(inbox.directory()));
         choice.getAccessibleContext().setAccessibleName("配色");
         var message = label("", 12, MUTED, false);
-        var options = row(SURFACE, FlowLayout.LEFT);
+        var options = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         options.add(choice);
         options.add(message);
         add(card, options, 0);
@@ -684,7 +730,7 @@ public final class Workbench {
 
     private JPanel desktopCardSettings() {
         var card = settingsCard("桌面卡片");
-        var controls = row(SURFACE, FlowLayout.LEFT);
+        var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         desktopCardToggle = button("", false, event -> desktopDeadlineCard.toggle());
         desktopCardPin = new JCheckBox("尝试固定到桌面");
         desktopCardPin.setOpaque(false);
@@ -710,16 +756,17 @@ public final class Workbench {
         desktopCardState.setVisible(!message.isEmpty());
     }
 
-    private void showModelUsage(Component owner) {
-        JOptionPane.showMessageDialog(owner, model.usage().describe(), ModelUsage.LABEL, JOptionPane.PLAIN_MESSAGE);
+    private void showModelUsage(Window owner) {
+        var form = SettingsView.form();
+        var usage = wrapped(model.usage().describe(), SURFACE);
+        usage.setColumns(32);
+        usage.setFont(font(BODY_SIZE, false));
+        add(form, usage, 0);
+        SettingsView.dialog(owner, ModelUsage.LABEL, form, -1, "关闭");
     }
 
     private static JPanel settingsCard(String title) {
-        JPanel card = column(SURFACE);
-        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
-                BorderFactory.createEmptyBorder(13, 16, 14, 16)));
-        add(card, label(title, 15, INK, true), 7);
-        return card;
+        return SettingsView.card(title);
     }
 
     private record ChatPanel(JTextArea status, JButton refresh, JButton open) {}
@@ -741,10 +788,6 @@ public final class Workbench {
                 super.layoutContainer(target);
             }
         });
-        returnTodayDock.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
-        returnTodayDock.add(returnTodayButton);
-        returnTodayDock.setVisible(false);
-        top.add(returnTodayDock, BorderLayout.WEST);
         var context = column(PAPER);
         nearestDeadline.setVisible(false);
         add(context, nearestDeadline, 0);
@@ -795,21 +838,29 @@ public final class Workbench {
             java.awt.event.ActionListener todayAction = event -> returnToToday();
             dateScroll.registerKeyboardAction(todayAction, todayKey, axisFocused);
             dateScroll.registerKeyboardAction(todayAction, todayKey, axisChildFocused);
-            returnTodayButton.setToolTipText("回到今天（Alt+Home）");
         }
         dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
         dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
         dateRowsRefresh.setRepeats(false);
-        dateScroll.getHorizontalScrollBar().addAdjustmentListener(event -> dateRowsRefresh.restart());
+        dateScroll.getHorizontalScrollBar().addAdjustmentListener(new java.awt.event.AdjustmentListener() {
+            private int offset;
+            @Override public void adjustmentValueChanged(java.awt.event.AdjustmentEvent event) {
+                if (offset == event.getValue()) return;
+                offset = event.getValue();
+                dateRowsRefresh.restart();
+            }
+        });
         styleScrollPane(dateScroll);
-        installWheelNavigation(dateScroll, true);
+        installWheelNavigation(dateScroll, true, this::todayOffset, this::dateArrived);
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
         });
         dateScroll.getViewport().setBackground(PAPER);
-        dateScroll.getViewport().addChangeListener(event -> updateTodayControl());
         dateScroll.getViewport().addComponentListener(new ComponentAdapter() {
+            private int width;
             @Override public void componentResized(ComponentEvent event) {
+                if (width == dateScroll.getViewport().getWidth()) return;
+                width = dateScroll.getViewport().getWidth();
                 resizeTimelineTail();
                 dateRowsRefresh.restart();
             }
@@ -1053,7 +1104,7 @@ public final class Workbench {
             if (!frame.isDisplayable() || recoveredView != expectedRecovery || updateReview != expectedReview
                     || !java.util.Objects.equals(dayFilter, expectedDay) || channel != expectedChannel
                     || selected != expectedItem || !search.getText().equals(expectedSearch)) return;
-            if (dateLayout != null) updateDateRows(previous.axis().x, null);
+            if (dateLayout != null) updateDateRows(previous.axis().x, null, false);
             restoreViewport(dateScroll.getViewport(), previous.axis());
             restoreViewport((javax.swing.JViewport) list.getParent(), previous.list());
             restoreViewport((javax.swing.JViewport) details.getParent(), previous.detail());
@@ -1451,6 +1502,9 @@ public final class Workbench {
         dateLayout = null;
         dateBranchRightEdges = Map.of();
         dateRows = null;
+        dateHeightMotion.stop();
+        datePulse.stop();
+        datePulseX = -1;
         if (days.isEmpty()) {
             dateHeight = 70;
             dateSlice.setPreferredSize(new Dimension(0, 0));
@@ -1489,7 +1543,7 @@ public final class Workbench {
             dateBranchRightEdges = Map.copyOf(rightEdges);
             int viewport = dateViewportWidth();
             int initialOffset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll, viewport, dayFilter == null) : scroll;
-            updateDateRows(initialOffset, previousAxis);
+            updateDateRows(initialOffset, previousAxis, false);
             SwingUtilities.invokeLater(() -> {
                 if (dateLayout != layout) return;
                 resizeTimelineTail();
@@ -1497,42 +1551,36 @@ public final class Workbench {
                 int offset = positionChanged ? layout.scrollAfterChange(previousLayout, scroll,
                         dateScroll.getViewport().getWidth(), dayFilter == null) : scroll;
                 dateScroll.getHorizontalScrollBar().setValue(offset);
-                updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), previousAxis);
+                updateDateRows(dateScroll.getHorizontalScrollBar().getValue(), previousAxis, false);
                 if (previousAxis == null) alignDateAxis(null);
             });
         }
         dateStrip.revalidate();
         dateStrip.repaint();
         resizeTimeline();
-        updateTodayControl();
     }
 
-    private void updateTodayControl() {
-        var viewport = dateScroll.getViewport();
-        int width = viewport.getWidth();
-        int left = viewport.getViewPosition().x;
-        int dot = todayNode == null ? left : todayNode.getParent().getX() + DateCell.DOT_X;
-        boolean show = todayNode != null && width > 0 && (dot < left || dot >= (long) left + width);
-        if (returnTodayDock.isVisible() != show) returnTodayDock.setVisible(show);
+    private int todayOffset() {
+        if (todayNode == null || dateLayout == null || dateScroll.getViewport().getWidth() <= 0) return -1;
+        return Math.max(dateLayout.recentStart(), todayNode.getParent().getX() + DateCell.WIDTH / 2
+                - dateScroll.getViewport().getWidth() / 2);
     }
 
     private void returnToToday() {
-        int width = dateScroll.getViewport().getWidth();
-        if (todayNode == null || dateLayout == null || width <= 0) return;
+        int target = todayOffset();
+        if (target < 0) return;
         var focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
-        boolean focusOnAxis = focus == returnTodayButton || focus == dateScroll
+        boolean focusOnAxis = focus == dateScroll
                 || focus != null && SwingUtilities.isDescendingFrom(focus, dateScroll);
-        int dot = todayNode.getParent().getX() + DateCell.DOT_X;
         var previousAxis = axisPosition();
         var bar = dateScroll.getHorizontalScrollBar();
-        bar.setValue(Math.max(dateLayout.recentStart(), dot - width / 2));
-        updateDateRows(bar.getValue(), previousAxis);
-        updateTodayControl();
+        bar.setValue(target);
+        updateDateRows(bar.getValue(), previousAxis, true);
         if (focusOnAxis && (!todayNode.isEnabled() || !todayNode.requestFocusInWindow())) dateScroll.requestFocusInWindow();
     }
 
     private Integer axisPosition() {
-        return dateRows == null ? null : 24 + dateRows.upperRows() * DateCell.ROW - dateScroll.getVerticalScrollBar().getValue();
+        return dateRows == null ? null : 24 + dateHeightMotion.height().above() - dateScroll.getViewport().getViewPosition().y;
     }
 
     private int dateViewportWidth() {
@@ -1541,42 +1589,100 @@ public final class Workbench {
         return width > 0 ? width : frame.getWidth() - 32;
     }
 
-    private void updateDateRows(int offset, Integer previousAxis) {
+    private void updateDateRows(int offset, Integer previousAxis, boolean animate) {
         var rows = dateLayout.visibleRows(offset, dateViewportWidth(), dateBranchRightEdges);
         if (rows.equals(dateRows)) return;
         dateRows = rows;
-        dateHeight = 48 + (rows.upperRows() + rows.lowerRows()) * DateCell.ROW + 17;
-        resizeTimelineTail();
+        dateAxisTarget = previousAxis;
+        dateHeightMotion.moveTo(new TimelineHeightMotion.Height(rows.upperRows() * DateCell.ROW,
+                rows.lowerRows() * DateCell.ROW), animate && dateScroll.isShowing() && motionEnabled());
+    }
+
+    private void applyDateHeight(TimelineHeightMotion.Height height) {
+        if (dateLayout == null) return;
+        dateHeight = 65 + height.above() + height.below();
         resizeTimeline();
-        frame.validate();
-        alignDateAxis(previousAxis);
+        resizeTimelineTail();
+        alignDateAxis(dateAxisTarget);
     }
 
     private void alignDateAxis(Integer previousAxis) {
-        int axisY = 24 + dateRows.upperRows() * DateCell.ROW;
-        int target = previousAxis == null ? dateScroll.getViewport().getHeight() * 2 / 3 : previousAxis;
-        dateScroll.getVerticalScrollBar().setValue(Math.max(0, axisY - target));
+        var viewport = dateScroll.getViewport();
+        int axisY = 24 + dateHeightMotion.height().above();
+        int target = previousAxis == null ? viewport.getHeight() * 2 / 3 : previousAxis;
+        if (viewport.getHeight() > 0) restoreViewport(viewport, new Point(viewport.getViewPosition().x, Math.max(0, axisY - target)));
     }
 
     private void resizeTimeline() {
         int height = Math.min(dateHeight, Math.max(150, frame.getHeight() / 2));
-        if (dateScroll.getPreferredSize().height != height) dateScroll.setPreferredSize(new Dimension(0, height));
-        dateScroll.revalidate();
+        if (dateScroll.getPreferredSize().height != height) {
+            dateScroll.setPreferredSize(new Dimension(0, height));
+            dateAxis.revalidate();
+        }
     }
 
     private void resizeTimelineTail() {
         if (dateTail == null || dateRows == null) return;
         int width = dateLayout.tail(dateScroll.getViewport().getWidth(), dateBranchRightEdges);
         int height = dateTail.getHeight();
-        int hiddenAbove = (dateLayout.upperRows() - dateRows.upperRows()) * DateCell.ROW;
+        int hiddenAbove = dateLayout.upperRows() * DateCell.ROW - dateHeightMotion.height().above();
         dateTail.setSize(width, height);
         dateStrip.setBounds(0, -hiddenAbove, dateLayout.width() + width, height);
         var size = new Dimension(dateStrip.getWidth(), dateHeight - 17);
         if (!dateSlice.getPreferredSize().equals(size)) {
             dateSlice.setPreferredSize(size);
+            if (dateScroll.getViewport().getWidth() > 0) dateScroll.getViewport().setViewSize(size);
             dateSlice.revalidate();
         }
         dateSlice.repaint();
+    }
+
+    private void dateArrived(int offset, boolean rapid) {
+        int today = todayOffset();
+        if (today < 0 || !motionEnabled()) return;
+        int day = (int) Math.round((offset - today) / (double) DateCell.WIDTH);
+        int marker = todayNode.getParent().getX() + DateCell.DOT_X + day * DateCell.WIDTH;
+        if (marker < 0 || marker >= dateStrip.getWidth()) return;
+        repaintDatePulse();
+        datePulseX = marker;
+        rapidDatePulse = rapid;
+        datePulseStart = System.nanoTime();
+        datePulse.start();
+        repaintDatePulse();
+    }
+
+    private void tickDatePulse() {
+        repaintDatePulse();
+        if (datePulseProgress() < 1 && dateStrip.isShowing()) return;
+        datePulseX = -1;
+        datePulse.stop();
+    }
+
+    private double datePulseProgress() {
+        return Math.min(1, (System.nanoTime() - datePulseStart) / (rapidDatePulse ? 110_000_000.0 : 210_000_000.0));
+    }
+
+    private void repaintDatePulse() {
+        if (dateLayout == null || datePulseX < 0) return;
+        dateStrip.repaint(datePulseX - 20, 24 + dateLayout.upperRows() * DateCell.ROW - 20, 40, 40);
+    }
+
+    private void paintDatePulse(Graphics canvas) {
+        if (dateLayout == null || datePulseX < 0 || !motionEnabled()) return;
+        double progress = datePulseProgress();
+        if (progress >= 1) return;
+        int y = 24 + dateLayout.upperRows() * DateCell.ROW;
+        var graphics = (Graphics2D) canvas.create();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.setComposite(java.awt.AlphaComposite.SrcOver.derive((float) ((rapidDatePulse ? .34 : .24) * (1 - progress))));
+            graphics.setColor(ACCENT_TEXT);
+            if (rapidDatePulse) graphics.fillRoundRect(datePulseX - 8, y + 6, 16, 3, 3, 3);
+            else {
+                double radius = 5 + 7 * revealProgress(progress);
+                graphics.draw(new java.awt.geom.Ellipse2D.Double(datePulseX - radius, y - radius, 2 * radius, 2 * radius));
+            }
+        } finally { graphics.dispose(); }
     }
 
     private void addAxisView(Component view, int x, int y, int width, int height) {
@@ -2007,36 +2113,64 @@ public final class Workbench {
         }
         var files = brief.files();
         if (files.isEmpty()) return;
-        var heading = label("附件", 14, INK, true);
+        var heading = label("附件", SECTION_SIZE, INK, true);
         workSections.put(WorkBrief.Section.ATTACHMENTS, heading);
         var header = new JPanel(new BorderLayout());
         header.setOpaque(false);
         header.add(heading, BorderLayout.WEST);
-        header.add(label(files.size() + " 个文件", 12, MUTED, false), BorderLayout.EAST);
-        add(pane, header, 6);
+        header.add(label(files.size() + " 个文件", CAPTION_SIZE, MUTED, false), BorderLayout.EAST);
+        add(pane, header, SPACING_SMALL);
+        var attachments = new JPanel() {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, PAPER, EDGE);
+            }
+        };
+        attachments.setLayout(new javax.swing.BoxLayout(attachments, javax.swing.BoxLayout.Y_AXIS));
+        attachments.setOpaque(false);
+        attachments.setBorder(BorderFactory.createEmptyBorder(2, 1, 2, 1));
+        boolean first = true;
         for (var file : files) {
-            var card = new JPanel(new BorderLayout(8, 0));
-            card.setBackground(PAPER);
-            card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE, 1, true),
-                    BorderFactory.createEmptyBorder(7, 11, 7, 9)));
+            var card = new JPanel(new BorderLayout(SPACING_SMALL, 0));
+            card.setOpaque(false);
+            if (!first) {
+                var divider = new JPanel();
+                divider.setOpaque(false);
+                divider.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createEmptyBorder(0, SPACING_MEDIUM, 0, SPACING_MEDIUM),
+                        BorderFactory.createMatteBorder(1, 0, 0, 0, EDGE)));
+                divider.setPreferredSize(new Dimension(0, 1));
+                divider.setMaximumSize(new Dimension(Integer.MAX_VALUE, 1));
+                add(attachments, divider, 0);
+            }
+            first = false;
+            card.setBorder(BorderFactory.createEmptyBorder(SPACING_SMALL, SPACING_MEDIUM, SPACING_SMALL, SPACING_SMALL));
             var info = column(PAPER);
-            add(info, wrapped(file.name(), PAPER), file.metadata().isEmpty() ? 0 : 3);
-            if (!file.metadata().isEmpty()) add(info, label(file.metadata(), 11, MUTED, false), 0);
+            info.setOpaque(false);
+            var name = wrapped(file.name(), PAPER);
+            name.setOpaque(false);
+            add(info, name, file.metadata().isEmpty() ? 0 : 3);
+            if (!file.metadata().isEmpty()) add(info, label(file.metadata(), CAPTION_SIZE, MUTED, false), 0);
             card.add(info, BorderLayout.CENTER);
-            var actions = row(PAPER, FlowLayout.RIGHT);
+            var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+            actions.setOpaque(false);
             if (CourseMedia.previewable(file)) {
                 String address = file.embedId().isEmpty() ? file.href() : CourseMedia.preview(item.link(), file);
-                actions.add(button("预览", false, event -> inlineAssignment.preview(file.name(), address)));
+                var preview = courseMedia.action("预览", file.name(), event -> inlineAssignment.preview(file.name(), address));
+                actions.add(preview);
             }
             if (CourseMedia.downloadable(file)) {
-                var download = button("下载", false, event ->
+                var download = courseMedia.action("下载", file.name(), event ->
                         courseMedia.download((JButton) event.getSource(), item.link(), file));
-                download.getAccessibleContext().setAccessibleDescription(file.name());
                 actions.add(download);
             }
-            if (actions.getComponentCount() > 0) card.add(actions, BorderLayout.EAST);
-            add(pane, card, 5);
+            if (actions.getComponentCount() > 0) {
+                var controls = new JPanel(new java.awt.GridBagLayout());
+                controls.setOpaque(false);
+                controls.add(actions);
+                card.add(controls, BorderLayout.EAST);
+            }
+            add(attachments, card, 0);
         }
+        add(pane, attachments, SPACING_MEDIUM);
     }
 
     private static boolean missingWorkContent(Item item) {
@@ -3176,7 +3310,7 @@ public final class Workbench {
         var gaps = inbox.courseDeadlineGaps(provider.core(), System.currentTimeMillis());
         if (gaps.isEmpty()) {
             refreshSourceStatistics();
-            JOptionPane.showMessageDialog(frame, CourseDeadlineReview.CLEAR, CourseDeadlineReview.HEADING, JOptionPane.PLAIN_MESSAGE);
+            SettingsView.dialog(frame, CourseDeadlineReview.HEADING, SettingsView.status(CourseDeadlineReview.CLEAR), 0, "关闭");
             return;
         }
         chooseItem(CourseDeadlineReview.choices(gaps), provider.label + " · " + CourseDeadlineReview.HEADING,
@@ -3276,7 +3410,7 @@ public final class Workbench {
         if (query.shows(SourceCoverage.Target.NOTIFICATIONS)) {
             String checks = notificationReplayDetails(rule);
             addCoverage(body, "系统通知", notificationState.getText() + (checks.isEmpty() ? "" : "\n" + checks),
-                    "查看通知设置", this::openSettings);
+                    "查看通知设置", () -> openSettings(SettingsView.Group.SOURCES));
         }
         for (var chat : CHAT_SOURCES) {
             var target = chat == Channel.QQ ? SourceCoverage.Target.QQ : SourceCoverage.Target.WECHAT;
@@ -4113,19 +4247,11 @@ public final class Workbench {
             selected.accept(targets.choices().getFirst().target());
             return;
         }
-        var options = targets.choices().stream().map(choice -> choice.position() + ". " + agendaItemTitle(choice.target())
-                + caption.apply(choice.target())).toArray(String[]::new);
-        var list = new JList<>(options);
-        var renderer = new javax.swing.DefaultListCellRenderer();
-        renderer.putClientProperty("html.disable", true);
-        list.setCellRenderer(renderer);
-        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        list.setVisibleRowCount(Math.min(9, options.length));
-        while (ask(heading, scroll(list), "继续")) {
-            int index = list.getSelectedIndex();
-            if (index >= 0) { selected.accept(targets.choices().get(index).target()); return; }
-            error("请选择一条事项再继续。");
-        }
+        var options = targets.choices().stream().map(choice -> new AgendaChoiceView.Option(
+                choice.position() + ". " + agendaItemTitle(choice.target()),
+                caption.apply(choice.target()).replaceFirst("^\\s*·\\s*", "").strip())).toList();
+        int index = AgendaChoiceView.choose(settingsOwner(), heading, options);
+        if (index >= 0) selected.accept(targets.choices().get(index).target());
     }
 
     private String agendaItemTitle(AgendaReference.Item target) {
@@ -4134,7 +4260,10 @@ public final class Workbench {
     }
 
     private void confirmDeadline(DeadlineEdit.Target target, DeadlineEdit edit) {
-        if (!ask("确认校正截止时间", wrapped(target.preview(agendaItemTitle(target), edit, zone), PAPER), "应用")) return;
+        var preview = SettingsView.status(target.preview(agendaItemTitle(target), edit, zone));
+        preview.setFont(font(BODY_SIZE, false));
+        preview.setForeground(INK);
+        if (SettingsView.dialog(frame, "确认校正截止时间", preview, 1, "取消", "应用") != 1) return;
         try {
             if (!inbox.applyDeadline(target, edit)) { error(AgendaSelection.STALE); return; }
             long id = target.ref().id();
@@ -4160,15 +4289,15 @@ public final class Workbench {
         var discussed = discussedItem(inbox.recentlyDiscussed());
         String summary = memory.summary(previous, opened == null ? "" : title(opened),
                 discussed == null ? "" : inbox.discussion().summary(title(discussed)));
-        JTextArea text = area(summary, memory.isEmpty() ? 4 : 13);
-        text.setEditable(false);
+        var text = SettingsView.status(summary);
+        text.setFont(font(BODY_SIZE, false));
+        text.setForeground(INK);
         var choices = new ArrayList<String>();
         choices.add("完成");
         if (!memory.savedQueries().isEmpty()) choices.add(SavedAgendaQuery.LIST);
         if (!memory.notes().isEmpty()) choices.add("忘记一条");
         if (!memory.isEmpty() || previous != null || inbox.recentlyOpened() != null || inbox.recentlyDiscussed() != null) choices.add("清除记忆");
-        int choice = JOptionPane.showOptionDialog(frame, scroll(text), "汇入 · 记忆", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getFirst());
+        int choice = SettingsView.dialog(frame, "汇入 · 记忆", text, 0, choices.toArray(String[]::new));
         if (choice < 0) return;
         if (choices.get(choice).equals(SavedAgendaQuery.LIST)) showSavedQueries();
         else if (choices.get(choice).equals("忘记一条")) {
@@ -4178,14 +4307,17 @@ public final class Workbench {
             notes.setCellRenderer(renderer);
             notes.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
             var picker = scroll(notes);
-            picker.setPreferredSize(new Dimension(480, 168));
-            if (JOptionPane.showOptionDialog(frame, picker, "选择要忘记的长期记忆", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                    null, new String[]{"忘记", "取消"}, "取消") == 0 && notes.getSelectedValue() != null) {
+            picker.setPreferredSize(new Dimension(480, Math.min(168, 35 * memory.notes().size())));
+            if (SettingsView.dialog(frame, "选择要忘记的长期记忆", picker, 1, forget -> {
+                forget.setEnabled(false);
+                notes.addListSelectionListener(event -> forget.setEnabled(notes.getSelectedIndex() >= 0));
+            }, "取消", "忘记") == 1 && notes.getSelectedValue() != null) {
                 var change = new InstructionMemory.NoteEdit(true, notes.getSelectedValue());
                 try { apply(() -> status.setText(inbox.editInstructionMemory(change))); }
                 catch (IllegalArgumentException missing) { error(missing.getMessage()); }
             }
-        } else if (choices.get(choice).equals("清除记忆") && ask("清除记忆", InstructionMemory.CLEAR_PROMPT, "清除记忆")) {
+        } else if (choices.get(choice).equals("清除记忆") && SettingsView.dialog(frame, "清除记忆",
+                SettingsView.status(InstructionMemory.CLEAR_PROMPT), 0, "取消", "清除记忆") == 1) {
             apply(() -> {
                 inbox.clearInstructionMemory();
                 renderQueryReturn();
@@ -4607,9 +4739,15 @@ public final class Workbench {
         var current = inbox.rule();
         var targets = ChatGroups.stopTargets(current);
         if (targets.isEmpty()) return;
-        var choice = JOptionPane.showInputDialog(settingsWindow, "选择要停止的群聊范围。", "停止一条群聊汇入",
-                JOptionPane.PLAIN_MESSAGE, null, targets.toArray(), targets.getFirst());
-        if (choice instanceof ChatGroups.StopTarget target) {
+        var form = SettingsView.form();
+        var choices = new JComboBox<>(targets.toArray(ChatGroups.StopTarget[]::new));
+        SettingsView.styleCombo(choices);
+        var heading = label("选择要停止的群聊范围", SECTION_SIZE, INK, true);
+        heading.setLabelFor(choices);
+        add(form, heading, SPACING_MEDIUM);
+        add(form, choices, 0);
+        if (SettingsView.dialog(settingsOwner(), "停止一条群聊汇入", form, 1, "取消", "继续") == 1
+                && choices.getSelectedItem() instanceof ChatGroups.StopTarget target) {
             confirmPlan(InstructionPlan.intakeOnly(inbox.ruleSnapshot(), ModelRules.Draft.stopping(current, target), ""));
         }
     }
@@ -4646,8 +4784,8 @@ public final class Workbench {
         list.setVisibleRowCount(Math.min(8, choices.size()));
         var picker = scroll(list);
         picker.setPreferredSize(new Dimension(548, Math.min(230, list.getPreferredScrollableViewportSize().height + 26)));
-        if (JOptionPane.showOptionDialog(settingsWindow, picker, ItemRules.REMOVE_ACTION, JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, new String[]{"继续", "取消"}, "继续") == 0 && list.getSelectedIndex() >= 0) {
+        list.setFixedCellHeight(32);
+        if (SettingsView.dialog(settingsOwner(), ItemRules.REMOVE_ACTION, picker, 1, "取消", "继续") == 1 && list.getSelectedIndex() >= 0) {
             confirmPlan(new InstructionPlan(before, null, "", before.items().remove(choices.get(list.getSelectedIndex()))));
         }
     }
@@ -4857,6 +4995,10 @@ public final class Workbench {
     }
 
     private void configureModel() {
+        configureModel(frame);
+    }
+
+    private void configureModel(Window owner) {
         DesktopModel.Configuration current;
         try {
             current = model.configuration();
@@ -4864,24 +5006,25 @@ public final class Workbench {
             error("无法读取模型设置。");
             return;
         }
-        JPanel form = column(PAPER);
-        JTextField address = new JTextField(current.endpoint(), 38);
-        JTextField modelName = new JTextField(current.model(), 38);
-        JPasswordField secret = new JPasswordField(38);
+        JPanel form = SettingsView.form();
+        JTextField address = new JTextField(current.endpoint(), 35);
+        JTextField modelName = new JTextField(current.model(), 35);
+        JPasswordField secret = new JPasswordField(35);
         JCheckBox clear = new JCheckBox("清除该地址的已保存密钥");
+        clear.setOpaque(false);
         boolean savedKey = model.hasKey(current);
-        String keyPrompt = "API Key（如服务需要）";
-        var keyLabel = label(savedKey ? "API Key 已保存，留空保留" : keyPrompt, 13, ACCENT_TEXT, true);
-        add(form, label("兼容 Chat Completions 的地址", 13, ACCENT_TEXT, true), 4);
-        add(form, address, 8);
-        add(form, label("模型标识", 13, ACCENT_TEXT, true), 4);
-        add(form, modelName, 8);
-        add(form, keyLabel, 4);
-        add(form, secret, 4);
-        add(form, clear, 7);
-        add(form, label("本机可用 HTTP。密钥由 Windows 当前用户加密保存。", 12, MUTED, false), 7);
-        var connectionState = wrapped(ModelConnection.TEST_HINT, PAPER);
-        connectionState.setRows(3);
+        String keyPrompt = "按服务要求填写，密钥由 Windows 当前用户加密保存。";
+        var keyLabel = label(savedKey ? "已保存密钥，留空保留。" : keyPrompt, CAPTION_SIZE, MUTED, false);
+        var endpointHint = label("支持 Chat Completions，本机地址可用 HTTP。", CAPTION_SIZE, MUTED, false);
+        add(form, endpointHint, SPACING_MEDIUM);
+        SettingsView.addField(form, "接口地址", address);
+        SettingsView.addField(form, "模型标识", modelName);
+        SettingsView.addField(form, "API Key", secret);
+        add(form, keyLabel, SPACING_SMALL);
+        add(form, clear, SPACING_MEDIUM);
+        var connectionState = wrapped(ModelConnection.TEST_HINT, RAIL);
+        connectionState.setBorder(BorderFactory.createEmptyBorder(SPACING_SMALL, SPACING_MEDIUM, SPACING_SMALL, SPACING_MEDIUM));
+        connectionState.setRows(2);
         var discover = button("获取模型列表", false, null);
         var test = button(ModelConnection.TEST, false, null);
         class Request {
@@ -4898,7 +5041,8 @@ public final class Workbench {
                 revision++;
                 finish();
                 keyLabel.setText(savedKey && !clear.isSelected() && current.matchesAddress(address.getText())
-                        ? "API Key 已保存，留空保留" : keyPrompt);
+                        ? "已保存密钥，留空保留。" : keyPrompt);
+                connectionState.setForeground(MUTED);
                 connectionState.setText(ModelConnection.TEST_HINT);
             }
         }
@@ -4911,6 +5055,7 @@ public final class Workbench {
             long revision = requests.revision;
             discover.setEnabled(false);
             test.setEnabled(false);
+            connectionState.setForeground(INK);
             connectionState.setText(listModels ? "正在获取模型列表…" : ModelConnection.TESTING);
             requests.pending = new SwingWorker<>() {
                 @Override protected List<String> doInBackground() throws Exception {
@@ -4941,6 +5086,7 @@ public final class Workbench {
                         Thread.currentThread().interrupt();
                     } catch (ExecutionException invalid) {
                         var cause = invalid.getCause();
+                        connectionState.setForeground(urgentText);
                         connectionState.setText(cause instanceof ModelConnection.Failure || cause instanceof IllegalArgumentException
                                 ? cause.getMessage() : listModels ? "无法获取模型列表，可以手动填写。" : "无法完成连接测试，请检查模型设置。");
                     }
@@ -4950,7 +5096,7 @@ public final class Workbench {
         };
         discover.addActionListener(event -> submit.accept(true));
         test.addActionListener(event -> submit.accept(false));
-        var actions = row(PAPER, FlowLayout.LEFT);
+        var actions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         actions.add(discover);
         actions.add(test);
         add(form, actions, 4);
@@ -4964,31 +5110,35 @@ public final class Workbench {
         for (var field : List.of(address, modelName, secret)) field.getDocument().addDocumentListener(reset);
         clear.addActionListener(event -> requests.edited());
         while (true) {
-            boolean save = ask("配置模型", form, "保存");
+            boolean save = SettingsView.dialog(owner, "配置模型", form, 1, "取消", "保存") == 1;
             requests.edited();
             if (!save) {
                 secret.setText("");
                 return;
             }
             char[] typed = secret.getPassword();
+            String problem;
             try {
                 model.configure(address.getText(), modelName.getText(), typed, clear.isSelected());
                 agentSession = null;
                 agentConfigurationRevision++;
+                refreshModelSettingState();
                 status.setText("模型设置已保存。");
                 return;
             } catch (IllegalArgumentException invalid) {
-                error(invalid.getMessage());
+                problem = invalid.getMessage();
             } catch (Exception failure) {
-                error("无法保存模型设置或密钥。");
+                problem = "无法保存模型设置或密钥。";
             } finally {
                 Arrays.fill(typed, '\0');
                 secret.setText("");
             }
+            connectionState.setForeground(urgentText);
+            connectionState.setText(problem);
         }
     }
 
-    private static String chooseModel(java.awt.Component owner, List<String> models, String current) {
+    private static String chooseModel(Window owner, List<String> models, String current) {
         var choices = new JList<>(models.toArray(String[]::new));
         var renderer = new javax.swing.DefaultListCellRenderer();
         renderer.putClientProperty("html.disable", true);
@@ -4996,9 +5146,9 @@ public final class Workbench {
         choices.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
         choices.setVisibleRowCount(Math.min(8, models.size()));
         choices.setSelectedValue(models.contains(current) ? current : models.getFirst(), true);
-        int selected = JOptionPane.showOptionDialog(owner, scroll(choices), "选择模型", JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, new String[]{"使用模型", "取消"}, "使用模型");
-        return selected == 0 ? choices.getSelectedValue() : null;
+        choices.setFixedCellHeight(32);
+        int selected = SettingsView.dialog(owner, "选择模型", scroll(choices), 1, "取消", "使用模型");
+        return selected == 1 ? choices.getSelectedValue() : null;
     }
 
     private void toggleNotifications() {
@@ -5371,7 +5521,7 @@ public final class Workbench {
         if (bindings.isEmpty()) return;
         var card = settingsCard("应用通知");
         for (var binding : bindings.stream().sorted(java.util.Comparator.comparing(AppNotice.Binding::label)).toList()) {
-            add(card, wrapped(binding.label() + " · " + binding.scope().summary(), SURFACE), 6);
+            add(card, SettingsView.status(binding.label() + " · " + binding.scope().summary()), 6);
             add(card, button("停止汇入「" + binding.label() + "」", false, event -> {
                 if (!ask("停止汇入「" + binding.label() + "」", binding.scope().summary(), "停止汇入")) return;
                 try {
@@ -5621,7 +5771,9 @@ public final class Workbench {
     private void manageChat(Channel chat) {
         var routes = inbox.rule().chatRoutes(chat.source);
         if (routes.isEmpty()) {
-            if (ask(chat.label + "群聊", "当前汇入规则尚未加入" + chat.label + "。", "设置汇入")) draft();
+            var form = SettingsView.form();
+            add(form, label("当前汇入规则尚未加入" + chat.label + "。", BODY_SIZE, INK, false), 0);
+            if (SettingsView.dialog(settingsOwner(), chat.label + "群聊", form, 1, "关闭", "设置汇入") == 1) draft();
             return;
         }
         ChatSettings settings = chatSettings.get(chat);
@@ -5663,11 +5815,13 @@ public final class Workbench {
                 + (current && saved.wechatCoverage() != null ? "\n" + saved.wechatCoverage().summary() : "")
                 + (last > 0 ? "\n上次补查 · " + date(last) : "");
         boolean legacyCourse = chat == Channel.QQ && rule.groups(chat.source).isEmpty() && !rule.currentQqCourses();
-        String[] buttons = new String[]{"补收聊天历史",
-                legacyCourse ? "修改作业课程" : chat == Channel.QQ ? "调整汇入" : "查看旧识别", "关闭"};
-        int choice = JOptionPane.showOptionDialog(frame, info, chat.label + "群聊同步", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, buttons, "关闭");
-        if (choice == 0) requestChatHistory(chat);
+        var form = SettingsView.form();
+        var coverage = wrapped(info, SURFACE);
+        coverage.setColumns(38);
+        add(form, coverage, 0);
+        int choice = SettingsView.dialog(settingsOwner(), chat.label + "群聊同步", form, -1, "关闭",
+                legacyCourse ? "修改作业课程" : chat == Channel.QQ ? "调整汇入" : "查看旧识别", "补收聊天历史");
+        if (choice == 2) requestChatHistory(chat);
         if (choice == 1 && legacyCourse) editQqCourse(settings);
         if (choice == 1 && chat == Channel.QQ && !legacyCourse) draft();
         if (choice == 1 && chat == Channel.WECHAT) previousWechatRecognition(inbox.previousWechatRecognition());
@@ -5702,8 +5856,12 @@ public final class Workbench {
 
     private void editQqCourse(ChatSettings settings) {
         JTextField field = new JTextField(settings.course, 24);
-        Object[] content = {"填写本学期课程或群名的一部分，EasyDDL会在 QQ 群名册中匹配。留空可从所有 QQ 群补收作业。", field};
-        if (!ask("QQ 作业课程", content, "保存")) return;
+        var form = SettingsView.form();
+        var hint = wrapped("填写本学期课程或群名的一部分，EasyDDL 会在 QQ 群名册中匹配。留空可从所有 QQ 群补收作业。", SURFACE);
+        hint.setColumns(34);
+        add(form, hint, SPACING_MEDIUM);
+        SettingsView.addField(form, "课程或群名", field);
+        if (SettingsView.dialog(settingsOwner(), "QQ 作业课程", form, 1, "取消", "保存") != 1) return;
         String value = field.getText().strip();
         if (value.length() > 60 || value.codePoints().anyMatch(Character::isISOControl)) {
             error("请使用 60 字以内的课程或群名。");
@@ -6823,18 +6981,20 @@ public final class Workbench {
 
     private void editRule() {
         Rule current = inbox.rule();
-        JPanel panel = column(PAPER);
-        JPanel sources = row(PAPER, FlowLayout.LEFT);
+        JPanel panel = SettingsView.form();
+        JPanel sources = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         LinkedHashMap<Source, JCheckBox> sourceOptions = new LinkedHashMap<>();
         for (Source source : Source.standard()) {
             JCheckBox option = new JCheckBox(source == Source.IMPORT ? "网页 / 导入" : source.label, current.sources().contains(source));
+            option.setOpaque(false);
             sourceOptions.put(source, option);
             sources.add(option);
         }
-        JPanel types = row(PAPER, FlowLayout.LEFT);
+        JPanel types = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         LinkedHashMap<Kind, JCheckBox> kindOptions = new LinkedHashMap<>();
         for (Kind type : Kind.values()) {
             JCheckBox option = new JCheckBox(type.label, current.kinds().contains(type));
+            option.setOpaque(false);
             kindOptions.put(type, option);
             types.add(option);
         }
@@ -6843,19 +7003,22 @@ public final class Workbench {
         JTextField hours = new JTextField(Integer.toString(current.reminderHours()), 6);
         JCheckBox change = new JCheckBox("确认改期后提醒", current.notifyChanges());
         JCheckBox clearAdditions = new JCheckBox("清除追加的群聊范围");
-        add(panel, label("来源", 13, ACCENT_TEXT, true), 4);
+        change.setOpaque(false);
+        clearAdditions.setOpaque(false);
+        add(panel, label("来源", SECTION_SIZE, INK, true), 4);
         add(panel, sources, 8);
-        add(panel, label("类型", 13, ACCENT_TEXT, true), 4);
+        add(panel, label("类型", SECTION_SIZE, INK, true), 4);
         add(panel, types, 10);
-        add(panel, label("关键词（用顿号分隔，留空不限）", 13, ACCENT_TEXT, true), 4);
-        add(panel, keywords, 10);
-        add(panel, label("通用排除词（任一匹配即跳过）", 13, ACCENT_TEXT, true), 4);
-        add(panel, excluded, 10);
-        add(panel, label("提前多少小时提醒（0 表示关闭）", 13, ACCENT_TEXT, true), 4);
-        add(panel, hours, 7);
+        SettingsView.addField(panel, "关键词（用顿号分隔，留空不限）", keywords);
+        SettingsView.addField(panel, "通用排除词（任一匹配即跳过）", excluded);
+        SettingsView.addField(panel, "提前多少小时提醒（0 表示关闭）", hours);
         add(panel, change, 0);
         if (!current.chatAdditions().isEmpty()) add(panel, clearAdditions, 0);
-        while (ask("编辑汇入规则", panel, "保存规则")) {
+        var validation = wrapped("", SURFACE);
+        validation.setForeground(urgentText);
+        validation.setVisible(false);
+        add(panel, validation, 0);
+        while (SettingsView.dialog(settingsOwner(), "编辑汇入规则", panel, 1, "取消", "保存规则") == 1) {
             try {
                 EnumSet<Source> sourceValues = EnumSet.noneOf(Source.class);
                 sourceOptions.forEach((source, option) -> { if (option.isSelected()) sourceValues.add(source); });
@@ -6870,10 +7033,11 @@ public final class Workbench {
                 saveRule(updated, inbox.feeds(), inbox.pendingWebsites());
                 return;
             } catch (NumberFormatException invalid) {
-                error("请输入 0 到 168 小时。");
+                validation.setText("请输入 0 到 168 小时。");
             } catch (IllegalArgumentException invalid) {
-                error(invalid.getMessage());
+                validation.setText(invalid.getMessage());
             }
+            validation.setVisible(true);
         }
     }
 
@@ -6937,15 +7101,29 @@ public final class Workbench {
     }
 
     private void manageFeeds() {
-        JTextArea addresses = area(String.join("\n", inbox.feeds()), 7);
-        JPanel panel = column(PAPER);
-        add(panel, label("每行填写一个 HTTPS 网页或日历地址", 13, ACCENT_TEXT, true), 5);
-        add(panel, scroll(addresses), 6);
+        manageFeeds(frame);
+    }
+
+    private void manageFeeds(Window owner) {
+        JTextArea addresses = area(String.join("\n", inbox.feeds()), 5);
+        JPanel panel = SettingsView.form();
+        var addressLabel = label("每行填写一个 HTTPS 网页或日历地址", CAPTION_SIZE, INK, true);
+        addressLabel.setLabelFor(addresses);
+        add(panel, addressLabel, SPACING_SMALL);
+        SettingsView.styleField(addresses);
+        addresses.setBackground(SURFACE);
+        var addressScroll = scroll(addresses);
+        addressScroll.setBorder(null);
+        addressScroll.getViewport().setBackground(SURFACE);
+        add(panel, addressScroll, SPACING_SMALL);
         var checks = feedChecks.describe(inbox.feeds(), inbox.rule(), this::date);
-        if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), PAPER), 5);
+        if (!checks.isEmpty()) add(panel, wrapped(String.join("\n", checks), SURFACE), SPACING_SMALL);
+        var validation = wrapped("", SURFACE);
+        validation.setForeground(urgentText);
+        validation.setVisible(false);
+        add(panel, validation, 0);
         int choice;
-        while ((choice = JOptionPane.showOptionDialog(frame, panel, "网页汇入", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                null, new String[]{"保存并更新", "更新已保存的网页源", "取消"}, "保存并更新")) >= 0 && choice != 2) {
+        while ((choice = SettingsView.dialog(owner, "网页汇入", panel, 2, "取消", "更新已保存的网页源", "保存并更新")) > 0) {
             if (choice == 1) {
                 refreshFeeds(true);
                 return;
@@ -6958,7 +7136,8 @@ public final class Workbench {
                 });
                 return;
             } catch (IllegalArgumentException invalid) {
-                error(invalid.getMessage());
+                validation.setText(invalid.getMessage());
+                validation.setVisible(true);
             }
         }
     }

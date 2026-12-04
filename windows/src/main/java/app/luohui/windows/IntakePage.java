@@ -15,7 +15,6 @@ import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Rectangle;
-import java.awt.RenderingHints;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
@@ -28,14 +27,12 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
-import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
-import javax.swing.JMenuItem;
 import javax.swing.JPanel;
-import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.JToggleButton;
 import javax.swing.KeyStroke;
 import javax.swing.Scrollable;
 import javax.swing.SwingUtilities;
@@ -76,7 +73,7 @@ final class IntakePage extends JPanel {
     private final JLabel title = label("", PAGE_TITLE_SIZE, INK, true);
     private final JTextArea hint = note(CAPTION_SIZE, MUTED);
     private final JLabel mode = label("", CAPTION_SIZE, MUTED, false);
-    private final JCheckBox agentMode = new JCheckBox("事项助手");
+    private final JToggleButton agentMode = modeToggle("事项助手");
     private final JButton primary = button("发送", true, event -> submit(true));
     private final JButton local = button("本地处理", false, event -> submit(false));
     private final JPanel welcome = column(PAPER);
@@ -168,6 +165,7 @@ final class IntakePage extends JPanel {
         var more = moreButton(event -> showOptions((JButton) event.getSource()));
         more.putClientProperty("quietBorder", Boolean.TRUE);
         more.getAccessibleContext().setAccessibleName("更多汇入操作");
+        more.setToolTipText("更多汇入操作");
         options.add(more);
         options.add(agentMode);
         options.add(mode);
@@ -178,9 +176,6 @@ final class IntakePage extends JPanel {
         send.add(primary);
         toolbar.add(send, BorderLayout.EAST);
         card.add(toolbar, BorderLayout.SOUTH);
-        agentMode.setOpaque(false);
-        agentMode.setFont(font(12, false));
-        agentMode.setForeground(MUTED);
         agentMode.setToolTipText("向所配置的模型服务发送处理所需的事项摘要。");
         agentMode.addActionListener(event -> controls());
         Theme.add(composer, card, 0);
@@ -272,17 +267,12 @@ final class IntakePage extends JPanel {
     }
 
     private void showOptions(JButton anchor) {
-        var menu = new JPopupMenu();
+        var menu = roundedMenu();
         for (var shortcut : shortcuts) {
-            var item = new JMenuItem(shortcut.label());
-            item.putClientProperty("html.disable", true);
-            item.addActionListener(event -> shortcut.action().run());
-            menu.add(item);
+            menu.add(menuAction(shortcut.label(), event -> shortcut.action().run()));
         }
-        var modelSettings = new JMenuItem("配置模型");
-        modelSettings.addActionListener(event -> configure.run());
-        menu.add(modelSettings);
-        menu.show(anchor, 0, -menu.getPreferredSize().height);
+        menu.add(menuAction("配置模型", event -> configure.run()));
+        menu.show(anchor, 0, -menu.getPreferredSize().height - 6);
     }
 
     void presentation(boolean configured) {
@@ -555,33 +545,23 @@ final class IntakePage extends JPanel {
 
     private static class Card extends JPanel {
         private final Color color;
-        private final int arc;
+        private final int radius;
         private final boolean elevated;
         Card(Color color, int radius, boolean elevated) {
             super(new BorderLayout(0, SPACING_SMALL));
             this.color = color;
-            this.arc = radius * 2;
+            this.radius = radius;
             this.elevated = elevated;
             setOpaque(false);
             setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_LARGE, SPACING_MEDIUM, SPACING_LARGE));
         }
         Color outline() { return color == RAIL ? null : EDGE; }
         @Override protected void paintComponent(Graphics canvas) {
-            var g = (Graphics2D) canvas.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             int height = getHeight() - (elevated ? 3 : 0);
             if (elevated) {
-                g.setColor(new Color(0, 0, 14, 12));
-                g.fillRoundRect(0, 3, getWidth(), height, arc, arc);
+                paintRounded(canvas, 0, 3, getWidth(), height, radius, new Color(0, 0, 0, 12), null);
             }
-            g.setColor(color);
-            g.fillRoundRect(0, 0, getWidth(), height, arc, arc);
-            var line = outline();
-            if (line != null) {
-                g.setColor(line);
-                g.drawRoundRect(0, 0, getWidth() - 1, height - 1, arc, arc);
-            }
-            g.dispose();
+            paintRounded(canvas, 0, 0, getWidth(), height, radius, color, outline());
             super.paintComponent(canvas);
         }
     }

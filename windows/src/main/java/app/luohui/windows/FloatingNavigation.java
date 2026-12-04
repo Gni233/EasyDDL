@@ -1,12 +1,15 @@
 package app.luohui.windows;
 
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.event.MouseEvent;
@@ -15,6 +18,7 @@ import java.awt.event.WindowEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
 import java.util.EnumMap;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -28,13 +32,24 @@ final class FloatingNavigation extends JPanel {
     private static final int MAX_WIDTH = 330;
     private static final int HEIGHT = 84;
     private static final int BUTTON_GAP = 64;
-    private static final int GROWTH = 20;
+    private static final int GROWTH = 16;
     private static final int SURFACE_HEIGHT = 55;
+    private static final int SURFACE_RADIUS = 16;
+    private static final int SHADOW_INSET = 4;
+    private static final int SHADOW_SCALE = 2;
+    private static final int FRAME_INTERVAL_MILLIS = 8;
     private static final double MAGNET_RADIUS = 106;
     private static final double RESPONSE = 19;
+    private static final Font CAPTION = Theme.font(11, false);
+    private static final Font SELECTED_CAPTION = Theme.font(11, true);
+    private static final Font BADGE = Theme.font(9, true);
+    private static final BasicStroke GLYPH_STROKE = new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+    private static final BasicStroke BADGE_STROKE = new BasicStroke(2f);
+    private static final BufferedImage SHADOW = buildShadow();
 
     private final EnumMap<Destination, NavigationButton> destinations = new EnumMap<>(Destination.class);
-    private final Timer timer = new Timer(16, event -> pulse());
+    private final RoundRectangle2D.Double surface = new RoundRectangle2D.Double();
+    private final Timer timer = new Timer(FRAME_INTERVAL_MILLIS, event -> pulse());
     private final WindowAdapter windowFocus = new WindowAdapter() {
         @Override public void windowGainedFocus(WindowEvent event) { readWindowsMotion(); }
         @Override public void windowLostFocus(WindowEvent event) { resetMotion(); }
@@ -84,7 +99,7 @@ final class FloatingNavigation extends JPanel {
 
     void unread(int count) {
         var sources = destinations.get(Destination.SOURCES);
-        sources.badge = count;
+        sources.badge(count);
         String summary = count == 0 ? "汇入状态" : "汇入状态 · " + count + " 条未读更新";
         sources.getAccessibleContext().setAccessibleDescription(summary);
         sources.setToolTipText(summary);
@@ -94,13 +109,13 @@ final class FloatingNavigation extends JPanel {
     @Override public Dimension getPreferredSize() { return new Dimension(MAX_WIDTH, HEIGHT); }
 
     @Override public void doLayout() {
-        var surface = surface();
-        int x = (int) Math.round(surface.getX()) + 12;
+        int targetWidth = Math.min(BUTTON_GAP, getWidth() / destinations.size());
+        int x = (getWidth() - targetWidth * destinations.size()) / 2;
         for (var button : destinations.values()) {
-            int width = button.animatedWidth();
-            button.setBounds(x, 0, width, getHeight());
-            x += width;
+            button.setBounds(x, 0, targetWidth, getHeight());
+            x += targetWidth;
         }
+        refreshGeometry();
     }
 
     @Override public void addNotify() {
@@ -145,7 +160,7 @@ final class FloatingNavigation extends JPanel {
 
     private void animate() {
         if (!animationsEnabled()) {
-            stopAnimation();
+            if (timer.isRunning()) stopAnimation();
             return;
         }
         if (!timer.isRunning()) {
@@ -160,7 +175,7 @@ final class FloatingNavigation extends JPanel {
             return;
         }
         long now = System.nanoTime();
-        double seconds = Math.min(.05, (now - previousFrame) / 1_000_000_000.0);
+        double seconds = Math.min(.10, (now - previousFrame) / 1_000_000_000.0);
         previousFrame = now;
         boolean moving = false;
         for (var button : destinations.values()) {
@@ -169,7 +184,7 @@ final class FloatingNavigation extends JPanel {
             double proximity = Double.isNaN(distance) ? 0 : Math.max(0, 1 - distance / MAGNET_RADIUS);
             moving |= button.approach(proximity * proximity * (3 - 2 * proximity), seconds);
         }
-        doLayout();
+        refreshGeometry();
         repaint();
         if (!moving) timer.stop();
     }
@@ -182,21 +197,28 @@ final class FloatingNavigation extends JPanel {
     private void stopAnimation() {
         timer.stop();
         destinations.values().forEach(button -> { button.magnification = 0; button.velocity = 0; });
-        doLayout();
+        refreshGeometry();
         repaint();
     }
 
-    private RoundRectangle2D surface() {
-        int width = WIDTH - 8;
-        for (var button : destinations.values()) width += button.animatedWidth() - BUTTON_GAP;
-        double bias = 9 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
-        double left = Math.max(0, Math.min(getWidth() - width, (getWidth() - width) / 2.0 + bias));
-        return new RoundRectangle2D.Double(left, getHeight() - SURFACE_HEIGHT - 6, width, SURFACE_HEIGHT, 32, 32);
+    private void refreshGeometry() {
+        double row = 0;
+        for (var button : destinations.values()) row += button.visualWidth();
+        double bias = 4 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
+        double width = Math.min(getWidth(), row + 24);
+        double x = Math.clamp((getWidth() - width) / 2.0 + bias, 0, getWidth() - width);
+        surface.setRoundRect(x, getHeight() - SURFACE_HEIGHT - 6, width, SURFACE_HEIGHT, SURFACE_RADIUS * 2, SURFACE_RADIUS * 2);
+        double center = x + (width - row) / 2;
+        for (var button : destinations.values()) {
+            double span = button.visualWidth();
+            button.shapeAt(center + span / 2 - button.getX());
+            center += span;
+        }
     }
 
     @Override public boolean contains(int x, int y) {
         if (!super.contains(x, y)) return false;
-        if (surface().contains(x, y)) return true;
+        if (surface.contains(x, y)) return true;
         for (var button : destinations.values()) {
             if (button.contains(x - button.getX(), y - button.getY())) return true;
         }
@@ -205,30 +227,49 @@ final class FloatingNavigation extends JPanel {
 
     @Override protected void paintComponent(Graphics canvas) {
         var g = (Graphics2D) canvas.create();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        var surface = surface();
-        for (int falloff = 6; falloff > 0; falloff--) {
-            g.setColor(new Color(0, 0, 0, falloff <= 3 ? 7 : 3));
-            g.fill(new RoundRectangle2D.Double(surface.getX() - falloff / 2.0, surface.getY() + falloff - 1,
-                    surface.getWidth() + falloff, surface.getHeight(), surface.getArcWidth() + falloff, surface.getArcHeight() + falloff));
-        }
-        g.setColor(Theme.SURFACE);
-        g.fill(surface);
-        g.setColor(Theme.EDGE);
-        g.draw(surface);
+        var original = g.getTransform();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.translate(surface.x - SHADOW_INSET, surface.y);
+        g.scale((surface.width + SHADOW_INSET * 2) / SHADOW.getWidth(), 1.0 / SHADOW_SCALE);
+        g.drawImage(SHADOW, 0, 0, null);
+        g.setTransform(original);
+        Theme.paintRounded(g, surface.x, surface.y, surface.width, surface.height, SURFACE_RADIUS, Theme.SURFACE, Theme.EDGE);
         g.dispose();
     }
 
-    private static final class NavigationButton extends JButton {
+    private static BufferedImage buildShadow() {
+        int width = WIDTH - 8 + SHADOW_INSET * 2;
+        var image = new BufferedImage(width * SHADOW_SCALE, (SURFACE_HEIGHT + 6) * SHADOW_SCALE, BufferedImage.TYPE_INT_ARGB_PRE);
+        var g = image.createGraphics();
+        g.scale(SHADOW_SCALE, SHADOW_SCALE);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        var layer = new RoundRectangle2D.Double();
+        for (int falloff = 6; falloff > 0; falloff--) {
+            g.setColor(new Color(0, 0, 0, falloff <= 3 ? 7 : 3));
+            layer.setRoundRect(SHADOW_INSET - falloff / 2.0, falloff - 1, width - 2 * SHADOW_INSET + falloff,
+                    SURFACE_HEIGHT, SURFACE_RADIUS * 2 + falloff, SURFACE_RADIUS * 2 + falloff);
+            g.fill(layer);
+        }
+        g.dispose();
+        return image;
+    }
+
+    private final class NavigationButton extends JButton {
         private final Destination destination;
-        private int badge;
+        private final Shape glyph;
+        private final Ellipse2D.Double circle = new Ellipse2D.Double();
+        private final Ellipse2D.Double focusRing = new Ellipse2D.Double();
+        private final RoundRectangle2D.Double badgeShape = new RoundRectangle2D.Double();
+        private String badgeText = "";
+        private int badgeTextWidth;
         private double magnification;
         private double velocity;
 
         NavigationButton(Destination destination, Runnable action) {
             super(destination.title);
             this.destination = destination;
-            setFont(Theme.font(11, false));
+            this.glyph = glyph(destination);
+            setFont(CAPTION);
             setBorder(BorderFactory.createEmptyBorder());
             setOpaque(false);
             setContentAreaFilled(false);
@@ -255,28 +296,33 @@ final class FloatingNavigation extends JPanel {
 
         double progress() { return Math.max(0, Math.min(1, magnification)); }
 
-        int animatedWidth() { return BUTTON_GAP + (int) Math.round(GROWTH * progress()); }
+        double visualWidth() { return getWidth() + GROWTH * progress(); }
 
-        private Ellipse2D circle() {
+        void shapeAt(double centerX) {
             double progress = progress();
-            double diameter = 31 + 15 * progress;
+            double diameter = Math.min(31 + 15 * progress, getWidth());
             double centerY = getHeight() - 37 - 10 * progress;
-            return new Ellipse2D.Double((getWidth() - diameter) / 2, centerY - diameter / 2, diameter, diameter);
+            circle.setFrame(centerX - diameter / 2, centerY - diameter / 2, diameter, diameter);
+            focusRing.setFrame(circle.x - 3, circle.y - 3, diameter + 6, diameter + 6);
+            placeBadge();
         }
 
-        private String badgeText() { return badge > 99 ? "99+" : Integer.toString(badge); }
+        void badge(int count) {
+            badgeText = count <= 0 ? "" : count > 99 ? "99+" : Integer.toString(count);
+            badgeTextWidth = getFontMetrics(BADGE).stringWidth(badgeText);
+            placeBadge();
+        }
 
-        private RoundRectangle2D badgeShape(Ellipse2D circle, int textWidth) {
-            int width = Math.max(15, textWidth + 8);
+        private void placeBadge() {
+            int width = Math.max(15, badgeTextWidth + 8);
             double x = Math.min(getWidth() - width - 2, circle.getMaxX() - 8);
-            return new RoundRectangle2D.Double(x, Math.max(0, circle.getY() - 1), width, 15, 15, 15);
+            badgeShape.setRoundRect(x, Math.max(0, circle.getY() - 1), width, 15, 15, 15);
         }
 
         @Override public boolean contains(int x, int y) {
             if (!super.contains(x, y)) return false;
-            var shape = circle();
-            if (shape.contains(x, y)) return true;
-            if (badge > 0 && badgeShape(shape, getFontMetrics(Theme.font(9, true)).stringWidth(badgeText())).contains(x, y)) return true;
+            if (circle.contains(x, y)) return true;
+            if (!badgeText.isEmpty() && badgeShape.contains(x, y)) return true;
             return x >= 3 && x < getWidth() - 3 && y >= getHeight() - SURFACE_HEIGHT - 5 && y < getHeight() - 7;
         }
 
@@ -284,72 +330,79 @@ final class FloatingNavigation extends JPanel {
             var g = (Graphics2D) canvas.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            var circle = circle();
             var model = getModel();
-            if (model.isSelected() || model.isPressed() || model.isRollover() || progress() > .12) {
-                g.setColor(model.isSelected() ? Theme.INK : model.isPressed() ? Theme.SELECTED : Theme.RAIL);
+            if (model.isSelected() || model.isPressed()) {
+                g.setColor(model.isSelected() ? Theme.INK : Theme.SELECTED);
                 g.fill(circle);
+            } else {
+                float tint = model.isRollover() && !animationsEnabled() ? 1f : (float) Math.min(1, progress() * 1.3);
+                if (tint > 0) {
+                    var composite = g.getComposite();
+                    g.setComposite(AlphaComposite.SrcOver.derive(tint));
+                    g.setColor(Theme.RAIL);
+                    g.fill(circle);
+                    g.setComposite(composite);
+                }
             }
             if (hasFocus()) {
                 g.setColor(Theme.ACCENT_TEXT);
-                g.setStroke(new BasicStroke(1.5f));
-                g.draw(new Ellipse2D.Double(circle.getX() - 3, circle.getY() - 3, circle.getWidth() + 6, circle.getHeight() + 6));
+                g.setStroke(GLYPH_STROKE);
+                g.draw(focusRing);
             }
-            var glyph = (Graphics2D) g.create();
-            double scale = circle.getWidth() / 31;
-            glyph.translate(circle.getCenterX() - 9.5 * scale, circle.getCenterY() - 9.5 * scale);
-            glyph.scale(scale, scale);
-            glyph.setColor(model.isSelected() ? Theme.SURFACE : Theme.INK);
-            glyph.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            drawGlyph(glyph, destination);
-            glyph.dispose();
+            if (circle.width > 0) {
+                var transform = g.getTransform();
+                double scale = circle.width / 31;
+                g.translate(circle.getCenterX() - 9.5 * scale, circle.getCenterY() - 9.5 * scale);
+                g.scale(scale, scale);
+                g.setColor(model.isSelected() ? Theme.SURFACE : Theme.INK);
+                g.setStroke(GLYPH_STROKE);
+                g.draw(glyph);
+                g.setTransform(transform);
+            }
             g.setColor(model.isSelected() || model.isRollover() ? Theme.INK : Theme.MUTED);
-            g.setFont(model.isSelected() ? getFont().deriveFont(java.awt.Font.BOLD) : getFont());
-            g.drawString(getText(), (getWidth() - g.getFontMetrics().stringWidth(getText())) / 2, getHeight() - 12);
-            if (badge > 0) {
-                String text = badgeText();
-                g.setFont(Theme.font(9, true));
-                int width = g.getFontMetrics().stringWidth(text);
-                var shape = badgeShape(circle, width);
+            g.setFont(model.isSelected() ? SELECTED_CAPTION : CAPTION);
+            g.drawString(getText(), (float) (circle.getCenterX() - g.getFontMetrics().stringWidth(getText()) / 2.0), getHeight() - 12);
+            if (!badgeText.isEmpty()) {
+                g.setFont(BADGE);
                 g.setColor(Theme.SURFACE);
-                g.setStroke(new BasicStroke(2f));
-                g.draw(shape);
+                g.setStroke(BADGE_STROKE);
+                g.draw(badgeShape);
                 g.setColor(Theme.INK);
-                g.fill(shape);
+                g.fill(badgeShape);
                 g.setColor(Theme.SURFACE);
-                g.drawString(text, (float) (shape.getCenterX() - width / 2.0), (float) (shape.getY() + 11));
+                g.drawString(badgeText, (float) (badgeShape.getCenterX() - badgeTextWidth / 2.0), (float) (badgeShape.y + 11));
             }
             g.dispose();
         }
     }
 
-    private static void drawGlyph(Graphics2D g, Destination destination) {
+    private static Shape glyph(Destination destination) {
+        var path = new Path2D.Double();
         switch (destination) {
             case ITEMS -> {
-                g.drawRoundRect(3, 2, 13, 15, 3, 3);
-                line(g, 6, 6, 13, 6);
-                line(g, 6, 9, 13, 9);
-                line(g, 6, 12, 11, 12);
+                path.append(new RoundRectangle2D.Double(3, 2, 13, 15, 3, 3), false);
+                line(path, 6, 6, 13, 6);
+                line(path, 6, 9, 13, 9);
+                line(path, 6, 12, 11, 12);
             }
             case INTAKE -> {
-                line(g, 8, 2, 10, 7, 15, 9, 10, 11, 8, 16, 6, 11, 1, 9, 6, 7, 8, 2);
-                g.drawLine(15, 13, 15, 18);
-                g.drawLine(13, 15, 17, 15);
+                line(path, 8, 2, 10, 7, 15, 9, 10, 11, 8, 16, 6, 11, 1, 9, 6, 7, 8, 2);
+                line(path, 15, 13, 15, 18);
+                line(path, 13, 15, 17, 15);
             }
             case SOURCES -> {
-                line(g, 4, 12, 4, 7, 14, 7, 14, 12);
-                g.drawOval(7, 2, 4, 4);
-                g.drawOval(2, 12, 4, 4);
-                g.drawOval(12, 12, 4, 4);
-                g.drawLine(9, 6, 9, 7);
+                line(path, 4, 12, 4, 7, 14, 7, 14, 12);
+                path.append(new Ellipse2D.Double(7, 2, 4, 4), false);
+                path.append(new Ellipse2D.Double(2, 12, 4, 4), false);
+                path.append(new Ellipse2D.Double(12, 12, 4, 4), false);
+                line(path, 9, 6, 9, 7);
             }
         }
+        return path;
     }
 
-    private static void line(Graphics2D g, int... coordinates) {
-        var path = new Path2D.Float();
+    private static void line(Path2D path, int... coordinates) {
         path.moveTo(coordinates[0], coordinates[1]);
         for (int i = 2; i < coordinates.length; i += 2) path.lineTo(coordinates[i], coordinates[i + 1]);
-        g.draw(path);
     }
 }

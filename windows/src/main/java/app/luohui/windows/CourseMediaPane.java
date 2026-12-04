@@ -7,6 +7,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.awt.event.ActionListener;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,12 +15,14 @@ import java.util.LinkedHashMap;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import javax.imageio.ImageIO;
+import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JFileChooser;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
 import static app.luohui.windows.Theme.*;
+import static app.luohui.core.VisualMetrics.*;
 
 final class CourseMediaPane {
     private final Path directory;
@@ -33,6 +36,15 @@ final class CourseMediaPane {
     CourseMediaPane(Path directory, Consumer<String> status) {
         this.directory = directory;
         this.status = status;
+    }
+
+    JButton action(String caption, String filename, ActionListener listener) {
+        var control = quietButton(caption, listener);
+        control.setFont(font(CAPTION_SIZE, false));
+        control.setBackground(PAPER);
+        control.setBorder(BorderFactory.createEmptyBorder(6, SPACING_SMALL, 6, SPACING_SMALL));
+        control.getAccessibleContext().setAccessibleDescription(filename);
+        return control;
     }
 
     void download(JButton from, String reference, WorkAttachments.File file) {

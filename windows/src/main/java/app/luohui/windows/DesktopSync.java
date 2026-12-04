@@ -11,14 +11,15 @@ import app.luohui.core.SyncState;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.swing.JButton;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import java.awt.Desktop;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.HierarchyEvent;
@@ -39,6 +40,7 @@ import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 
 import static app.luohui.windows.Theme.*;
+import static app.luohui.core.VisualMetrics.BODY_SIZE;
 
 /** Windows settings surface and scheduler. Native inbox changes stay on the event dispatch thread. */
 final class DesktopSync {
@@ -49,9 +51,9 @@ final class DesktopSync {
     private final GitHubSyncSession.Inbox nativeInbox;
     private final Timer timer = new Timer(300_000, event -> sync());
     private final JPanel content = column(SURFACE);
-    private final JPanel actions = row(SURFACE, FlowLayout.LEFT);
-    private final javax.swing.JTextArea message = Workbench.wrapped("", SURFACE);
-    private final JPanel sourceActions = row(SURFACE, FlowLayout.LEFT);
+    private final JPanel actions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+    private final javax.swing.JTextArea message = SettingsView.status("");
+    private final JPanel sourceActions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
     private final JButton sourceStatus;
     private final IntSupplier missingSources;
     private GitHubSyncSession.Status status;
@@ -165,26 +167,36 @@ final class DesktopSync {
     }
 
     private void enterRecoveryKey() {
-        var field = new javax.swing.JPasswordField(30);
-        if (JOptionPane.showConfirmDialog(content, field, "输入另一台设备的恢复密钥",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
-        var entered = field.getPassword();
-        String key = new String(entered);
-        Arrays.fill(entered, '\0');
-        field.setText("");
+        var form = SettingsView.form();
+        var field = new JPasswordField(32);
+        SettingsView.addField(form, "恢复密钥", field);
+        String key;
+        try {
+            if (SettingsView.dialog(SwingUtilities.getWindowAncestor(content), "输入另一台设备的恢复密钥", form,
+                    1, "取消", "连接") != 1) return;
+            var entered = field.getPassword();
+            try { key = new String(entered); }
+            finally { Arrays.fill(entered, '\0'); }
+        } finally {
+            field.setText("");
+        }
         request("正在验证恢复密钥…", () -> session.restoreKey(key), checked -> { keyRejected = false; sync(); });
     }
 
     private void showRecoveryKey() {
         request("正在读取本机恢复密钥…", session::recoveryKey, key -> {
             if (!content.isShowing()) return;
-            var field = new JTextField(key, 40);
+            var form = SettingsView.form();
+            var field = new JTextField(key, 36);
             field.setEditable(false);
+            SettingsView.addField(form, "本机恢复密钥", field);
+            field.setFont(new Font(Font.MONOSPACED, Font.PLAIN, BODY_SIZE));
             field.selectAll();
-            int action = JOptionPane.showOptionDialog(content, field, "恢复密钥 · 请妥善保存", JOptionPane.DEFAULT_OPTION,
-                    JOptionPane.PLAIN_MESSAGE, null, new String[]{"复制", "关闭"}, "关闭");
-            field.setText("");
-            if (action == 0) copy(key);
+            try {
+                if (SettingsView.dialog(SwingUtilities.getWindowAncestor(content), "查看恢复密钥", form, 1, "复制", "关闭") == 0) copy(key);
+            } finally {
+                field.setText("");
+            }
         });
     }
 
@@ -257,6 +269,7 @@ final class DesktopSync {
         if (note.isEmpty() && worker == null && status != null && status.repositoryAccessRequired()) {
             note = GitHubSync.RepositoryAccessRequired.MESSAGE;
         }
+        message.setForeground(note.isEmpty() ? MUTED : INK);
         message.setText(note.isEmpty() ? label : label + "\n" + note);
         refreshSources();
         content.revalidate();

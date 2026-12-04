@@ -6,6 +6,7 @@ import app.luohui.core.DeadlinePresentation;
 import app.luohui.core.VisualMetrics;
 
 import android.animation.ValueAnimator;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -23,7 +24,9 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -207,6 +210,72 @@ final class Paper {
 
     void heading(View view) {
         if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+    }
+
+    LinearLayout actionRow(Button... buttons) {
+        var row = new LinearLayout(context) {
+            @Override protected void onMeasure(int width, int height) {
+                int needed = 0;
+                int count = 0;
+                int wrap = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                for (int index = 0; index < getChildCount(); index++) {
+                    var child = getChildAt(index);
+                    if (child.getVisibility() == GONE) continue;
+                    child.measure(wrap, wrap);
+                    needed += child.getMeasuredWidth();
+                    count++;
+                }
+                boolean fits = MeasureSpec.getMode(width) == MeasureSpec.UNSPECIFIED
+                        || needed + dp(Math.max(0, count - 1) * SPACING_SMALL) <= MeasureSpec.getSize(width);
+                setOrientation(fits ? HORIZONTAL : VERTICAL);
+                int visible = 0;
+                for (int index = 0; index < getChildCount(); index++) {
+                    var child = getChildAt(index);
+                    if (child.getVisibility() == GONE) continue;
+                    var bounds = (LayoutParams) child.getLayoutParams();
+                    bounds.setMarginStart(fits && visible > 0 ? dp(SPACING_SMALL) : 0);
+                    bounds.topMargin = !fits && visible > 0 ? dp(4) : 0;
+                    visible++;
+                }
+                super.onMeasure(width, height);
+            }
+        };
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        for (var button : buttons) row.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        return row;
+    }
+
+    void formField(LinearLayout parent, String label, EditText input, int top) {
+        var caption = text(label, SECTION_SIZE, colors.ink(), true);
+        if (input.getId() == View.NO_ID) input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
+        add(parent, caption, top);
+        input.setTypeface(REGULAR);
+        input.setTextColor(colors.ink());
+        input.setHintTextColor(colors.muted());
+        input.setMinHeight(dp(48));
+        input.setBackground(fieldSurface(colors.paper(), BUTTON_RADIUS));
+        input.setPaddingRelative(dp(SPACING_MEDIUM), dp(SPACING_SMALL), dp(SPACING_MEDIUM), dp(SPACING_SMALL));
+        add(parent, input, 5);
+    }
+
+    void styleSettingsDialog(AlertDialog dialog) {
+        var window = dialog.getWindow();
+        if (window != null) {
+            int width = context.getResources().getConfiguration().screenWidthDp;
+            window.setBackgroundDrawable(shape(colors.surface(), colors.edge(), COMPOSER_RADIUS));
+            if (width > 40) window.setLayout(dp(Math.min(560, width - 24)), WindowManager.LayoutParams.WRAP_CONTENT);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
+        for (int code : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            var button = dialog.getButton(code);
+            if (button == null) continue;
+            button.setAllCaps(false);
+            button.setMinHeight(dp(48));
+            button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                    new int[]{colors.muted(), code == AlertDialog.BUTTON_POSITIVE ? colors.ink() : colors.muted()}));
+        }
     }
 
     Button tab(String label, boolean active, Runnable click) {

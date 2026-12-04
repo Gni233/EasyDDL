@@ -23,6 +23,7 @@ import java.awt.Toolkit;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.awt.event.MouseWheelEvent;
+import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.EnumMap;
@@ -36,11 +37,14 @@ import javax.swing.JButton;
 import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.JTextArea;
+import javax.swing.JToggleButton;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.plaf.BorderUIResource;
@@ -72,6 +76,21 @@ final class Theme {
         return graphics;
     }
 
+    static void paintRounded(Graphics canvas, double x, double y, double width, double height,
+                             int radius, Color fill, Color outline) {
+        if (width < 1 || height < 1) return;
+        var g = (Graphics2D) canvas.create();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+            double inset = outline == null ? 0 : .5;
+            double arc = Math.min(radius * 2.0, Math.min(width, height));
+            var shape = new RoundRectangle2D.Double(x + inset, y + inset, width - 2 * inset, height - 2 * inset, arc, arc);
+            if (fill != null) { g.setColor(fill); g.fill(shape); }
+            if (outline != null) { g.setColor(outline); g.draw(shape); }
+        } finally { g.dispose(); }
+    }
+
     static void install(PaperColors.Palette palette) {
         PAPER = new Color(palette.paper());
         RAIL = new Color(palette.rail());
@@ -93,6 +112,7 @@ final class Theme {
         GREEN = new Color(palette.green());
         TEAL = new Color(palette.teal());
         MAUVE = new Color(palette.mauve());
+        DesktopAppearance.installWindowTheme(palette);
         for (var status : Timeline.DeadlineStatus.values()) {
             DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
             int outline = palette.deadlineMarkOutline(status);
@@ -226,11 +246,7 @@ final class Theme {
         }
 
         @Override protected void paintComponent(Graphics canvas) {
-            var graphics = (Graphics2D) canvas.create();
-            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            graphics.setColor(warning.isVisible() ? urgentSurface : RAIL);
-            graphics.fillRoundRect(0, 0, getWidth(), getHeight(), CARD_RADIUS * 2, CARD_RADIUS * 2);
-            graphics.dispose();
+            paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, warning.isVisible() ? urgentSurface : RAIL, null);
         }
     }
 
@@ -266,7 +282,62 @@ final class Theme {
         return button;
     }
 
-    private static boolean motionEnabled() {
+    static JToggleButton modeToggle(String text) {
+        var toggle = new JToggleButton(text) {
+            @Override protected void paintComponent(Graphics canvas) {
+                var model = getModel();
+                var fill = isSelected() ? SELECTED : model.isRollover() ? RAIL : null;
+                if (model.isArmed() && model.isPressed()) fill = SELECTED;
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, fill, hasFocus() ? ACCENT_TEXT : null);
+                super.paintComponent(canvas);
+            }
+        };
+        toggle.setContentAreaFilled(false);
+        toggle.setFocusPainted(false);
+        toggle.setRolloverEnabled(true);
+        toggle.setBorder(BorderFactory.createEmptyBorder(6, SPACING_MEDIUM, 6, SPACING_MEDIUM));
+        toggle.setOpaque(false);
+        toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        toggle.setFont(font(CAPTION_SIZE, false));
+        toggle.setForeground(MUTED);
+        toggle.addItemListener(event -> toggle.setForeground(toggle.isSelected() ? INK : MUTED));
+        return toggle;
+    }
+
+    static JPopupMenu roundedMenu() {
+        var menu = new JPopupMenu() {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, SURFACE, EDGE);
+            }
+        };
+        menu.setOpaque(false);
+        menu.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+        return menu;
+    }
+
+    static JMenuItem menuAction(String text, ActionListener action) {
+        var item = new JMenuItem(text) {
+            @Override protected void paintComponent(Graphics canvas) {
+                if (getModel().isArmed() || hasFocus()) {
+                    paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, SELECTED, hasFocus() ? ACCENT_TEXT : null);
+                }
+                super.paintComponent(canvas);
+            }
+        };
+        item.setUI(new javax.swing.plaf.basic.BasicMenuItemUI() {
+            @Override protected void paintBackground(Graphics canvas, JMenuItem item, Color background) {}
+        });
+        item.putClientProperty("html.disable", true);
+        item.setOpaque(false);
+        item.setBorder(BorderFactory.createEmptyBorder(7, SPACING_MEDIUM, 7, SPACING_MEDIUM));
+        item.setFont(font(13, false));
+        item.setForeground(INK);
+        item.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        item.addActionListener(action);
+        return item;
+    }
+
+    static boolean motionEnabled() {
         return !Boolean.getBoolean("luohui.reduceMotion")
                 && !Boolean.TRUE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.highContrast.on"));
     }
@@ -323,19 +394,11 @@ final class Theme {
         }
 
         @Override protected void paintComponent(Graphics canvas) {
-            var g = (Graphics2D) canvas.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             Color fill = motion.isRunning() ? visible : fill();
             visible = fill;
-            g.setColor(fill);
-            int arc = BUTTON_RADIUS * 2;
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), arc, arc);
-            if (hasFocus() || !Boolean.TRUE.equals(getClientProperty("quietBorder"))) {
-                g.setColor(hasFocus() ? ACCENT_TEXT : primary && isEnabled() ? fill : EDGE);
-                int inset = primary && hasFocus() ? 1 : 0;
-                g.drawRoundRect(inset, inset, getWidth() - 1 - 2 * inset, getHeight() - 1 - 2 * inset, arc, arc);
-            }
-            g.dispose();
+            boolean quiet = Boolean.TRUE.equals(getClientProperty("quietBorder"));
+            Color outline = hasFocus() ? ACCENT_TEXT : quiet || primary && isEnabled() ? null : EDGE;
+            paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS, fill, outline);
             super.paintComponent(canvas);
         }
     }
@@ -439,24 +502,31 @@ final class Theme {
     }
 
     static void installWheelNavigation(JScrollPane pane, boolean dateAxis) {
-        var horizontal = new WheelPosition(pane.getHorizontalScrollBar());
-        var vertical = new WheelPosition(pane.getVerticalScrollBar());
+        installWheelNavigation(pane, dateAxis, null, null);
+    }
+
+    static void installWheelNavigation(JScrollPane pane, boolean dateAxis, java.util.function.IntSupplier today,
+                                       java.util.function.BiConsumer<Integer, Boolean> arrived) {
+        var horizontal = new WheelPosition(pane.getHorizontalScrollBar(), today, arrived);
+        var vertical = new WheelPosition(pane.getVerticalScrollBar(), null, null);
         pane.setWheelScrollingEnabled(false);
         pane.addMouseWheelListener(event -> {
             if (event.isControlDown() || event.isAltDown() || event.isMetaDown()) return;
             double rotation = event.getPreciseWheelRotation();
             if (!Double.isFinite(rotation) || rotation == 0) return;
-            var position = event.isShiftDown() || !vertical.bar.isVisible() ? horizontal : vertical;
+            boolean overVerticalBar = vertical.bar.isVisible() && vertical.bar.getBounds().contains(event.getPoint());
+            var position = event.isShiftDown() || !vertical.bar.isVisible() || dateAxis && !overVerticalBar ? horizontal : vertical;
             var bar = position.bar;
             if (!bar.isVisible() || !bar.isEnabled() || bar.getValueIsAdjusting()) return;
             int direction = rotation > 0 ? 1 : -1;
             boolean page = event.getScrollType() == MouseWheelEvent.WHEEL_BLOCK_SCROLL;
             if (!page && event.getScrollAmount() <= 0) return;
-            double distance = page ? bar.getBlockIncrement(direction)
+            boolean timelineTravel = dateAxis && position == horizontal;
+            double distance = page && !timelineTravel ? bar.getBlockIncrement(direction)
                     : (double) bar.getUnitIncrement(direction) * (dateAxis ? 1 : event.getScrollAmount());
             if (distance <= 0) return;
-            boolean easeWheel = rotation == Math.rint(rotation) && motionEnabled();
-            if (position.move(distance * rotation, easeWheel)) {
+            boolean easeWheel = (timelineTravel || rotation == Math.rint(rotation)) && motionEnabled();
+            if (position.move(distance * rotation, easeWheel, Math.abs(rotation) > 1)) {
                 (position == horizontal ? vertical : horizontal).stop();
                 event.consume();
             }
@@ -464,21 +534,36 @@ final class Theme {
     }
 
     private static final class WheelPosition {
+        private static final long GESTURE_PAUSE = 220_000_000L;
+        private static final long RAPID_INTERVAL = 120_000_000L;
         private final JScrollBar bar;
         private final Timer motion = new Timer(15, event -> advance());
+        private final java.util.function.IntSupplier today;
+        private final java.util.function.BiConsumer<Integer, Boolean> arrived;
+        private final app.luohui.core.TimelineDetent detent;
         private double fraction;
-        private int start, target;
-        private long started;
-        private boolean applying;
+        private int start, target, lastDirection, observed, durationMillis = 110;
+        private long started, lastInput;
+        private boolean applying, rapid;
 
-        WheelPosition(JScrollBar bar) {
+        WheelPosition(JScrollBar bar, java.util.function.IntSupplier today,
+                      java.util.function.BiConsumer<Integer, Boolean> arrived) {
             this.bar = bar;
+            this.today = today;
+            this.arrived = arrived;
+            detent = today == null ? null : new app.luohui.core.TimelineDetent();
+            observed = bar.getValue();
             bar.addAdjustmentListener(event -> {
-                if (!applying) stop();
+                if (!applying && event.getValue() != observed) {
+                    stop();
+                    lastInput = 0;
+                    if (detent != null) detent.reset();
+                }
+                observed = event.getValue();
             });
         }
 
-        boolean move(double pixels, boolean easeWheel) {
+        boolean move(double pixels, boolean easeWheel, boolean severalNotches) {
             int value = bar.getValue();
             int minimum = bar.getMinimum();
             int maximum = bar.getMaximum() - bar.getVisibleAmount();
@@ -492,11 +577,29 @@ final class Theme {
             fraction = amount - whole;
             if (whole == 0) return true;
             int from = easeWheel && motion.isRunning() ? target : value;
-            target = (int) Math.max(minimum, Math.min(maximum, (long) from + whole));
+            int requested = (int) Math.max(minimum, Math.min(maximum, (long) from + whole));
+            long now = System.nanoTime();
+            if (detent != null) {
+                int direction = Integer.signum(whole);
+                long interval = lastInput == 0 ? Long.MAX_VALUE : now - lastInput;
+                var boundary = today.getAsInt();
+                if (boundary >= 0) boundary = Math.max(minimum, Math.min(maximum, boundary));
+                boolean newGesture = interval > GESTURE_PAUSE || direction != lastDirection;
+                if (newGesture) detent.begin(from, boundary);
+                rapid = severalNotches || direction == lastDirection && interval < RAPID_INTERVAL;
+                durationMillis = rapid ? 100 : 168;
+                lastDirection = direction;
+                lastInput = now;
+                target = detent.limit(from, requested, boundary);
+                if (target != requested) {
+                    fraction = 0;
+                    if (newGesture && target == value && easeWheel && arrived != null) arrived.accept(target, false);
+                }
+            } else target = requested;
             if (target == minimum || target == maximum) fraction = 0;
             if (easeWheel && target != value) {
                 start = value;
-                started = System.nanoTime();
+                started = now;
                 motion.start();
             } else {
                 motion.stop();
@@ -507,9 +610,13 @@ final class Theme {
 
         private void advance() {
             if (!bar.isDisplayable()) { stop(); return; }
-            float elapsed = Math.min(1f, (System.nanoTime() - started) / 110_000_000f);
-            set(start + (int) Math.round((target - start) * revealProgress(elapsed)));
-            if (elapsed >= 1f) motion.stop();
+            float elapsed = Math.min(1f, (System.nanoTime() - started) / (durationMillis * 1_000_000f));
+            double progress = rapid ? elapsed * (2 - elapsed) : revealProgress(elapsed);
+            set(start + (int) Math.round((target - start) * progress));
+            if (elapsed >= 1f) {
+                motion.stop();
+                if (arrived != null) arrived.accept(target, rapid);
+            }
         }
 
         private void set(int value) {

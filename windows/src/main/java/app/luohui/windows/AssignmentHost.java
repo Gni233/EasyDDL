@@ -1,6 +1,8 @@
 package app.luohui.windows;
 
 import java.awt.Canvas;
+import java.awt.Component;
+import java.awt.Window;
 import java.io.IOException;
 import java.nio.file.Path;
 
@@ -10,12 +12,25 @@ final class AssignmentHost {
     private AssignmentHost() {}
 
     static long window(Canvas canvas) {
-        if (!canvas.isDisplayable() || !Library.AVAILABLE) return 0;
-        try { return nativeWindow(canvas); }
+        return handle(canvas);
+    }
+
+    private static long handle(Component component) {
+        if (!component.isDisplayable() || !Library.AVAILABLE) return 0;
+        try { return nativeWindow(component); }
         catch (UnsatisfiedLinkError unavailable) { return 0; }
     }
 
-    private static native long nativeWindow(Canvas canvas);
+    private static native long nativeWindow(Component component);
+
+    static void styleCaption(Window window, boolean dark, int background, int foreground) {
+        long handle = handle(window);
+        if (handle == 0) return;
+        try { nativeStyleCaption(handle, dark, background, foreground); }
+        catch (UnsatisfiedLinkError unavailable) { /* The system caption is available as a fallback. */ }
+    }
+
+    private static native void nativeStyleCaption(long handle, boolean dark, int background, int foreground);
 
     static DesktopOwner desktopOwner(Canvas canvas, boolean attach) {
         return desktopOwner(canvas, attach, true);
