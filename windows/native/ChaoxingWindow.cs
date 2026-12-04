@@ -48,6 +48,7 @@ internal sealed class ChaoxingWindow : Form
     private bool syncing;
     private bool syncAfterLogin = true;
     private bool authenticatedSession;
+    private bool handedOff;
     private int discoveryAttempts;
     private int pendingNavigation;
     private string blockedHost;
@@ -57,7 +58,9 @@ internal sealed class ChaoxingWindow : Form
     private int previewRequest;
     private TaskCompletionSource<string[]> previewReply;
 
-    protected override bool ShowWithoutActivation { get { return background; } }
+    private bool RunsInBackground { get { return background || handedOff; } }
+
+    protected override bool ShowWithoutActivation { get { return RunsInBackground; } }
 
     internal static int Open(int parentId, string profile, string initial, bool background, string resume, bool catalogOnly,
         bool reviewOnly, string[] trackedCourses, string[] deadlinePriority)
@@ -159,7 +162,7 @@ internal sealed class ChaoxingWindow : Form
         timer.Tick += async delegate
         {
             if (parent.HasExited) { Close(); return; }
-            if (background && elapsed.Elapsed >= TimeSpan.FromMinutes(3)) { EndScan("CHAO_TIMEOUT"); return; }
+            if (RunsInBackground && elapsed.Elapsed >= TimeSpan.FromMinutes(3)) { EndScan("CHAO_TIMEOUT"); return; }
             if (pendingNavigation <= 0 || syncing || !syncAfterLogin || !sync.Enabled) return;
             pendingNavigation--;
             if (pendingNavigation == 0) await DiscoverAndSync();
@@ -179,20 +182,22 @@ internal sealed class ChaoxingWindow : Form
                 view.Settings.AreHostObjectsAllowed = false;
                 view.Settings.IsWebMessageEnabled = false;
                 view.Settings.AreDevToolsEnabled = false;
-                if (background)
+                if (background) view.Settings.AreDefaultScriptDialogsEnabled = false;
+                view.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs args)
                 {
-                    view.Settings.AreDefaultScriptDialogsEnabled = false;
-                    view.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs args)
-                    { args.State = CoreWebView2PermissionState.Deny; };
-                    view.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs args) { args.Cancel = true; };
-                }
+                    if (RunsInBackground) args.State = CoreWebView2PermissionState.Deny;
+                };
+                view.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs args)
+                {
+                    if (RunsInBackground) args.Cancel = true;
+                };
                 remember.Enabled = true;
                 view.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
                 {
                     if (!navigation.Starting(args.NavigationId, args.Uri, args.IsRedirected)) { args.Cancel = true; return; }
                     string secure = ChaoxingNavigation.SecureTarget(args.Uri);
                     string target = secure ?? args.Uri;
-                    if (background && !IsOfficial(target, false))
+                    if (RunsInBackground && !IsOfficial(target, false))
                     {
                         args.Cancel = true;
                         navigation.Reject(args.NavigationId);
@@ -223,7 +228,7 @@ internal sealed class ChaoxingWindow : Form
                 view.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args)
                 {
                     args.Handled = true;
-                    if (background && !IsOfficial(ChaoxingNavigation.SecureTarget(args.Uri) ?? args.Uri, true)) return;
+                    if (RunsInBackground && !IsOfficial(ChaoxingNavigation.SecureTarget(args.Uri) ?? args.Uri, true)) return;
                     if (!args.IsUserInitiated && !IsOfficial(view.Source, true)) return;
                     if (IsWebPage(args.Uri) || ChaoxingNavigation.SecureTarget(args.Uri) != null) view.Navigate(args.Uri);
                 };
@@ -294,9 +299,19 @@ internal sealed class ChaoxingWindow : Form
     {
         if (ending || IsDisposed) return;
         Console.WriteLine(line);
-        if (!background) return;
+        if (!RunsInBackground) return;
         ending = true;
         BeginInvoke(new Action(Close));
+    }
+
+    private void HandoffVerifiedCatalog()
+    {
+        if (!campus || RunsInBackground || ending || IsDisposed) return;
+        handedOff = true;
+        browser.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
+        elapsed.Restart();
+        Hide();
+        Console.WriteLine("CHAO_HANDOFF");
     }
 
     private void Track(CoreWebView2Frame frame)
@@ -353,9 +368,7 @@ internal sealed class ChaoxingWindow : Form
             }
 
             syncAfterLogin = false;
-            Console.WriteLine("CHAO_SCANNING");
             previewBudget = 3;
-            authenticatedSession = true;
             if (IsUcasHost(browser.Source.IdnHost) != campus)
             {
                 status.Text = "当前页面与选定平台不一致。请从EasyDDL重新打开课程平台。";
@@ -363,7 +376,11 @@ internal sealed class ChaoxingWindow : Form
                 return;
             }
             string provider = campus ? "UCAS" : "CHAOXING";
+            authenticatedSession = true;
             if (!background) await RememberSession();
+            if (ending || IsDisposed || PauseOutsideCourse()) return;
+            HandoffVerifiedCatalog();
+            Console.WriteLine("CHAO_SCANNING");
             var primary = await ReadCatalog(catalog, "list", null);
             if (ending || IsDisposed || PauseOutsideCourse()) return;
             var available = primary.Courses;
@@ -594,6 +611,11 @@ internal sealed class ChaoxingWindow : Form
     {
         string source = browser.CoreWebView2.Source;
         if (!navigation.HasReadyDocument || IsOfficial(source, false)) return false;
+        if (RunsInBackground)
+        {
+            EndScan(IsOfficial(source, true) ? "CHAO_LOGIN" : "CHAO_NAVIGATION_ERROR");
+            return true;
+        }
         if (IsOfficial(source, true))
         {
             syncAfterLogin = true;

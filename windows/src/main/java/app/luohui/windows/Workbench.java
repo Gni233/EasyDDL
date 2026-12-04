@@ -132,6 +132,7 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
@@ -325,7 +326,7 @@ public final class Workbench {
     private final Map<CourseBackfill.Target, Boolean> queuedNoticeReviews = new LinkedHashMap<>();
     private final CoursePreviews.Attempts previewAttempts;
     private enum CourseRecovery { NONE, SOURCE, DETAIL }
-    private record CourseWindow(Provider provider, CourseRecovery recovery) {}
+    private record CourseWindow(Provider provider, CourseRecovery recovery, Consumer<String> feedback) {}
     private CourseWindow queuedCourseWindow;
     private ReturnReview returnReview;
     private final List<Runnable> itemAnswerUpdates = new ArrayList<>();
@@ -4961,7 +4962,8 @@ public final class Workbench {
                         .equals(NotificationReplay.scope(previous.forSource(source), source))));
         if (needsNotifications && !notifications.running()) {
             if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
-            else add(form, button("授权通知访问", true, event -> startNotifications(true)), 7);
+            else addConnectionAction(form, inline, button("授权通知访问", true, null),
+                    feedback -> startNotifications(true, true, feedback));
         }
         boolean needsQqCatalog = (plan.notifications() || plan.course() != IntakeConnections.Course.NONE)
                 && inbox.rule().usesAutomaticQqCourses() && currentCourseRoster(inbox.rule()) == null;
@@ -4973,9 +4975,10 @@ public final class Workbench {
         };
         if (course != null && (courseRun == null || courseRun.background)
                 && !courseSync.canResume(course)) {
-            add(form, button("登录" + course.label, false, event -> launchChaoxing(course, false)), 7);
+            addConnectionAction(form, inline, button("登录" + course.label, false, null),
+                    feedback -> launchChaoxing(course, false, CourseRecovery.NONE, feedback));
         }
-        scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, chat, routes));
+        scopedChats.forEach((chat, routes) -> addChatConnectionActions(form, inline, chat, routes));
         if (plan.web()) {
             if (!inbox.feeds().isEmpty()) refreshDueFeeds();
             else if (plan.needsFeedAddress() && !awaitsWebAddress) add(form, button(PendingWebAddress.FILL, false, event -> manageFeeds()), 7);
@@ -5006,10 +5009,30 @@ public final class Workbench {
         connectionsWindow.setVisible(true);
     }
 
-    private void addChatConnectionActions(JPanel form, Channel chat, List<Rule> routes) {
-        add(form, button(chatOpenLabel(chat), false, event -> openChatClient(chat)), 7);
+    private void addConnectionAction(JPanel form, boolean inline, JButton button, Consumer<Consumer<String>> start) {
+        add(form, button, 7);
+        if (!inline) {
+            button.addActionListener(event -> start.accept(null));
+            return;
+        }
+        var state = wrapped("", PAPER);
+        state.setFont(font(CAPTION_SIZE, false));
+        state.setForeground(MUTED);
+        state.setVisible(false);
+        add(form, state, 3);
+        button.addActionListener(event -> start.accept(message -> {
+            state.setText(message);
+            state.setVisible(true);
+            form.revalidate();
+            form.repaint();
+        }));
+    }
+
+    private void addChatConnectionActions(JPanel form, boolean inline, Channel chat, List<Rule> routes) {
+        addConnectionAction(form, inline, button(chatOpenLabel(chat), false, null), feedback -> openChatClient(chat, feedback));
         for (var route : routes) {
-            add(form, scopedChatButton(chat, route, () -> requestChatHistory(chat, route)), 7);
+            addConnectionAction(form, inline, scopedChatButton(chat, route, null),
+                    feedback -> requestChatHistory(chat, route, null, feedback));
         }
     }
 
@@ -5023,7 +5046,7 @@ public final class Workbench {
         int length = first.codePointCount(0, first.length());
         String group = length > 24 ? first.substring(0, first.offsetByCodePoints(0, 24)) + "…" : first;
         if (groups.size() > 1) group += "等 " + groups.size() + " 个群";
-        var action = button("补收 " + chat.label + " · " + group, false, event -> onClick.run());
+        var action = button("补收 " + chat.label + " · " + group, false, onClick == null ? null : event -> onClick.run());
         action.setToolTipText(SourceCoverage.chatRange(route, chat.source));
         return action;
     }
@@ -5204,12 +5227,20 @@ public final class Workbench {
     }
 
     private void startNotifications(boolean ask, boolean includeRetained) {
-        if (notifications.running()) return;
+        startNotifications(ask, includeRetained, null);
+    }
+
+    private void startNotifications(boolean ask, boolean includeRetained, Consumer<String> feedback) {
+        if (notifications.running()) {
+            if (feedback != null) feedback.accept(notificationAllowed ? "系统通知已接入。" : "等待 Windows 确认通知权限。");
+            return;
+        }
         int attempt = ++notificationAttempt;
         notificationAllowed = false;
         notificationReadAt.clear();
         applicationReadAt.clear();
         setNotificationStatus("正在检查 Windows 通知权限…", false);
+        if (feedback != null) feedback.accept("正在等待 Windows 确认通知权限…");
         notificationButton.setText("取消连接");
         try {
             notifications.start(ask, includeRetained, applicationNotices.bindings().keySet(), state -> SwingUtilities.invokeLater(() -> {
@@ -5234,6 +5265,7 @@ public final class Workbench {
                     }
                     default -> setNotificationStatus("通知接入失败，可重试", false);
                 }
+                if (feedback != null) feedback.accept(notificationState.getText());
                 if (namedApplicationCheck != null && namedApplicationCheck.connectionChanged(state.code())) return;
                 if (ask && state.code().equals("NEEDS_PACKAGE")) {
                     JOptionPane.showMessageDialog(frame, "请安装EasyDDL的 Windows 通知版 MSIX，再从开始菜单打开EasyDDL开启采集。",
@@ -5248,6 +5280,7 @@ public final class Workbench {
             }));
         } catch (IOException failure) {
             setNotificationStatus("无法加载通知接入组件", false);
+            if (feedback != null) feedback.accept(notificationState.getText());
             if (namedApplicationCheck != null) namedApplicationCheck.connectionChanged("ERROR");
         }
     }
@@ -5871,9 +5904,17 @@ public final class Workbench {
     }
 
     private void requestChatHistory(Channel chat, Rule selected, String resultSource) {
+        requestChatHistory(chat, selected, resultSource, null);
+    }
+
+    private void requestChatHistory(Channel chat, Rule selected, String resultSource, Consumer<String> feedback) {
         if (selected != null && !inbox.rule().chatRoutes(chat.source).contains(selected)) {
-            status.setText("群聊范围已更新，请从汇入状态继续。");
+            sourceActionStatus(feedback, "群聊范围已更新，请从汇入状态继续。");
             if (connectionsWindow != null) connectionsWindow.dispose();
+            return;
+        }
+        if (feedback != null && selected != null && selected.currentQqCourses() && currentCourseRoster(selected) == null) {
+            feedback.accept("还没读到本学期课程。请先登录国科大在线，待课程同步后再补收 QQ。");
             return;
         }
         var details = new ArrayList<Object>();
@@ -5884,9 +5925,10 @@ public final class Workbench {
             details.add(scroll(range));
         }
         details.add("EasyDDL将在客户端搜索聊天记录，操作会显示在屏幕上。");
+        if (feedback != null) feedback.accept("等待你确认是否补收聊天历史。");
         if (ask(chat.label + "聊天历史", details.toArray(), "开始补收")) {
-            syncChat(chat, selected, resultSource);
-        }
+            syncChat(chat, selected, resultSource, feedback);
+        } else if (feedback != null) feedback.accept("未开始补收。");
     }
 
     private void editQqCourse(ChatSettings settings) {
@@ -5976,7 +6018,12 @@ public final class Workbench {
     private static String chatOpenLabel(Channel chat) { return chat == Channel.QQ ? "打开 QQ" : "打开微信"; }
 
     private void openChatClient(Channel chat) {
+        openChatClient(chat, null);
+    }
+
+    private void openChatClient(Channel chat, Consumer<String> feedback) {
         var settings = chatSettings.get(chat);
+        if (feedback != null) feedback.accept("正在打开" + chat.label + "…");
         if (settings.opening) return;
         settings.opening = true;
         updateChatStatuses();
@@ -5988,19 +6035,29 @@ public final class Workbench {
                 if (!frame.isDisplayable()) return;
                 try {
                     switch (get()) {
-                        case STARTED -> status.setText("已请求打开" + chat.label + "。");
-                        case NOT_FOUND -> error("Windows 开始菜单中找不到可用的" + chat.label + "入口。请先打开电脑版客户端，再回到EasyDDL补收。");
-                        case FAILED -> error("暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
+                        case STARTED -> sourceActionStatus(feedback, "已请求打开" + chat.label + "。");
+                        case NOT_FOUND -> sourceActionError(feedback, "Windows 开始菜单中找不到可用的" + chat.label + "入口。请先打开电脑版客户端，再回到 EasyDDL 补收。");
+                        case FAILED -> sourceActionError(feedback, "暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
                     }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException unavailable) {
-                    error("暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
+                    sourceActionError(feedback, "暂时无法打开" + chat.label + "。可以从 Windows 开始菜单启动客户端。");
                 } finally {
                     updateChatStatuses();
                 }
             }
         }.execute();
+    }
+
+    private void sourceActionStatus(Consumer<String> feedback, String message) {
+        status.setText(message);
+        if (feedback != null) feedback.accept(message);
+    }
+
+    private void sourceActionError(Consumer<String> feedback, String message) {
+        if (feedback == null) error(message);
+        else sourceActionStatus(feedback, message);
     }
 
     private static String chatProblem(String state) {
@@ -6020,9 +6077,9 @@ public final class Workbench {
         };
     }
 
-    private void syncChat(Channel chat, Rule requestedRoute, String resultSource) {
+    private void syncChat(Channel chat, Rule requestedRoute, String resultSource, Consumer<String> feedback) {
         if (runningChat != null) {
-            status.setText("群聊补查正在运行…");
+            sourceActionStatus(feedback, "已有群聊正在补查，请稍后重试。");
             return;
         }
         Rule base = inbox.rule().forSource(chat.source);
@@ -6033,7 +6090,7 @@ public final class Workbench {
                         settings.coverage(route, base), settings.course(route), currentCourseRoster(route)))
                 .min(java.util.Comparator.comparingLong(check -> check.saved().checkedAt())).orElse(null);
         if (next == null) {
-            if (requestedRoute != null) status.setText("群聊范围已更新，请从汇入状态继续。");
+            if (requestedRoute != null) sourceActionStatus(feedback, "群聊范围已更新，请从汇入状态继续。");
             return;
         }
         Rule current = next.rule();
@@ -6042,7 +6099,7 @@ public final class Workbench {
         runningChatRule = current;
         settings.failed = false;
         updateChatStatuses();
-        status.setText("正在查找" + chat.label + "群消息…");
+        sourceActionStatus(feedback, "正在查找" + chat.label + "群消息…");
         new SwingWorker<ChatHistory.Scan, Void>() {
             @Override protected ChatHistory.Scan doInBackground() throws Exception {
                 return ChatHistory.sync(model, chat, current, next.course(), next.roster(), zone, saved, learned, false, !current.equals(base));
@@ -6057,7 +6114,10 @@ public final class Workbench {
                     var updated = scan.progress();
                     if (!inbox.rule().chatRoutes(chat.source).contains(current)
                             || !updated.plan().matches(current, settings.course(current), currentCourseRoster(current))
-                            || !updated.plan().currentLearning(current, inbox.homeworkPatterns())) return;
+                            || !updated.plan().currentLearning(current, inbox.homeworkPatterns())) {
+                        if (feedback != null) feedback.accept("群聊范围已变化，请重新补收这条规则。");
+                        return;
+                    }
                     // Use the new group evidence while keeping the saved cursor at the last successful import.
                     var results = inbox.captureChatHistory(scan.messages(), next.path(), updated);
                     IntakeFeedback.observe(inbox.directory(), scan.feedback(), System.currentTimeMillis());
@@ -6072,7 +6132,7 @@ public final class Workbench {
                                 + (scan.partial() ? " · 部分历史未覆盖" : "");
                         default -> chatProblem(scan.state());
                     };
-                    status.setText(chat.label + " · " + summary);
+                    sourceActionStatus(feedback, chat.label + " · " + summary);
                     if (imported > 0) reminders();
                     if (resultSource != null && imported > 0) {
                         var refs = results.stream().flatMap(result -> result.refs().stream()).toList();
@@ -6082,7 +6142,7 @@ public final class Workbench {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException | IOException failure) {
                     settings.failed = true;
-                    status.setText(chat.label + "群聊补收失败，可重试。");
+                    sourceActionStatus(feedback, chat.label + "群聊补收失败，可重试。");
                 } finally {
                     updateChatStatuses();
                 }
@@ -6425,7 +6485,7 @@ public final class Workbench {
         var queued = queuedCourseWindow;
         queuedCourseWindow = null;
         if (queued == null) refreshCourses(false);
-        else launchChaoxing(queued.provider(), false, queued.recovery());
+        else launchChaoxing(queued.provider(), false, queued.recovery(), queued.feedback());
         updateCourseStatus();
     }
 
@@ -6565,26 +6625,33 @@ public final class Workbench {
     }
 
     private void launchChaoxing(Provider provider, boolean background, CourseRecovery recovery) {
+        launchChaoxing(provider, background, recovery, null);
+    }
+
+    private void launchChaoxing(Provider provider, boolean background, CourseRecovery recovery, Consumer<String> feedback) {
         if (!provider.core().active()) return;
+        if (feedback != null) feedback.accept("正在打开" + provider.label + "登录页…");
         if (returnReview != null) {
             if (!background) {
-                queuedCourseWindow = new CourseWindow(provider, recovery);
+                queuedCourseWindow = new CourseWindow(provider, recovery, feedback);
                 returnReview.cancelled = true;
                 chaoxing.interruptBackground();
             }
             return;
         }
         if (courseRun != null) {
-            if (!background && courseRun.background) {
-                queuedCourseWindow = new CourseWindow(provider, recovery);
+            if (!background && courseRun.handedOff && courseRun.provider == provider) {
+                sourceActionStatus(feedback, "已登录" + provider.label + "，正在后台同步。");
+            } else if (!background && courseRun.background) {
+                queuedCourseWindow = new CourseWindow(provider, recovery, feedback);
                 courseRun.cancelled = true;
                 chaoxing.interruptBackground();
             } else if (!background && courseRun.provider != provider) {
-                queuedCourseWindow = new CourseWindow(provider, recovery);
-                status.setText("关闭当前课程窗口后，将打开" + provider.label + "。");
+                queuedCourseWindow = new CourseWindow(provider, recovery, feedback);
+                sourceActionStatus(feedback, "关闭当前课程窗口后，将打开" + provider.label + "。");
             } else if (!background) {
                 queuedCourseWindow = null;
-                status.setText("课程平台已打开，请切换到该窗口。");
+                sourceActionStatus(feedback, "课程平台已打开，请切换到登录窗口。");
             }
             return;
         }
@@ -6603,6 +6670,19 @@ public final class Workbench {
                     : inbox.deadlinePreviewCourses(provider.core(), System.currentTimeMillis(), previewAttempts);
             if (!chaoxing.open(inbox.directory(), provider, background, catalogOnly, !reviewed.isEmpty(), tracked,
                     checkpoint, priority, new ChaoxingConnect.Observer() {
+                @Override public void handoff() {
+                    SwingUtilities.invokeLater(() -> {
+                        if (courseRun != run || !frame.isDisplayable() || run.cancelled) return;
+                        run.handedOff = true;
+                        if (!run.scope.equals(courseScope(provider))) {
+                            run.cancelled = true;
+                            chaoxing.interruptBackground();
+                            return;
+                        }
+                        sourceActionStatus(feedback, "已登录" + provider.label + "，正在后台同步。");
+                    });
+                }
+
                 @Override public void catalog(String term, List<CourseRoster.Card> cards) {
                     onCourseEvent(run, () -> {
                         if (provider != Provider.UCAS) return;
@@ -6693,6 +6773,9 @@ public final class Workbench {
                             updateChatStatuses();
                         }
                         run.partial = false;
+                        if (run.handedOff) sourceActionStatus(feedback, run.storageFailed ? "课程同步结果无法保存。"
+                                : partial ? "已同步 " + report.scanned() + " 门课程，部分课程待核对。"
+                                : "已同步 " + report.scanned() + " 门课程。");
                         updateCourseStatus();
                     });
                 }
@@ -6712,23 +6795,33 @@ public final class Workbench {
                             run.retryCatalog = null;
                             run.finishedClasses.clear();
                             run.lastStoredClass = null;
-                        } else if (run.background || state == ChaoxingConnect.State.LOGIN) {
+                        } else if (run.background || run.handedOff || state == ChaoxingConnect.State.LOGIN) {
                             if (state == ChaoxingConnect.State.LOGIN) run.finishedClasses.clear();
                             courseSync.failed(run.provider, state, run.scope, System.currentTimeMillis());
                         }
-                        if (!run.background && run.finished) status.setText(run.message);
+                        if (!run.background && run.finished) sourceActionStatus(feedback, run.message);
                         updateCourseStatus();
                     });
                 }
 
-                @Override public void closed() { SwingUtilities.invokeLater(() -> courseClosed(run)); }
-            })) return;
+                @Override public void closed() {
+                    SwingUtilities.invokeLater(() -> {
+                        if (courseRun == run && feedback != null && !run.reported && !run.storageFailed) {
+                            if (run.cancelled || !run.finished) feedback.accept(run.handedOff ? "课程同步已中断，可重试。" : "已返回 EasyDDL，登录还未完成。");
+                        }
+                        courseClosed(run);
+                    });
+                }
+            })) {
+                if (feedback != null) feedback.accept("课程平台正在运行，请稍后重试。");
+                return;
+            }
             courseRun = run;
             if (!background) status.setText("正在打开课程平台…");
             updateCourseStatus();
         } catch (IOException unavailable) {
             if (background) apply(() -> courseSync.failed(provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
-            else error("无法启动课程网页组件。");
+            else sourceActionError(feedback, "无法启动课程网页组件，可重试。");
             updateCourseStatus();
         }
     }
@@ -6755,17 +6848,17 @@ public final class Workbench {
             var queued = queuedCourseWindow;
             queuedCourseWindow = null;
             if (queued == null) refreshCourses(false);
-            else launchChaoxing(queued.provider(), false, queued.recovery());
+            else launchChaoxing(queued.provider(), false, queued.recovery(), queued.feedback());
             updateCourseStatus();
             return;
         }
         if (!run.cancelled && run.scope.equals(courseScope(run.provider))) apply(() -> saveCourseBackfill(run, false, true));
-        if (run.background && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
+        if ((run.background || run.handedOff) && !run.cancelled && !run.finished && run.scope.equals(courseScope(run.provider))) {
             apply(() -> courseSync.failed(run.provider, ChaoxingConnect.State.ERROR, run.scope, System.currentTimeMillis()));
         }
         var queued = queuedCourseWindow;
         queuedCourseWindow = null;
-        if (queued != null) launchChaoxing(queued.provider(), false, queued.recovery());
+        if (queued != null) launchChaoxing(queued.provider(), false, queued.recovery(), queued.feedback());
         else {
             if (run.background || run.cancelled || !run.scope.equals(courseScope(run.provider))) refreshCourses(false);
             else if (!startNoticeReview(System.currentTimeMillis())) apply(() -> startReturnReview(System.currentTimeMillis()));
@@ -6952,7 +7045,7 @@ public final class Workbench {
         CourseRoster roster;
         final NoticeReview notice;
         boolean noticeSettled;
-        boolean cancelled, finished, reported, partial, storageFailed;
+        boolean cancelled, finished, reported, partial, storageFailed, handedOff;
         CourseBackfill.Target lastStoredClass;
         String retryCatalog;
         String message = "";
@@ -7117,10 +7210,10 @@ public final class Workbench {
 
     private void invalidateCourseRules() {
         courseRetryAfter = 0;
-        if (courseRun != null && (courseRun.background || courseRun.notice != null)
+        if (courseRun != null && (courseRun.background || courseRun.handedOff || courseRun.notice != null)
                 && !courseRun.scope.equals(courseScope(courseRun.provider))) {
             courseRun.cancelled = true;
-            if (courseRun.background) chaoxing.interruptBackground();
+            if (courseRun.background || courseRun.handedOff) chaoxing.interruptBackground();
         }
     }
 

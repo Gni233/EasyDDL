@@ -80,6 +80,7 @@ final class ChaoxingConnect {
     interface Observer {
         void scan(Scan scan);
         void report(Report report);
+        default void handoff() {}
         default void catalog(String term, List<CourseRoster.Card> cards) {}
         default void checkpoint(Provider provider, String catalog, String course) {}
         default void preview(List<CoursePreviews.Candidate> candidates, int remaining, Consumer<List<String>> reply) { reply.accept(List.of()); }
@@ -406,7 +407,12 @@ final class ChaoxingConnect {
                     default -> null;
                 };
                 if (state != null) observer.state(state);
-                else if (line.startsWith("CHAO_CATALOG\t") && line.length() < 90_000) {
+                else if (line.equals("CHAO_HANDOFF") && provider == Provider.UCAS) {
+                    synchronized (this) {
+                        if (process == current) background = true;
+                    }
+                    observer.handoff();
+                } else if (line.startsWith("CHAO_CATALOG\t") && line.length() < 90_000) {
                     var value = new JSONObject(decode(line.substring(13)));
                     var rows = value.getJSONArray("titles");
                     if (rows.length() <= 120) {

@@ -433,7 +433,7 @@ public final class CoursePageActivity extends Activity {
     }
 
     private void discoverAfterLogin(String url, int attempt) {
-        if (!visible || automaticStarted || discovery != null) return;
+        if (!visible || automaticStarted || discovery != null || !provider.accepts(url) || !CourseLinks.studyPage(url)) return;
         var rule = new Preferences(this).rule();
         if (!CourseSync.needed(rule, provider, new CourseSync(this).reviewCourses(rule, provider))) return;
         try {
@@ -443,15 +443,37 @@ public final class CoursePageActivity extends Activity {
                 page.evaluateJavascript(CourseDiscovery.frames(script, true), raw -> {
                     if (!visible || isDestroyed() || pageLoadFailed || !url.equals(page.getUrl())) return;
                     var catalog = CourseDiscovery.object(raw);
-                    if (catalog != null) startDiscovery(false);
+                    if (catalog != null && loginOnly() && catalog.optString("state").equals("list")) {
+                        returnAfterLogin();
+                    } else if (catalog != null && !loginOnly()) startDiscovery(false);
                     else if (attempt < 7) discoverAfterLogin(url, attempt + 1);
                 });
             }, 700);
         } catch (java.io.IOException unavailable) { toast("无法读取课程列表"); }
     }
 
+    private boolean loginOnly() {
+        return connecting && provider == Provider.UCAS && assignmentKey == null && notice == null && recoveryScope == null;
+    }
+
+    private void returnAfterLogin() {
+        automaticStarted = true;
+        CookieManager.getInstance().flush();
+        var sync = new CourseSync(this);
+        sync.catalogReached(provider);
+        sync.checkSoon(provider);
+        toast("已登录国科大在线，正在后台同步。");
+        finish();
+    }
+
     private void startDiscovery(boolean requested) {
         if (!visible || !provider.active()) return;
+        if (loginOnly()) {
+            String current = page.getUrl();
+            if (!pageLoadFailed && provider.accepts(current) && CourseLinks.studyPage(current)) discoverAfterLogin(current, 0);
+            else if (requested) toast("请先完成国科大在线登录。");
+            return;
+        }
         if (!currentRecovery()) {
             if (requested) toast("课程汇入范围已更新，请返回EasyDDL。");
             return;
@@ -485,6 +507,7 @@ public final class CoursePageActivity extends Activity {
                 if (focused != null) { finish(); return; }
                 if (recoveryScope != null && currentRecovery() && (report.verified() || !report.refs().isEmpty())) {
                     recordRecovered(report);
+                    if (provider == Provider.UCAS) { finish(); return; }
                 }
                 if (assignmentKey != null && !requested) {
                     int generation = pageGeneration;
