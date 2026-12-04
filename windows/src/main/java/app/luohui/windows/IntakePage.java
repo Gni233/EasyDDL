@@ -18,6 +18,8 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.util.LinkedHashMap;
@@ -41,6 +43,7 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
 import static app.luohui.windows.Theme.*;
+import static app.luohui.core.VisualMetrics.*;
 
 final class IntakePage extends JPanel {
     record Context(DeadlineEdit.Target target, AgendaSelection.Ref scope) {
@@ -54,7 +57,7 @@ final class IntakePage extends JPanel {
     record Shortcut(String label, Runnable action) {}
 
     private final Consumer<Submission> submit;
-    private final JTextArea editor = new JTextArea(3, 38) {
+    private final JTextArea editor = new JTextArea(2, 38) {
         @Override protected void paintComponent(Graphics canvas) {
             super.paintComponent(canvas);
             if (getDocument().getLength() != 0) return;
@@ -69,9 +72,10 @@ final class IntakePage extends JPanel {
             } finally { g.dispose(); }
         }
     };
-    private final JLabel title = label("", 24, INK, true);
-    private final JTextArea hint = note(13, MUTED);
-    private final JLabel mode = label("", 11, MUTED, false);
+    private static final String PREVIEW_REPLY = "已生成规则预览。";
+    private final JLabel title = label("", PAGE_TITLE_SIZE, INK, true);
+    private final JTextArea hint = note(CAPTION_SIZE, MUTED);
+    private final JLabel mode = label("", CAPTION_SIZE, MUTED, false);
     private final JCheckBox agentMode = new JCheckBox("事项助手");
     private final JButton primary = button("发送", true, event -> submit(true));
     private final JButton local = button("本地处理", false, event -> submit(false));
@@ -103,7 +107,7 @@ final class IntakePage extends JPanel {
         this.submit = submit;
         this.configure = configure;
         setBackground(PAPER);
-        editor.setFont(font(15, false));
+        editor.setFont(font(BODY_SIZE, false));
         editor.setForeground(INK);
         editor.setCaretColor(INK);
         editor.setSelectionColor(SELECTED);
@@ -124,23 +128,19 @@ final class IntakePage extends JPanel {
             @Override public void changedUpdate(DocumentEvent event) { edited(); }
         });
 
-        Theme.add(welcome, title, 9);
-        Theme.add(welcome, hint, 12);
-        Theme.add(welcome, suggestions, 9);
-        Theme.add(welcome, suggestion, 12);
+        Theme.add(welcome, title, SPACING_MEDIUM);
+        Theme.add(welcome, hint, 0);
+        Theme.add(welcome, suggestions, 0);
+        Theme.add(welcome, suggestion, 0);
         Theme.add(history, welcome, 0);
         Theme.add(history, messages, 0);
         Theme.add(history, responseContent, 0);
         Theme.add(history, responseActions, 0);
         Theme.add(history, review, 0);
         Theme.add(history, examples, 0);
-        desk.add(history, track());
-        var spacer = new JPanel();
-        spacer.setOpaque(false);
-        var fill = track();
-        fill.gridy = 1;
-        fill.weighty = 1;
-        desk.add(spacer, fill);
+        var reading = track();
+        reading.weighty = 1;
+        desk.add(history, reading);
         scroll.setBorder(null);
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.getViewport().setBackground(PAPER);
@@ -148,7 +148,13 @@ final class IntakePage extends JPanel {
         styleScrollPane(scroll);
         add(scroll, BorderLayout.CENTER);
 
-        var card = new Card(SURFACE);
+        var card = new Card(SURFACE, COMPOSER_RADIUS, true) {
+            @Override Color outline() { return editor.isFocusOwner() ? AXIS_LINE : EDGE; }
+        };
+        editor.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) { card.repaint(); }
+            @Override public void focusLost(FocusEvent event) { card.repaint(); }
+        });
         var prompt = new JScrollPane(editor);
         prompt.setBorder(null);
         prompt.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
@@ -158,12 +164,16 @@ final class IntakePage extends JPanel {
         var toolbar = new JPanel(new BorderLayout());
         toolbar.setOpaque(false);
         var options = row(SURFACE, FlowLayout.LEFT);
+        options.setOpaque(false);
         var more = moreButton(event -> showOptions((JButton) event.getSource()));
+        more.putClientProperty("quietBorder", Boolean.TRUE);
         more.getAccessibleContext().setAccessibleName("更多汇入操作");
         options.add(more);
         options.add(agentMode);
+        options.add(mode);
         toolbar.add(options, BorderLayout.WEST);
         var send = row(SURFACE, FlowLayout.RIGHT);
+        send.setOpaque(false);
         send.add(local);
         send.add(primary);
         toolbar.add(send, BorderLayout.EAST);
@@ -173,11 +183,10 @@ final class IntakePage extends JPanel {
         agentMode.setForeground(MUTED);
         agentMode.setToolTipText("向所配置的模型服务发送处理所需的事项摘要。");
         agentMode.addActionListener(event -> controls());
-        Theme.add(composer, card, 5);
-        Theme.add(composer, mode, 0);
+        Theme.add(composer, card, 0);
         var dock = new JPanel(new GridBagLayout());
         dock.setBackground(PAPER);
-        dock.setBorder(BorderFactory.createEmptyBorder(5, 0, WorkbenchPages.SCROLL_CLEARANCE + 4, 0));
+        dock.setBorder(BorderFactory.createEmptyBorder(SPACING_SMALL, 0, WorkbenchPages.SCROLL_CLEARANCE + 7, 0));
         dock.add(composer, track());
         add(dock, BorderLayout.SOUTH);
         addComponentListener(new ComponentAdapter() {
@@ -233,7 +242,11 @@ final class IntakePage extends JPanel {
         suggestions.removeAll();
         if (context != null && context.general()) {
             for (String example : List.of("这周还有哪些作业？", "看看汇入状态", "设置作业提醒")) {
-                suggestions.add(button(example, false, event -> fill(example.equals("设置作业提醒") ? "所有作业提前 24 小时提醒" : example)));
+                var option = quietButton(example, event -> fill(example.equals("设置作业提醒") ? "所有作业提前 24 小时提醒" : example));
+                option.setBackground(RAIL);
+                option.setForeground(INK);
+                option.setFont(font(CAPTION_SIZE, false));
+                suggestions.add(option);
             }
         }
         suggestions.setVisible(suggestions.getComponentCount() > 0);
@@ -343,9 +356,9 @@ final class IntakePage extends JPanel {
         clearReview();
         responseActions.removeAll();
         responseContent.removeAll();
-        conversation.reply("已生成规则预览。");
-        var card = new Card(SURFACE);
-        var caption = label("规则预览", 15, INK, true);
+        conversation.reply(PREVIEW_REPLY);
+        var card = new Card(SURFACE, CARD_RADIUS, false);
+        var caption = label("规则预览", BODY_SIZE, INK, true);
         caption.setToolTipText(heading);
         card.add(caption, BorderLayout.NORTH);
         card.add(evidence, BorderLayout.CENTER);
@@ -444,11 +457,18 @@ final class IntakePage extends JPanel {
     }
 
     private void redraw() {
-        welcome.setVisible(conversation.isEmpty());
+        boolean empty = conversation.isEmpty();
+        welcome.setVisible(empty);
+        var layout = (GridBagLayout) desk.getLayout();
+        var reading = layout.getConstraints(history);
+        reading.anchor = empty ? GridBagConstraints.SOUTH : GridBagConstraints.NORTH;
+        layout.setConstraints(history, reading);
         messages.removeAll();
-        for (var turn : conversation.turns()) {
-            Theme.add(messages, userBubble(turn.message()), 10);
-            if (!turn.reply().isEmpty()) Theme.add(messages, reply(turn.reply()), 18);
+        var turns = conversation.turns();
+        for (var turn : turns) {
+            Theme.add(messages, userBubble(turn.message()), SPACING_MEDIUM);
+            boolean inlinePreview = turn == turns.getLast() && review.isVisible() && PREVIEW_REPLY.equals(turn.reply());
+            if (!turn.reply().isEmpty() && !inlinePreview) Theme.add(messages, reply(turn.reply()), SPACING_LARGE);
         }
         if (!notice.isBlank()) Theme.add(messages, reply(notice), 10);
         if (busy) Theme.add(messages, label("正在处理…", 12, MUTED, false), 12);
@@ -459,9 +479,9 @@ final class IntakePage extends JPanel {
     private Component userBubble(String text) {
         var trailing = new JPanel(new BorderLayout());
         trailing.setOpaque(false);
-        var bubble = new Card(RAIL);
+        var bubble = new Card(RAIL, CARD_RADIUS, false);
         bubble.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
-        var content = note(14, INK);
+        var content = note(BODY_SIZE, INK);
         content.setText(text);
         content.setLineWrap(false);
         int unwrappedWidth = content.getPreferredSize().width + 12;
@@ -476,7 +496,7 @@ final class IntakePage extends JPanel {
     }
 
     private JTextArea reply(String text) {
-        var content = note(14, INK);
+        var content = note(BODY_SIZE, INK);
         content.setText(text);
         content.setFocusable(true);
         content.setBorder(BorderFactory.createEmptyBorder(1, 2, 1, 2));
@@ -533,21 +553,34 @@ final class IntakePage extends JPanel {
         }
     }
 
-    private static final class Card extends JPanel {
+    private static class Card extends JPanel {
         private final Color color;
-        Card(Color color) {
-            super(new BorderLayout(0, 7));
+        private final int arc;
+        private final boolean elevated;
+        Card(Color color, int radius, boolean elevated) {
+            super(new BorderLayout(0, SPACING_SMALL));
             this.color = color;
+            this.arc = radius * 2;
+            this.elevated = elevated;
             setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(11, 14, 9, 14));
+            setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_LARGE, SPACING_MEDIUM, SPACING_LARGE));
         }
+        Color outline() { return color == RAIL ? null : EDGE; }
         @Override protected void paintComponent(Graphics canvas) {
             var g = (Graphics2D) canvas.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int height = getHeight() - (elevated ? 3 : 0);
+            if (elevated) {
+                g.setColor(new Color(0, 0, 14, 12));
+                g.fillRoundRect(0, 3, getWidth(), height, arc, arc);
+            }
             g.setColor(color);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 17, 17);
-            g.setColor(EDGE);
-            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 17, 17);
+            g.fillRoundRect(0, 0, getWidth(), height, arc, arc);
+            var line = outline();
+            if (line != null) {
+                g.setColor(line);
+                g.drawRoundRect(0, 0, getWidth() - 1, height - 1, arc, arc);
+            }
             g.dispose();
             super.paintComponent(canvas);
         }
@@ -557,11 +590,11 @@ final class IntakePage extends JPanel {
         Desk() {
             super(new GridBagLayout());
             setBackground(PAPER);
-            setBorder(BorderFactory.createEmptyBorder(36, 0, 10, 0));
+            setBorder(BorderFactory.createEmptyBorder(28, 0, SPACING_LARGE, 0));
         }
         @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
-        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+        @Override public boolean getScrollableTracksViewportHeight() { return getParent() != null && getPreferredSize().height <= getParent().getHeight(); }
         @Override public int getScrollableUnitIncrement(Rectangle area, int direction, int step) { return 22; }
         @Override public int getScrollableBlockIncrement(Rectangle area, int direction, int step) { return Math.max(22, area.height - 22); }
     }

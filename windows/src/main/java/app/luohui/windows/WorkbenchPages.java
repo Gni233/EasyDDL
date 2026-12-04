@@ -47,7 +47,7 @@ final class WorkbenchPages extends JLayeredPane {
         pages.get(current).settle();
         current = page;
         layout.show(workspace, page.name());
-        if (navigation.animationsEnabled()) pages.get(page).reveal(.63f, 190);
+        if (navigation.animationsEnabled()) pages.get(page).reveal(.78f, app.luohui.core.VisualMetrics.MOTION_MILLIS);
         navigation.select(switch (page) {
             case AGENDA -> FloatingNavigation.Destination.ITEMS;
             case INTAKE -> FloatingNavigation.Destination.INTAKE;

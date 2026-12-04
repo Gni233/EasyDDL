@@ -16,6 +16,7 @@ import java.awt.RenderingHints;
 import java.awt.Rectangle;
 import java.awt.event.ActionEvent;
 import java.awt.event.HierarchyEvent;
+import java.awt.geom.RoundRectangle2D;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -42,6 +43,7 @@ import javax.swing.Timer;
 
 import static app.luohui.windows.Theme.*;
 import static app.luohui.windows.Workbench.wrapped;
+import static app.luohui.core.VisualMetrics.*;
 
 final class SourceStatisticsWindow {
     enum Health {
@@ -121,8 +123,8 @@ final class SourceStatisticsWindow {
     private static final DateTimeFormatter SHORT_DAY = DateTimeFormatter.ofPattern("M/d");
     private record Anchor(String key, int offset) {}
 
-    private final JPanel page = new JPanel(new BorderLayout(0, 16));
-    private final JPanel totals = new JPanel(new GridLayout(1, 4, 10, 0));
+    private final JPanel page = new JPanel(new BorderLayout(0, SPACING_LARGE));
+    private final JPanel totals = new SurfaceGroup(new GridLayout(1, 4), RAIL, false);
     private final JPanel details = column(SURFACE);
     private final DefaultListModel<Source> list = new DefaultListModel<>();
     private final JList<Source> sources = new JList<>(list) {
@@ -152,21 +154,21 @@ final class SourceStatisticsWindow {
         this.connect = connect;
         this.snapshot = snapshot;
         page.setBackground(PAPER);
-        page.setBorder(BorderFactory.createEmptyBorder(22, 24, 22, 24));
-        var header = new JPanel(new BorderLayout(0, 15));
+        page.setBorder(BorderFactory.createEmptyBorder(20, 24, 20, 24));
+        var header = new JPanel(new BorderLayout(0, SPACING_LARGE));
         header.setBackground(PAPER);
         var title = new JPanel(new BorderLayout());
         title.setBackground(PAPER);
-        title.add(label("来源统计", 22, INK, true), BorderLayout.WEST);
+        title.add(label("来源", PAGE_TITLE_SIZE, INK, true), BorderLayout.WEST);
         var actions = row(PAPER, FlowLayout.RIGHT);
-        updates = button("更新", false, event -> showUpdates.run());
+        updates = quietButton("更新", event -> showUpdates.run());
         checkAllButton = button("检查全部", false, event -> checkAll.run());
         actions.add(updates);
         actions.add(checkAllButton);
-        actions.add(button("接入来源", false, event -> open(connect)));
+        actions.add(button("接入来源", true, event -> open(connect)));
         title.add(actions, BorderLayout.EAST);
         header.add(title, BorderLayout.NORTH);
-        totals.setBackground(PAPER);
+        totals.setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_SMALL, SPACING_MEDIUM, SPACING_SMALL));
         header.add(totals, BorderLayout.CENTER);
         checkResult.setVisible(false);
         header.add(checkResult, BorderLayout.SOUTH);
@@ -175,8 +177,8 @@ final class SourceStatisticsWindow {
         sources.setBackground(SURFACE);
         sources.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
         sources.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        sources.setFixedCellHeight(79);
-        sources.setCellRenderer((component, source, index, selected, focused) -> sourceRow(source, selected));
+        sources.setFixedCellHeight(86);
+        sources.setCellRenderer((component, source, index, selected, focused) -> sourceRow(source, selected, focused));
         sources.getAccessibleContext().setAccessibleName("来源");
         keepLastSourceVisible("selectLastRow");
         keepLastSourceVisible("selectLastRowExtendSelection");
@@ -188,18 +190,20 @@ final class SourceStatisticsWindow {
             }
         });
         listPane = scroll(sources);
-        listPane.setBorder(BorderFactory.createLineBorder(EDGE));
+        listPane.setBorder(null);
         listPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
 
         details.setBorder(BorderFactory.createEmptyBorder(17, 18, 17 + WorkbenchPages.SCROLL_CLEARANCE, 18));
         detailPane = scroll(new DetailViewport(details));
-        detailPane.setBorder(BorderFactory.createLineBorder(EDGE));
-        detailPane.setPreferredSize(new Dimension(320, 420));
+        detailPane.setBorder(null);
         detailPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        var center = new JPanel(new BorderLayout(14, 0));
+        var center = new JPanel(new BorderLayout(SPACING_MEDIUM, 0));
         center.setBackground(PAPER);
-        center.add(listPane, BorderLayout.CENTER);
-        center.add(detailPane, BorderLayout.EAST);
+        var listGroup = pageGroup(listPane);
+        var detailGroup = pageGroup(detailPane);
+        detailGroup.setPreferredSize(new Dimension(320, 420));
+        center.add(listGroup, BorderLayout.CENTER);
+        center.add(detailGroup, BorderLayout.EAST);
         page.add(center, BorderLayout.CENTER);
         refresh.setRepeats(false);
         page.addHierarchyListener(event -> {
@@ -252,10 +256,10 @@ final class SourceStatisticsWindow {
         if (shown == null || shown.healthy != view.healthy || shown.connected != view.connected || shown.originals != view.originals
                 || shown.items != view.items || shown.weekCoverageComplete != view.weekCoverageComplete) {
             totals.removeAll();
-            totals.add(metric(view.healthy, "正常自动汇入", GREEN, true));
-            totals.add(metric(view.connected, "已接入来源", INK, true));
-            totals.add(metric(view.originals, "本周收录原文", INK, view.weekCoverageComplete));
-            totals.add(metric(view.items, "本周新增事项", INK, view.weekCoverageComplete));
+            totals.add(metric(view.connected, "已接入来源", INK, true, false));
+            totals.add(metric(view.healthy, "正常自动汇入", view.healthy > 0 ? GREEN : INK, true, true));
+            totals.add(metric(view.originals, "本周收录原文", INK, view.weekCoverageComplete, true));
+            totals.add(metric(view.items, "本周新增事项", INK, view.weekCoverageComplete, true));
             totals.revalidate();
             totals.repaint();
         }
@@ -327,27 +331,47 @@ final class SourceStatisticsWindow {
         viewport.setViewPosition(new Point(0, Math.max(0, Math.min(y, limit))));
     }
 
-    private JPanel sourceRow(Source source, boolean selected) {
+    private JPanel sourceRow(Source source, boolean selected, boolean focused) {
         Color background = selected ? SELECTED : SURFACE;
-        var row = new JPanel(new BorderLayout(11, 0));
-        row.setBackground(background);
-        row.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, EDGE),
-                BorderFactory.createEmptyBorder(11, 14, 10, 14)));
+        var row = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                super.paintComponent(canvas);
+                var graphics = (Graphics2D) canvas.create();
+                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int corner = 2 * BUTTON_RADIUS;
+                if (selected) {
+                    graphics.setColor(background);
+                    graphics.fillRoundRect(5, 3, getWidth() - 10, getHeight() - 6, corner, corner);
+                } else {
+                    graphics.setColor(EDGE);
+                    graphics.drawLine(SPACING_LARGE, getHeight() - 1, getWidth() - SPACING_LARGE, getHeight() - 1);
+                }
+                if (focused) {
+                    graphics.setColor(ACCENT_TEXT);
+                    graphics.drawRoundRect(5, 3, getWidth() - 11, getHeight() - 7, corner, corner);
+                }
+                graphics.dispose();
+            }
+        };
+        row.setOpaque(false);
+        row.setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_LARGE, SPACING_SMALL, SPACING_LARGE));
         row.add(marker(source.marker), BorderLayout.WEST);
         var captions = column(background);
-        var name = label(source.name, 14, INK, true);
+        captions.setOpaque(false);
+        var name = label(source.name, BODY_SIZE, INK, true);
         name.setToolTipText(source.name);
         add(captions, name, 4);
         long success = source.connection.lastSuccessAt();
         var status = success > 0 ? "上次成功 · " + when(success)
                 : "尚无成功检查";
-        add(captions, label(status, 12, MUTED, false), 2);
+        add(captions, label(status, CAPTION_SIZE, MUTED, false), 2);
         String coverage = source.coverage.lines().findFirst().orElse("");
-        if (!coverage.isBlank()) add(captions, label(coverage, 11, MUTED, false), 0);
-        if (source.deadlines != null) add(captions, label(CourseDeadlineReview.caption(source.deadlines.count), 11, MUTED, false), 2);
+        if (source.deadlines != null) coverage = CourseDeadlineReview.caption(source.deadlines.count);
+        if (!coverage.isBlank()) add(captions, label(coverage, CAPTION_SIZE, MUTED, false), 0);
         row.add(captions, BorderLayout.CENTER);
         var side = column(background);
-        add(side, label(source.health.label, 12, source.health.color(), true), 4);
+        side.setOpaque(false);
+        add(side, label(source.health.label, CAPTION_SIZE, source.health.color(), true), 4);
         add(side, label(source.kind, 11, MUTED, false), 0);
         row.add(side, BorderLayout.EAST);
         return row;
@@ -419,27 +443,73 @@ final class SourceStatisticsWindow {
     }
 
     private static Component marker(String text) {
-        var icon = label(text, 15, ACCENT_TEXT, true);
-        icon.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
-        icon.setPreferredSize(new Dimension(38, 38));
-        icon.setBackground(PANEL);
-        icon.setOpaque(true);
-        var holder = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 8));
+        var icon = new SurfaceGroup(new BorderLayout(), PANEL, false);
+        var letter = label(text, BODY_SIZE, INK, true);
+        letter.setHorizontalAlignment(javax.swing.SwingConstants.CENTER);
+        icon.add(letter, BorderLayout.CENTER);
+        icon.setPreferredSize(new Dimension(36, 36));
+        var holder = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 4));
         holder.setOpaque(false);
         holder.add(icon);
         return holder;
     }
 
-    private static JPanel metric(int count, String caption, Color color, boolean complete) {
-        var metric = column(SURFACE);
-        metric.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(EDGE),
-                BorderFactory.createEmptyBorder(12, 14, 11, 14)));
+    private static JPanel metric(int count, String caption, Color color, boolean complete, boolean divided) {
+        var metric = column(RAIL);
+        var insets = BorderFactory.createEmptyBorder(2, SPACING_LARGE, 2, SPACING_MEDIUM);
+        metric.setOpaque(false);
+        metric.setBorder(divided ? BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, EDGE), insets) : insets);
         String number = java.text.NumberFormat.getIntegerInstance().format(count);
-        add(metric, label(complete ? number : count == 0 ? "—" : "≥ " + number, 24, color, true), 5);
-        var title = label(caption, 12, MUTED, false);
+        add(metric, label(complete ? number : count == 0 ? "—" : "≥ " + number, DEADLINE_TIME_SIZE, color, true), 4);
+        var title = label(caption, CAPTION_SIZE, MUTED, false);
         if (!complete) title.setToolTipText("本机收录记录尚未覆盖整周");
         add(metric, title, 0);
         return metric;
+    }
+
+    private static JPanel pageGroup(JScrollPane content) {
+        var group = new SurfaceGroup(new BorderLayout(), SURFACE, true);
+        group.setBorder(BorderFactory.createEmptyBorder(1, 1, 1, 1));
+        group.add(content, BorderLayout.CENTER);
+        return group;
+    }
+
+    private static final class SurfaceGroup extends JPanel {
+        private final Color fill;
+        private final boolean stroke;
+
+        SurfaceGroup(java.awt.LayoutManager layout, Color fill, boolean stroke) {
+            super(layout);
+            this.fill = fill;
+            this.stroke = stroke;
+            setOpaque(false);
+        }
+
+        private RoundRectangle2D outline(float inset) {
+            return new RoundRectangle2D.Float(inset, inset, getWidth() - 2 * inset, getHeight() - 2 * inset,
+                    2 * CARD_RADIUS, 2 * CARD_RADIUS);
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            super.paintComponent(canvas);
+            var graphics = (Graphics2D) canvas.create();
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.setColor(fill);
+            graphics.fill(outline(0));
+            if (stroke) {
+                graphics.setColor(EDGE);
+                graphics.draw(outline(.5f));
+            }
+            graphics.dispose();
+        }
+
+        @Override protected void paintChildren(Graphics canvas) {
+            var clipped = canvas.create();
+            try {
+                ((Graphics2D)clipped).clip(outline(stroke ? 1 : 0));
+                super.paintChildren(clipped);
+            } finally { clipped.dispose(); }
+        }
     }
 
     private static JScrollPane scroll(Component component) {

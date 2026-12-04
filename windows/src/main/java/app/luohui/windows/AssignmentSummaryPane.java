@@ -5,10 +5,10 @@ import javax.swing.JComponent;
 import javax.swing.JPanel;
 
 final class AssignmentSummaryPane extends JPanel {
-    private static final int MIN_READING_WIDTH = 245;
+    private static final int MIN_READING_WIDTH = 268;
     private static final int MIN_ANSWER_WIDTH = 240;
     private static final int MAX_ANSWER_WIDTH = 390;
-    private static final int GAP = 10;
+    private static final int GAP = app.luohui.core.VisualMetrics.SPACING_SMALL;
 
     private final JComponent reading;
     private AssignmentDraftForm answer;
@@ -40,7 +40,7 @@ final class AssignmentSummaryPane extends JPanel {
         }
         if (width >= MIN_READING_WIDTH + MIN_ANSWER_WIDTH + GAP) {
             int max = Math.min(MAX_ANSWER_WIDTH, width - MIN_READING_WIDTH - GAP);
-            int answerWidth = Math.clamp(Math.round(width * .43f), MIN_ANSWER_WIDTH, max);
+            int answerWidth = Math.clamp(Math.round(width * .38f), MIN_ANSWER_WIDTH, max);
             reading.setBounds(0, 0, width - answerWidth - GAP, height);
             answer.setBounds(width - answerWidth, 0, answerWidth, height);
         } else {

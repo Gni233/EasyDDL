@@ -23,8 +23,8 @@ internal sealed class ChaoxingWindow : Form
     private const string UcasLogin = "https://sep.ucas.ac.cn/d_index/Z2tkenhfbG9jYWw=/";
     private const string UcasCourses = ChaoxingNavigation.UcasCourses;
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
-    private readonly Button sync = new Button { Text = "同步当前作业页", AutoSize = true, Enabled = false };
-    private readonly Button syncAll = new Button { Text = "同步课程作业", AutoSize = true };
+    private readonly Button sync = EasyDdlAppearance.ToolbarButton("同步当前作业页");
+    private readonly Button syncAll = EasyDdlAppearance.ToolbarButton("同步课程作业");
     private readonly CheckBox remember = new CheckBox { Text = "在此电脑记住登录", AutoSize = true, Enabled = false };
     private readonly TextBox address = new TextBox { ReadOnly = true, Dock = DockStyle.Top };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
@@ -111,6 +111,7 @@ internal sealed class ChaoxingWindow : Form
             lastUpgrade = null;
             if (browser.CoreWebView2 != null) browser.Reload();
         }));
+        sync.Enabled = false;
         if (!catalogOnly && !reviewOnly) controls.Controls.Add(sync);
         if (catalogOnly) syncAll.Text = "检查课程目录";
         if (reviewOnly) syncAll.Text = "核对提交状态";
@@ -852,7 +853,7 @@ internal sealed class ChaoxingWindow : Form
 
     private static Button Button(string title, EventHandler action)
     {
-        var button = new Button { Text = title, AutoSize = true };
+        var button = EasyDdlAppearance.ToolbarButton(title);
         button.Click += action;
         return button;
     }

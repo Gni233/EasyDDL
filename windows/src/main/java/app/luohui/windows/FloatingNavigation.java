@@ -28,7 +28,7 @@ final class FloatingNavigation extends JPanel {
     private static final int MAX_WIDTH = 330;
     private static final int HEIGHT = 84;
     private static final int BUTTON_GAP = 64;
-    private static final int GROWTH = 25;
+    private static final int GROWTH = 20;
     private static final int SURFACE_HEIGHT = 55;
     private static final double MAGNET_RADIUS = 106;
     private static final double RESPONSE = 19;
@@ -191,7 +191,7 @@ final class FloatingNavigation extends JPanel {
         for (var button : destinations.values()) width += button.animatedWidth() - BUTTON_GAP;
         double bias = 9 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
         double left = Math.max(0, Math.min(getWidth() - width, (getWidth() - width) / 2.0 + bias));
-        return new RoundRectangle2D.Double(left, getHeight() - SURFACE_HEIGHT - 3, width, SURFACE_HEIGHT, 25, 25);
+        return new RoundRectangle2D.Double(left, getHeight() - SURFACE_HEIGHT - 6, width, SURFACE_HEIGHT, 32, 32);
     }
 
     @Override public boolean contains(int x, int y) {
@@ -207,8 +207,11 @@ final class FloatingNavigation extends JPanel {
         var g = (Graphics2D) canvas.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         var surface = surface();
-        g.setColor(new Color(0, 0, 0, 38));
-        g.fill(new RoundRectangle2D.Double(surface.getX(), surface.getY() + 3, surface.getWidth(), surface.getHeight(), 25, 25));
+        for (int falloff = 6; falloff > 0; falloff--) {
+            g.setColor(new Color(0, 0, 0, falloff <= 3 ? 7 : 3));
+            g.fill(new RoundRectangle2D.Double(surface.getX() - falloff / 2.0, surface.getY() + falloff - 1,
+                    surface.getWidth() + falloff, surface.getHeight(), surface.getArcWidth() + falloff, surface.getArcHeight() + falloff));
+        }
         g.setColor(Theme.SURFACE);
         g.fill(surface);
         g.setColor(Theme.EDGE);
@@ -256,8 +259,8 @@ final class FloatingNavigation extends JPanel {
 
         private Ellipse2D circle() {
             double progress = progress();
-            double diameter = 31 + 18 * progress;
-            double centerY = getHeight() - 36 - 13 * progress;
+            double diameter = 31 + 15 * progress;
+            double centerY = getHeight() - 37 - 10 * progress;
             return new Ellipse2D.Double((getWidth() - diameter) / 2, centerY - diameter / 2, diameter, diameter);
         }
 
@@ -274,7 +277,7 @@ final class FloatingNavigation extends JPanel {
             var shape = circle();
             if (shape.contains(x, y)) return true;
             if (badge > 0 && badgeShape(shape, getFontMetrics(Theme.font(9, true)).stringWidth(badgeText())).contains(x, y)) return true;
-            return x >= 4 && x < getWidth() - 4 && y >= getHeight() - 36 && y < getHeight() - 5;
+            return x >= 3 && x < getWidth() - 3 && y >= getHeight() - SURFACE_HEIGHT - 5 && y < getHeight() - 7;
         }
 
         @Override protected void paintComponent(Graphics canvas) {
@@ -283,11 +286,12 @@ final class FloatingNavigation extends JPanel {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             var circle = circle();
             var model = getModel();
-            g.setColor(model.isSelected() ? Theme.INK
-                    : model.isPressed() || model.isRollover() ? Theme.SELECTED : Theme.RAIL);
-            g.fill(circle);
+            if (model.isSelected() || model.isPressed() || model.isRollover() || progress() > .12) {
+                g.setColor(model.isSelected() ? Theme.INK : model.isPressed() ? Theme.SELECTED : Theme.RAIL);
+                g.fill(circle);
+            }
             if (hasFocus()) {
-                g.setColor(Theme.INK);
+                g.setColor(Theme.ACCENT_TEXT);
                 g.setStroke(new BasicStroke(1.5f));
                 g.draw(new Ellipse2D.Double(circle.getX() - 3, circle.getY() - 3, circle.getWidth() + 6, circle.getHeight() + 6));
             }
@@ -299,9 +303,9 @@ final class FloatingNavigation extends JPanel {
             glyph.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             drawGlyph(glyph, destination);
             glyph.dispose();
-            g.setColor(Theme.INK);
-            g.setFont(getFont());
-            g.drawString(getText(), (getWidth() - g.getFontMetrics().stringWidth(getText())) / 2, getHeight() - 10);
+            g.setColor(model.isSelected() || model.isRollover() ? Theme.INK : Theme.MUTED);
+            g.setFont(model.isSelected() ? getFont().deriveFont(java.awt.Font.BOLD) : getFont());
+            g.drawString(getText(), (getWidth() - g.getFontMetrics().stringWidth(getText())) / 2, getHeight() - 12);
             if (badge > 0) {
                 String text = badgeText();
                 g.setFont(Theme.font(9, true));
@@ -328,9 +332,9 @@ final class FloatingNavigation extends JPanel {
                 line(g, 6, 12, 11, 12);
             }
             case INTAKE -> {
-                line(g, 3, 10, 3, 16, 16, 16, 16, 10);
-                line(g, 9, 2, 9, 12);
-                line(g, 6, 9, 9, 12, 12, 9);
+                line(g, 8, 2, 10, 7, 15, 9, 10, 11, 8, 16, 6, 11, 1, 9, 6, 7, 8, 2);
+                g.drawLine(15, 13, 15, 18);
+                g.drawLine(13, 15, 17, 15);
             }
             case SOURCES -> {
                 line(g, 4, 12, 4, 7, 14, 7, 14, 12);

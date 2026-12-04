@@ -1,10 +1,10 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#222222</item>
-        <item name="android:colorBackground">#F7F7F7</item>
-        <item name="android:colorBackgroundFloating">#FFFFFF</item>
-        <item name="android:windowBackground">#F7F7F7</item>
-        <item name="android:statusBarColor">#F7F7F7</item>
+        <item name="android:colorAccent">@color/easyddl_focus</item>
+        <item name="android:colorBackground">@color/easyddl_paper</item>
+        <item name="android:colorBackgroundFloating">@color/easyddl_surface</item>
+        <item name="android:windowBackground">@color/easyddl_paper</item>
+        <item name="android:statusBarColor">@color/easyddl_paper</item>
         <item name="android:navigationBarColor">@color/light_navigation_bar</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>

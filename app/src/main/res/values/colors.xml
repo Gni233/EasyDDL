@@ -1,10 +1,17 @@
 <resources>
     <color name="easyddl_icon_background">#EFEDE5</color>
+    <color name="easyddl_paper">#F7F7F7</color>
+    <color name="easyddl_surface">#FFFFFF</color>
+    <color name="easyddl_edge">#DEDEDE</color>
+    <color name="easyddl_ink">#181818</color>
+    <color name="easyddl_muted">#565656</color>
+    <color name="easyddl_urgent_text">#AE2925</color>
+    <color name="easyddl_focus">#1E4FD3</color>
     <color name="scroll_thumb">#858585</color>
     <color name="light_navigation_bar">#181818</color>
-    <color name="deadline_widget_surface">#FFFFFF</color>
-    <color name="deadline_widget_edge">#D9D9D9</color>
-    <color name="deadline_widget_ink">#181818</color>
-    <color name="deadline_widget_muted">#565656</color>
-    <color name="deadline_widget_urgent">#A62A29</color>
+    <color name="deadline_widget_surface">@color/easyddl_surface</color>
+    <color name="deadline_widget_edge">@color/easyddl_edge</color>
+    <color name="deadline_widget_ink">@color/easyddl_ink</color>
+    <color name="deadline_widget_muted">@color/easyddl_muted</color>
+    <color name="deadline_widget_urgent">@color/easyddl_urgent_text</color>
 </resources>

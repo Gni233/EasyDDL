@@ -149,7 +149,7 @@ internal sealed class ChaoxingAssignmentWindow : Form
         Size = new Size(1100, 790);
         Font = new Font("Microsoft YaHei UI", 9);
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(10), AutoSize = true };
-        var close = new Button { Text = "返回 EasyDDL", AutoSize = true };
+        var close = EasyDdlAppearance.ToolbarButton("返回 EasyDDL");
         close.Click += delegate { Close(); };
         toolbar.Controls.Add(close);
         Controls.Add(browser);

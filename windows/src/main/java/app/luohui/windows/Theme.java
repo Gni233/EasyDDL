@@ -46,6 +46,8 @@ import javax.swing.UIManager;
 import javax.swing.plaf.BorderUIResource;
 import javax.swing.plaf.basic.BasicScrollBarUI;
 
+import static app.luohui.core.VisualMetrics.*;
+
 final class Theme {
     private static final BufferedImage BRAND_ICON = loadIcon();
     private static final ConcurrentHashMap<Integer, BufferedImage> ICON_RASTERS = new ConcurrentHashMap<>();
@@ -56,6 +58,7 @@ final class Theme {
     private static Color onAccent, pastCaption;
     static Color urgentSurface, urgentText;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_OUTLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private Theme() {}
 
@@ -92,6 +95,8 @@ final class Theme {
         MAUVE = new Color(palette.mauve());
         for (var status : Timeline.DeadlineStatus.values()) {
             DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
+            int outline = palette.deadlineMarkOutline(status);
+            DEADLINE_OUTLINES.put(status, outline == 0 ? null : new Color(outline, true));
         }
         for (String name : new String[]{"Label", "Button", "TextField", "PasswordField", "TextArea",
                 "ComboBox", "OptionPane", "List", "CheckBox", "RadioButton", "Menu", "MenuItem",
@@ -138,6 +143,16 @@ final class Theme {
 
     static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
 
+    static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, int x, int y, int diameter) {
+        graphics.setColor(deadlineMark(status));
+        graphics.fillOval(x, y, diameter, diameter);
+        Color outline = DEADLINE_OUTLINES.get(status);
+        if (outline != null) {
+            graphics.setColor(outline);
+            graphics.drawOval(x, y, diameter - 1, diameter - 1);
+        }
+    }
+
     static JLabel label(String value, int size, Color color, boolean bold) {
         JLabel label = new JLabel(value);
         label.putClientProperty("html.disable", true);
@@ -147,7 +162,7 @@ final class Theme {
     }
 
     static final class DeadlineCaption extends JLabel {
-        private Color mark;
+        private Timeline.DeadlineStatus status;
 
         DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status) {
             super(text);
@@ -161,8 +176,7 @@ final class Theme {
                 @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
                     var graphics = (Graphics2D) canvas.create();
                     graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    graphics.setColor(mark);
-                    graphics.fillOval(x, y, getIconWidth(), getIconHeight());
+                    paintDeadlineMark(graphics, DeadlineCaption.this.status, x, y, getIconWidth());
                     graphics.dispose();
                 }
             });
@@ -170,7 +184,7 @@ final class Theme {
         }
 
         void color(Timeline.DeadlineStatus status) {
-            mark = deadlineMark(status);
+            this.status = status;
             setForeground(status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
             repaint();
         }
@@ -178,16 +192,17 @@ final class Theme {
 
     static final class DeadlineCard extends JPanel {
         private final DeadlineCaption heading;
-        private final JLabel time = label("", 18, INK, true);
-        private final JLabel remaining = label("", 11, urgentText, true);
-        private final JLabel within = label("24 小时内截止", 11, urgentText, true);
+        private final JLabel time = label("", DEADLINE_TIME_SIZE, INK, true);
+        private final JLabel remaining = label("", CAPTION_SIZE, urgentText, true);
+        private final JLabel within = label("24 小时内截止", CAPTION_SIZE, urgentText, false);
         private final JPanel warning = column(SURFACE);
 
         DeadlineCard(boolean original) {
-            super(new BorderLayout(12, 0));
+            super(new BorderLayout(SPACING_MEDIUM, 0));
             setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
-            heading = new DeadlineCaption(original ? "原截止时间" : "截止时间", 11, false, Timeline.DeadlineStatus.UNDATED);
+            setBorder(BorderFactory.createEmptyBorder(DEADLINE_PADDING_VERTICAL, DEADLINE_PADDING_HORIZONTAL,
+                    DEADLINE_PADDING_VERTICAL, DEADLINE_PADDING_HORIZONTAL));
+            heading = new DeadlineCaption(original ? "原截止时间" : "截止时间", CAPTION_SIZE, false, Timeline.DeadlineStatus.UNDATED);
             JPanel term = column(SURFACE);
             term.setOpaque(false);
             add(term, BorderLayout.CENTER);
@@ -214,7 +229,7 @@ final class Theme {
             var graphics = (Graphics2D) canvas.create();
             graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             graphics.setColor(warning.isVisible() ? urgentSurface : RAIL);
-            graphics.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
+            graphics.fillRoundRect(0, 0, getWidth(), getHeight(), CARD_RADIUS * 2, CARD_RADIUS * 2);
             graphics.dispose();
         }
     }
@@ -235,7 +250,7 @@ final class Theme {
         button.putClientProperty("html.disable", true);
         button.setFont(font(13, true));
         button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        button.setBorder(BorderFactory.createEmptyBorder(8, 13, 8, 13));
+        button.setBorder(BorderFactory.createEmptyBorder(SPACING_SMALL, SPACING_MEDIUM, SPACING_SMALL, SPACING_MEDIUM));
         button.setContentAreaFilled(false);
         button.setOpaque(false);
         button.setFocusPainted(false);
@@ -287,7 +302,7 @@ final class Theme {
 
         private Color fill() {
             var model = getModel();
-            if (!isEnabled()) return getBackground();
+            if (!isEnabled()) return primary ? RAIL : getBackground();
             if (model.isPressed() && model.isArmed()) return primary ? blend(ACCENT, onAccent, .20f) : SELECTED;
             if (model.isRollover()) return primary ? blend(ACCENT, onAccent, .11f) : RAIL;
             return getBackground();
@@ -295,7 +310,7 @@ final class Theme {
 
         private void advance() {
             float t = Math.min(1, (System.nanoTime() - started) / 110_000_000f);
-            visible = blend(from, target, ease(t));
+            visible = blend(from, target, (float) revealProgress(t));
             repaint();
             if (t >= 1 || !isShowing()) motion.stop();
         }
@@ -313,10 +328,12 @@ final class Theme {
             Color fill = motion.isRunning() ? visible : fill();
             visible = fill;
             g.setColor(fill);
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
+            int arc = BUTTON_RADIUS * 2;
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), arc, arc);
             if (hasFocus() || !Boolean.TRUE.equals(getClientProperty("quietBorder"))) {
-                g.setColor(hasFocus() ? (primary ? onAccent : ACCENT_TEXT) : primary ? fill : EDGE);
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+                g.setColor(hasFocus() ? ACCENT_TEXT : primary && isEnabled() ? fill : EDGE);
+                int inset = primary && hasFocus() ? 1 : 0;
+                g.drawRoundRect(inset, inset, getWidth() - 1 - 2 * inset, getHeight() - 1 - 2 * inset, arc, arc);
             }
             g.dispose();
             super.paintComponent(canvas);
@@ -329,8 +346,6 @@ final class Theme {
                 Math.round(from.getBlue() + (to.getBlue() - from.getBlue()) * t));
     }
 
-    private static float ease(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
-
     static class RevealPanel extends JPanel {
         private float opacity = 1;
         private float from;
@@ -339,7 +354,7 @@ final class Theme {
         private final Timer motion = new Timer(15, event -> advance());
 
         void reveal() {
-            reveal(.78f, 145);
+            reveal(.78f, MOTION_MILLIS);
         }
 
         void reveal(float initial, int milliseconds) {
@@ -360,7 +375,7 @@ final class Theme {
 
         private void advance() {
             float t = Math.min(1, (System.nanoTime() - started) / (float) duration);
-            opacity = from + (1 - from) * ease(t);
+            opacity = from + (1 - from) * (float) revealProgress(t);
             repaint();
             if (t >= 1 || !isShowing()) settle();
         }
@@ -493,7 +508,7 @@ final class Theme {
         private void advance() {
             if (!bar.isDisplayable()) { stop(); return; }
             float elapsed = Math.min(1f, (System.nanoTime() - started) / 110_000_000f);
-            set(start + Math.round((target - start) * ease(elapsed)));
+            set(start + (int) Math.round((target - start) * revealProgress(elapsed)));
             if (elapsed >= 1f) motion.stop();
         }
 

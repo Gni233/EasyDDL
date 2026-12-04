@@ -22,6 +22,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static app.luohui.core.VisualMetrics.*;
+
 final class SourceHealthScreen {
     record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings, java.util.function.Consumer<Row> onRecover,
                    java.util.function.Consumer<Provider> onDeadlineReview) {}
@@ -223,16 +225,18 @@ final class SourceHealthScreen {
 
     static void add(Paper ui, LinearLayout body, Snapshot view, int unreadUpdates, boolean checking, String feedback, Actions actions) {
         var header = ui.row();
-        ui.weight(header, ui.text("来源", 24, ui.colors.ink(), true));
+        var heading = ui.text("来源", PAGE_TITLE_SIZE, ui.colors.ink(), true);
+        ui.heading(heading);
+        ui.weight(header, heading);
         var refresh = ui.button(checking ? "检查中…" : "⟳ 检查全部", false, actions.onCheckAll());
         refresh.setEnabled(!checking);
         ui.marginButton(header, refresh);
         ui.add(body, header, 0);
 
         var links = ui.row();
-        ui.weight(links, ui.button(unreadUpdates > 0 ? "更新 · " + unreadUpdates : "更新", false, actions.onUpdates()));
-        ui.marginButton(links, ui.button("设置", false, actions.onSettings()));
-        ui.add(body, links, 8);
+        links.addView(ui.quietButton(unreadUpdates > 0 ? "更新 · " + unreadUpdates : "更新", actions.onUpdates()));
+        ui.marginButton(links, ui.quietButton("设置", actions.onSettings()));
+        ui.add(body, links, 0);
         if (!feedback.isEmpty()) {
             var result = ui.text(feedback, 12, ui.colors.muted(), false);
             result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -240,39 +244,44 @@ final class SourceHealthScreen {
         }
 
         var statistics = view.statistics();
-        var overview = ui.panel(ui.colors.surface());
-        statPair(ui, overview, Integer.toString(statistics.connectedCount()), "已接入来源",
-                Integer.toString(statistics.automaticHealthyCount()), "正常自动汇入", 0);
-        statPair(ui, overview, week(statistics, statistics.weekOriginals()), "本周收录原文",
-                week(statistics, statistics.weekNewItems()), "本周新增事项", 9);
+        var overview = ui.panel(ui.colors.rail());
+        overview.setBackground(ui.shape(ui.colors.rail(), ui.colors.rail(), CARD_RADIUS));
+        var first = ui.row();
+        first.setGravity(Gravity.TOP);
+        stat(ui, first, Integer.toString(statistics.connectedCount()), "已接入来源");
+        stat(ui, first, Integer.toString(statistics.automaticHealthyCount()), "正常自动汇入");
+        ui.add(overview, first, 0);
+        var configuration = body.getResources().getConfiguration();
+        boolean wide = configuration.screenWidthDp >= 620 && configuration.fontScale < 1.25f;
+        var second = wide ? first : ui.row();
+        second.setGravity(Gravity.TOP);
+        stat(ui, second, week(statistics, statistics.weekOriginals()), "本周收录原文");
+        stat(ui, second, week(statistics, statistics.weekNewItems()), "本周新增事项");
+        if (!wide) ui.add(overview, second, SPACING_MEDIUM);
         if (!statistics.weekCoverageComplete()) ui.add(overview,
                 ui.text(statistics.trackingStartedAt() == 0 ? "本周收录时间待记录" : "本周仅统计已有时间记录的收录",
                         12, ui.colors.muted(), false), 5);
-        ui.add(body, overview, 10);
+        ui.add(body, overview, SPACING_SMALL);
 
         if (view.rows().isEmpty()) {
             ui.add(body, ui.text("还没有接入来源。可在「汇入」添加。", 14, ui.colors.muted(), false), 16);
             return;
         }
-        for (var row : view.rows()) addSource(ui, body, row, statistics.sources().get(row.connection().key()),
-                statistics.trackingStartedAt() > 0, view.deadlineGaps().getOrDefault(row.connection().key(), 0), actions);
-    }
-
-    private static void statPair(Paper ui, LinearLayout overview, String first, String firstLabel,
-                                 String second, String secondLabel, int top) {
-        var row = ui.row();
-        row.setGravity(Gravity.TOP);
-        stat(ui, row, first, firstLabel);
-        stat(ui, row, second, secondLabel);
-        ui.add(overview, row, top);
+        var connections = ui.panel(ui.colors.surface());
+        for (var row : view.rows()) {
+            if (connections.getChildCount() > 0) ui.line(connections, 0);
+            addSource(ui, connections, row, statistics.sources().get(row.connection().key()),
+                    statistics.trackingStartedAt() > 0, view.deadlineGaps().getOrDefault(row.connection().key(), 0), actions);
+        }
+        ui.add(body, connections, SPACING_LARGE);
     }
 
     private static void stat(Paper ui, LinearLayout row, String value, String label) {
         var view = ui.column();
-        var number = ui.text(value, 21, ui.colors.ink(), true);
+        var number = ui.text(value, DEADLINE_TIME_SIZE, ui.colors.ink(), true);
         number.setFontFeatureSettings("tnum");
         ui.add(view, number, 0);
-        ui.add(view, ui.text(label, 12, ui.colors.muted(), false), 1);
+        ui.add(view, ui.text(label, CAPTION_SIZE, ui.colors.muted(), false), 1);
         ui.weight(row, view);
     }
 
@@ -283,18 +292,19 @@ final class SourceHealthScreen {
 
     private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked,
                                   int deadlineGaps, Actions actions) {
-        var card = ui.panel(ui.colors.surface());
+        var card = ui.column();
+        card.setPadding(0, ui.dp(SPACING_SMALL), 0, ui.dp(SPACING_SMALL));
         var title = ui.row();
         var name = ui.text(row.label(), 16, ui.colors.ink(), true);
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         int tint = row.connection().recentHealth() == Health.HEALTHY ? ui.colors.green()
                 : row.connection().recentHealth() == Health.ATTENTION ? ui.colors.ochre() : ui.colors.muted();
-        var status = ui.text(row.status(), 12, tint, true);
+        var status = ui.text(row.status(), CAPTION_SIZE, tint, true);
         status.setPadding(ui.dp(7), ui.dp(4), ui.dp(7), ui.dp(4));
-        status.setBackground(ui.shape(ui.colors.rail(), ui.colors.rail(), 7));
-        int available = ui.dp(body.getResources().getConfiguration().screenWidthDp - 36)
-                - card.getPaddingLeft() - card.getPaddingRight();
+        status.setBackground(ui.shape(ui.colors.rail(), ui.colors.rail(), BUTTON_RADIUS));
+        int available = ui.dp(Math.min(680, body.getResources().getConfiguration().screenWidthDp) - 2 * SPACING_LARGE)
+                - body.getPaddingLeft() - body.getPaddingRight();
         float needed = name.getPaint().measureText(row.label()) + status.getPaint().measureText(row.status()) + ui.dp(23);
         if (needed > available) {
             title.setOrientation(LinearLayout.VERTICAL);
@@ -316,17 +326,23 @@ final class SourceHealthScreen {
             ui.add(card, ui.text("近 7 天已记录 " + statistics.totalOriginals() + " 条", 12, ui.colors.muted(), false), 3);
         }
         if (row.recovery() != null) {
-            var button = ui.button(row.recovery().caption(), false, () -> actions.onRecover().accept(row));
+            var button = ui.quietButton(row.recovery().caption(), () -> actions.onRecover().accept(row));
             button.setContentDescription(row.recovery().caption() + " · " + row.label());
-            ui.add(card, button, 7);
+            addSourceAction(ui, card, button);
         }
         if (deadlineGaps > 0) {
             var provider = Provider.valueOf(row.connection().key().substring("course:".length()));
             String caption = CourseDeadlineReview.caption(deadlineGaps);
-            var button = ui.button(caption, false, () -> actions.onDeadlineReview().accept(provider));
+            var button = ui.quietButton(caption, () -> actions.onDeadlineReview().accept(provider));
             button.setContentDescription(caption + " · " + row.label());
-            ui.add(card, button, 7);
+            addSourceAction(ui, card, button);
         }
-        ui.add(body, card, 8);
+        ui.add(body, card, 0);
+    }
+
+    private static void addSourceAction(Paper ui, LinearLayout card, android.widget.Button button) {
+        var bounds = new LinearLayout.LayoutParams(-2, -2);
+        bounds.topMargin = ui.dp(3);
+        card.addView(button, bounds);
     }
 }

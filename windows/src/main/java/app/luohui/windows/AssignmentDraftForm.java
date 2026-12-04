@@ -4,13 +4,17 @@ import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.awt.Dimension;
 import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
+import java.awt.RenderingHints;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.dnd.DnDConstants;
 import java.awt.dnd.DropTarget;
 import java.awt.dnd.DropTargetAdapter;
 import java.awt.dnd.DropTargetDropEvent;
 import java.awt.dnd.DropTargetDragEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +30,7 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
 import static app.luohui.windows.Theme.*;
+import static app.luohui.core.VisualMetrics.*;
 
 /** A local starting point for composing an answer before opening the official form. */
 final class AssignmentDraftForm extends JPanel {
@@ -68,15 +73,16 @@ final class AssignmentDraftForm extends JPanel {
     private long revision;
 
     AssignmentDraftForm() {
-        super(new BorderLayout(0, 8));
+        super(new BorderLayout(0, SPACING_SMALL));
         setBackground(SURFACE);
-        setBorder(BorderFactory.createEmptyBorder(15, 14, 12, 14));
-        add(label("作答", 15, INK, true), BorderLayout.NORTH);
+        setBorder(BorderFactory.createEmptyBorder(SPACING_LARGE, SPACING_LARGE, SPACING_MEDIUM, SPACING_LARGE));
+        add(label("作答", SECTION_SIZE, INK, true), BorderLayout.NORTH);
         answer.getAccessibleContext().setAccessibleName("输入答案");
         answer.getAccessibleContext().setAccessibleDescription(HINT);
-        answer.setFont(font(14, false));
+        answer.setFont(font(BODY_SIZE, false));
         answer.setForeground(INK);
         answer.setBackground(PAPER);
+        answer.setOpaque(false);
         answer.setLineWrap(true);
         answer.setWrapStyleWord(true);
         answer.setBorder(BorderFactory.createEmptyBorder(9, 10, 9, 10));
@@ -85,10 +91,28 @@ final class AssignmentDraftForm extends JPanel {
             @Override public void removeUpdate(DocumentEvent event) { edited(); }
             @Override public void changedUpdate(DocumentEvent event) { edited(); }
         });
-        var box = new JScrollPane(answer);
-        box.setBorder(BorderFactory.createLineBorder(EDGE));
+        var box = new JScrollPane(answer) {
+            @Override protected void paintComponent(Graphics canvas) {
+                var g = (Graphics2D) canvas.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int arc = BUTTON_RADIUS * 2;
+                g.setColor(PAPER);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), arc, arc);
+                g.setColor(answer.isFocusOwner() ? AXIS_LINE : EDGE);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, arc, arc);
+                g.dispose();
+            }
+        };
+        box.setOpaque(false);
+        box.getViewport().setOpaque(false);
+        box.getViewport().setBackground(PAPER);
+        box.setBorder(BorderFactory.createEmptyBorder(3, 3, 3, 3));
         box.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         styleScrollPane(box);
+        answer.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) { box.repaint(); }
+            @Override public void focusLost(FocusEvent event) { box.repaint(); }
+        });
         attachmentScroll.setBorder(null);
         attachmentScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         attachmentScroll.setVisible(false);
@@ -98,10 +122,10 @@ final class AssignmentDraftForm extends JPanel {
         editing.add(box, BorderLayout.CENTER);
         editing.add(attachmentScroll, BorderLayout.SOUTH);
         add(editing, BorderLayout.CENTER);
-        addFile = button("添加附件", false, event -> chooseFiles());
+        addFile = quietButton("添加附件", event -> chooseFiles());
         save = button("暂存", false, event -> send("save"));
         submit = button("提交", true, event -> send("submit"));
-        platform = button("打开平台页面", false, event -> { if (openPlatform != null) openPlatform.run(); });
+        platform = quietButton("打开平台页面", event -> { if (openPlatform != null) openPlatform.run(); });
         var tools = row(SURFACE, FlowLayout.RIGHT);
         tools.add(addFile);
         tools.add(platform);

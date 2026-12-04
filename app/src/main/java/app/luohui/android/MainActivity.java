@@ -121,8 +121,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static app.luohui.core.VisualMetrics.*;
+
 public final class MainActivity extends Activity {
     private static final String APP_BODY_MISSING = "最近一条系统通知未提供正文。";
+    private static final String INTAKE_PREVIEW_READY = "已生成规则预览。";
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
     private static final List<Provider> COURSE_PLATFORMS = List.of(Provider.UCAS, Provider.CHAOXING);
     private static final int AXIS_DAY = 68;
@@ -171,6 +174,7 @@ public final class MainActivity extends Activity {
     private final IntakeConversation intakeConversation = new IntakeConversation();
     private List<IntakeAction> intakeActions = List.of();
     private EditText intakeEditor;
+    private View bottomNavigation;
     private boolean intakeReplyExpected;
     private boolean applyingIntakePreview;
     private String intakeMessage = "";
@@ -479,9 +483,11 @@ public final class MainActivity extends Activity {
                 boolean composing = intakePage() || summaryAnswer != null && summaryAnswer.input.hasFocus();
                 int bottom = composing ? Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom) : bars.bottom;
                 view.setPadding(bars.left, bars.top, bars.right, bottom);
+                updateNavigationVisibility(insets.isVisible(WindowInsets.Type.ime()));
             }
             return insets;
         });
+        if (Build.VERSION.SDK_INT < 30) root.getViewTreeObserver().addOnGlobalLayoutListener(this::updateLegacyNavigationVisibility);
         setContentView(root);
         InboxStore.subscribe(changes);
         if (saved != null) {
@@ -886,6 +892,7 @@ public final class MainActivity extends Activity {
             }
         }
         sourceNav = null;
+        bottomNavigation = null;
         nearestDeadline = null;
         detailDeadlineCard = null;
         queryReturnButton = null;
@@ -897,8 +904,8 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(dateRowsRefresh);
 
         LinearLayout masthead = ui.row();
-        masthead.setBackgroundColor(ui.colors.surface());
-        masthead.setPadding(ui.dp(18), ui.dp(7), ui.dp(18), ui.dp(7));
+        masthead.setBackgroundColor(home ? ui.colors.paper() : ui.colors.surface());
+        masthead.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
         if (recoveredView != null) {
             masthead.addView(ui.button("返回", false, this::onBackPressed));
             var heading = ui.text(AgendaSelection.RECOVERED, 17, ui.colors.ink(), true);
@@ -924,12 +931,12 @@ public final class MainActivity extends Activity {
             todayShortcut.setTooltipText("回到今天");
             todayShortcut.setVisibility(View.GONE);
             ui.marginButton(masthead, todayShortcut);
-            ui.marginButton(masthead, ui.button("设置", false, this::openSettingsPage));
+            ui.marginButton(masthead, ui.quietButton("设置", this::openSettingsPage));
         }
         if (assignmentPane == null) {
             if (masthead.getChildCount() > 0) {
                 ui.add(root, masthead, 0);
-                ui.line(root, 0);
+                if (!home) ui.line(root, 0);
                 if (home && recoveredView == null) {
                     masthead.setFocusableInTouchMode(true);
                     masthead.requestFocus();
@@ -948,11 +955,12 @@ public final class MainActivity extends Activity {
             assignment.setVisibility(assignmentInformation ? View.GONE : View.VISIBLE);
         }
         LinearLayout contents = ui.column();
-        contents.setPadding(ui.dp(reading ? 23 : 18), ui.dp(reading ? 23 : 15), ui.dp(reading ? 23 : 18), ui.dp(28));
+        int side = ui.dp(reading ? 24 : 16);
+        contents.setPadding(side, ui.dp(reading ? 22 : intakeVisible ? 12 : 8), side, ui.dp(28));
         var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if ((detailActions != null || intakeVisible) && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                if ((detailActions != null || intakeVisible || sourcesVisible) && getChildCount() > 0 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
                     int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
                     int columnWidth = Math.max(0, Math.min(ui.dp(DETAIL_WIDTH), available));
                     contents.getLayoutParams().width = columnWidth;
@@ -980,22 +988,62 @@ public final class MainActivity extends Activity {
             inbox(contents);
         }
         if (openedId < 0 && recoveredView == null) {
-            ui.line(root, 0);
-            LinearLayout navigation = ui.row();
-            navigation.setBackgroundColor(ui.colors.surface());
-            navigation.setPadding(ui.dp(18), ui.dp(2), ui.dp(18), ui.dp(2));
+            var navigation = ui.row();
+            navigation.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(2));
             ui.weight(navigation, ui.new PhoneNav("事项", R.drawable.nav_items, home, this::openItemsPage));
             ui.weight(navigation, ui.new PhoneNav("汇入", R.drawable.nav_intake, intakeVisible, this::openIntakePage));
             sourceNav = ui.new PhoneNav("来源", R.drawable.nav_sources, sourcesVisible, this::openSourcesPage);
             ui.weight(navigation, sourceNav);
             renderUpdateCount();
-            ui.add(root, navigation, 0);
+            var footer = ui.column();
+            footer.setBackgroundColor(ui.colors.surface());
+            ui.line(footer, 0);
+            ui.add(footer, centeredColumn(navigation, 480), 0);
+            bottomNavigation = footer;
+            ui.add(root, footer, 0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                var insets = root.getRootWindowInsets();
+                updateNavigationVisibility(insets != null && insets.isVisible(WindowInsets.Type.ime()));
+            } else updateLegacyNavigationVisibility();
         }
         ScrollView target = scroll;
         if (focusedAnswer != null && focusedAnswer.isShown()) focusedAnswer.requestFocus();
         root.requestApplyInsets();
         if (anchor != null) restoreCompletedListPosition(target, anchor, oldY);
         else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
+    }
+
+    private View centeredColumn(View content, int maximumWidth) {
+        var frame = new FrameLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                if (MeasureSpec.getMode(width) != MeasureSpec.UNSPECIFIED) {
+                    content.getLayoutParams().width = Math.min(ui.dp(maximumWidth), MeasureSpec.getSize(width));
+                }
+                super.onMeasure(width, height);
+            }
+        };
+        frame.addView(content, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
+        return frame;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void updateLegacyNavigationVisibility() {
+        if (bottomNavigation == null) return;
+        if (!intakePage() || isInMultiWindowMode()) {
+            updateNavigationVisibility(false);
+            return;
+        }
+        var visible = new android.graphics.Rect();
+        var display = new android.graphics.Point();
+        root.getWindowVisibleDisplayFrame(visible);
+        getWindowManager().getDefaultDisplay().getRealSize(display);
+        updateNavigationVisibility(visible.height() > 0 && display.y - visible.height() > ui.dp(120));
+    }
+
+    private void updateNavigationVisibility(boolean keyboardVisible) {
+        if (bottomNavigation == null) return;
+        int visibility = keyboardVisible && intakePage() ? View.GONE : View.VISIBLE;
+        if (bottomNavigation.getVisibility() != visibility) bottomNavigation.setVisibility(visibility);
     }
 
     private boolean sourcePage() { return sourcesOpen && !settingsOpen && openedId < 0 && recoveredView == null; }
@@ -1233,24 +1281,27 @@ public final class MainActivity extends Activity {
     }
 
     private Button moreButton(String description, java.util.function.Consumer<PopupMenu> actions) {
-        var button = ui.button("…", false, view -> {
+        var button = ui.quietButton("…", view -> {
             var menu = new PopupMenu(this, view, Gravity.END);
             actions.accept(menu);
             menu.show();
         });
         button.setContentDescription(description);
+        button.setMinimumWidth(ui.dp(48));
         return button;
     }
 
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
-        nearestDeadline = ui.text("", 13, ui.colors.muted(), false);
+        nearestDeadline = ui.text("", CAPTION_SIZE, ui.colors.muted(), false);
         nearestDeadline.setVisibility(View.GONE);
-        ui.add(body, nearestDeadline, 3);
+        var summary = ui.row();
+        ui.weight(summary, nearestDeadline);
+        allDates = ui.quietButton("全部日期", () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
+        ui.marginButton(summary, allDates);
+        ui.add(body, summary, 0);
         LinearLayout axis = ui.row();
-        axis.setPadding(0, ui.dp(5), 0, ui.dp(7));
-        allDates = ui.button("全部日期", false, () -> { dayFilter = null; itemLimit = 60; renderTimeline(); });
-        axis.addView(allDates);
+        axis.setPadding(0, ui.dp(3), 0, ui.dp(6));
         dateScroll = new HorizontalScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 if (dateTail != null) dateTail.getLayoutParams().width = dateLayout.tail(MeasureSpec.getSize(widthSpec), dateBranchRightEdges);
@@ -1274,17 +1325,20 @@ public final class MainActivity extends Activity {
         dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip, new HorizontalScrollView.LayoutParams(-2, 0));
         axis.addView(dateScroll, new LinearLayout.LayoutParams(0, ui.dp(110), 1));
-        ui.add(body, axis, 8);
+        ui.add(body, axis, 0);
         ui.line(body, 0);
         timeline = ui.column();
-        ui.add(body, timeline, 8);
+        ui.add(body, timeline, 4);
         renderTimeline();
     }
 
     private void addInboxSearch(LinearLayout toolbar) {
         EditText search = field("搜索事项", query, 1);
         search.setSingleLine(true);
-        search.setBackground(ui.shape(ui.colors.surface(), ui.colors.edge(), 11));
+        search.setBackground(ui.fieldSurface(ui.colors.surface(), BUTTON_RADIUS));
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
+        search.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(ui.colors.muted()));
+        search.setCompoundDrawablePadding(ui.dp(SPACING_SMALL));
         search.setContentDescription("搜索事项");
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -1295,8 +1349,8 @@ public final class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable text) {}
         });
-        search.setPaddingRelative(ui.dp(11), 0, ui.dp(11), 0);
-        search.setMinimumHeight(ui.dp(44));
+        search.setPaddingRelative(ui.dp(SPACING_MEDIUM), 0, ui.dp(SPACING_MEDIUM), 0);
+        search.setMinimumHeight(ui.dp(48));
         ui.weight(toolbar, search);
         addQueryReturn(toolbar);
     }
@@ -1573,8 +1627,10 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < shown; i++) {
             var item = visible.get(i);
             var point = point(item);
-            if (i > 0) ui.line(timeline, 0);
-            if (i == firstWaitingDate) ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, 12, ui.colors.muted(), true), 4);
+            if (i == firstWaitingDate) {
+                if (i > 0) ui.line(timeline, 5);
+                ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, CAPTION_SIZE, ui.colors.muted(), true), SPACING_MEDIUM);
+            } else if (i > 0) ui.line(timeline, 0);
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
@@ -2056,11 +2112,11 @@ public final class MainActivity extends Activity {
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
         String change = item.changed() ? "已改期" : item.general().status().label;
         LinearLayout container = ui.column();
-        container.setPadding(ui.dp(5), ui.dp(11), ui.dp(6), ui.dp(10));
-        container.setMinimumHeight(ui.dp(58));
-        container.setBackground(ui.touchSurface(ui.colors.paper(), 7));
+        container.setPadding(ui.dp(SPACING_SMALL), ui.dp(10), ui.dp(SPACING_SMALL), ui.dp(10));
+        container.setMinimumHeight(ui.dp(60));
+        container.setBackground(ui.touchSurface(ui.colors.paper(), BUTTON_RADIUS));
         String status = dateUnconfirmed(item) ? "待确认" : change;
-        TextView title = ui.text(title(item), 15, ui.colors.ink(), true);
+        TextView title = ui.text(title(item), BODY_SIZE, ui.colors.ink(), true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         var deadline = deadlineStatus(item, point);
@@ -2072,15 +2128,16 @@ public final class MainActivity extends Activity {
             ui.add(main, title, 0);
             String support = courseTiming(item, status);
             if (item.demo()) support = support.isEmpty() ? "示例" : support + " · 示例";
-            if (!support.isEmpty()) ui.add(main, ui.text(support, 11, ui.colors.muted(), false), 3);
+            if (!support.isEmpty()) ui.add(main, ui.text(support, CAPTION_SIZE, ui.colors.muted(), false), 2);
             ui.weight(line, main);
             var stamp = ui.column();
             stamp.setPaddingRelative(ui.dp(9), 0, 0, 0);
             stamp.setGravity(Gravity.END);
-            var time = ui.deadlineText(timing.time(), 13, deadline, true);
+            var time = ui.deadlineText(timing.time(), SECTION_SIZE, deadline, true);
+            time.setFontFeatureSettings("tnum");
             if (deadline == Timeline.DeadlineStatus.URGENT) time.setTextColor(ui.colors.urgentText());
             ui.add(stamp, time, 0);
-            ui.add(stamp, ui.text(timing.note(), 11, ui.colors.muted(), false), 2);
+            ui.add(stamp, ui.text(timing.note(), CAPTION_SIZE, ui.colors.muted(), false), 1);
             line.addView(stamp);
             ui.add(container, line, 0);
         } else {
@@ -2131,7 +2188,7 @@ public final class MainActivity extends Activity {
         openCourseActions = CourseChecks.openActions(getFilesDir().toPath(), System.currentTimeMillis(), ZoneId.systemDefault());
         String courseAction = courseAction(entry);
         boolean originalDeadline = !courseAction.isEmpty() && status == Timeline.DeadlineStatus.PAST;
-        ui.add(body, ui.text(title(entry), 23, ui.colors.ink(), true), 0);
+        ui.add(body, ui.text(title(entry), PAGE_TITLE_SIZE, ui.colors.ink(), true), 0);
         String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
         if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.muted(), false), 6);
@@ -2489,10 +2546,10 @@ public final class MainActivity extends Activity {
 
     private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var heading = ui.text(section.label, 15, ui.colors.accentText(), true);
+        var heading = ui.text(section.label, SECTION_SIZE, ui.colors.ink(), true);
         heading.setTag(section);
-        ui.add(body, heading, 10);
-        var content = ui.text(text, 14, ui.colors.ink(), false);
+        ui.add(body, heading, SPACING_LARGE);
+        var content = ui.text(text, BODY_SIZE, ui.colors.ink(), false);
         content.setTextIsSelectable(true);
         ui.add(body, content, 4);
     }
@@ -2842,50 +2899,53 @@ public final class MainActivity extends Activity {
     }
 
     private void intake(LinearLayout body) {
-        if (intakeConversation.isEmpty()) {
-            ui.add(body, ui.text("想汇入或处理什么？", 23, ui.colors.ink(), true), 10);
-            var examples = ui.column();
-            for (String label : List.of("这周还有哪些作业？", "看看汇入状态", "设置作业提醒")) {
-                String example = label.equals("设置作业提醒") ? "所有作业提前 24 小时提醒" : label;
-                var params = new LinearLayout.LayoutParams(-2, -2);
-                params.topMargin = ui.dp(6);
-                examples.addView(ui.button(label, false, () -> fillIntake(example)), params);
-            }
-            ui.add(body, examples, 10);
+        var turns = intakeConversation.turns();
+        var preview = intakePreview;
+        if (turns.isEmpty()) {
+            boolean idle = intakeMessage.isBlank() && preview == null && intakeRequest == null && intakeActions.isEmpty();
+            if (idle) body.setGravity(Gravity.BOTTOM);
+            var welcome = ui.text("想汇入或处理什么？", PAGE_TITLE_SIZE, ui.colors.ink(), true);
+            ui.heading(welcome);
+            ui.add(body, welcome, 0);
+            ui.add(body, intakeExamples(), SPACING_MEDIUM);
             if (InstructionPlan.readyForSuggestions(intakeDraft)) {
                 var suggestion = IntakeFeedback.suggestion(getFilesDir().toPath(), preferences.rule(), preferences.appNotices(),
                         System.currentTimeMillis());
                 if (suggestion != null) addIntakeSuggestion(body, suggestion);
             }
         }
-        for (var turn : intakeConversation.turns()) {
+        for (int index = 0; index < turns.size(); index++) {
+            var turn = turns.get(index);
             var trailing = ui.row();
             trailing.setGravity(Gravity.END);
-            var bubble = ui.text(turn.message(), 15, ui.colors.ink(), false);
+            var bubble = ui.text(turn.message(), BODY_SIZE, ui.colors.ink(), false);
             var colors = ui.colors;
-            bubble.setBackground(ui.shape(colors.rail(), colors.edge(), 15));
-            bubble.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
+            bubble.setBackground(ui.shape(colors.rail(), colors.rail(), COMPOSER_RADIUS));
+            bubble.setPadding(ui.dp(SPACING_MEDIUM), ui.dp(9), ui.dp(SPACING_MEDIUM), ui.dp(9));
             bubble.setMaxWidth(ui.dp(Math.min(510, Math.max(160, getResources().getConfiguration().screenWidthDp * 3 / 4))));
             bubble.setTextIsSelectable(true);
             trailing.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
-            ui.add(body, trailing, 12);
-            if (!turn.reply().isEmpty()) addIntakeReply(body, turn.reply());
+            ui.add(body, trailing, index == 0 ? SPACING_SMALL : SPACING_LARGE);
+            boolean previewFollows = preview != null && index == turns.size() - 1 && turn.reply().equals(INTAKE_PREVIEW_READY);
+            if (!turn.reply().isEmpty() && !previewFollows) addIntakeReply(body, turn.reply());
         }
-        if (!intakeMessage.isBlank()) addIntakeReply(body, intakeMessage);
+        if (!intakeMessage.isBlank() && !(preview != null && intakeMessage.equals(INTAKE_PREVIEW_READY))) addIntakeReply(body, intakeMessage);
         if (intakeRequest != null) {
             var pending = ui.text("正在处理…", 13, ui.colors.muted(), false);
             pending.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             ui.add(body, pending, 8);
         }
         if (intakeNeedsModel) ui.add(body, ui.button("配置模型", false, this::configureIntakeModel), 8);
-        for (var action : intakeActions) ui.add(body, ui.button(action.label(), false, action.action()), 6);
-        var preview = intakePreview;
+        for (var action : intakeActions) addIntakeAction(body, ui.quietButton(action.label(), action.action()), 2);
         if (preview != null) {
             var card = ui.panel(ui.colors.surface());
-            ui.add(card, ui.text("规则预览", 16, ui.colors.ink(), true), 10);
+            var heading = ui.text("规则预览", 16, ui.colors.ink(), true);
+            ui.heading(heading);
+            ui.add(card, heading, 0);
             addIntakeRules(card, preview.sections(), preview.examples());
             var actions = ui.row();
-            actions.addView(ui.button("继续调整", false, () -> {
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            actions.addView(ui.quietButton("继续调整", () -> {
                 intakePreview = null;
                 intakeDraft = intakeConversation.latestMessage();
                 render(true);
@@ -2898,38 +2958,72 @@ public final class MainActivity extends Activity {
                 intakeReply("正在应用规则…", List.of());
                 preview.apply().run();
             }));
-            ui.add(card, actions, 0);
-            ui.add(body, card, 12);
+            ui.add(card, actions, SPACING_SMALL);
+            ui.add(body, card, SPACING_MEDIUM);
             addIntakeSamples(body, preview.examples());
         }
     }
 
-    private void addIntakeReply(LinearLayout body, String text) {
-        var reply = ui.text(text, 15, ui.colors.ink(), false);
-        reply.setTextIsSelectable(true);
-        ui.add(body, reply, 14);
-    }
-
-    private View intakeComposer() {
-        var frame = new android.widget.FrameLayout(this) {
+    private View intakeExamples() {
+        var examplesText = List.of(
+                new IntakeAction("本周作业", () -> fillIntake("这周还有哪些作业？")),
+                new IntakeAction("汇入状态", () -> fillIntake("看看汇入状态")),
+                new IntakeAction("设置作业提醒", () -> fillIntake("所有作业提前 24 小时提醒")));
+        var examples = new LinearLayout(this) {
             @Override protected void onMeasure(int width, int height) {
-                if (getChildCount() != 0 && MeasureSpec.getMode(width) != MeasureSpec.UNSPECIFIED) {
-                    getChildAt(0).getLayoutParams().width = Math.min(ui.dp(DETAIL_WIDTH), MeasureSpec.getSize(width));
+                int wanted = 0;
+                int wrap = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                for (int index = 0; index < getChildCount(); index++) {
+                    var child = getChildAt(index);
+                    child.measure(wrap, wrap);
+                    wanted += child.getMeasuredWidth();
                 }
+                boolean singleRow = wanted + ui.dp((getChildCount() - 1) * SPACING_SMALL) <= MeasureSpec.getSize(width);
+                int gap = singleRow ? ui.dp(SPACING_SMALL) : 0;
+                boolean rtl = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+                for (int index = 1; index < getChildCount(); index++) {
+                    var params = (LinearLayout.LayoutParams) getChildAt(index).getLayoutParams();
+                    params.leftMargin = rtl ? 0 : gap;
+                    params.rightMargin = rtl ? gap : 0;
+                }
+                setOrientation(singleRow ? HORIZONTAL : VERTICAL);
                 super.onMeasure(width, height);
             }
         };
-        frame.setBackgroundColor(ui.colors.paper());
+        for (var example : examplesText) {
+            var params = new LinearLayout.LayoutParams(-2, -2);
+            params.topMargin = ui.dp(4);
+            examples.addView(ui.button(example.label(), false, example.action()), params);
+        }
+        return examples;
+    }
+
+    private void addIntakeAction(LinearLayout body, Button button, int top) {
+        var params = new LinearLayout.LayoutParams(-2, -2);
+        params.topMargin = ui.dp(top);
+        body.addView(button, params);
+    }
+
+    private void addIntakeReply(LinearLayout body, String text) {
+        var reply = ui.text(text, BODY_SIZE, ui.colors.ink(), false);
+        reply.setTextIsSelectable(true);
+        ui.add(body, reply, SPACING_MEDIUM);
+    }
+
+    private View intakeComposer() {
         var outer = ui.column();
-        outer.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(6));
+        outer.setPadding(ui.dp(SPACING_LARGE), ui.dp(4), ui.dp(SPACING_LARGE), ui.dp(SPACING_SMALL));
         var card = ui.panel(ui.colors.surface());
-        card.setPadding(ui.dp(11), ui.dp(6), ui.dp(9), ui.dp(5));
+        card.setBackground(ui.fieldSurface(ui.colors.surface(), COMPOSER_RADIUS));
+        card.setAddStatesFromChildren(true);
+        card.setPadding(ui.dp(SPACING_SMALL), ui.dp(SPACING_SMALL), ui.dp(SPACING_SMALL), ui.dp(4));
         var input = field("输入你想汇入或处理的内容", intakeDraft, 2);
         intakeEditor = input;
         input.setContentDescription("汇入要求");
-        input.setBackgroundColor(ui.colors.surface());
-        input.setPaddingRelative(ui.dp(3), ui.dp(5), ui.dp(3), ui.dp(5));
+        input.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        input.setPaddingRelative(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(5));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
+        input.setMinLines(1);
         input.setMaxLines(4);
         input.setSelection(input.length());
         boolean busy = intakeRequest != null || applyingIntakePreview;
@@ -2941,13 +3035,13 @@ public final class MainActivity extends Activity {
         controls.setGravity(Gravity.CENTER_VERTICAL);
         controls.addView(moreButton("更多汇入操作", menu -> intakeOptions(menu, input)));
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        Button local = ui.button("本地处理", false, () -> submitIntake(input, false));
+        Button local = ui.quietButton("本地处理", () -> submitIntake(input, false));
         if (configured) ui.marginButton(controls, local);
         var send = ui.button(busy ? "处理中…" : "发送", true, () -> submitIntake(input, configured));
+        send.setMinimumWidth(ui.dp(56));
         ui.marginButton(controls, send);
         ui.add(card, controls, 3);
         ui.add(outer, card, 0);
-        frame.addView(outer, new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL));
         Runnable enabled = () -> {
             boolean ready = !busy && !input.getText().toString().isBlank();
             send.setEnabled(ready);
@@ -2962,7 +3056,7 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable text) {}
         });
         enabled.run();
-        return frame;
+        return centeredColumn(outer, DETAIL_WIDTH);
     }
 
     private void fillIntake(String text) {
@@ -3415,14 +3509,13 @@ public final class MainActivity extends Activity {
     private void addIntakeRules(LinearLayout content, List<String> sections, IntakeExamples examples) {
         var changes = examples == null ? List.<IntakeExamples.Change>of() : examples.chatChanges();
         for (var change : changes) {
-            var card = ui.panel(ui.colors.paper());
-            ui.add(card, ui.text(change.source(), 14, ui.colors.ink(), true), 0);
-            ui.add(card, ui.text("目前 · " + change.before(), 12, ui.colors.muted(), false), 4);
-            ui.add(card, ui.text("应用后 · " + change.after(), 13, ui.colors.accentText(), true), 4);
-            ui.add(content, card, 7);
+            ui.line(content, SPACING_MEDIUM);
+            ui.add(content, ui.text(change.source(), SECTION_SIZE, ui.colors.ink(), true), SPACING_SMALL);
+            ui.add(content, ui.text("目前 · " + change.before(), CAPTION_SIZE, ui.colors.muted(), false), 3);
+            ui.add(content, ui.text("应用后 · " + change.after(), SECTION_SIZE, ui.colors.ink(), true), 3);
         }
         for (String section : sections) if (!section.isBlank()) {
-            ui.add(content, ui.text(section, 13, changes.isEmpty() ? ui.colors.ink() : ui.colors.muted(), false), 7);
+            ui.add(content, ui.text(section, SECTION_SIZE, ui.colors.ink(), false), SPACING_SMALL);
         }
     }
 
@@ -5378,7 +5471,7 @@ public final class MainActivity extends Activity {
                 setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
         if (intakePage() && sample == null && original == null) {
             intakePreview = new IntakePreview(List.copyOf(sections), examples, () -> applyIntakePlan(plan, setup, course, apps));
-            intakeReply("已生成规则预览。", List.of());
+            intakeReply(INTAKE_PREVIEW_READY, List.of());
             return;
         }
         var dialog = intakeReview(heading, String.join("\n\n", sections), examples)
@@ -5943,7 +6036,7 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setTextColor(ui.colors.ink());
         input.setHintTextColor(ui.colors.muted());
-        input.setTextSize(15);
+        input.setTextSize(BODY_SIZE);
         input.setHint(hint);
         input.setText(initial);
         input.setSingleLine(lines == 1);
@@ -5952,6 +6045,7 @@ public final class MainActivity extends Activity {
             input.setGravity(Gravity.TOP | Gravity.START);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         }
+        input.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL));
         return input;
     }
 

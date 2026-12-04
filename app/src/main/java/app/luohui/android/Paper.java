@@ -3,6 +3,7 @@ package app.luohui.android;
 import app.luohui.core.PaperColors;
 import app.luohui.core.Timeline;
 import app.luohui.core.DeadlinePresentation;
+import app.luohui.core.VisualMetrics;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -19,17 +20,21 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import static app.luohui.core.VisualMetrics.*;
+
 final class Paper {
-    private static final PathInterpolator REVEAL = new PathInterpolator(.18f, .75f, .25f, 1);
+    private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface EMPHASIS = android.os.Build.VERSION.SDK_INT >= 28 ? Typeface.create(REGULAR, 600, false) : MEDIUM;
 
     private final Context context;
     final PaperColors.Palette colors;
@@ -71,8 +76,8 @@ final class Paper {
     }
 
     final class DeadlineCard extends LinearLayout {
-        private final TextView time = text("", 19, colors.ink(), true);
-        private final TextView remaining = text("", 12, colors.urgentText(), true);
+        private final TextView time = text("", DEADLINE_TIME_SIZE, colors.ink(), true);
+        private final TextView remaining = text("", CAPTION_SIZE, colors.urgentText(), true);
         private final LinearLayout warning = column();
 
         DeadlineCard(boolean original) {
@@ -81,21 +86,22 @@ final class Paper {
                     || getResources().getConfiguration().fontScale >= 1.3f;
             setOrientation(stacked ? VERTICAL : HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(13), dp(9), dp(13), dp(9));
+            setPadding(dp(DEADLINE_PADDING_HORIZONTAL), dp(DEADLINE_PADDING_VERTICAL), dp(DEADLINE_PADDING_HORIZONTAL), dp(DEADLINE_PADDING_VERTICAL));
             LinearLayout term = column();
             addView(term, stacked ? new LayoutParams(-1, -2) : new LayoutParams(0, -2, 1));
-            add(term, text(original ? "原截止时间" : "截止时间", 11, colors.muted(), false), 0);
-            add(term, time, 1);
+            add(term, text(original ? "原截止时间" : "截止时间", CAPTION_SIZE, colors.muted(), false), 0);
+            time.setFontFeatureSettings("tnum");
+            add(term, time, 2);
             int alignment = stacked ? Gravity.START : Gravity.END;
             warning.setGravity(alignment);
-            var within = text("24 小时内截止", 11, colors.urgentText(), true);
+            var within = text("24 小时内截止", CAPTION_SIZE, colors.urgentText(), false);
             remaining.setGravity(alignment);
             within.setGravity(alignment);
             add(warning, remaining, 0);
             add(warning, within, 0);
             var warningLayout = new LayoutParams(-2, -2);
             if (stacked) warningLayout.topMargin = dp(6);
-            else warningLayout.leftMargin = dp(8);
+            else warningLayout.setMarginStart(dp(SPACING_SMALL));
             addView(warning, warningLayout);
         }
 
@@ -105,16 +111,17 @@ final class Paper {
             boolean urgent = !card.remaining().isEmpty();
             warning.setVisibility(urgent ? VISIBLE : GONE);
             int fill = urgent ? colors.urgentSurface() : colors.rail();
-            setBackground(shape(fill, fill, 13));
+            setBackground(shape(fill, fill, CARD_RADIUS));
         }
     }
 
     void deadlineDot(Canvas canvas, Paint paint, float x, float y, float radius, Timeline.DeadlineStatus status) {
         paint.setColor(colors.deadlineMark(status));
         canvas.drawCircle(x, y, radius, paint);
-        if (status == Timeline.DeadlineStatus.FUTURE && colors == PaperColors.LIGHT) {
+        int outline = colors.deadlineMarkOutline(status);
+        if (outline != 0) {
             float stroke = Math.max(1, dp(1));
-            paint.setColor(colors.axis());
+            paint.setColor(outline);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(stroke);
             canvas.drawCircle(x, y, radius - stroke / 2, paint);
@@ -126,7 +133,7 @@ final class Paper {
         text.setText(value);
         text.setTextSize(size);
         text.setTextColor(color);
-        if (bold) text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        text.setTypeface(bold ? EMPHASIS : REGULAR);
         text.setLineSpacing(dp(2), 1.0f);
         return text;
     }
@@ -149,23 +156,57 @@ final class Paper {
     }
 
     Button button(String label, boolean primary, View.OnClickListener click) {
+        return action(label, primary ? Action.PRIMARY : Action.OUTLINE, click);
+    }
+
+    Button quietButton(String label, Runnable click) {
+        return quietButton(label, view -> click.run());
+    }
+
+    Button quietButton(String label, View.OnClickListener click) {
+        return action(label, Action.QUIET, click);
+    }
+
+    private enum Action { PRIMARY, OUTLINE, QUIET }
+
+    private Button action(String label, Action style, View.OnClickListener click) {
+        boolean primary = style == Action.PRIMARY;
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(13);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setTextColor(primary ? colors.onAccent() : colors.ink());
+        button.setTextSize(SECTION_SIZE);
+        button.setTypeface(MEDIUM);
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{colors.muted(), primary ? colors.onAccent() : colors.ink()}));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinimumHeight(dp(48));
         button.setMinHeight(dp(48));
-        button.setPadding(dp(12), dp(4), dp(12), dp(4));
+        button.setPadding(dp(SPACING_MEDIUM), dp(4), dp(SPACING_MEDIUM), dp(4));
         button.setStateListAnimator(null);
         var ripple = primary ? ColorStateList.valueOf((colors.onAccent() & 0x00ffffff) | 0x25000000) : touch;
-        button.setBackground(new RippleDrawable(ripple, shape(primary ? colors.accent() : colors.surface(),
-                primary ? colors.accent() : colors.edge(), 10), null));
+        int fill = primary ? colors.accent() : style == Action.OUTLINE ? colors.surface() : Color.TRANSPARENT;
+        int edge = style == Action.OUTLINE ? colors.edge() : fill;
+        var backgrounds = new StateListDrawable();
+        int disabledFill = primary ? colors.rail() : fill;
+        int disabledEdge = primary ? disabledFill : edge;
+        backgrounds.addState(new int[]{-android.R.attr.state_enabled}, shape(disabledFill, disabledEdge, BUTTON_RADIUS));
+        backgrounds.addState(new int[]{android.R.attr.state_focused}, shape(fill, colors.axis(), BUTTON_RADIUS));
+        backgrounds.addState(new int[0], shape(fill, edge, BUTTON_RADIUS));
+        button.setBackground(new RippleDrawable(ripple, backgrounds, shape(Color.WHITE, Color.WHITE, BUTTON_RADIUS)));
         button.setOnClickListener(click);
         return button;
+    }
+
+    Drawable fieldSurface(int fill, int radius) {
+        var backgrounds = new StateListDrawable();
+        backgrounds.addState(new int[]{android.R.attr.state_focused}, shape(fill, colors.axis(), radius));
+        backgrounds.addState(new int[0], shape(fill, colors.edge(), radius));
+        return backgrounds;
+    }
+
+    void heading(View view) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
     }
 
     Button tab(String label, boolean active, Runnable click) {
@@ -193,9 +234,9 @@ final class Paper {
             this.label = label;
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
-            setMinimumHeight(dp(54));
+            setMinimumHeight(dp(58));
             setPadding(dp(4), dp(4), dp(4), dp(4));
-            setBackground(touchSurface(colors.surface(), 9));
+            setBackground(touchSurface(Color.TRANSPARENT, BUTTON_RADIUS));
             setSelected(active);
             setFocusable(true);
             setOnClickListener(view -> click.run());
@@ -205,7 +246,12 @@ final class Paper {
             var glyph = new ImageView(context);
             glyph.setImageResource(icon);
             glyph.setColorFilter(color);
-            iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+            if (active) {
+                var indicator = new View(context);
+                indicator.setBackground(shape(colors.selected(), colors.selected(), 14));
+                iconArea.addView(indicator, new FrameLayout.LayoutParams(dp(50), dp(28), Gravity.CENTER));
+            }
+            iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
             badge.setGravity(Gravity.CENTER);
             badge.setIncludeFontPadding(false);
             badge.setPadding(dp(4), 0, dp(4), 0);
@@ -213,8 +259,8 @@ final class Paper {
             badge.setMinHeight(dp(16));
             badge.setBackground(shape(colors.accent(), colors.accent(), 20));
             iconArea.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
-            addView(iconArea, new LayoutParams(dp(48), dp(24)));
-            var name = text(label, 12, color, active);
+            addView(iconArea, new LayoutParams(dp(59), dp(30)));
+            var name = text(label, CAPTION_SIZE, color, active);
             name.setGravity(Gravity.CENTER);
             name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(name);
@@ -273,7 +319,8 @@ final class Paper {
         if (!ValueAnimator.areAnimatorsEnabled()) return;
         view.setAlpha(.8f);
         view.setTranslationY(dp(offset));
-        view.animate().alpha(1).translationY(0).setDuration(155).setInterpolator(REVEAL).start();
+        view.animate().alpha(1).translationY(0).setDuration(MOTION_MILLIS)
+                .setInterpolator(elapsed -> (float) VisualMetrics.revealProgress(elapsed)).start();
     }
 
     void settle(View view) {
@@ -284,8 +331,8 @@ final class Paper {
 
     LinearLayout panel(int color) {
         LinearLayout view = column();
-        view.setBackground(shape(color, colors.edge(), 14));
-        view.setPadding(dp(14), dp(13), dp(14), dp(13));
+        view.setBackground(shape(color, colors.edge(), CARD_RADIUS));
+        view.setPadding(dp(SPACING_LARGE), dp(SPACING_MEDIUM), dp(SPACING_LARGE), dp(SPACING_MEDIUM));
         return view;
     }
 
@@ -309,7 +356,7 @@ final class Paper {
 
     void marginButton(LinearLayout row, View view) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-        params.leftMargin = dp(8);
+        params.setMarginStart(dp(SPACING_SMALL));
         row.addView(view, params);
     }
 
