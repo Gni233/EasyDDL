@@ -38,6 +38,8 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             QUERY for asking which existing items match, opening a list of items, or counting them. It is read-only.
             Include time, source, and status qualifiers for a query in QUERY.
             Use QUERY for another set of records requested as part of a preceding query, even when its clause omits the query verb.
+            CAMPUS_LECTURES for reading UCAS lecture listings from the official course selection system. Use it for an inquiry about 科沿三, 科学前沿 or 人文讲座, unless the user specifically asks about existing items or a chat notice.
+            For CAMPUS_LECTURES include a "campusLectures" object using the tool parameters in the system message. Include date bounds only when requested. Enable timetable comparison only for a conflict question. Set importItems only when asked to intake lectures that are free of timetable conflicts.
             MEMORY for an explicit request to save, see, correct or forget a long-term memory about a fact, alias or preference.
             Use MEMORY also for the user's declaration of what their own terminology should mean in future conversations.
             When a clause provides the fact to be remembered in another clause, tag that fact CONTEXT.
@@ -653,7 +655,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             }
             var courseQuery = MemoryAliases.courseQuery(text, before.memory);
             if (courseQuery != null) return queryOnly(before, courseQuery, original);
-            var query = AgendaQuery.completeLocal(text);
+            var query = IntakeExamples.campusLectureRequest(text) ? null : AgendaQuery.completeLocal(text);
             if (query != null) return new InstructionPlan(before, null, "", null, original, null, null, query, null);
             if (ItemRules.recognizesLocal(text)) {
                 return new InstructionPlan(before, null, "", ItemRules.local(text, before.items), original, null, null, null, null);
@@ -666,7 +668,9 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         if (common != null) return new InstructionPlan(before, common, text, null, original, null, null, null, null);
         var memory = before.memory;
         var aliases = SourceAlias.edits(parts.clauses, memory);
-        var routes = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);
+        var routing = onlyAliases(parts, aliases) ? null : route(name, parts, itemHint, previous != null, memory, complete);
+        var routes = routing == null ? null : routing.getJSONArray("routes");
+        UcasLecturePortal.Request lectures = null;
         if (routes != null) {
             boolean readsOrEditsMemory = false;
             boolean otherAction = !aliases.isEmpty();
@@ -692,18 +696,20 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 scopeContext.add(clause);
                 continue;
             }
-            String route = AgendaQuery.reads(clause) ? "QUERY" : routes.getString(i);
+            String route = routes.getString(i);
+            if (!route.equals("CAMPUS_LECTURES") && AgendaQuery.reads(clause)) route = "QUERY";
             switch (route) {
                 case "INTAKE" -> { intakeParts.add(clause); scopeContext.add(clause); }
                 case "ITEMS" -> itemParts.add(clause);
                 case "BOTH" -> { intakeParts.add(clause); scopeContext.add(clause); itemParts.add(clause); }
                 case "QUERY" -> queryParts.add(clause);
                 case "CONTEXT" -> context.add(clause);
+                case "CAMPUS_LECTURES" -> lectures = UcasLecturePortal.request(routing.getJSONObject("campusLectures"), original);
                 case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
                 default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");
             }
         }
-        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty() && aliases.isEmpty()) {
+        if (intakeParts.isEmpty() && itemParts.isEmpty() && queryParts.isEmpty() && aliases.isEmpty() && lectures == null) {
             throw new IllegalArgumentException("请说明想查看、汇入或处理的事项。");
         }
         String websiteText = extractSource(intakeParts, RememberedWebsite::referred, "网页");
@@ -760,7 +766,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 if (previous != null && AgendaQuery.referencesPrevious(queryText)) query = query.scopedToPrevious(previous);
             }
         }
-        var plan = new InstructionPlan(planning, intakeDraft, intakeText, itemDraft, original, website, group, query, null);
+        var plan = new InstructionPlan(planning, intakeDraft, intakeText, itemDraft, original, website, group, query, lectures);
         return planning == before ? plan : plan.withInitialNamedChatIntake(before);
     }
 
@@ -873,16 +879,18 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
         return new InstructionPlan(before, null, "", null, original, null, null, null, null, null, proposal);
     }
 
-    private static JSONArray route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,
+    private static JSONObject route(String model, Parts parts, boolean itemHint, boolean previous, InstructionMemory memory,
                                    Complete complete) throws Exception {
         var clauses = new JSONArray(parts.clauses);
         String input = memory.isEmpty() && !itemHint && !previous ? clauses.toString()
                 : memory.modelContext(new JSONObject().put("clauses", clauses).put("sectionHint", itemHint ? "ITEMS" : "")
                         .put("hasPreviousQuery", previous)).toString();
-        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content", GUIDANCE + memory.modelGuidance()))
+        var messages = new JSONArray().put(new JSONObject().put("role", "system").put("content",
+                        GUIDANCE + "\nUCAS lecture tool parameters: " + UcasLecturePortal.parameters() + memory.modelGuidance()))
                 .put(new JSONObject().put("role", "user").put("content", input));
         var request = ModelRules.jsonRequest(model, messages, 600).put("stream", false).put("temperature", 0);
-        var routes = ModelRules.object(complete.run(request)).getJSONArray("routes");
+        var routing = ModelRules.object(complete.run(request));
+        var routes = routing.getJSONArray("routes");
         if (routes.length() != parts.clauses.size()) throw new IllegalArgumentException("无法核对要求中的每一部分，请重新生成。");
         boolean collecting = false;
         for (int i = 0; i < parts.clauses.size(); i++) {
@@ -894,7 +902,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 collecting = (kind.equals("INTAKE") || kind.equals("BOTH")) && INTAKE_VERB.matcher(Intake.normalize(clause)).find();
             }
         }
-        return routes;
+        return routing;
     }
 
     private static boolean onlyAliases(Parts parts, List<SourceAlias.Edit> aliases) {

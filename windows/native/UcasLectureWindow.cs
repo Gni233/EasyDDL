@@ -15,6 +15,7 @@ internal sealed class UcasLectureWindow : Form
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 1200000 };
     private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
     private readonly bool interactive;
+    private readonly bool timetable;
     private readonly string lectures;
     private readonly Timer timeout;
     private bool triedPortal;
@@ -32,16 +33,17 @@ internal sealed class UcasLectureWindow : Form
 
     protected override bool ShowWithoutActivation { get { return true; } }
 
-    internal static int Open(string profile, bool interactive, bool humanities)
+    internal static int Open(string profile, bool interactive, bool humanities, bool timetable)
     {
         Application.EnableVisualStyles();
-        using (var window = new UcasLectureWindow(profile, interactive, humanities)) Application.Run(window);
+        using (var window = new UcasLectureWindow(profile, interactive, humanities, timetable)) Application.Run(window);
         return 0;
     }
 
-    private UcasLectureWindow(string profile, bool interactive, bool humanities)
+    private UcasLectureWindow(string profile, bool interactive, bool humanities, bool timetable)
     {
         this.interactive = interactive;
+        this.timetable = timetable;
         lectures = Origin + (humanities ? "/subject/humanityLecture" : "/subject/lecture");
         Text = "EasyDDL · 登录国科大选课系统";
         Size = new Size(920, 670);
@@ -81,7 +83,7 @@ internal sealed class UcasLectureWindow : Form
                     try { if (args.IsSuccess) await ReadPage(view); else UsePortal(view); }
                     catch (Exception) { Complete("CAMPUS_UNAVAILABLE"); }
                 };
-                view.Navigate(Schedule);
+                view.Navigate(Entry());
             }
             catch (Exception) { Complete("CAMPUS_UNAVAILABLE"); }
         };
@@ -104,24 +106,26 @@ internal sealed class UcasLectureWindow : Form
             Opacity = 1;
             Activate();
         }
-        else if (SamePath(address, Schedule) && !String.IsNullOrWhiteSpace(page.tables))
+        else if (timetable && SamePath(address, Schedule) && !String.IsNullOrWhiteSpace(page.tables))
         {
             schedule = page.tables;
             Opacity = 0;
             ShowInTaskbar = false;
             view.Navigate(OnSite(address, lectures));
         }
-        else if (SamePath(address, lectures) && schedule != null && !String.IsNullOrWhiteSpace(page.tables))
+        else if (SamePath(address, lectures) && (!timetable || schedule != null) && !String.IsNullOrWhiteSpace(page.tables))
         {
             Console.WriteLine("CAMPUS_OK");
-            Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(schedule)));
+            Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(schedule ?? "")));
             Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(page.tables)));
             Complete(null);
         }
-        else if (SelectionSite(new Uri(address)) && !SamePath(address, Schedule)
-            && schedule == null && hops++ == 0) view.Navigate(OnSite(address, Schedule));
+        else if (SelectionSite(new Uri(address)) && !SamePath(address, Entry())
+            && schedule == null && hops++ == 0) view.Navigate(OnSite(address, Entry()));
         else if (!address.StartsWith("https://sep.", StringComparison.Ordinal) || !triedPortal) UsePortal(view);
     }
+
+    private string Entry() { return timetable ? Schedule : lectures; }
 
     private void UsePortal(CoreWebView2 view)
     {

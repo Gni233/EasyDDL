@@ -2590,6 +2590,13 @@ public final class Workbench {
             intakePage.feedback("请输入 1 至 " + limit + " 字的要求。", false);
             return;
         }
+        if (!submitted.agent() && target == null && scope == null) {
+            var lecture = UcasLecturePortal.local(submitted.text());
+            if (lecture != null) {
+                checkCampusLectures(submitted, lecture, false);
+                return;
+            }
+        }
         DesktopModel.Configuration config;
         try { config = model.configuration(); }
         catch (IOException problem) {
@@ -2600,9 +2607,7 @@ public final class Workbench {
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            if (target == null && scope == null && IntakeExamples.campusLectureRequest(text)) {
-                checkCampusLectures(submitted, text, false);
-            } else if (target == null && scope == null && CustomAppearance.requested(text)) {
+            if (target == null && scope == null && CustomAppearance.requested(text)) {
                 var current = currentAppearance();
                 var colors = current.resolve(text);
                 if (colors != null || !submitted.agent() || !config.configured()) finishAppearance(colors);
@@ -2660,29 +2665,31 @@ public final class Workbench {
         } catch (IOException unavailable) { intakePage.answer("暂时无法保存配色。"); }
     }
 
-    private void checkCampusLectures(IntakePage.Submission submitted, String phrase, boolean interactive) {
+    private void checkCampusLectures(IntakePage.Submission submitted, UcasLecturePortal.Request request, boolean interactive) {
         if (!intakePage.current(submitted) || modelBusy) return;
         var previous = pageSubmission;
         pageSubmission = submitted;
         try {
-            startModelDraft(() -> WindowsBridge.readLectures(inbox.directory(), interactive, UcasLecturePortal.humanities(phrase)), read -> {
+            startModelDraft(() -> WindowsBridge.readLectures(inbox.directory(), interactive, request), read -> {
                 if (read.pages() == null) {
-                    var login = new IntakePage.Shortcut("登录国科大选课系统", () -> checkCampusLectures(submitted, phrase, true));
-                    intakePage.answer(read.login() ? "登录国科大选课系统后，我会继续读取讲座和个人课表。" : "暂时没能读到国科大选课系统的页面。",
+                    var login = new IntakePage.Shortcut("登录国科大选课系统", () -> checkCampusLectures(submitted, request, true));
+                    intakePage.answer(read.login() ? "登录国科大选课系统后继续查询" + request.label() + "。" : "暂时没能读到国科大选课系统的讲座页面。",
                             read.login() ? List.of(login) : List.of(login,
-                                    new IntakePage.Shortcut("重试", () -> checkCampusLectures(submitted, phrase, false))));
+                                    new IntakePage.Shortcut("重试", () -> checkCampusLectures(submitted, request, false))));
                     return;
                 }
-                finishCampusLectures(phrase, UcasLecturePortal.compare(read.pages(), phrase, System.currentTimeMillis()));
+                long now = System.currentTimeMillis();
+                if (request.checkSchedule()) finishCampusLectures(request, UcasLecturePortal.compare(read.pages(), request, now));
+                else intakePage.answer(UcasLecturePortal.answer(read.pages(), request, now));
             }, () -> {});
         } finally { pageSubmission = previous; }
     }
 
-    private void finishCampusLectures(String phrase, CampusLectures.Check checked) {
+    private void finishCampusLectures(UcasLecturePortal.Request request, CampusLectures.Check checked) {
         var reviewed = checked.result();
-        if (CampusLectures.shouldImport(phrase) && !reviewed.free().isEmpty()) {
+        if (request.importItems() && !reviewed.free().isEmpty()) {
             apply(() -> {
-                String saved = capturePasted(reviewed.toImport(UcasLecturePortal.humanities(phrase)));
+                String saved = capturePasted(reviewed.toImport(request.humanities()));
                 intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
                         List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
             });
@@ -2747,7 +2754,9 @@ public final class Workbench {
             else offerChatHistory(Channel.valueOf(source.name()), result.answer());
             return;
         }
-        if (proposal.edit() instanceof DeadlineEdit edit && proposal.target() instanceof DeadlineEdit.Target target) {
+        if (proposal.edit() instanceof UcasLecturePortal.Request request) {
+            checkCampusLectures(pageSubmission, request, false);
+        } else if (proposal.edit() instanceof DeadlineEdit edit && proposal.target() instanceof DeadlineEdit.Target target) {
             presentDeadline(singleDeadline(target), edit);
         } else if (proposal.edit() instanceof AgendaStatus status && proposal.target() instanceof AgendaStatus.Target target) {
             presentItemAction(singleItem(target), status);
@@ -4674,7 +4683,9 @@ public final class Workbench {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.memoryProposal() != null) presentMemory(plan);
+        if (plan.action() instanceof UcasLecturePortal.Request request && pageSubmission != null) {
+            checkCampusLectures(pageSubmission, request, false);
+        } else if (plan.memoryProposal() != null) presentMemory(plan);
         else if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
         else if (plan.action() instanceof AgendaStatus edit) showAgendaStatus(edit);
         else if (plan.query() != null) showAgenda(plan);

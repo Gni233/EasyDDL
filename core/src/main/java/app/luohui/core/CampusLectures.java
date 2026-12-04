@@ -46,7 +46,11 @@ public final class CampusLectures {
 
     private CampusLectures() {}
 
-    public static boolean shouldImport(String text) { return text.matches(".*(?:汇入|收录|添加|导入).*"); }
+    public static boolean shouldImport(String text) {
+        return text.matches("(?s).*(?:汇入|收录|添加|导入).*")
+                && !text.matches("(?s).*(?:不要|不用|不必|不需要|不想|无需|别|先不)[^，。！？]{0,8}(?:汇入|收录|添加|导入).*")
+                && !text.matches("(?s).*(?:已经汇入|已汇入|已收录).*");
+    }
 
     private static boolean verified(CalendarFeed.Parsed timetable) {
         return timetable.coverage().canCheckAbsences() && timetable.coverage().incompleteSeries().isEmpty()

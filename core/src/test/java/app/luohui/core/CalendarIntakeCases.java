@@ -56,7 +56,26 @@ public final class CalendarIntakeCases {
         require(only.rule().calendarFeed(CAL) && only.feeds().size() == 1, "calendar alone still works");
         pendingAddress(empty, next);
         campusLectureConflicts();
+        campusLectureModelRoute(empty);
         System.out.println("CalendarIntakeCases passed");
+    }
+
+    private static void campusLectureModelRoute(InstructionPlan.Snapshot snapshot) throws Exception {
+        var reply = """
+                {"routes":["CAMPUS_LECTURES"],"campusLectures":{"series":"science_iii","checkSchedule":false,"from":"2026-12-05"}}
+                """;
+        var plan = InstructionPlan.model("fixture", "查询科沿三讲座", snapshot, sent -> {
+            require(sent.getJSONArray("messages").getJSONObject(0).getString("content").contains("CAMPUS_LECTURES"),
+                    "the planner is told the official lecture capability exists");
+            return reply;
+        });
+        require(plan.action() instanceof UcasLecturePortal.Request lookup && lookup.series().equals("science_iii")
+                        && !lookup.checkSchedule() && !lookup.importItems() && lookup.from().toString().equals("2026-12-05")
+                        && plan.query() == null, "the model can call the live source instead of searching saved items");
+        require(UcasLecturePortal.local("查询已汇入的科沿三讲座") == null, "an explicit local records request stays local");
+        var readOnly = UcasLecturePortal.request(new org.json.JSONObject().put("series", "science_iii")
+                .put("checkSchedule", true).put("importItems", true), "核对科沿三讲座和课表，不需要汇入");
+        require(readOnly.checkSchedule() && !readOnly.importItems(), "the model cannot override a user's explicit read-only request");
     }
 
     private static void campusLectureConflicts() throws Exception {
@@ -126,6 +145,11 @@ public final class CalendarIntakeCases {
                 "the official tables keep known free slots, exclude another series, and flag a pending time and a potential class");
         require(UcasLecturePortal.compare(new UcasLecturePortal.Page("<table></table>", listing), "汇入不撞课的科沿三讲座", time)
                 .result().free().isEmpty(), "an unrecognized timetable never counts as available");
+        var lookup = UcasLecturePortal.local("查询科沿三讲座");
+        var answer = UcasLecturePortal.answer(new UcasLecturePortal.Page("", listing), lookup, time);
+        require(!lookup.checkSchedule() && answer.contains("3 场") && answer.contains("12月5日 18:00")
+                        && answer.contains("可能占用场次") && !answer.contains("其他系列"),
+                "a read-only lookup shows the official schedule including listings without an end time");
         require(UcasLecturePortal.lectures(true).endsWith("/subject/humanityLecture")
                         && UcasLecturePortal.onSite("https://xkcts.ucas.ac.cn:8443/main", UcasLecturePortal.SCHEDULE)
                         .equals("https://xkcts.ucas.ac.cn:8443/course/personSchedule"), "retain the selected official school host through sign-in");

@@ -2,6 +2,7 @@ package app.luohui.windows;
 
 import app.luohui.core.InstructionPlan;
 import app.luohui.core.Intake;
+import app.luohui.core.UcasLecturePortal;
 import org.json.JSONObject;
 
 import java.nio.file.Files;
@@ -26,6 +27,11 @@ public final class HarnessWorkspaceCases {
 
             var workspace = new HarnessWorkspace(inbox, zone, "请补查微信群「实验课程」的作业");
             var tools = workspace.tools();
+            var lectures = tools.stream().filter(tool -> tool.name().equals(UcasLecturePortal.TOOL_NAME)).findFirst().orElseThrow();
+            var lectureRequest = lectures.run(new JSONObject().put("series", "science_iii").put("importItems", true)).proposal().edit();
+            require(lectureRequest instanceof UcasLecturePortal.Request requestForLecture && !requestForLecture.checkSchedule()
+                            && !requestForLecture.importItems() && requestForLecture.label().equals("科沿三讲座"),
+                    "Agent selects an official lookup with no timetable read or item change by default");
             require(tools.stream().noneMatch(tool -> tool.name().equals("scan_chat")), "the model cannot execute a scan");
             var detail = tools.stream().filter(tool -> tool.name().equals("read_item")).findFirst().orElseThrow();
             var summary = detail.run(new JSONObject().put("id", saved.id())).observation();

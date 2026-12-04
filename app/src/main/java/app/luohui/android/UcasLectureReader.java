@@ -18,6 +18,7 @@ final class UcasLectureReader {
     private final WebView page;
     private final Handler handler;
     private final boolean interactive;
+    private final boolean timetable;
     private final String lectureAddress;
     private final BiConsumer<State, UcasLecturePortal.Page> result;
     private final Runnable timeout = () -> finish(State.UNAVAILABLE);
@@ -27,12 +28,13 @@ final class UcasLectureReader {
     private boolean closed;
     private String schedule;
 
-    UcasLectureReader(MainActivity owner, Handler handler, boolean interactive, boolean humanities,
+    UcasLectureReader(MainActivity owner, Handler handler, boolean interactive, UcasLecturePortal.Request request,
                       BiConsumer<State, UcasLecturePortal.Page> result) {
         this.handler = handler;
         this.interactive = interactive;
         this.result = result;
-        lectureAddress = UcasLecturePortal.lectures(humanities);
+        timetable = request.checkSchedule();
+        lectureAddress = UcasLecturePortal.lectures(request.humanities());
         page = new WebView(owner);
         CourseDiscovery.configure(page);
         page.getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
@@ -49,8 +51,10 @@ final class UcasLectureReader {
 
     void start() {
         handler.postDelayed(timeout, interactive ? 180_000 : 25_000);
-        page.loadUrl(UcasLecturePortal.SCHEDULE);
+        page.loadUrl(entry());
     }
+
+    private String entry() { return timetable ? UcasLecturePortal.SCHEDULE : lectureAddress; }
 
     private void loaded(MainActivity owner, String address) {
         if (closed || !address.equals(page.getUrl()) || !UcasLecturePortal.trusted(address)) return;
@@ -68,7 +72,7 @@ final class UcasLectureReader {
                 if (dom.optBoolean("login") || dom.optString("title").contains("登录") && tables.isBlank()) {
                     if (interactive) showLogin(owner);
                     else finish(State.LOGIN);
-                } else if (UcasLecturePortal.samePath(address, UcasLecturePortal.SCHEDULE) && !tables.isBlank()) {
+                } else if (timetable && UcasLecturePortal.samePath(address, UcasLecturePortal.SCHEDULE) && !tables.isBlank()) {
                     schedule = tables;
                     if (login != null) {
                         login.dismiss();
@@ -76,11 +80,11 @@ final class UcasLectureReader {
                         login = null;
                     }
                     page.loadUrl(UcasLecturePortal.onSite(address, lectureAddress));
-                } else if (UcasLecturePortal.samePath(address, lectureAddress) && schedule != null && !tables.isBlank()) {
+                } else if (UcasLecturePortal.samePath(address, lectureAddress) && (!timetable || schedule != null) && !tables.isBlank()) {
                     CookieManager.getInstance().flush();
-                    finish(State.READY, new UcasLecturePortal.Page(schedule, tables));
-                } else if (UcasLecturePortal.selectionSite(address) && !UcasLecturePortal.samePath(address, UcasLecturePortal.SCHEDULE)) {
-                    if (schedule == null && hops++ == 0) page.loadUrl(UcasLecturePortal.onSite(address, UcasLecturePortal.SCHEDULE));
+                    finish(State.READY, new UcasLecturePortal.Page(schedule == null ? "" : schedule, tables));
+                } else if (UcasLecturePortal.selectionSite(address) && !UcasLecturePortal.samePath(address, entry())) {
+                    if (schedule == null && hops++ == 0) page.loadUrl(UcasLecturePortal.onSite(address, entry()));
                     else finish(State.UNAVAILABLE);
                 } else if (!address.startsWith("https://sep.") || !reachedPortal) {
                     usePortal();

@@ -32,11 +32,11 @@ final class WindowsBridge {
         return process.start();
     }
 
-    static CampusRead readLectures(Path directory, boolean interactive, boolean humanities) throws InterruptedException {
+    static CampusRead readLectures(Path directory, boolean interactive, UcasLecturePortal.Request request) throws InterruptedException {
         Process process = null;
         try {
             var reader = start("ucas-lectures", directory.resolve("chaoxing-webview").toString(), interactive ? "login" : "background",
-                    humanities ? "humanities" : "science");
+                    request.humanities() ? "humanities" : "science", request.checkSchedule() ? "schedule" : "list");
             process = reader;
             var read = new FutureTask<>(() -> {
                 try (var output = reader.getInputStream()) {

@@ -9,6 +9,7 @@ import app.luohui.core.CourseRoster;
 import app.luohui.core.HomeworkDates;
 import app.luohui.core.DeadlineEdit;
 import app.luohui.core.Intake;
+import app.luohui.core.UcasLecturePortal;
 import app.luohui.core.harness.Proposal;
 import app.luohui.core.harness.Tool;
 import app.luohui.core.harness.Workspace;
@@ -50,7 +51,7 @@ final class HarnessWorkspace implements Workspace {
 
     @Override public List<Tool> tools() {
         var available = new ArrayList<>(List.of(listItems(), readItem(), intakeCoverage(), proposeRulePlan(),
-                proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder()));
+                proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder(), UcasLecturePortal.tool(instruction)));
         if (mayRequestEffort) available.add(requestReasoningEffort());
         return List.copyOf(available);
     }

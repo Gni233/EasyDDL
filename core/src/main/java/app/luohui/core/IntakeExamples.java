@@ -27,7 +27,10 @@ public final class IntakeExamples {
     public static boolean campusLectureRequest(String text) {
         String query = Intake.normalize(text);
         return query.contains("讲座") && (query.contains("科沿三") || query.contains("科沿3") || query.contains("科学前沿")
-                || query.contains("人文讲座")) && (query.contains("课表") || query.contains("撞课") || query.contains("时间不冲突"));
+                || query.contains("人文讲座"))
+                && !query.matches("(?s).*(?:已(?:经)?汇入|已收录|事项[中里库]|群聊|qq群|微信群).*")
+                && (query.matches("(?s).*(?:课表|撞课|冲突|查|看看|列出|哪些|什么|几点|在哪|几场|安排).*")
+                    || query.matches("(?:科沿[三3]|科学前沿|人文)讲座[。？?]?"));
     }
 
     public static boolean limeAppearanceRequest(String text) {

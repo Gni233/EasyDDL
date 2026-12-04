@@ -2,7 +2,6 @@ package app.luohui.android;
 
 import app.luohui.core.CustomAppearance;
 import app.luohui.core.AgentMarkdown;
-import app.luohui.core.CampusLectures;
 import app.luohui.core.UcasLecturePortal;
 
 import app.luohui.core.AgentPrompt;
@@ -3247,9 +3246,12 @@ public final class MainActivity extends Activity {
         intakeActions = List.of();
         intakePreview = null;
         if (handleIntakeExample(phrase)) return;
-        if (IntakeExamples.campusLectureRequest(phrase)) {
-            readCampusLectures(phrase, false);
-            return;
+        if (!remote) {
+            var lecture = UcasLecturePortal.local(phrase);
+            if (lecture != null) {
+                readCampusLectures(lecture, false, null);
+                return;
+            }
         }
         boolean appearanceRequest = CustomAppearance.requested(phrase);
         if (!appearanceRequest && openLocalIntakeAction(phrase, null, () -> {
@@ -3317,38 +3319,46 @@ public final class MainActivity extends Activity {
         return false;
     }
 
-    private void readCampusLectures(String phrase, boolean interactive) {
+    private void readCampusLectures(UcasLecturePortal.Request request, boolean interactive, IntakeAction followUp) {
         if (intakeCampus != null || !intakePage()) return;
         intakeActions = List.of();
-        intakeCampus = new UcasLectureReader(this, main, interactive, UcasLecturePortal.humanities(phrase), (state, pages) -> {
+        intakeCampus = new UcasLectureReader(this, main, interactive, request, (state, pages) -> {
             intakeCampus = null;
             if (!intakePage() || isFinishing() || isDestroyed()) return;
             if (state == UcasLectureReader.State.LOGIN) {
-                intakeReply("登录国科大选课系统后，我会继续读取讲座和个人课表。", List.of(
-                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(phrase, true))));
+                campusReply("登录国科大选课系统后继续查询" + request.label() + "。", followUp,
+                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(request, true, followUp)));
             } else if (state == UcasLectureReader.State.UNAVAILABLE) {
-                intakeReply("暂时没能读到国科大选课系统的页面。", List.of(
-                        new IntakeAction("重试", () -> readCampusLectures(phrase, false)),
-                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(phrase, true))));
+                campusReply("暂时没能读到国科大选课系统的讲座页面。", followUp,
+                        new IntakeAction("重试", () -> readCampusLectures(request, false, followUp)),
+                        new IntakeAction("登录国科大选课系统", () -> readCampusLectures(request, true, followUp)));
+            } else if (!request.checkSchedule()) {
+                campusReply(UcasLecturePortal.answer(pages, request, System.currentTimeMillis()), followUp);
             } else {
-                var checked = UcasLecturePortal.compare(pages, phrase, System.currentTimeMillis());
+                var checked = UcasLecturePortal.compare(pages, request, System.currentTimeMillis());
                 var reviewed = checked.result();
-                if (!CampusLectures.shouldImport(phrase) || reviewed.free().isEmpty()) {
+                if (!request.importItems() || reviewed.free().isEmpty()) {
                     var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
-                    intakeReply(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), List.of());
+                    campusReply(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), followUp);
                     return;
                 }
                 try {
-                    var saved = store.captureImport(reviewed.toImport(UcasLecturePortal.humanities(phrase)));
+                    var saved = store.captureImport(reviewed.toImport(request.humanities()));
                     long added = saved.stream().filter(InboxStore.Result::added).count();
-                    intakeReply("已新增 " + added + " 场讲座。待核对 " + reviewed.unverified() + " 场。",
-                            List.of(new IntakeAction("查看事项", this::openItemsPage)));
-                } catch (android.database.sqlite.SQLiteException failure) { intakeReply("讲座暂时无法保存，可以重试。", List.of()); }
+                    campusReply("已新增 " + added + " 场讲座。待核对 " + reviewed.unverified() + " 场。", followUp,
+                            new IntakeAction("查看事项", this::openItemsPage));
+                } catch (android.database.sqlite.SQLiteException failure) { campusReply("讲座暂时无法保存，可以重试。", followUp); }
             }
         });
         render(true);
         followIntakeEnd();
         intakeCampus.start();
+    }
+
+    private void campusReply(String message, IntakeAction followUp, IntakeAction... actions) {
+        var buttons = new ArrayList<>(List.of(actions));
+        if (followUp != null) buttons.add(followUp);
+        intakeReply(message, buttons);
     }
 
     private boolean changeLimeAppearance(boolean enabled) {
@@ -5178,7 +5188,11 @@ public final class MainActivity extends Activity {
     }
 
     private void presentPlan(InstructionPlan plan) {
-        if (plan.memoryProposal() != null) presentMemory(plan);
+        if (plan.action() instanceof UcasLecturePortal.Request request && intakePage()) {
+            IntakeAction next = plan.query() != null ? new IntakeAction("查看事项结果", () -> showAgenda(plan))
+                    : plan.hasRuleChanges() ? new IntakeAction("查看规则预览", () -> confirmPlan(plan)) : null;
+            readCampusLectures(request, false, next);
+        } else if (plan.memoryProposal() != null) presentMemory(plan);
         else if (plan.action() instanceof AgendaReminder reminder) showAgendaReminder(reminder);
         else if (plan.action() instanceof AgendaStatus edit) showAgendaStatus(edit);
         else if (plan.query() != null) showAgenda(plan);
