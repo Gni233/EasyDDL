@@ -36,6 +36,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
     private static final ScheduledExecutorService UPDATES = Executors.newSingleThreadScheduledExecutor();
     private static final AtomicBoolean REFRESH_QUEUED = new AtomicBoolean();
     private static final int[] ROWS = {R.id.deadline_widget_first, R.id.deadline_widget_second, R.id.deadline_widget_third};
+    private static final int[] DIVIDERS = {R.id.deadline_widget_divider_first, R.id.deadline_widget_divider_second};
     private static final int[] TITLES = {R.id.deadline_widget_title_first, R.id.deadline_widget_title_second, R.id.deadline_widget_title_third};
     private static final int[] TIMES = {R.id.deadline_widget_time_first, R.id.deadline_widget_time_second, R.id.deadline_widget_time_third};
 
@@ -151,6 +152,9 @@ public final class DeadlineWidget extends AppWidgetProvider {
         view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
         view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
         int count = featured ? 0 : Math.min(rows.size(), preset.rowLimit(heightDp));
+        for (int index = 0; index < DIVIDERS.length; index++) {
+            view.setViewVisibility(DIVIDERS[index], count > index + 1 ? View.VISIBLE : View.GONE);
+        }
         for (int index = 0; index < ROWS.length; index++) {
             boolean visible = index < count;
             view.setViewVisibility(ROWS[index], visible ? View.VISIBLE : View.GONE);

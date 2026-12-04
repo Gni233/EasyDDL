@@ -431,17 +431,10 @@ final class Paper {
     }
 
     void line(LinearLayout parent, int top) {
-        line(parent, top, 0);
-    }
-
-    void line(LinearLayout parent, int top, int inset) {
         View line = new View(context);
-        int edge = colors.edge();
-        line.setBackgroundColor(inset == 0 ? edge : Color.argb(128, Color.red(edge), Color.green(edge), Color.blue(edge)));
+        line.setBackgroundColor(colors.edge());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
         params.topMargin = dp(top);
-        params.setMarginStart(dp(inset));
-        params.setMarginEnd(dp(inset));
         parent.addView(line, params);
     }
 }

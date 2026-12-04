@@ -90,10 +90,14 @@
         <TextView android:id="@+id/deadline_widget_time_first" style="@style/DeadlineWidgetTime" />
     </LinearLayout>
 
+    <TextView android:id="@+id/deadline_widget_divider_first" style="@style/DeadlineWidgetDivider" />
+
     <LinearLayout android:id="@+id/deadline_widget_second" style="@style/DeadlineWidgetRow">
         <TextView android:id="@+id/deadline_widget_title_second" style="@style/DeadlineWidgetItemTitle" />
         <TextView android:id="@+id/deadline_widget_time_second" style="@style/DeadlineWidgetTime" />
     </LinearLayout>
+
+    <TextView android:id="@+id/deadline_widget_divider_second" style="@style/DeadlineWidgetDivider" />
 
     <LinearLayout android:id="@+id/deadline_widget_third" style="@style/DeadlineWidgetRow">
         <TextView android:id="@+id/deadline_widget_title_third" style="@style/DeadlineWidgetItemTitle" />

@@ -19,6 +19,7 @@ public final class DeadlineWidgetConfig extends Activity {
     private static final String PREFERENCES = "deadline-widget-presets";
     private static final int PADDING_AND_HEADING = 34;
     private static final int ROW_HEIGHT = 24;
+    private static final int DIVIDER_HEIGHT = 1;
     private Preset selection;
 
     enum Preset {
@@ -40,7 +41,8 @@ public final class DeadlineWidgetConfig extends Activity {
 
         int rowLimit(int heightDp) {
             if (this != LIST) return 1;
-            return heightDp == 0 ? 3 : Math.max(1, Math.min(3, (heightDp - PADDING_AND_HEADING) / ROW_HEIGHT));
+            return heightDp == 0 ? 3 : Math.max(1, Math.min(3,
+                    (heightDp - PADDING_AND_HEADING + DIVIDER_HEIGHT) / (ROW_HEIGHT + DIVIDER_HEIGHT)));
         }
     }
 

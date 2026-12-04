@@ -222,7 +222,17 @@ final class DesktopDeadlineCard {
         addDragTo(card, header, heading, title, countdown);
         surface.add(header, BorderLayout.NORTH);
 
-        rows = new JPanel(new GridLayout(0, 1, 0, 2));
+        rows = new JPanel(new GridLayout(0, 1, 0, 2)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                super.paintComponent(canvas);
+                if (shown == null || shown.size() < 2) return;
+                canvas.setColor(Theme.CARD_DIVIDER);
+                for (int index = 1; index < getComponentCount(); index++) {
+                    int y = getComponent(index).getY() - 1;
+                    canvas.drawLine(8, y, getWidth() - 9, y);
+                }
+            }
+        };
         rows.setOpaque(false);
         surface.add(rows, BorderLayout.CENTER);
 

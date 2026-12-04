@@ -849,8 +849,7 @@ public final class Workbench {
         list.setFixedCellHeight(58);
         list.setBorder(BorderFactory.createEmptyBorder(0, 0, WorkbenchPages.SCROLL_CLEARANCE, 0));
         list.setCellRenderer((widget, item, index, on, focus) ->
-                entryRow(item, on, index >= 0 && index == hoveredEntry, focus, index >= 0 && index == firstWaitingDate,
-                        index >= 0 && index < rows.getSize() - 1));
+                entryRow(item, on, index >= 0 && index == hoveredEntry, focus, index >= 0 && index == firstWaitingDate));
         list.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rendering) {
                 long previous = selected;
@@ -1692,7 +1691,7 @@ public final class Workbench {
         control.setSelected(active);
     }
 
-    private JPanel entryRow(Item item, boolean on, boolean hovered, boolean focus, boolean showWaitingSection, boolean separated) {
+    private JPanel entryRow(Item item, boolean on, boolean hovered, boolean focus, boolean showWaitingSection) {
         var marker = point(item);
         long now = System.currentTimeMillis();
         var stateColor = deadlineStatus(item, marker, now);
@@ -1700,10 +1699,6 @@ public final class Workbench {
         JPanel row = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
             @Override protected void paintComponent(Graphics canvas) {
                 super.paintComponent(canvas);
-                if (separated && getWidth() > 2 * SPACING_LARGE) {
-                    canvas.setColor(ROW_DIVIDER);
-                    canvas.drawLine(SPACING_LARGE, getHeight() - 1, getWidth() - SPACING_LARGE - 1, getHeight() - 1);
-                }
                 if (!on && !hovered && !focus) return;
                 var graphics = (Graphics2D) canvas.create();
                 graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);

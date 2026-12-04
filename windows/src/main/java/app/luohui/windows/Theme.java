@@ -67,7 +67,7 @@ final class Theme {
     private static final ConcurrentHashMap<Integer, BufferedImage> ICON_RASTERS = new ConcurrentHashMap<>();
     static final List<Integer> WINDOWS_ICON_SIZES =
             List.of(16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 160, 192, 256);
-    static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, ROW_DIVIDER, AXIS_LINE, HISTORY_LINE;
+    static Color PAPER, RAIL, SURFACE, PANEL, SELECTED, EDGE, CARD_DIVIDER, AXIS_LINE, HISTORY_LINE;
     static Color INK, BODY, MUTED, ACCENT, ACCENT_TEXT, OCHRE, GREEN, TEAL, MAUVE;
     private static Color onAccent, pastCaption;
     private static final BasicStroke DEADLINE_EDGE = new BasicStroke(1f);
@@ -109,7 +109,7 @@ final class Theme {
         PANEL = new Color(palette.panel());
         SELECTED = new Color(palette.selected());
         EDGE = new Color(palette.edge());
-        ROW_DIVIDER = blend(PAPER, EDGE, .5f);
+        CARD_DIVIDER = blend(SURFACE, EDGE, .5f);
         AXIS_LINE = new Color(palette.axis());
         HISTORY_LINE = new Color(palette.past());
         INK = new Color(palette.ink());

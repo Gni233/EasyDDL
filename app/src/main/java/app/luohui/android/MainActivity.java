@@ -1623,9 +1623,8 @@ public final class MainActivity extends Activity {
             var item = visible.get(i);
             var point = point(item);
             if (i == firstWaitingDate) {
-                if (i > 0) ui.line(timeline, 5, SPACING_SMALL);
                 ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, CAPTION_SIZE, ui.colors.muted(), true), SPACING_MEDIUM);
-            } else if (i > 0) ui.line(timeline, 0, SPACING_SMALL);
+            }
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
